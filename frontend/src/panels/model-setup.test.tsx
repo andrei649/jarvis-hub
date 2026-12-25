@@ -8,7 +8,7 @@
    · with the flag unset the pull button is withheld and the backend's hint is shown;
    · the pull POSTs the recommended model tag and renders "pull started";
    · a 403 kernel refusal reaches the screen with the backend reason and no success line;
-   · a 202 queue is rendered as queued, never as started. */
+   · a 202 queue is rendered as queued, never as started, and the waiting card stays on screen. */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
@@ -130,6 +130,27 @@ describe('ModelSetupPanel — the zero-key first-value card, wired honestly', ()
     fireEvent.click(screen.getByText('pull qwen2.5:14b'));
     await waitFor(() => expect(screen.getByText(/queued for approval · ask/)).toBeTruthy());
     expect(screen.queryByText(/pull started/)).toBeNull();
+  });
+
+  it.each([
+    [false, 'qwen2.5:14b · waits for your approval (task 12). The download starts after you accept it.'],
+    [true, 'qwen2.5:14b · accepted (task 12). The download starts within a minute or so.'],
+  ])('shows the pull that has not started and holds the button (accepted: %s)', async (accepted, text) => {
+    mockFetch({
+      '/api/onboarding/model-plan': ok({ ...PLAN, pull: { ...PLAN.pull, waiting: { task_id: 12, model: 'qwen2.5:14b', accepted } } }),
+    });
+    render(<ModelSetupPanel />);
+    await waitFor(() => expect(screen.getByTestId('pull-waiting').textContent).toBe(text));
+    expect(screen.getByText('pull qwen2.5:14b').disabled).toBe(true);
+  });
+
+  it('shows a download that broke off as failed, with its reason, and lets the owner start again', async () => {
+    const job = { id: 'j1', model: 'qwen2.5:14b', status: 'failed', stage: 'pulling', bytes_total: 4 * 1024 ** 3, bytes_completed: 1024 ** 3, reason: 'download_interrupted' };
+    mockFetch({ '/api/onboarding/model-plan': ok({ ...PLAN, pull: { ...PLAN.pull, waiting: null, job } }) });
+    render(<ModelSetupPanel />);
+    await waitFor(() => expect(screen.getByTestId('pull-job').textContent).toContain('failed'));
+    expect(screen.getByTestId('pull-job').textContent).toContain('download_interrupted');
+    expect(screen.getByText('pull qwen2.5:14b').disabled).toBe(false);
   });
 
   it('renders a running job with its bytes and holds the button (one pull at a time)', async () => {

@@ -206,9 +206,9 @@ def test_delivery_target_from_action_is_checked_without_reading_credentials(setu
     store, _scheduler, orch, runner, job = setup
     store.update(job.id, action={"type": "remind", "message": "private", "channel": "ntfy"},
                  options={})
-    assert "channel_unavailable" in codes(runner.doctor())
+    assert "delivery_unavailable" in codes(runner.doctor())
     orch.channels["ntfy"] = object()
-    assert "channel_unavailable" in codes(runner.doctor())
+    assert "delivery_unavailable" in codes(runner.doctor())
     orch.channels["ntfy"] = SimpleNamespace(send=lambda text: True)
     assert runner.doctor()["ok"] is True
 
@@ -279,12 +279,12 @@ async def test_held_delivery_failure_survives_restart_until_success(setup):
 
 
 @pytest.mark.asyncio
-async def test_missing_explicit_channel_records_delivery_failure(setup):
+async def test_missing_explicit_channel_pauses_before_a_delivery_is_prepared(setup):
     store, _scheduler, _orch, runner, job = setup
     store.update(job.id, options={"deliver": ["ntfy"]})
     await runner.fire(job.id)
-    assert store.get(job.id).last_delivery_status == "failed"
-    assert "last_delivery_failed" in codes(runner.doctor())
+    assert store.get(job.id).paused_reason and not store.deliveries.list()
+    assert {"last_run_failed", "delivery_unavailable"} <= codes(runner.doctor())
 
 
 def test_existing_database_migrates_without_losing_job_state(setup):

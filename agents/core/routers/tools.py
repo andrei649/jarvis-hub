@@ -1,6 +1,6 @@
 """Agentic-tools endpoints — extracted from web.py (CLN-3).
 
-Covers three non-contiguous routes: `POST /api/context/compress` (H20.3 context
+Covers four non-contiguous routes: `GET /api/tools/toolsets` (H147, the Skills page's grid), `POST /api/context/compress` (H20.3 context
 compression), `POST /api/digest/run` (H12.23 multi-source digest), and
 `POST /api/schedule/parse` (H10.27 NL→cron). Behavior-frozen move: paths,
 methods, guards and bodies are byte-identical to the originals.
@@ -18,10 +18,22 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from agents.core.app_state import get_orch
-from agents.core.routers._deps import user_guard
+from agents.core.routers._deps import admin_guard, user_guard
 from agents.core.web_helpers import nocache_json
 
 router = APIRouter(tags=["tools"])
+
+
+@router.get("/api/tools/toolsets", dependencies=[Depends(admin_guard)])
+async def tools_toolsets():
+    """H147 — the installed toolsets: which of their tools this hub registered, which need an
+    approval, and the settings, provider integrations, environment variables (set or not,
+    never a value) and Console pages that configure each. ``wired`` is false when the hub
+    has no tool server, so nothing is available."""
+    from agents.core.toolset_config import grid
+
+    server = getattr(get_orch(), "tool_rpc", None)
+    return nocache_json({"toolsets": await asyncio.to_thread(grid, server), "wired": server is not None})
 
 
 class ContextCompressBody(BaseModel):
@@ -35,11 +47,13 @@ async def context_compress(body: ContextCompressBody):
     """H20.3 — compress a long turn history (keep recent, digest/summarize older)."""
     orch = get_orch()
     from agents.core.context_compressor import ContextCompressor
+    from agents.core.turn_runtime import nothing_sent
     summarizer = None
     if orch is not None:
         async def summarizer(text):  # noqa: E731 — wire the LLM summarizer
-            return await orch.process(f"Summarize this conversation concisely:\n{text}",
-                                      channel="compress")
+            summary = await orch.process(f"Summarize this conversation concisely:\n{text}",
+                                         channel="compress")
+            return "" if nothing_sent(summary) else summary   # H260: then the fixed digest, not the refusal
     cc = ContextCompressor(summarizer=summarizer, max_tokens=body.max_tokens,
                            keep_recent=body.keep_recent)
     return nocache_json(await cc.compress(body.turns))
@@ -63,7 +77,9 @@ async def digest_run(body: DigestRunBody):
     client = PluginHTTPClient.for_plugin("digest")
 
     async def _fetch(url: str) -> str:
-        resp = await client.get(url)
+        # Google News answers with a redirect that adds the reader's language. Each hop is
+        # checked against the plugin's allowed hosts like the first request.
+        resp = await client.get(url, follow_redirects=True)
         resp.raise_for_status()
         return resp.text
 

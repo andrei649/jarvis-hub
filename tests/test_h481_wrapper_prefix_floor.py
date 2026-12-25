@@ -240,8 +240,8 @@ def test_a_heredoc_a_wrapped_shell_runs_keeps_its_substitution_screened(command)
 
 
 @pytest.mark.parametrize("command", [
-    # Disclosed in `_detection_variants`, pinned so the list cannot go stale: a
-    # wrapper the floor does not list, the command line `env -S` carries, and a
+    # These were pinned as disclosed misses until `command_spellings` read them: a
+    # wrapper the floor did not list, the command line `env -S` carries, and a
     # wrapper option in front of a piped shell.
     "timeout 5 reboot",
     "setsid reboot",
@@ -256,8 +256,9 @@ def test_a_heredoc_a_wrapped_shell_runs_keeps_its_substitution_screened(command)
     "exec 2>/dev/null rm -rf /",
     "time ! rm -rf /",
 ])
-def test_the_disclosed_wrapper_gaps_are_still_misses(command):
-    assert hardline_match(command) is None
+def test_the_wrapper_gaps_once_disclosed_are_refused(command):
+    assert hardline_match(command) in {
+        "power_cycle", "mkfs", "network_to_shell", "recursive_root_removal"}
 
 
 async def test_the_transport_refuses_the_wrapped_argv_before_spawn(tmp_path):

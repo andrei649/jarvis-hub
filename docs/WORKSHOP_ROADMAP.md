@@ -2,7 +2,7 @@
 
 ## December 9 · Compare daily work with Hermes 1.0
 
-[Verify a plan in Company Room](automations-operations.md#verify-an-approved-goal). H462 and H463 check task completion against the original approval. H593 settles an owner stop on an enabled sweep. Keep broader output checks and bounded replanning open.
+[Verify a plan in Company Room](automations-operations.md#verify-an-approved-goal). H462 checks files and values itself, H463 runs the approved source of an owner's script, and H593 works approved steps again, up to five attempts, while a check fails.
 
 [Review the 697 requirements and later progress](DAILY_USE_P0.md#where-the-697-requirements-stand) before moving a workflow. For repeated failures, [check the saved incident](automations-operations.md#acknowledge-a-scheduled-incident) and repair the job before resuming it. H452 now [checks locally known model and delivery blockers](automations-operations.md#check-a-job-before-it-starts) before spending an attempt. Still test provider changes during execution and recovery with real destinations.
 
@@ -70,7 +70,7 @@ Start with **SW-01** in the [active backlog](../BACKLOG.md#daily-use-after-herme
 
 **Try SW-01 locally.** [Create two named profiles](profile-lifecycle.md), list them and check the selected data root with `nerva -p NAME profile status`. Explicit selection applies to one invocation. Verify the running hub separately before using online commands.
 
-**Try SW-02 locally.** [Preview a Hermes profile](hermes-preview.md) to see counts, skipped inputs and skill name conflicts. With a disposable database copy and an offline destination, review a visible text conversation, transfer it twice and undo the untouched import. Check the reported omissions. Hidden sessions, model-only rows and marked display events stay out. Migration of other categories and a full restore trial remain open.
+**Try SW-02 locally.** [Preview a Hermes profile](hermes-preview.md) to see counts, skipped inputs and skill name conflicts. With a disposable database copy and an offline destination, review a visible text conversation, transfer it twice and undo the untouched import. Check the reported omissions. Hidden sessions, model-only rows and marked display events stay out. To bring over all six kinds and take them back, follow [the whole move](hermes-preview.md#whole-move) on a profile you can lose. The same steps on your own copy are [yours to do](OWNER_TASKS.md#step-sw-02).
 
 **Try SW-03 in desktop Chat.** Send two low-risk text requests, type a third draft and use [Stop this reply](design/HUD_V2_REMAINING.md) on just one response. Check the other reply and the draft. If a conversation disappears during a send, open the current chat and restore the refused plain text into an empty composer. Verify the recipient before sending. For short interruptions, try [Reconnect text replies](chat-reconnect.md) under Options. Enable **Hold follow-ups**, stop a reply with two questions waiting and send just one. Check activity after an incomplete reply. Recovery after a restart remains a separate trial.
 
@@ -86,7 +86,45 @@ unmatched actions and the full Workshop export trial open.
 
 **Switch rule.** Move a workflow only after it succeeds on all three days, requires no more manual recovery than the baseline, has acceptable time and cost for the user, and has a tested return path. Record any time or cost tradeoff explicitly. Any lost edit, incorrect profile, unauthorized disclosure, duplicate side effect or unexplained delivery blocks that workflow. Leave untested dependencies with Hermes. A skipped mandatory scenario keeps the switch open. Declare full replacement only after every daily dependency passes on the intended installation.
 
+**Keep the log.** `nerva trial record` adds one row per task result to a file in the selected profile's folder that only you can read. It keeps numbers, dates and short names, never a prompt or a reply, and the support bundle does not contain it. Backups of the profile do. For a Nerva row the hub says which build, profile and model it runs. Its model is the one configured for the hub, so add `--model` when a task ran on another. For the other product you type all three:
+
+```text
+nerva trial record --task T1 --product other --result ok --minutes 12 --retries 0 --interventions 1 --lost-context 0 --wrong-destination 0 --build 1.0 --used-profile main --model some-model --input synthetic-a --cost 0
+nerva trial record --task T1 --product nerva --result ok --minutes 9 --retries 0 --interventions 0 --lost-context 0 --wrong-destination 0 --input synthetic-a --cost 0
+nerva trial return-path --task T1 --tested yes
+nerva trial list
+nerva trial report
+```
+
+Choose your own five tasks as T1 to T5 and keep what they stand for in your notes. Give the same input the same `--input` name on both products, and let the name say whether it was simulated or live. Add `--interrupted` when the run was interrupted; the report names such runs and counts them like the others. Add `--incident` with `lost-edit`, `wrong-profile`, `disclosure`, `duplicate-effect` or `unexplained-delivery` when one happened. `nerva trial remove ROW` withdraws a wrong row; it stays in the log and the report says how many were withdrawn. For a run of an earlier day add `--day`; the hub still answers with what it runs now, so type what was different then. If the hub is down, type `--build`, `--used-profile` and `--model` for Nerva too. The row then says they were typed.
+
+**Read the report.** `nerva trial report` applies the switch rule to each task and names every clause that does not hold. It makes no decision.
+
+| Verdict | When |
+| --- | --- |
+| blocked | A Nerva run had an incident, or a result went to a wrong destination. |
+| the rule does not hold | A Nerva run failed on any day, or Nerva needed more interventions per run than the other product. |
+| open | One of the three days has no Nerva run of the task, there is no run on the other product, or the return path was not tested with success. |
+| points you must decide | Nerva took more time, cost, retries or lost context per run, a cost is missing, or the model or input differs. The report marks a different model or input as a mismatch. |
+| the rule holds | None of the above. |
+
+The three days are the first three on which you recorded any Nerva run, weekends included. A task without a run on one of them stays open, also when you make it up later. Runs after the third day still count. To begin again, add `--from YYYY-MM-DD`: earlier Nerva runs are left out and counted in the report, and the baseline stays. `--counts FILE` also writes a file with counts only, without dates, builds, profiles, models, input names, minutes or cost, which you can copy into the repository.
+
 **Rollback.** Keep the original installation and data intact. Export new Nerva work before reverting. Reconcile pending effects and confirm the outgoing scheduler has stopped before explicitly enabling the other one. Never run two copies of a live job. Real account use, history sharing and schedule changes each retain their own consent requirements.
+
+<a id="way-back"></a>
+**Way back, step by step.** `NEW` is the Nerva profile whose work you move back. `OLD` is the installation that had it before. Both have the same job, and the one in `OLD` is paused. Keep the order. If the old job starts before the new one has stopped, every due time sends two messages.
+
+1. See what there is. `nerva -p NEW sessions history --limit 1000` lists the conversations, and `nerva -p NEW sessions history --limit 1000 --archived` the archived ones. Each list is complete when its last line says `stop_reason=exhausted`. Plain `sessions` shows only the newest 20. `nerva -p NEW jobs list` shows the jobs. In `nerva -p OLD jobs list` the old job must be paused.
+2. Export the new work. For each conversation run `nerva -p NEW sessions transcript SESSION_ID --all -o CHAT_FILE`. An existing file is never replaced. For each Workshop board open **Build**, then **Visual Workshop** and **Import or export a board**, press **Preview copy** and **Choose destination and save**. Open each file and find your text and cards in it.
+3. Pause each new job: `nerva -p NEW jobs pause JOB_ID --reason "way back"`. In `nerva -p NEW jobs runs JOB_ID` no run may still be pending. If one is, wait for it.
+4. Settle the messages. `nerva -p NEW jobs deliveries list` shows what is open. For a row marked `unknown`, look in the destination first, because the message may be there, then close it with `nerva -p NEW jobs deliveries acknowledge DELIVERY_ID --revision REVISION`. That sends nothing. A row marked `unsent` or `held` has not arrived. Close it the same way, or where the row offers `retry`, use that word instead of `acknowledge` to send it once more. Go on when the list is empty.
+5. Stop the hub of `NEW` with Ctrl+C in its window, or stop its service. If the runtime coordinator (`jarvis-runtime`) runs on this profile as well, stop its service too, because it can run the jobs without the hub.
+6. Check that it is gone: `nerva -p NEW status`. It must find no hub: `No usable local profile endpoint`, or after a crash `no hub at` the old address. Its scheduler line must say `no process owns the scheduler`, with the PID of the last owner and `that process has ended` or `that PID now belongs to another process`. If it says anything else, a process may still run the jobs. Go back to step 5.
+7. Only now start the old job: `nerva -p OLD jobs resume JOB_ID`. Nerva does not make up a due time that passed while the old job was paused.
+8. Let three due times pass and look in the destination. Each must have one message, from `OLD`. `nerva -p OLD jobs runs JOB_ID` shows one run for each. If a due time has two messages, both jobs are live: pause both and begin again at step 1.
+
+If `OLD` is another product, use its own commands in steps 1, 7 and 8. [A test](../tests/test_sw06_way_back_rehearsal.py) runs these commands on two throwaway profiles with one destination, in this order and with step 7 first.
 
 **After the trial.** Finish relevant P0 gaps first, then P1 workflows by frequency and P2 specialist features on demand. A family can contain work beyond the pilot. Track individual results by H or D identifier and consolidate overlapping checks. Preserve the mobile freeze and other exclusions. WP-03 still needs its live account and creative checks. WP-18 still needs external comparisons. Neither was closed by this audit.
 
@@ -116,7 +154,7 @@ criteria below still apply. Browser trials used disposable profiles.
 | Projects → blocked task | Reply to the current question and resume the task. | Dispatch still needs an enabled worker and the applicable approvals. |
 | Images → Edit an image | Select and approve a rectangle on one saved PNG. | Requires local ComfyUI. The trial preserved every outside pixel, but the requested color was inaccurate. |
 | Workshop → Source passage | Compare a Galaxy passage and explicitly replace it. | Reattach legacy sources once. A private or changed note cannot silently replace a passage. |
-| Workshop → Review meeting notes | Paste or load text, review decisions and assignments, then save selected items. | Local rules recognize explicit English and Romanian phrases (including Markdown/timestamped speakers, two-word names, and diacritic-free or cedilla spellings). Add missed items manually. No recording or automatic dispatch. |
+| Workshop → Review meeting notes or a document | Paste or load text, review decisions and assignments (for a policy or memo: its obligations, each with its source sentence), then save selected items. | Local rules recognize explicit English and Romanian phrases (including Markdown/timestamped speakers, two-word names, and diacritic-free or cedilla spellings). Add missed items manually. No recording or automatic dispatch. |
 
 <a id="what-can-close-the-three-open-items"></a>
 
@@ -129,6 +167,18 @@ criteria below still apply. Browser trials used disposable profiles.
 | WP-18 | Reuse the existing fixtures and trial register for external hosted peer clients. All Nerva-side capability, HTTP/HUD, CLI, doctor, OCR, Kanban, Workshop and Workspace extensions from the December 2–6 reviews are now integrated (`#1512`–`#1530`, `F39`–`F50`). | Results for the agreed cases in external hosted clients, with the actual client, entitlement, revision, interventions and unresolved gaps. A related SDK or a documentation match cannot verify a client action. |
 
 The benchmark holds the detailed run history. Update the summary here when a result changes the next action or closes a requirement.
+
+<a id="wp-18-closing-list"></a>
+
+### Proposed closing list for WP-18
+
+Written 2026-12-23. This is a proposal until the owner accepts it. The [trial register](research/2026-12-03-peer-trials.csv) leaves 179 of 240 pairs without a trial, and the row does not say which of them are enough. The proposal:
+
+1. One trial each in the ChatGPT, Claude and Google Antigravity apps, with the same two files and the same two prompts. Each trial includes an export and a restore. A failure is a valid result.
+2. Figma Make, Miro, Gemini Notebook and every other pair are optional. A later result can still be added to the register.
+3. The six Hermes cases stay out, because the [September 1 decision](decisions/2026-09-01-hermes-evaluation-scope-and-anthropic-skill-terms.md) withholds permission to install or run Hermes.
+
+The commands that write the files and the prompts, and the expected answers, are in [the owner step](OWNER_TASKS.md#step-wp-18). Owner: write "accepted" and the date here, or change the list.
 
 ## Delivery sequence
 
@@ -198,6 +248,8 @@ WP-02 and WP-04 through WP-17 have local acceptance evidence. Publication and ho
 ### Earlier backlog rows still open
 
 Of the 23 open checkboxes on December 5 (`WP-03`, `WP-18`, and 21 earlier rows), several point to the same owner decision or hardware gate. Use `python scripts/backlog.py show <ID>` for the acceptance evidence on each named row.
+
+**2026-12-23:** The exact owner steps for these rows are in [OWNER_TASKS.md](OWNER_TASKS.md#steps-that-finish-the-older-backlog-rows). DRA-45 is closed, because the evaluation it asked to track now has an owner entry, a protocol and a test. The evaluation itself has not been run and stays open as GAP-4.
 
 | Earlier rows | What remains |
 |---|---|

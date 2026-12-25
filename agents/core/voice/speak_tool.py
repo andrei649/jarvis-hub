@@ -97,8 +97,8 @@ STALE_PART_SECONDS = 300
 TITLE = f"Tool '{SPEAK_TOOL}' via RPC"
 #: The ask tier every ToolRPC card carries (``tool_rpc._RISK_TIER``).
 RISK_TIER = 2
-#: Speech backends :mod:`agents.core.voice.tts` can drive, probed without importing.
-_TTS_MODULES = ("edge_tts", "kokoro_tts")
+#: The cloud speech backend :mod:`agents.core.voice.tts` can drive, probed without importing.
+_EDGE_MODULE = "edge_tts"
 
 REASON_DISABLED = "media_director_disabled"
 REASON_UNAVAILABLE = "media_director_unavailable"
@@ -115,6 +115,7 @@ REASON_EXTRA_ARG = "unexpected_argument"
 REASON_APPROVAL = "approval_required"
 REASON_NO_ROOT = "media_root_unconfigured"
 REASON_TTS_UNAVAILABLE = "tts_unavailable"
+REASON_TTS_LANGUAGE = "tts_language_not_supported"
 REASON_AUDIO_FORMAT = "unsupported_audio_format"
 REASON_SPOOL = "speak_spool_unwritable"
 REASON_KERNEL_DENIED = "kernel_denied"
@@ -196,20 +197,49 @@ def tts_installed() -> bool:
     is present but broken still refuses by name at synthesis (``tts_unavailable``).
     """
     local_only = _local_only()
+    if not local_only and _edge_installed():                # voice.local_only never calls edge
+        return True
+    return _kokoro_ready() or _local_tts_ready(local_only)
+
+
+def _edge_installed() -> bool:
     engine = sys.modules.get("agents.core.voice.tts")
     if engine is not None:
-        if (getattr(engine, "HAS_EDGE", False) and not local_only) or getattr(engine, "HAS_KOKORO", False):
-            return True
-    else:
-        for name in _TTS_MODULES:
-            if local_only and name == "edge_tts":           # voice.local_only never calls edge
-                continue
-            try:
-                if importlib.util.find_spec(name) is not None:
-                    return True
-            except (ImportError, ValueError):
-                continue
-    return _local_tts_ready(local_only)
+        return bool(getattr(engine, "HAS_EDGE", False))
+    try:
+        return importlib.util.find_spec(_EDGE_MODULE) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _kokoro_ready() -> bool:
+    """The package and its model files, looked up and not loaded."""
+    try:
+        from agents.core.voice import kokoro_local
+
+        engine = sys.modules.get("agents.core.voice.tts")
+        return kokoro_local.ready(kokoro_local.installed() if engine is None else getattr(engine, "HAS_KOKORO", False))
+    except Exception:  # noqa: BLE001 — a probe that fails reports no engine
+        return False
+
+
+def _no_voice_for(text: str, lang: Any) -> bool:
+    """Whether Kokoro is the only engine here and *text* is not English: the one language refusal that
+    is known before the owner is asked."""
+    from agents.core.env_config import env_str
+
+    local_only = _local_only()
+    if not _kokoro_ready() or (not local_only and _edge_installed()) or _local_tts_ready(local_only):
+        return False
+    if env_str("XTTS_SERVER_URL") or (not local_only and (env_str("ELEVENLABS_API_KEY")
+                                                          or env_str("FISH_AUDIO_API_KEY"))):
+        return False
+    from agents.core.settings_db import get_value
+    from agents.core.voice import kokoro_local
+
+    if str(get_value("voice", "tts_voice", "") or "").strip().lower().startswith("provider"):
+        return False                                        # a named TTS command speaks first
+    return not kokoro_local.speaks(speakable(text), lang)
 
 
 def _local_only() -> bool:
@@ -289,6 +319,74 @@ def _announce_device(director: Any, target: str) -> Any:
     return _room_announce_device(registry, target)
 
 
+def _announce_targets(director: Any) -> tuple[list[tuple[str, Any]], list[str]]:
+    """``(what can announce, the names of those that also have a media driver)``: the
+    announce-capable device ids, the rooms with one announce default (a room named like a
+    device is that device) and ``presence:auto`` when a presence room resolves."""
+    registry = director.registry
+    rows = [row for row in registry.list() if isinstance(row, Mapping)]
+    announcing: list[tuple[str, Any]] = [
+        (str(row["id"]), registry.get(str(row["id"]))) for row in rows
+        if ANNOUNCE in (row.get("supports") or ())]
+    for room in sorted({str(row.get("room")) for row in rows if row.get("room")}):
+        if registry.get(room) is not None:
+            continue
+        try:
+            announcing.append((room, _room_announce_device(registry, room)))
+        except ToolRPCValidationError:
+            continue
+    presence = str(getattr(director, "presence_room", "") or "")
+    if presence:
+        with contextlib.suppress(ToolRPCValidationError):
+            announcing.append((PRESENCE_TARGET, _room_announce_device(registry, presence)))
+    return announcing, [name for name, device in announcing if device is not None
+                        and not isinstance(director.driver_for(device), NullMediaDriver)]
+
+
+def _missing_preconditions(director: Any, *, tts_ready: Callable[[], bool] | None = None,
+                           kernel_bound: bool = True) -> list[str]:
+    """Every static precondition of a speak that does not hold, in the order they refuse."""
+    from agents.core.capability_actions import UNIFIED_ACTION_ENV
+    from agents.core.env_config import env_flag
+    from agents.core.kernel import kernel_enabled
+
+    missing = []
+    if not env_flag(UNIFIED_ACTION_ENV):
+        missing.append(REASON_API_OFF)
+    if not kernel_enabled():
+        missing.append(REASON_KERNEL_OFF)
+    elif not kernel_bound:
+        missing.append(REASON_NO_KERNEL)
+    if not tuple(getattr(director, "local_roots", ()) or ()):
+        missing.append(REASON_NO_ROOT)
+    try:
+        ready = (tts_ready or tts_installed)() is True
+    except Exception:
+        ready = False
+    if not ready:
+        missing.append(REASON_TTS_UNAVAILABLE)
+    return missing
+
+
+def missing_setup(director: Callable[[], Any]) -> list[str]:
+    """H030 — everything the owner still has to set up before ``speak`` can be proposed, by
+    the reason each would refuse with; empty when a proposal would pass. Read-only."""
+    if not media_director_enabled():
+        return [REASON_DISABLED]
+    try:
+        live = director()
+    except Exception:  # noqa: BLE001 - the reason says it, and sends the owner to the log
+        logger.warning("speak: media director unavailable", exc_info=True)
+        live = None
+    if live is None:
+        return [REASON_UNAVAILABLE]
+    missing = _missing_preconditions(live)
+    announcing, driven = _announce_targets(live)
+    if not driven:
+        missing.append(REASON_NO_DRIVER if announcing else REASON_UNRESOLVED)
+    return missing
+
+
 class SpeakTool:
     """Preflight (proposal and execution) and the approved handler of ``speak``.
 
@@ -341,27 +439,10 @@ class SpeakTool:
         if director is None:
             return {"description": DESCRIPTION + " The Media Director is not available right now, "
                                                  "so every call is refused."}
-        registry = director.registry
-        rows = [row for row in registry.list() if isinstance(row, Mapping)]
-        announcing: list[tuple[str, Any]] = [
-            (str(row["id"]), registry.get(str(row["id"]))) for row in rows
-            if ANNOUNCE in (row.get("supports") or ())]
-        for room in sorted({str(row.get("room")) for row in rows if row.get("room")}):
-            if registry.get(room) is not None:
-                continue
-            try:
-                announcing.append((room, _room_announce_device(registry, room)))
-            except ToolRPCValidationError:
-                continue
-        presence = str(getattr(director, "presence_room", "") or "")
-        if presence:
-            with contextlib.suppress(ToolRPCValidationError):
-                announcing.append((PRESENCE_TARGET, _room_announce_device(registry, presence)))
+        announcing, targets = _announce_targets(director)
         if not announcing:
             return {"description": DESCRIPTION + " No speaker can announce yet: register one "
                                                  "that supports announce in the Media Director first."}
-        targets = [name for name, device in announcing
-                   if device is not None and not isinstance(director.driver_for(device), NullMediaDriver)]
         if not targets:
             return {"description": DESCRIPTION + " No speaker that can announce has a media driver "
                                                  "(JARVIS_MEDIA_DRIVERS), so every call is refused."}
@@ -406,6 +487,8 @@ class SpeakTool:
             clean["lang"] = args["lang"]
         director = self._get_director()
         self._presentable(director)
+        if self._speaker is None and self._tts_ready is None and _no_voice_for(text, clean.get("lang")):
+            raise ToolRPCValidationError(REASON_TTS_LANGUAGE)
         device = _announce_device(director, target)
         if isinstance(director.driver_for(device), NullMediaDriver):
             raise ToolRPCValidationError(REASON_NO_DRIVER)
@@ -420,25 +503,10 @@ class SpeakTool:
         and a speech backend. What only play time can know (is the owner in the
         presence room, does the driver accept the clip) stays with the run.
         """
-        from agents.core.capability_actions import UNIFIED_ACTION_ENV
-        from agents.core.env_config import env_flag
-        from agents.core.kernel import kernel_enabled
-
-        if not env_flag(UNIFIED_ACTION_ENV):
-            raise ToolRPCValidationError(REASON_API_OFF)
-        if not kernel_enabled():
-            raise ToolRPCValidationError(REASON_KERNEL_OFF)
-        if not callable(self._authorizer):
-            raise ToolRPCValidationError(REASON_NO_KERNEL)
-        if not tuple(getattr(director, "local_roots", ()) or ()):
-            raise ToolRPCValidationError(REASON_NO_ROOT)
-        probe = self._tts_ready or tts_installed
-        try:
-            ready = probe() is True
-        except Exception:
-            ready = False
-        if not ready:
-            raise ToolRPCValidationError(REASON_TTS_UNAVAILABLE)
+        missing = _missing_preconditions(
+            director, tts_ready=self._tts_ready, kernel_bound=callable(self._authorizer))
+        if missing:
+            raise ToolRPCValidationError(missing[0])
 
     # ── proposal: the card, raised through the kernel as the row it will be ──
 
@@ -448,13 +516,14 @@ class SpeakTool:
         The kernel is shown exactly the row that is persisted — kind, title,
         payload, origin — so the worker's mediation bridge binds its decision as
         that row's intake evidence. (The generic gated path asks the kernel about
-        a ``tool.rpc`` action and then enqueues ``toolrpc.<name>``; under the
-        production composition the bridge refuses that pair as a mismatch.) A
+        a ``tool.rpc`` action first, and the worker asks it again about the
+        ``toolrpc.<name>`` row.) A
         DENY — kill switch, budget, loop breaker — refuses before any card.
         """
         from agents.core.action_origin import current_action_origin
         from agents.core.kernel import Action, Decision, Verdict
         from agents.core.security.taint import mark_if_untrusted
+        from agents.core.subagents import delegated_title
 
         if not callable(self._enqueue):
             raise ToolRPCValidationError(REASON_NO_QUEUE)
@@ -464,7 +533,7 @@ class SpeakTool:
         payload = mark_if_untrusted(
             {"tool": SPEAK_TOOL, "args": dict(args), "target": SPEAK_TOOL}, origin,
         )
-        title = f"{TITLE} — say aloud on {args['target']}"
+        title = delegated_title(f"{TITLE} — say aloud on {args['target']}")
         decision = self._authorizer(Action(
             kind=SPEAK_KIND, agent=agent, title=title, payload=payload, origin=origin,
         ))

@@ -161,7 +161,7 @@ async def test_concurrent_dispatch_output_and_real_principal_are_isolated(tmp_pa
             self.ready = asyncio.Event()
             self.seen = []
 
-        async def request(self, principal, *, board, limit):
+        async def request(self, principal, *, board, limit, failure_limit=None):
             from agents.core.kanban.context import current_context
 
             self.seen.append((principal, current_context().home, board, limit))

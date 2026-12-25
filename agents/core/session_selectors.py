@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
+from .persistence.shared_file import reading
+from .session_access import GUEST_ROWS_SQL, STRANGERS_SQL
 from .validation import is_valid_session_id
 
 
@@ -21,6 +23,8 @@ _NATIVE_ROWS_SQL = ("SELECT id,started_at,ended_at,metadata,instance_id FROM ses
                     "WHERE id NOT IN (SELECT session_id FROM session_imports)")
 
 
+_GUEST_ROWS = _NATIVE_ROWS_SQL + " AND " + GUEST_ROWS_SQL
+_STRANGERS = "SELECT id FROM sessions WHERE " + STRANGERS_SQL  # nosec B608 - fixed text
 _LINEAGE_SQL = "SELECT session_id, parent_id, root_id, created_at FROM session_continuations ORDER BY created_at, rowid"
 
 
@@ -32,16 +36,17 @@ class _Rows(list):
     by_id: dict[str, dict]
 
 
-def _rows(checkpoints, *, native_only: bool = False) -> _Rows:
+def _rows(checkpoints, *, native_only: bool = False, guest_only: bool = False) -> _Rows:
     conn = getattr(checkpoints, "_conn", None)
     if conn is None:
         raise SessionSelectionError("store_unavailable", 503)
     try:
-        with checkpoints._lock:
-            cursor = conn.execute(   # two fixed statements; nothing is interpolated
-                _NATIVE_ROWS_SQL if native_only else _ALL_ROWS_SQL)
+        with reading(checkpoints) as conn:
+            cursor = conn.execute(   # three fixed statements; nothing is interpolated
+                _GUEST_ROWS if guest_only else _NATIVE_ROWS_SQL if native_only else _ALL_ROWS_SQL)
             values = cursor.fetchall()
             lineage = conn.execute(_LINEAGE_SQL).fetchall()
+            strangers = {row[0] for row in conn.execute(_STRANGERS)}
     except Exception as exc:
         raise SessionSelectionError("store_unavailable", 503) from exc
     children: dict[str, list[str]] = {}         # a session → the sessions continued from it, oldest first
@@ -78,7 +83,7 @@ def _rows(checkpoints, *, native_only: bool = False) -> _Rows:
             raise SessionSelectionError("store_unavailable", 503) from exc
         rows.append({"id": sid, "instance": instance, "title": title, "archived": archived is not None, "numbered": numbered,
                      "activity": activity, "started": start, "born": born.get(sid, -1),
-                     "root": roots.get(sid, sid)})
+                     "root": roots.get(sid, sid), "strangers": sid in strangers})
     rows.by_id = {row["id"]: row for row in rows}
     rows.children = {parent: [kid for kid in kids if kid in rows.by_id] for parent, kids in children.items()}
     rows.parents = {member: parent for member, parent, *_rest in lineage if parent in rows.by_id}
@@ -162,12 +167,14 @@ def _one(matches: list[dict]) -> str:
     return matches[0]["id"]
 
 
-def resolve_title(checkpoints, title: str, *, native_only: bool = False) -> str:
+def resolve_title(checkpoints, title: str, *, native_only: bool = False, guest_only: bool = False) -> str:
     """H440 — the one session a title names: the newest member of its lineage.
-    ``native_only`` leaves imported and derived sessions out, as a guest's list does."""
+    ``native_only`` leaves imported and derived sessions out, as a guest's list does;
+    ``guest_only`` (H435) resolves among the conversations a guest may read, so another
+    conversation's name is neither found nor given away as a candidate."""
     if not isinstance(title, str) or not 0 < len(title) <= 128 or not title.strip():
         raise SessionSelectionError("invalid_selector", 400)
-    return _one(_by_title(checkpoints, _rows(checkpoints, native_only=native_only), title))
+    return _one(_by_title(checkpoints, _rows(checkpoints, native_only=native_only, guest_only=guest_only), title))
 
 
 def resolve(checkpoints, selector: str, *, latest_mode: bool = False) -> str:
@@ -190,7 +197,9 @@ def _select(rows, checkpoints, selector, latest_mode):
         if exact is not None:
             return exact["id"]
     if latest_mode or selector.casefold() == "latest":
-        eligible = [row for row in rows if not row["archived"]]
+        # H435: the owner's latest, never one only a guest or a visitor spoke in. Those open
+        # by their ID or name.
+        eligible = [row for row in rows if not row["archived"] and not row["strangers"]]
         if not eligible:
             raise SessionSelectionError("session_not_found", 404)
         return max(eligible, key=lambda row: (row["activity"], row["started"], row["id"]))["id"]

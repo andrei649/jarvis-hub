@@ -44,6 +44,9 @@ from agents.core.turn_steer import (
     steer_http,
     track_turn_steer,
 )
+from tests import test_h374_provider_chain as chain
+
+hub, booted = chain.hub, chain.booted
 
 # ── 1. H386: Tiered system prompt & cache boundary ──────────────────────────
 
@@ -135,6 +138,97 @@ def test_prompt_memo_hits_on_identical_inputs_and_invalidates_per_agent():
 
     removed = PROMPT_MEMO.invalidate("jarvis")
     assert removed >= 1
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "lm-studio"])
+async def test_prompt_order_and_cached_prefix_after_a_skill_and_a_platform_change(
+        hub, monkeypatch, tmp_path, provider):  # noqa: F811
+    """One session, real turns, read from the request the model server got: a skill that comes
+    or goes changes only the skills block of the message, a change of platform changes only the
+    platform's paragraph of the prefix, and the same inputs give the same prefix again."""
+    from agents.core.commands import Principal
+    from agents.core.orchestrator import bind_turn_principal, reset_turn_principal
+
+    orch, home = hub.orch, tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("JARVIS_USER_HOME", str(home))
+    monkeypatch.setattr(orch.skills, "skills", dict(orch.skills.skills))    # the hub is shared by the module
+    orch.load_runtime_settings()
+    orch._runtime_settings["llm.tool_loop_enabled"] = True
+    orch.llm_router._claude_available = provider == "anthropic"
+    orch.llm_router._cloud_available = False
+    for backend in hub.clients:
+        backend.supports_tools = True
+    hub.answers = {"anthropic": lambda row: chain.claude_reply(),
+                   "lm-studio": lambda row: chain.local_reply(stream=row.stream)}
+
+    async def turn(channel, streamed=False):
+        """What one turn sent: the cached system prefix, the skills block, the offered tools."""
+        hub.sent.clear()
+        ask = {"channel": channel, "agent_override": "steve", "session_id": hub.sid}
+        bound = bind_turn_principal(Principal(channel=channel, sender="owner", admin=True))
+        try:
+            await (orch.handle_input_stream("What is two plus two?", on_token=lambda _t: None, **ask) if streamed
+                   else orch.handle_input("What is two plus two?", **ask))
+        finally:
+            reset_turn_principal(bound)
+        assert [row.provider for row in hub.sent] == [provider]
+        body = hub.sent[0].body
+        if provider == "anthropic":
+            (system,) = body["system"]                   # one block, all of it before the cache mark
+            assert system["cache_control"] == CACHE_BREAKPOINT
+            prefix, message = system["text"], body["messages"][-1]["content"]
+        else:
+            first, last = body["messages"]
+            assert (first["role"], last["role"]) == ("system", "user")
+            prefix, message = first["content"], last["content"]
+        assert split_system_cache_boundary(prefix) == (prefix, "")
+        blocks = ["# How every Nerva agent works", "\n# Steve\n", "\n# Operating guidance scope\n", "\n# Skills\n",
+                  "\n# Surface presentation\n", "\n# Active profile\n", "\nConversation started: "]
+        assert [prefix.count(block) for block in blocks] == [1] * len(blocks)
+        assert sorted(blocks, key=prefix.index) == blocks and prefix.startswith(blocks[0])
+        skills, said = message.split("\n\nUser said: ")
+        assert skills.startswith("Available skills:\n") and "Available skills:" not in prefix
+        assert "What is two plus two?" in said and message.endswith("'[handoff:agent_id]'.")
+        return prefix, skills, body["tools"]
+
+    async def switch_off(**target):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=hub.web.app),
+                                     base_url="http://testserver") as http:
+            done = await http.post("/api/skills/switch", json={"skill": "tide-table", "enabled": False, **target},
+                                   headers={"X-Admin-Token": "owner-value"})
+        assert done.status_code == 200 and done.json()["changed"] == ["tide-table"], done.text
+
+    terminal = await turn("cli")
+    assert await turn("cli") == terminal and await turn("cli", streamed=True) == terminal
+    prefix, skills, tools = terminal
+    assert "tide-table" not in skills
+
+    # (a) a skill comes in
+    folder = home / "skills" / "tide-table"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: tide-table\ndescription: Read the synthetic tide table.\n---\n\n# Tide\nRead it.\n",
+        encoding="utf-8")
+    orch.skills.discover()
+    grown = skills + "\n    - tide-table: Read the synthetic tide table."
+    assert await turn("cli") == (prefix, grown, tools)
+
+    # (b) the platform changes: that paragraph and nothing else
+    telegram = await turn("telegram")
+    assert telegram[1:] == (grown, tools)
+    hint = {name: text.split("# Surface presentation\n")[1].split("\n\n")[0].splitlines()[-1]
+            for name, text in (("cli", prefix), ("telegram", telegram[0]))}
+    assert hint["cli"].startswith("You are in a plain terminal") and hint["telegram"].startswith("You are on Telegram")
+    assert telegram[0] == prefix.replace(hint["cli"], hint["telegram"]) != prefix
+    assert await turn("telegram") == telegram and await turn("telegram", streamed=True) == telegram
+
+    # both at once: off on Telegram only, then off everywhere
+    await switch_off(channel="telegram")
+    assert await turn("telegram") == (telegram[0], skills, tools)
+    assert await turn("cli") == (prefix, grown, tools)
+    await switch_off()
+    assert await turn("cli") == terminal
 
 
 def test_session_prompt_store_restores_byte_exact_and_rejects_identity_drift(tmp_path):

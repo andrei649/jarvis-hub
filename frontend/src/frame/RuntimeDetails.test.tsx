@@ -69,9 +69,8 @@ it('keeps absent or malformed facts unknown and refreshes once after focus witho
   apiGet.mockResolvedValue({ startup_revision: 'C:/secret', checkout_revision: null,
     hud_entry: 'C:/secret/index-private.js', profile: '../private', scope: 'surprise' });
   render(<RuntimeDetails hub={hub()} lang="en" demo={false} />);
-  await waitFor(() => expect(apiGet).toHaveBeenCalledTimes(1));
-  fireEvent.click(screen.getByRole('button', { name: /runtime details/i }));
   const panel = document.querySelector('.n-runfoot__runtime-panel') as HTMLElement;
+  await waitFor(() => expect(apiGet).toHaveBeenCalledTimes(1));
   expect(panel.textContent).not.toContain('secret');
   expect(panel.textContent).not.toContain('private');
   expect(panel.textContent).toContain('Unknown');
@@ -85,6 +84,22 @@ it('keeps absent or malformed facts unknown and refreshes once after focus witho
   expect(apiGet).toHaveBeenCalledTimes(2);
 });
 
+it('reads again when the panel is opened, however recent the last reading is, and not when it is closed', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(100_000);              // no time passes between the readings
+  apiGet.mockResolvedValue({ ...runtime, checkout_revision: runtime.startup_revision });
+  render(<RuntimeDetails hub={hub()} lang="en" demo={false} />);
+  await waitFor(() => expect(document.querySelector('.n-runfoot__runtime-panel')?.textContent).toContain('aaaaaaaaaaaa'));
+  expect(screen.queryByRole('status', { name: 'Versions differ' })).toBeNull();
+  apiGet.mockResolvedValue(runtime);                           // the checkout was updated a moment ago
+  const button = document.querySelector('.n-runfoot__runtime-button') as HTMLElement;
+  fireEvent.click(button);
+  await screen.findByRole('status', { name: 'Versions differ' });
+  expect(document.querySelector('.n-runfoot__runtime-panel')?.textContent).toMatch(/Restart the backend when ready/);
+  expect(apiGet).toHaveBeenCalledTimes(2);
+  fireEvent.click(button);
+  expect(apiGet).toHaveBeenCalledTimes(2);
+});
+
 it('shows unavailable and offline recovery without fetching the demo sample', async () => {
   apiGet.mockRejectedValue(new Error('not found'));
   const view = render(<RuntimeDetails hub={hub()} lang="ro" demo={false} />);
@@ -94,8 +109,13 @@ it('shows unavailable and offline recovery without fetching the demo sample', as
   expect(document.querySelector('.n-runfoot__runtime-panel')?.textContent).not.toMatch(/backend deconectat/i);
   view.rerender(<RuntimeDetails hub={{ ...hub(), state: 'offline', serverUp: false }} lang="ro" demo={false} />);
   expect(document.querySelector('.n-runfoot__runtime-panel')?.textContent).toMatch(/offline|deconectat/i);
+  const asked = apiGet.mock.calls.length;
   view.rerender(<RuntimeDetails hub={initialHubSnapshot(true)} lang="ro" demo />);
-  expect(apiGet).toHaveBeenCalledTimes(1);
+  const button = screen.getByRole('button', { name: /detalii.*rulare/i });
+  fireEvent.click(button);   // closed
+  fireEvent.click(button);   // and opened again
+  expect(button.getAttribute('aria-expanded')).toBe('true');
+  expect(apiGet).toHaveBeenCalledTimes(asked);
 });
 
 it('does not present stale model or trust readings as current', async () => {
@@ -108,4 +128,18 @@ it('does not present stale model or trust readings as current', async () => {
   expect(panel.textContent).not.toContain('loaded-model');
   expect(panel.textContent).not.toContain('Strict local mode not reported enabled');
   expect(panel.textContent).toContain('Trust postureUnknown');
+});
+
+it.each([
+  ['en', { started_by: 'desktop', service_manager: null }, 'Port8137', 'Process4242', 'Started byDesktop app'],
+  ['ro', { started_by: 'service', service_manager: 'systemd' }, 'Port8137', 'Proces4242', 'Pornit deServiciu (systemd)'],
+  ['en', { started_by: '<b>root</b>', service_manager: 'C:/secret', port: 70000, pid: '4242' }, 'PortUnknown', 'ProcessUnknown', 'Started byUnknown'],
+] as const)('shows which process answers and who started it (%s)', async (lang, owner, ...shown) => {
+  apiGet.mockResolvedValue({ ...runtime, port: 8137, pid: 4242, ...owner });
+  render(<RuntimeDetails hub={hub()} lang={lang} demo={false} />);
+  fireEvent.click(document.querySelector('.n-runfoot__runtime-button') as HTMLElement);
+  const panel = document.querySelector('.n-runfoot__runtime-panel') as HTMLElement;
+  await waitFor(() => expect(panel.textContent).toContain('aaaaaaaaaaaa'));
+  for (const text of shown) expect(panel.textContent).toContain(text);
+  expect(panel.textContent).not.toMatch(/root|secret/);
 });

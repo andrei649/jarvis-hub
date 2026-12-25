@@ -47,6 +47,9 @@ class PluginManifest:
     #: rail whatever the plugin's network or data scope says; a plugin that does not
     #: declare this gets a refusal, not a route. No shipped plugin declares it yet.
     llm_access: bool = False
+    #: H414: what the plugin hears of the answers in the chats (``stream_observers.py``): "" nothing,
+    #: "counts" when they begin, go on and end, "text" the words too, for a plugin without a network.
+    stream_access: str = ""
 
 
 # Built-in plugin manifests
@@ -147,6 +150,17 @@ BUILTIN_PLUGINS = {
         description="One approved DeepInfra video job and a capped download from api.deepinfra.com",
         network_access=NetworkAccess.RESTRICTED, data_scope=DataScope.TRANSMITTED,
         allowed_domains=["api.deepinfra.com"], agents_served=["jarvis"], enabled=False,
+    ),
+    # H008: the owner's own "do my keys work?" (llm/key_checks.py). A separate identity, so
+    # that a key check never needs a generating plugin switched on, and its failures never
+    # open the breaker of the search a turn depends on.
+    "provider-key-check": PluginManifest(
+        id="provider-key-check", name="Provider key check", version="0.1.0",
+        description="One free request per saved service key, only when the owner asks whether the keys work",
+        network_access=NetworkAccess.RESTRICTED, data_scope=DataScope.PROCESSED,
+        allowed_domains=["api.tavily.com", "api.exa.ai", "api.search.brave.com", "api.parallel.ai",
+                         "api.fal.ai", "api.krea.ai", "api.elevenlabs.io", "api.fish.audio", "chatgpt.com"],
+        agents_served=["jarvis"],
     ),
     "cloud-llm": PluginManifest(
         id="cloud-llm",
@@ -318,6 +332,17 @@ BUILTIN_PLUGINS = {
         data_scope=DataScope.PROCESSED,
         agents_served=["all"],
     ),
+    # H414 — how quickly each model answers: it hears when answers begin and end, never the words.
+    "reply-pace": PluginManifest(
+        id="reply-pace",
+        name="Reply pace",
+        version="0.1.0",
+        description="How long each model takes to begin and how fast it writes, from the answers in your chats",
+        network_access=NetworkAccess.NONE,
+        data_scope=DataScope.LOCAL_ONLY,
+        agents_served=["all"],
+        stream_access="counts",
+    ),
     # G14 — the adopted Hermes A2A client tools call the owner's configured peers. The
     # allowlist is empty here and filled at call time with the configured peers' hosts
     # (``set_dynamic_domains``); the outbound runtime then pins each request to the exact
@@ -341,6 +366,19 @@ BUILTIN_PLUGINS = {
         name="Room Peers (remote room members)",
         version="0.1.0",
         description="Call the target hubs of this hub's remote room memberships (signed, pinned keys)",
+        network_access=NetworkAccess.RESTRICTED,
+        data_scope=DataScope.TRANSMITTED,
+        allowed_domains=[],
+        agents_served=["all"],
+    ),
+    # H345 - the owner's other hubs and an organisation's skill mirror. Only their hosts are
+    # reachable (filled from the configured list); on the LAN by an address, not a name. What
+    # crosses is ciphertext, plus that hub's own user token to that hub.
+    "e2e-sync": PluginManifest(
+        id="e2e-sync",
+        name="Encrypted Sync (own hubs, skill mirror)",
+        version="0.1.0",
+        description="Exchange encrypted settings and shared skills with the hubs the owner configured",
         network_access=NetworkAccess.RESTRICTED,
         data_scope=DataScope.TRANSMITTED,
         allowed_domains=[],

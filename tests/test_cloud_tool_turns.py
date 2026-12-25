@@ -24,6 +24,7 @@ from agents.core.agent_runtime import AgentToolRuntime
 from agents.core.llm.anthropic import ANTHROPIC_API_BASE, ClaudeBackend
 from agents.core.llm.auth_rotation import AuthProfilePool
 from agents.core.llm.base import (
+    CONTENT_REFUSED_REPLY,
     NO_VISIBLE_ANSWER_REPLY,
     THINKING_EXHAUSTED_REPLY,
     OllamaBackend,
@@ -148,6 +149,7 @@ def _openrouter(*responses: Any) -> tuple[OpenRouterBackend, _Client]:
 def _claude(*responses: Any, auth_pool=None) -> tuple[ClaudeBackend, _Client]:
     backend = ClaudeBackend.__new__(ClaudeBackend)
     backend.api_key = "sk-ant-test"
+    backend.provider = "anthropic"
     backend.model = "claude-test"
     backend.profile = DEFAULT_REGISTRY.get("anthropic")
     backend._signed_base = ANTHROPIC_API_BASE
@@ -587,6 +589,8 @@ async def test_claude_translates_the_loop_into_messages_api_blocks():
                     "type": "tool_result",
                     "tool_use_id": "call-echo",
                     "content": LOOP_MESSAGES[3]["content"],
+                    # A tool has run, so the next round will send all of this again.
+                    "cache_control": {"type": "ephemeral"},
                 }
             ],
         },
@@ -865,12 +869,12 @@ async def test_gemini_tool_turn_fails_over_across_the_auth_pool():
 
 
 @pytest.mark.asyncio
-async def test_gemini_blocked_prompt_is_a_filtered_empty_turn():
+async def test_gemini_blocked_prompt_is_named_as_refused():
     backend, _client = _gemini({"promptFeedback": {"blockReason": "SAFETY"}})
 
     turn = await _turn(backend)
 
-    assert turn == ToolTurn(content="", finish_reason="content_filter",
+    assert turn == ToolTurn(content=CONTENT_REFUSED_REPLY, finish_reason="content_filter",
                             usage=TokenUsage(counts_complete=False))
 
 

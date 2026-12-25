@@ -12,6 +12,7 @@ its saved configuration.
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -190,6 +191,7 @@ def _web(monkeypatch):
 
     orch = MagicMock()
     orch.mcp = MCPManager()
+    orch.kill_switch = None        # a mock's answer is no answer: H084 reads it as an engaged stop
     monkeypatch.setattr(web, "orch", orch)
     monkeypatch.setattr(web, "_MCP_HELD", [])
     settings_db.put_category("mcp", {"servers": [dict(row) for row in SAVED]})
@@ -251,7 +253,7 @@ def test_adding_and_removing_other_servers_keeps_the_held_one(monkeypatch):
     web._load_mcp_config()
     client = TestClient(web.app)
     headers = {"X-Admin-Token": _TOKEN}
-    assert client.post("/api/admin/mcp", json={"name": "new", "command": "npx new"}, headers=headers).status_code == 200
+    assert client.post("/api/admin/mcp", json={"name": "new", "command": "npx new", "unchecked": True}, headers=headers).status_code == 200
     assert client.delete("/api/admin/mcp/fs", headers=headers).status_code == 200
     saved = {row["name"]: row for row in _saved()}
     assert set(saved) == {"git", "web", "new"} and saved["git"] == SAVED[1]
@@ -404,6 +406,47 @@ def test_a_switched_off_plugin_is_not_built(monkeypatch):
     assert set(manager.plugins) == set(everything.plugins) - {"gmail", "weather", "spotify", "oracle-bridge"}
     assert orch.oracle_bridge is None
     assert asyncio.run(EmailProbe(gmail_plugin=manager.get("gmail"))()) == []
+
+
+def test_a_plugin_that_cannot_start_is_left_out_with_its_reason_and_the_others_work(monkeypatch):
+    """AUD-18 F21: one broken plugin used to stop the whole hub."""
+    import asyncio
+
+    from agents.core import plugin_manager as pm
+    from agents.core.observability import capability_registry
+    from agents.core.routers import plugins as plugin_routes
+    from agents.core.routers.system_map import _reduce_plugin_honesty
+
+    whole, _orch = _manager(monkeypatch)
+    real = pm._plugin_class
+
+    def class_of(name):
+        class Broken(real(name)):
+            def __init__(self, **kwargs):
+                raise RuntimeError("sk-secret-in-the-message")
+
+        class LateBroken(real(name)):
+            def attach_llm(self, facade):
+                raise OSError("no such device")
+
+        return {"WebSearchPlugin": Broken, "NewsPlugin": LateBroken}.get(name) or real(name)
+
+    monkeypatch.setattr(pm, "_plugin_class", class_of)
+    manager, orch = _manager(monkeypatch)
+    assert set(whole.plugins) - set(manager.plugins) == {"websearch", "news"} == set(manager.failed)
+    assert "RuntimeError" in manager.failed["websearch"] and "secret" not in str(manager.failed)
+
+    orch.plugin_manager, orch.plugins = manager, manager.plugins
+    monkeypatch.setattr(plugin_routes, "get_orch", lambda: orch)
+    body = json.loads(asyncio.run(plugin_routes.list_plugins()).body)
+    shown = {row["id"]: row["honesty"] for row in body["plugins"]}
+    for plugin in ("websearch", "webread", "news"):             # the page reader lives on the search plugin
+        assert shown[plugin]["status"] == "failed" and "the hub's log" in shown[plugin]["reason"]
+    assert shown["weather"]["status"] == "live"
+    board = {record.id: record for record in capability_registry._plugin_records(orch)}
+    assert board["plugin:websearch"].detail["honesty"]["status"] == "failed"
+    node = _reduce_plugin_honesty(orch, {})
+    assert node["stats"]["failed"] == 2 and node["status"] == "degraded"
 
 
 def test_an_only_list_builds_just_what_it_names(monkeypatch):

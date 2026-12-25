@@ -51,15 +51,9 @@ webhook and script-wake rows reproduce the origin binding their entry points mak
 
 What this file does not claim:
 
-* The dispositions are defined in code. No owner setting turns a ``queue`` door into
-  ``deny`` (Hermes's ``approvals.unattended_mode``); that part of H676 is still open.
-* Webhook, API and room doors bind the plain ``inbound`` label that an owner's Telegram
-  chat binds too, so the kernel's table cannot name them. A webhook delivery's model turn
-  is pinned below through tool profiles; a broker proposal it makes is held only by the
-  taint escalation (queue), with no way to refuse it instead.
-* Other producers that can run with nobody present are not tabled here: session
-  heartbeats and loop ticks (they run with the owner's principal), kanban workers,
-  sub-agents, room peers, the API and A2A doors.
+* The doors a turn comes through by name (webhook, website visitor, API and MCP clients, room
+  members, other agents, heartbeats, loops and board tasks) are in
+  ``tests/test_h676_network_doors.py``, with the owner's queue-or-deny choice per door.
 * The rows hold while the owner has not handed approvals to a standing policy (Smart
   approvals, a reusable consent). Those are the owner's own earlier decisions; they are
   off here, as they are by default. A scheduled script's card is one the Smart-approvals
@@ -551,6 +545,54 @@ def test_a_url_monitor_is_refused_not_queued_without_enforced_mediation(rig):
     assert rig.queue.list() == []
 
 
+# ── the owner's choice for the scheduler's own doors ─────────────────────────
+
+
+@pytest.mark.parametrize(("name", "origin"), sorted(QUEUE_DOORS.items()))
+async def test_the_owner_can_have_a_scheduler_door_refused_and_the_others_stay(rig, name, origin):
+    rig.worker.unattended_policy = lambda: {name: "deny"}
+    for other, label in QUEUE_DOORS.items():
+        if other != name:
+            _assert_queued(rig, rig.worker.govern_enqueue("jarvis", READ_ONLY_KIND, "x", {}, 0, "act", label),
+                           origin=label)
+    waiting = len(rig.queue.list())
+    for passed, bound in ((origin, "generated"), ("generated", origin)):
+        token = bind_action_origin(bound)
+        try:
+            with pytest.raises(TaskQueueError, match="security.unattended_policy"):
+                rig.worker.govern_enqueue("jarvis", READ_ONLY_KIND, "x", {}, 0, "act", passed)
+            with pytest.raises(TaskQueueError, match="nothing was queued"):
+                await rig.worker.submit("jarvis", READ_ONLY_KIND, "x", {}, origin=passed)
+        finally:
+            reset_action_origin(token)
+    assert len(rig.queue.list()) == waiting
+    assert [row["door"] for row in rig.audit.events("autonomy.unattended.refused")] == [name] * 4
+
+
+async def test_a_job_whose_door_is_closed_fails_with_the_reason_and_waits_for_nothing(rig, store, tmp_path, monkeypatch):
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setenv("JARVIS_TERMINAL_TARGETS", "1")
+    monkeypatch.setenv("JARVIS_TERMINAL_LOCAL_HOST", "1")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "watch.py").write_text("print('ready')\n", encoding="utf-8")
+    rig.worker.unattended_policy = lambda: {"job-task": "deny", "job-script": "deny"}
+    runner = _runner(store)
+    runner.bind_task_intake(submit=rig.worker.govern_enqueue)
+    runner.bind_scripts(submit=_coordinator(rig)._submit_job_script, get=rig.queue.get,
+                        find=lambda origin: rig.queue.list(origin=origin, limit=2))
+    task = runner.create(name="task", schedule_text="every day at 23",
+                         action={"type": "task", "kind": READ_ONLY_KIND, "title": "t", "payload": {}, "risk_tier": 0})
+    script = runner.create(name="script", schedule_text="every day at 23", options={"script": "watch.py", "no_agent": True},
+                           action={"type": "ask", "prompt": "", "deliver": False})
+    for job in (task, script):
+        run = await runner.fire(job.id)
+        assert run.status == "failed" and "security.unattended_policy" in run.summary, run
+    assert rig.queue.list() == []
+    open_attempts = store._conn.execute(
+        "SELECT COUNT(*) FROM job_script_attempts WHERE state NOT IN ('done','failed')").fetchone()[0]
+    assert open_attempts == 0                      # the script's attempt ended; the next run starts afresh
+
+
 # ── the kernel, when it is on: an unattended request is never a GRANT ────────
 
 
@@ -622,9 +664,11 @@ class _Backend:
     def __init__(self):
         self.script = [("actuate", {"q": "x"})]
         self.tools_seen: list[list[str]] = []
+        self.read = ""
 
     async def generate_tool_turn(self, **kwargs):
         self.tools_seen.append([tool.name for tool in kwargs["tools"]])
+        self.read = str(kwargs["messages"][-1])
         if self.script:
             name, args = self.script.pop(0)
             return ToolTurn(
@@ -665,7 +709,7 @@ async def _model_turn(server, settings):
     (profile,) = [event for event in events if event["event"] == "tool_profile"]
     refusals = [event["status"] for event in events
                 if event["event"] == "tool_failed" and event["tool"] == "actuate"]
-    return SimpleNamespace(reply=reply, offered=backend.tools_seen[0], refusals=refusals,
+    return SimpleNamespace(reply=reply, offered=backend.tools_seen[0], refusals=refusals, read=backend.read,
                            posture=f"{profile['surface']}/{profile['principal']}")
 
 
@@ -699,6 +743,19 @@ async def test_a_job_model_turn_is_refused_an_approval_bound_tool_by_default(rig
     assert turn.refusals == ["tool_not_allowed"]   # and asking for it anyway is refused
     assert handled == [] and rig.queue.list() == []  # deny: nothing ran, nothing was queued
     await _nobody_answers(rig)
+
+
+async def test_a_job_model_turn_at_a_door_the_owner_closed_is_told_why_and_what_to_do(rig, store):
+    rig.worker.unattended_policy = lambda: {"job-turn": "deny"}
+    handled: list = []
+    seen = await _fire_ask_job(rig, store, _settings(internal_actuation=True), handled)
+    turn = seen["turn"]
+    assert turn.offered == ["actuate", "lookup"] and turn.refusals == ["unattended_origin_denied"]
+    # what the model reads: the reason, the setting, and that it should go on another way
+    for words in ("a scheduled job", "security.unattended_policy", "needs no approval"):
+        assert words in turn.read
+    assert turn.reply == "done"                    # and its turn goes on
+    assert handled == [] and rig.queue.list() == []
 
 
 async def test_a_job_model_turn_the_owner_opened_queues_a_card_and_runs_nothing(rig, store):

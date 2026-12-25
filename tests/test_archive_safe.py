@@ -601,6 +601,7 @@ _ARCHIVE_IMPORTS_ALLOWED = {
     "agents/core/worktrees.py",               # writes the untracked-scratch archive before a prune
     "agents/core/office_export.py",           # creates XLSX ZIPs in memory
     "agents/core/pets.py",                    # writes pet exports; uploaded ZIPs use archive_safe
+    "agents/core/profile_bundle.py",          # writes the file of a shared profile; reads one via archive_safe
 }
 _ARCHIVE_MODULES = {"tarfile", "zipfile"}
 _THIRD_PARTY_EXTRACTORS = {"py7zr", "rarfile", "patoolib", "libarchive", "pyunpack"}

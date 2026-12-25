@@ -24,7 +24,8 @@ set -euo pipefail
 PY=3.12
 cd "$(dirname "$0")/.."
 
-SOURCES=(requirements.txt requirements-beta.txt requirements-dev.txt)
+SOURCES=(requirements.txt requirements-beta.txt requirements-dev.txt
+         tests/fixtures/mcp_sdk_peer/requirements.txt)  # the last is a test peer, not part of Nerva
 lock_for() { echo "${1%.txt}.lock"; }
 src_sha()  { sha256sum "$1" | cut -d' ' -f1; }
 

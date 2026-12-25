@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { apiFetchOnce } from './api/client';
 import { isNetworkedOrigin, requireSignIn } from './api/owner-session';
 import { appUrl } from './base-path';
+import { SkillDraftHelp } from './skill-draft';
 import './chat-task-dialog.css';
 import './teach-procedure-dialog.css';
 
@@ -28,7 +29,7 @@ function requestId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export function TeachProcedureDialog({ message, agent, lang, opener, onClose, importedFrom, initialDescription }: {
+export function TeachProcedureDialog({ message, agent, lang, opener, onClose, importedFrom, initialDescription, sessionId }: {
   message: { text: string }; agent: string; lang?: string; opener: HTMLElement; onClose: (finished: boolean) => void;
   importedFrom?: {
     agent: string;
@@ -38,6 +39,8 @@ export function TeachProcedureDialog({ message, agent, lang, opener, onClose, im
     runtimeDependencies?: { required_tools: string[]; mcp_servers: string[] };
   };
   initialDescription?: string;
+  /** The conversation the reply is from, which a draft may read. */
+  sessionId?: string;
 }) {
   const ro = lang === 'ro';
   const previous = unresolved.get(message);
@@ -59,7 +62,7 @@ export function TeachProcedureDialog({ message, agent, lang, opener, onClose, im
 
   useEffect(() => {
     dialog.current!.showModal();
-    dialog.current!.querySelector<HTMLInputElement>('input')?.focus();
+    dialog.current!.querySelector<HTMLInputElement>('input:not([type="checkbox"])')?.focus();
     return () => { dialog.current?.close(); if (opener.isConnected) opener.focus(); };
   }, [opener]);
 
@@ -166,8 +169,13 @@ export function TeachProcedureDialog({ message, agent, lang, opener, onClose, im
       <p role="alert">{ro ? 'Acest ID de cerere a fost folosit cu alt conținut. Verifică propunerile existente înainte de a crea o cerere nouă.' : 'This request ID was used with different content. Check existing proposals before creating a new request.'}</p>
       <button type="button" onClick={dismiss}>{ro ? 'Închide' : 'Close'}</button>
     </> : <form onSubmit={event => void submit(event)} noValidate>
+      {!importedFrom && <SkillDraftHelp agent={agent} sessionId={sessionId} ro={ro} disabled={busy || uncertain}
+        written={!!(description.trim() || stepsText.trim())} onDraft={found => {
+          setDescription(found.description); setStepsText(found.steps.join('\n')); setTouched(true);
+          drafts.set(message, { description: found.description, stepsText: found.steps.join('\n') });
+        }} />}
       <p>{importedFrom ? (ro ? 'Verifică și editează copia înainte de a o propune.' : 'Review and edit the copy before proposing it.')
-        : (ro ? 'Editează răspunsul în pași reutilizabili. Fiecare rând devine un pas.' : 'Edit the reply into reusable steps. Each line becomes one step.')}</p>
+        : (ro ? 'Editează textul în pași reutilizabili. Fiecare rând devine un pas.' : 'Edit the text into reusable steps. Each line becomes one step.')}</p>
       <label>{ro ? 'Când este utilă această abilitate?' : 'When is this skill useful?'}
         <input value={description} onChange={event => { setDescription(event.target.value); drafts.set(message, { description: event.target.value, stepsText }); setTouched(true); }} disabled={busy || uncertain} placeholder={ro ? 'Descriere reutilizabilă scurtă' : 'Brief reusable description'} />
       </label>

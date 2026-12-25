@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { appUrl } from '../base-path';
-import { getAdminToken } from '../api/client';
+import { getAdminToken, namedWrite } from '../api/client';
+import { pageOriginHeaders } from '../api/page-origin';
 import './WorkshopPublication.css';
 
 type Frozen = { snapshot_id: string; preview: { sha256: string; title: string; bytes: number } };
@@ -15,19 +16,21 @@ const endpoint = '/api/workspace/workshop-publications';
 const recipientsEndpoint = '/api/workspace/workshop-publications/recipients';
 
 async function workspaceRequest<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
-  const sessionResponse = await fetch(appUrl('/api/workspace/session'), { credentials: 'same-origin', cache: 'no-store' });
+  const sessionResponse = await fetch(appUrl('/api/workspace/session'),
+    { headers: pageOriginHeaders(), credentials: 'same-origin', cache: 'no-store' });
   if (!sessionResponse.ok) throw new Error('Workspace unavailable');
   const session = await sessionResponse.json() as Session;
   if (!session.authenticated) throw new Error('Sign in to Nerva Workspace first');
   const adminToken = getAdminToken();
-  const headers: Record<string, string> = adminToken ? { 'X-Admin-Token': adminToken } : {};
+  const headers: Record<string, string> = { ...pageOriginHeaders(), ...(adminToken ? { 'X-Admin-Token': adminToken } : {}) };
   if (method !== 'GET') {
     headers['Content-Type'] = 'application/json';
     headers['X-CSRF-Token'] = session.csrf_token || '';
   }
-  const response = await fetch(appUrl(path), { method, credentials: 'same-origin', cache: 'no-store',
+  const sent = fetch(appUrl(path), { method, credentials: 'same-origin', cache: 'no-store',
     headers,
     body: body === undefined ? undefined : JSON.stringify(body) });
+  const response = await (method === 'GET' ? sent : namedWrite(method, path, sent));
   if (!response.ok) {
     const error = await response.json().catch(() => ({})) as { error?: string };
     throw new Error(error.error || `HTTP ${response.status}`);

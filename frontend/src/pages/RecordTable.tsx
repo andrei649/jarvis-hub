@@ -12,6 +12,7 @@ import { defineStrings, fmt, pick, type Lang } from '../frame/strings';
 import type { RecordEntry } from './sources';
 import { stamp } from './common';
 import { IDENT } from '../theme/type';
+import { showDateTime } from '../clock';
 
 export const RECORD_TABLE_STRINGS = defineStrings({
   en: {
@@ -75,8 +76,7 @@ export function RecordTable({ entries, lang, chainOk, limit = 8, now = Date.now(
           return (
             <div className="n-record__row" role="row" key={row.seq} data-record-seq={row.seq}>
               {row.at !== null
-                ? <time role="cell" dateTime={new Date(row.at).toISOString()} title={new Date(row.at).toLocaleString(lang === 'ro' ? 'ro-RO' : 'en-GB')}>{
-                  new Date(row.at).toDateString() === new Date(now).toDateString() ? clockTime(row.at) : stamp(row.at, now, lang)}</time>
+                ? <time role="cell" dateTime={new Date(row.at).toISOString()} title={showDateTime(row.at, lang)}>{stamp(row.at, now, lang)}</time>
                 : <span role="cell">—</span>}
               <div role="cell">
                 <p className="n-record__what">{row.why ?? row.action ?? s.noWords}</p>

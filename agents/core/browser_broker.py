@@ -21,22 +21,34 @@ Security invariants (Nerva > Hermes/OpenClaw):
      `5 MiB` (`MAX_ARTIFACT_BYTES`) and `64` retained items, require HTTPS (allowing loopback
      HTTP only for local development/tests when enabled), and burn atomically on first use
      (`410 ticket_already_used` on replay).
+  5. **Vault fills**: a fill that waits in the queue holds only the secret's name. The value is
+     read when the browser picks the command up, so one replaced or deleted meanwhile is never
+     handed over (`vault_secret_not_found`). A value that was handed over is masked in what a
+     browser reports back (page content, addresses, errors), as text, HTML, JSON or a URL
+     writes it; another encoding (base64) is not recognised. An uploaded artifact (a
+     screenshot, a DOM dump) is kept as it was sent.
+  6. **Browsers the owner attached (H246)**: a browser that ``nerva browser attach`` registers
+     (``runs_plans``) takes its steps from one approved plan at a time, never from the admin
+     step route, which knows neither the site list nor the kernel. The browser asks before it
+     carries a step out (``start_command``), so a stop, a takeover or another site ends or
+     pauses it there. What it read goes to that plan alone: no status shows it.
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import html
 import inspect
 import re
 import secrets
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from agents.core.browser_kernel import APPROVED_MUTATIONS, APPROVED_READS, normalize_step
 from agents.core.env_config import env_flag
@@ -52,8 +64,21 @@ DEFAULT_LEASE_TTL_S = 120.0
 DEFAULT_TAKEOVER_TTL_S = 600.0
 DEFAULT_TICKET_TTL_S = 300.0
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
+PLAN_ACTIONS = frozenset({"navigate", "extract", "snapshot", "wait", "click", "type", "submit"})
+#: Also the name of its profile folder, so it is lower case and has no path or space in it.
+BROWSER_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 _VAULT_KEY_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,128}$")
-_RESERVED_VAULT_PREFIXES = ("h034.", "integration.", "mcp.secret.", "mcp.oauth.")
+_MASK = "[REDACTED]"
+_MAX_MASK_DEPTH = 64
+_MAX_ESCAPE_LAYERS = 8          # a URL in JSON in an attribute is three
+_JSON_LETTERS = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f"}
+_ESCAPED = re.compile(           # one character, as a URL, HTML or JSON writes it
+    r"%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](?:%[89ab][0-9a-f]){2}|%f[0-7](?:%[89ab][0-9a-f]){3}"
+    r"|&(?:#[0-9]{1,8}|#x[0-9a-f]{1,8}|[a-z][a-z0-9]{1,31});"
+    r"|\\ud[89ab][0-9a-f]{2}\\ud[c-f][0-9a-f]{2}|\\u[0-9a-f]{4}|\\.?",
+    re.IGNORECASE | re.DOTALL,
+)
+_RESERVED_VAULT_PREFIXES = ("h034.", "integration.", "mcp.secret.", "mcp.oauth.", "mcp.signing.")
 
 ALLOWED_ARTIFACT_MIMES = frozenset(
     {
@@ -168,6 +193,95 @@ def _normalize_https_origin(raw_url: str, *, allow_private_urls: bool) -> str:
     return f"https://{formatted_host}:{port}"
 
 
+def _unescaped(found: re.Match[str]) -> str:
+    text = found[0]
+    if text[0] == "%":
+        return unquote(text, errors="replace")
+    if text[0] == "&":
+        return html.unescape(text)
+    if text[1:2] == "u" and len(text) > 2:
+        return bytes.fromhex(text.lower().replace("\\u", "")).decode("utf-16-be", "replace")
+    return _JSON_LETTERS.get(text[1:], text[1:])
+
+
+def _readings(text: str) -> Iterator[tuple[str, Sequence[int], Sequence[int]]]:
+    """*text* as it stands, then with one layer of escapes after another taken off (a URL, HTML,
+    JSON, in any order and mix), and where in *text* each character begins and ends."""
+    begins: Sequence[int] = range(len(text))
+    ends: Sequence[int] = range(1, len(text) + 1)
+    for _ in range(_MAX_ESCAPE_LAYERS):
+        yield text.replace("+", " "), begins, ends      # a form in a URL writes a space so
+        parts, new_begins, new_ends, at = [], [], [], 0
+        for found in _ESCAPED.finditer(text):
+            start, end = found.span()
+            plain = _unescaped(found)
+            if plain == found[0]:
+                continue
+            parts += [text[at:start], plain]
+            new_begins += [*begins[at:start], *[begins[start]] * len(plain)]
+            new_ends += [*ends[at:start], *[ends[end - 1]] * len(plain)]
+            at = end
+        if not parts:
+            return
+        text = "".join([*parts, text[at:]])
+        begins, ends = [*new_begins, *begins[at:]], [*new_ends, *ends[at:]]
+
+
+def _needles(value: str) -> frozenset[str]:
+    """What to look for in every reading of a text: *value*, and *value* read the same way,
+    because it may itself contain what looks like an escape. A reading of one or two characters
+    is left out: it would mask half the page."""
+    plain = [reading for reading, _, _ in _readings(value)]
+    return frozenset({plain[0], *(text for text in plain if len(text) >= 3)})
+
+
+def _without(text: str, needles: frozenset[str]) -> str:
+    hits = set()
+    for reading, begins, ends in _readings(text):
+        for needle in needles:
+            at = reading.find(needle)
+            while at >= 0:
+                hits.add((begins[at], ends[at + len(needle) - 1]))
+                at = reading.find(needle, at + len(needle))
+    kept, done = [], 0
+    for begin, end in sorted(hits):
+        if begin >= done:
+            kept += [text[done:begin], _MASK]
+        done = max(done, end)
+    return "".join([*kept, text[done:]])
+
+
+def _masked(reported: Any, filled: frozenset[str], depth: int = 0) -> Any:
+    """What a browser *reported*, without the vault values filled into its pages."""
+    if not filled:
+        return reported
+    if isinstance(reported, str):
+        return _without(reported, filled)
+    if isinstance(reported, (int, float)) and not isinstance(reported, bool):
+        return _MASK if str(reported) in filled else reported      # a value of digits
+    if depth >= _MAX_MASK_DEPTH and isinstance(reported, (Mapping, list, tuple)):
+        return _MASK        # too deep to read through: withheld, not passed on unread
+    if isinstance(reported, Mapping):
+        return {_masked(key, filled): _masked(value, filled, depth + 1) for key, value in reported.items()}
+    if isinstance(reported, (list, tuple)):
+        return [_masked(value, filled, depth + 1) for value in reported]
+    return reported
+
+
+def _origin_of(url: str) -> str:
+    """Of a page in the owner's own browser only the site is remembered and shown."""
+    found = re.match(r"https?://[^/?#@]+(?=[/?#]|$)", url, re.IGNORECASE)
+    return found[0] if found else ""
+
+
+def _page_address(url: str, filled: frozenset[str]) -> str:
+    """The address to remember for a page. Its origin stays as reported, because a vault fill
+    is checked against it; a value in the rest (a form sent with GET) is masked before the cut."""
+    origin = re.match(r"[^/?#]*//[^/?#]*", url)
+    cut = origin.end() if origin else 0
+    return (url[:cut] + _masked(url[cut:], filled))[:2000]
+
+
 class BrokerTransport(Protocol):
     """Transport-agnostic interface between the broker and a remotely driven browser."""
 
@@ -188,10 +302,16 @@ class QueueBrokerTransport:
         self._pending: dict[str, list[dict[str, Any]]] = {}
 
     async def send_command(self, session_id: str, command: dict[str, Any]) -> dict[str, Any] | None:
-        with self._lock:
-            bucket = self._pending.setdefault(session_id, [])
-            bucket.append(dict(command))
+        self.put(session_id, command)
         return None
+
+    def waiting(self, session_id: str) -> bool:
+        with self._lock:
+            return bool(self._pending.get(session_id))
+
+    def put(self, session_id: str, command: dict[str, Any]) -> None:
+        with self._lock:
+            self._pending.setdefault(session_id, []).append(dict(command))
 
     def drain(self, session_id: str, limit: int = 16) -> list[dict[str, Any]]:
         with self._lock:
@@ -224,6 +344,25 @@ class CallbackBrokerTransport:
         return dict(res) if isinstance(res, Mapping) else {"result": res}
 
 
+#: What a plan's gate answers for a page's address (None: the step may go on looking).
+#: "" is yes; anything else is the reason the plan ends, and the site it is about.
+PlanGate = Callable[["str | None", str], tuple[str, str]]
+
+
+@dataclass
+class _Plan:
+    """The one approved plan that has an attached browser."""
+
+    plan_id: str
+    task_id: int
+    steps: int
+    gate: PlanGate = field(repr=False)
+    started_at: float
+    step: int = 0
+    ended: tuple[str, str] = ("", "")       # the reason and the site, once something ended it
+    notes: list[str] = field(default_factory=list)
+
+
 @dataclass
 class _ControllerSession:
     session_id: str
@@ -245,6 +384,8 @@ class _ControllerSession:
     takeover_started_at: float | None = None
     takeover_expires_at: float | None = None
     handback_note: str = ""
+    runs_plans: bool = False
+    plan: _Plan | None = None
 
 
 @dataclass
@@ -258,6 +399,10 @@ class _BrokerCommand:
     completed_at: float | None = None
     output: dict[str, Any] | None = None
     error: str = ""
+    # A queued vault fill: reads the value when the browser picks the command up.
+    read_value: Callable[[], str | None] | None = field(default=None, repr=False)
+    plan_id: str = ""               # a step of an approved plan: only that plan reads its output
+    started: bool = False           # the browser was told to go on with it
 
 
 @dataclass
@@ -297,6 +442,9 @@ class BrowserControlBroker:
         self._audit_events: list[dict[str, Any]] = []
         self._allow_loopback_http = allow_loopback_http
         self._secret_resolver = secret_resolver
+        # Every value a browser was handed since the hub started, in memory only, so that a page
+        # that repeats one (in this session or a later one) is not stored or shown with it.
+        self._filled: frozenset[str] = frozenset()
 
     # ── housekeeping ─────────────────────────────────────────────────────────
 
@@ -328,6 +476,8 @@ class BrowserControlBroker:
             sess.takeover_active = False
             sess.takeover_owner = None
             sess.takeover_expires_at = None
+            if sess.plan is not None:       # nobody said the browser is ready: do not go on in it
+                sess.plan.ended = sess.plan.ended if sess.plan.ended[0] else ("browser_handback_expired", "")
             self._record_audit_locked(
                 "takeover_expired",
                 session_id=sess.session_id,
@@ -388,6 +538,7 @@ class BrowserControlBroker:
     def _public_session(self, sess: _ControllerSession, now: float | None = None) -> dict[str, Any]:
         ts = now if now is not None else time.time()
         takeover_live = self._is_takeover_active_locked(sess, ts)
+        plan = sess.plan
         return {
             "session_id": sess.session_id,
             "principal_id": sess.principal_id,
@@ -400,12 +551,20 @@ class BrowserControlBroker:
             "expires_at": sess.expires_at,
             "detached": sess.detached,
             "live": (not sess.detached) and (ts <= sess.expires_at),
-            "current_url": sess.current_url,
+            "current_url": _masked(sess.current_url, self._filled),
             "takeover_active": takeover_live,
             "takeover_owner": sess.takeover_owner if takeover_live else None,
             "takeover_started_at": sess.takeover_started_at if takeover_live else None,
             "takeover_expires_at": sess.takeover_expires_at if takeover_live else None,
             "handback_note": sess.handback_note,
+            "runs_plans": sess.runs_plans,
+            "plan": None if plan is None else {
+                "task_id": plan.task_id,
+                "step": plan.step,
+                "steps": plan.steps,
+                "started_at": plan.started_at,
+                "state": "waiting_for_owner" if takeover_live else "running",
+            },
         }
 
     # ── controller registration & lifecycle ──────────────────────────────────
@@ -420,8 +579,16 @@ class BrowserControlBroker:
         lease_ttl_s: float = DEFAULT_LEASE_TTL_S,
         transport: BrokerTransport | None = None,
         initial_url: str = "",
+        runs_plans: bool = False,
     ) -> dict[str, Any]:
         principal = _normalize_principal(principal_id)
+        if runs_plans:
+            if not BROWSER_NAME.fullmatch(label or ""):
+                raise BrowserBrokerError(
+                    "invalid_browser_name", status=422,
+                    detail="a browser's name is 1 to 32 lower-case letters, digits, - and _, "
+                           "and begins with a letter or digit")
+            capabilities, allow_private_urls, transport, initial_url = sorted(PLAN_ACTIONS), False, None, ""
         ttl = max(10.0, min(float(lease_ttl_s), 3600.0))
         caps = sorted(
             {str(c).strip().lower() for c in (capabilities or list(ALLOWED_ACTIONS)) if str(c).strip()}
@@ -454,8 +621,11 @@ class BrowserControlBroker:
             last_heartbeat_at=now,
             expires_at=now + ttl,
             current_url=clean_initial_url,
+            runs_plans=runs_plans,
         )
         with self._lock:
+            if runs_plans:
+                self._take_name_locked(principal, sess.label, now)
             if len(self._sessions) >= MAX_SESSIONS:
                 # Evict detached or oldest expired session first.
                 stale = [
@@ -474,7 +644,23 @@ class BrowserControlBroker:
                 "controller_token": raw_token,
             }
 
-    def status(self, *, principal_id: str) -> dict[str, Any]:
+    def _take_name_locked(self, principal: str, name: str, now: float) -> None:
+        for other in self._sessions.values():
+            if not other.runs_plans or other.detached or (other.principal_id, other.label) != (principal, name):
+                continue
+            if now <= other.expires_at:
+                raise BrowserBrokerError(
+                    "browser_name_in_use", status=409,
+                    detail=f"a browser named {name} is attached already. Detach it, or choose another name. "
+                           f"One whose program was killed goes by itself within {int(other.lease_ttl_s)} seconds.")
+            self._detach_locked(other)
+
+    def _detach_locked(self, sess: _ControllerSession) -> None:
+        sess.detached = True
+        self._default_queue.clear(sess.session_id)
+
+    def status(self, *, principal_id: str, attached: bool = True) -> dict[str, Any]:
+        """*attached* False leaves out the owner's attached browsers and their steps."""
         principal = _normalize_principal(principal_id)
         now = time.time()
         with self._lock:
@@ -482,8 +668,9 @@ class BrowserControlBroker:
             sessions = [
                 self._public_session(s, now)
                 for s in self._sessions.values()
-                if s.principal_id == principal
+                if s.principal_id == principal and (attached or not s.runs_plans)
             ]
+            hidden = {s.session_id for s in self._sessions.values() if s.runs_plans and not attached}
             artifacts = [
                 {
                     "artifact_id": a.artifact_id,
@@ -496,7 +683,7 @@ class BrowserControlBroker:
                     "created_at": a.created_at,
                 }
                 for a in self._artifacts.values()
-                if a.principal_id == principal
+                if a.principal_id == principal and a.session_id not in hidden
             ]
             commands = [
                 {
@@ -508,12 +695,12 @@ class BrowserControlBroker:
                     "completed_at": c.completed_at,
                 }
                 for c in list(self._commands.values())[-30:]
-                if c.principal_id == principal
+                if c.principal_id == principal and c.session_id not in hidden
             ]
             audit_events = [
                 dict(ev)
                 for ev in self._audit_events[-50:]
-                if ev.get("principal_id") == principal
+                if ev.get("principal_id") == principal and ev.get("session_id") not in hidden
             ]
         return {
             "ok": True,
@@ -578,6 +765,8 @@ class BrowserControlBroker:
             sess.takeover_owner = None
             sess.takeover_expires_at = None
             sess.handback_note = clean_note
+            if sess.plan is not None and clean_note:
+                sess.plan.notes = [*sess.plan.notes, clean_note][-3:]
             self._record_audit_locked(
                 "handback_completed",
                 session_id=session_id,
@@ -591,16 +780,14 @@ class BrowserControlBroker:
         now = time.time()
         with self._lock:
             sess = self._require_controller_auth_locked(session_id, controller_token)
-            sess.last_heartbeat_at = now
-            sess.expires_at = now + sess.lease_ttl_s
+            self._renew_locked(sess, now)
             return {"ok": True, "session": self._public_session(sess, now)}
 
     def detach_by_controller(self, session_id: str, *, controller_token: str) -> dict[str, Any]:
         now = time.time()
         with self._lock:
             sess = self._require_controller_auth_locked(session_id, controller_token)
-            sess.detached = True
-            self._default_queue.clear(session_id)
+            self._detach_locked(sess)
             return {"ok": True, "session": self._public_session(sess, now)}
 
     def detach_session(self, session_id: str, *, principal_id: str) -> dict[str, Any]:
@@ -609,8 +796,7 @@ class BrowserControlBroker:
             sess = self._require_session_for_principal_locked(
                 session_id, principal_id, require_live=False
             )
-            sess.detached = True
-            self._default_queue.clear(session_id)
+            self._detach_locked(sess)
             return {"ok": True, "session": self._public_session(sess, now)}
 
     # ── governed step dispatch & remote pickup ───────────────────────────────
@@ -633,6 +819,11 @@ class BrowserControlBroker:
         with self._lock:
             sess = self._require_session_for_principal_locked(session_id, principal_id, require_live=True)
             now = time.time()
+            if sess.runs_plans:
+                raise BrowserBrokerError(
+                    "approved_plans_only", status=409,
+                    detail="this browser is attached for approved plans. Ask Nerva to use it, or take it over "
+                           "and use it yourself.")
             if self._is_takeover_active_locked(sess, now):
                 self._record_audit_locked(
                     "blocked_during_takeover",
@@ -683,15 +874,15 @@ class BrowserControlBroker:
                 stored = self._commands.get(cmd_id)
                 if stored is not None:
                     stored.status = "failed" if immediate.get("ok") is False else "completed"
-                    stored.output = dict(immediate)
+                    stored.output = _masked(dict(immediate), self._filled)
                     stored.completed_at = time.time()
                     if immediate.get("error"):
-                        stored.error = str(immediate["error"])[:500]
+                        stored.error = _masked(str(immediate["error"]), self._filled)[:500]
                     reported_url = immediate.get("url")
                     if stored.status == "completed" and isinstance(reported_url, str) and reported_url.strip():
                         live_sess = self._sessions.get(session_id)
                         if live_sess is not None:
-                            live_sess.current_url = reported_url.strip()[:2000]
+                            live_sess.current_url = _page_address(reported_url.strip(), self._filled)
         return self.get_command_status(cmd_id, principal_id=principal_id)
 
     async def vault_fill_credential(
@@ -735,6 +926,8 @@ class BrowserControlBroker:
                     status=409,
                     detail="human_takeover_active",
                 )
+            if sess.plan is not None:
+                raise BrowserBrokerError("browser_busy", status=409, detail="an approved plan has this browser")
             if "type" not in sess.capabilities:
                 raise BrowserBrokerError(
                     "capability_not_granted",
@@ -779,11 +972,12 @@ class BrowserControlBroker:
                 detail=f"vault key {clean_key!r} was not found in SecretStore",
             )
 
+        # The default queue holds no value: a secret that is replaced or deleted while the
+        # command waits must not reach the browser, so it is read at pickup (_hand_over).
+        queued = transport is self._default_queue
+
         def _scrub(raw: Any) -> str:
-            text = str(raw or "")
-            if resolved_value and resolved_value in text:
-                text = text.replace(resolved_value, "[REDACTED]")
-            return text[:500]
+            return _masked(str(raw or ""), _needles(resolved_value))[:500]
 
         cmd_id = f"bcmd_{uuid.uuid4().hex[:16]}"
         redacted_step = {
@@ -808,7 +1002,10 @@ class BrowserControlBroker:
                 step=redacted_step,
                 status="queued",
                 created_at=now,
+                read_value=(lambda: resolver(clean_key)) if queued else None,
             )
+            if not queued:
+                self._note_filled_locked(resolved_value)
 
         wire_payload = {
             "command_id": cmd_id,
@@ -817,7 +1014,7 @@ class BrowserControlBroker:
                 "action": "type",
                 "args": {
                     "selector": clean_selector,
-                    "text": resolved_value,
+                    "text": "" if queued else resolved_value,
                     "password_blind": True,  # nosec B105
                     "expected_origin": norm_expected,
                 },
@@ -881,12 +1078,216 @@ class BrowserControlBroker:
         now = time.time()
         with self._lock:
             sess = self._require_controller_auth_locked(session_id, controller_token)
-            sess.last_heartbeat_at = now
-            sess.expires_at = now + sess.lease_ttl_s
+            self._renew_locked(sess, now)
             if self._is_takeover_active_locked(sess, now):
                 return {"ok": True, "session_id": session_id, "commands": [], "takeover_active": True}
-        commands = self._default_queue.drain(session_id, limit=limit)
+        drained = self._default_queue.drain(session_id, limit=limit)
+        commands = [command for command in (self._hand_over(sess, item) for item in drained)
+                    if command is not None]
         return {"ok": True, "session_id": session_id, "commands": commands}
+
+    # ── one approved plan in a browser the owner attached (H246) ─────────────
+
+    def attached(self, *, principal_id: str = "owner") -> dict[str, str]:
+        """The browsers that can run a plan now: name -> this attachment's id."""
+        now = time.time()
+        with self._lock:
+            return {s.label: s.session_id for s in self._sessions.values()
+                    if s.runs_plans and s.principal_id == principal_id and not s.detached and now <= s.expires_at}
+
+    def begin_plan(self, session_id: str, *, principal_id: str, task_id: int, steps: int, gate: PlanGate) -> str:
+        now = time.time()
+        with self._lock:
+            sess = self._require_session_for_principal_locked(session_id, principal_id, require_live=True)
+            if not sess.runs_plans:
+                raise BrowserBrokerError("session_not_found", status=404, detail="controller session not found")
+            if sess.plan is not None or any(
+                    c.session_id == session_id and c.status == "queued" for c in self._commands.values()):
+                raise BrowserBrokerError("browser_busy", status=409, detail="another step or plan has this browser")
+            sess.plan = _Plan(plan_id=uuid.uuid4().hex, task_id=int(task_id), steps=int(steps), gate=gate,
+                              started_at=now)
+            self._record_audit_locked("plan_started", session_id=session_id, principal_id=sess.principal_id,
+                                      now=now, details={"task_id": int(task_id), "steps": int(steps)})
+            return sess.plan.plan_id
+
+    def _plan_locked(self, session_id: str, plan_id: str) -> tuple[_ControllerSession, _Plan]:
+        """The plan and its live browser, or :class:`BrowserBrokerError` with why there is none."""
+        sess = self._sessions.get(session_id)
+        if sess is None:
+            raise BrowserBrokerError("session_not_found", status=404, detail="controller session not found")
+        self._require_session_for_principal_locked(session_id, sess.principal_id, require_live=True)
+        if sess.plan is None or sess.plan.plan_id != plan_id:
+            raise BrowserBrokerError("plan_ended", status=409, detail="the plan has ended")
+        return sess, sess.plan
+
+    def plan_waits(self, session_id: str, plan_id: str) -> bool:
+        """Whether the owner has the browser now. Raises when the plan cannot go on."""
+        with self._lock:
+            sess, plan = self._plan_locked(session_id, plan_id)
+            held = self._is_takeover_active_locked(sess, time.time())
+            if plan.ended[0]:
+                raise BrowserBrokerError(plan.ended[0], status=409, detail=plan.ended[1])
+            return held
+
+    def send_step(self, session_id: str, plan_id: str, index: int, step: Mapping[str, Any]) -> str:
+        """Queue one step for the browser; "" while the owner has it."""
+        if self.plan_waits(session_id, plan_id):
+            return ""
+        now, command_id = time.time(), f"bcmd_{uuid.uuid4().hex[:16]}"
+        args = {key: value for key, value in step.items() if key != "action"}
+        with self._lock:
+            sess, plan = self._plan_locked(session_id, plan_id)
+            if self._is_takeover_active_locked(sess, now):
+                return ""
+            plan.step = int(index) + 1
+            if len(self._commands) >= MAX_SESSIONS * MAX_COMMANDS_PER_SESSION:
+                self._commands.pop(min(self._commands, key=lambda k: self._commands[k].created_at), None)
+            # What was typed and where stays out of the record that the status routes show.
+            self._commands[command_id] = _BrokerCommand(
+                command_id=command_id, session_id=session_id, principal_id=sess.principal_id,
+                step={"action": step["action"], "args": {}}, status="queued", created_at=now, plan_id=plan_id)
+            self._default_queue.put(session_id, {
+                "command_id": command_id, "session_id": session_id, "created_at": now,
+                "step": {"action": step["action"], "args": args}})
+        return command_id
+
+    def take_result(self, plan_id: str, command_id: str) -> tuple[bool, dict[str, Any], str] | None:
+        """What the browser answered to a plan's step, handed over once; None while it is out."""
+        with self._lock:
+            cmd = self._commands.get(command_id)
+            if cmd is None or cmd.plan_id != plan_id:
+                raise BrowserBrokerError("plan_ended", status=409, detail="the plan has ended")
+            if cmd.status == "queued":
+                return None
+            output, cmd.output = cmd.output or {}, None
+            return cmd.status == "completed", output, cmd.error
+
+    def stop_plan(self, session_id: str, *, principal_id: str) -> dict[str, Any]:
+        """The owner ends the plan in this browser; the browser stays attached."""
+        with self._lock:
+            sess = self._require_session_for_principal_locked(session_id, principal_id, require_live=False)
+            if sess.plan is None:
+                raise BrowserBrokerError("no_plan_running", status=409, detail="no plan has this browser")
+            if not sess.plan.ended[0]:
+                sess.plan.ended = ("browser_plan_stopped", "")
+            return {"ok": True, "session": self._public_session(sess)}
+
+    def end_plan(self, session_id: str, plan_id: str, *, reason: str = "") -> list[str]:
+        """Free the browser. A step that is still out is withdrawn: its result no longer counts.
+        Returns the notes of the hand-backs during the plan."""
+        now = time.time()
+        with self._lock:
+            sess = self._sessions.get(session_id)
+            if sess is None or sess.plan is None or sess.plan.plan_id != plan_id:
+                return []
+            plan, sess.plan = sess.plan, None
+            self._default_queue.clear(session_id)
+            for cmd in self._commands.values():
+                if cmd.plan_id == plan_id:
+                    cmd.output = None
+                    if cmd.status == "queued":
+                        cmd.status, cmd.completed_at, cmd.error = "failed", now, "withdrawn"
+            self._record_audit_locked("plan_ended", session_id=session_id, principal_id=sess.principal_id,
+                                      now=now, details={"task_id": plan.task_id, "reason": reason or "done"})
+            return list(plan.notes)
+
+    def start_command(self, session_id: str, command_id: str, *, controller_token: str, url: str = "",
+                      ready: bool = True) -> dict[str, Any]:
+        """The browser asks, right before it carries a step out (*ready*, with the address of its
+        page) and while it still looks for the element, whether to go on. Resolves names: call
+        it off the event loop."""
+        with self._lock:
+            sess, cmd, held = self._asked_locked(session_id, command_id, controller_token)
+            plan = sess.plan if cmd.plan_id else None
+            action = str(cmd.step.get("action") or "")
+        if held:
+            return {"ok": True, "go": False, "wait": True}
+        if plan is not None:
+            refusal = plan.gate(url if ready else None, action)
+            with self._lock:
+                sess, cmd, held = self._asked_locked(session_id, command_id, controller_token)
+                if refusal[0]:
+                    plan.ended = plan.ended if plan.ended[0] else refusal
+                    raise BrowserBrokerError("plan_ended", status=409, detail="the plan has ended")
+                if held:
+                    return {"ok": True, "go": False, "wait": True}
+                cmd.started = cmd.started or ready
+        return {"ok": True, "go": True, "wait": False}
+
+    def _asked_locked(self, session_id: str, command_id: str,
+                      controller_token: str) -> tuple[_ControllerSession, _BrokerCommand, bool]:
+        now = time.time()
+        sess = self._require_controller_auth_locked(session_id, controller_token)
+        cmd = self._commands.get(command_id)
+        if cmd is None or cmd.session_id != session_id:
+            raise BrowserBrokerError("command_not_found", status=404, detail="command not found")
+        self._renew_locked(sess, now)
+        held = self._is_takeover_active_locked(sess, now)
+        if cmd.status != "queued" or not self._wanted_locked(sess, cmd):
+            raise BrowserBrokerError("plan_ended", status=409, detail="this step is no longer wanted")
+        return sess, cmd, held
+
+    @staticmethod
+    def _wanted_locked(sess: _ControllerSession, cmd: _BrokerCommand) -> bool:
+        return not cmd.plan_id or (
+            sess.plan is not None and sess.plan.plan_id == cmd.plan_id and not sess.plan.ended[0])
+
+    @staticmethod
+    def _renew_locked(sess: _ControllerSession, now: float) -> None:
+        """The browser gave a sign of life. One that comes after its lease ran out keeps the
+        browser attached, but the plan it had is over."""
+        if sess.plan is not None and now > sess.expires_at and not sess.plan.ended[0]:
+            sess.plan.ended = ("controller_lease_expired", "")
+        sess.last_heartbeat_at = now
+        sess.expires_at = now + sess.lease_ttl_s
+
+    def has_news(self, session_id: str, *, controller_token: str) -> bool:
+        """Whether a poll would hand something over now. It does not renew the lease."""
+        with self._lock:
+            sess = self._require_controller_auth_locked(session_id, controller_token)
+            return not self._is_takeover_active_locked(sess, time.time()) and self._default_queue.waiting(session_id)
+
+    def _note_filled_locked(self, value: str) -> None:
+        self._filled |= _needles(value)
+
+    def _hand_over(self, sess: _ControllerSession, command: dict[str, Any]) -> dict[str, Any] | None:
+        """*command* as the browser gets it. A vault fill gets the value stored now; when there
+        is none any more, or the page is not the approved site's any more, it is settled as failed and
+        nothing is handed over."""
+        with self._lock:
+            stored = self._commands.get(command["command_id"])
+        if stored is None:
+            return None                 # dropped for capacity: its result could not be recorded
+        if stored.read_value is None:
+            return command
+        why, value = "vault_secret_not_found", None
+        try:
+            there = _normalize_https_origin(sess.current_url, allow_private_urls=sess.allow_private_urls)
+        except BrowserBrokerError:
+            there = ""
+        if not hmac.compare_digest(there, str(command["step"]["args"].get("expected_origin") or "")):
+            why = "vault_fill_origin_mismatch"      # it waited, and meanwhile the browser went elsewhere
+        else:
+            try:
+                value = stored.read_value()
+            except Exception:
+                value = None            # an unreadable store is no value
+        with self._lock:
+            if isinstance(value, str) and value:
+                self._note_filled_locked(value)
+                step = command["step"]
+                return {**command, "step": {**step, "args": {**step["args"], "text": value}}}
+            now = time.time()
+            stored.status, stored.completed_at, stored.error = "failed", now, why
+            stored.output = {"filled": False, "redacted": True}
+            self._record_audit_locked(
+                "vault_fill_withheld",
+                session_id=sess.session_id,
+                principal_id=sess.principal_id,
+                now=now,
+                details={"vault_key": stored.step["args"]["vault_key"], "reason": stored.error},
+            )
+            return None
 
     def submit_result(
         self,
@@ -901,8 +1302,7 @@ class BrowserControlBroker:
         now = time.time()
         with self._lock:
             sess = self._require_controller_auth_locked(session_id, controller_token)
-            sess.last_heartbeat_at = now
-            sess.expires_at = now + sess.lease_ttl_s
+            self._renew_locked(sess, now)
             cmd = self._commands.get(command_id)
             if cmd is None or cmd.session_id != session_id:
                 raise BrowserBrokerError("command_not_found", status=404, detail="command not found")
@@ -910,15 +1310,21 @@ class BrowserControlBroker:
                 raise BrowserBrokerError(
                     "command_already_settled", status=409, detail="command result already recorded"
                 )
+            if not self._wanted_locked(sess, cmd):
+                raise BrowserBrokerError("plan_ended", status=409, detail="this step is no longer wanted")
+            if cmd.plan_id and ok and not cmd.started:
+                raise BrowserBrokerError(
+                    "command_not_started", status=409, detail="the browser did not ask before this step")
             cmd.status = "completed" if ok else "failed"
             cmd.completed_at = now
             safe_output = dict(output or {})
             if cmd.step.get("action") == "vault_fill":
                 safe_output = {"filled": bool(ok), "redacted": True}
             elif ok and isinstance(safe_output.get("url"), str) and safe_output["url"].strip():
-                sess.current_url = safe_output["url"].strip()[:2000]
-            cmd.output = safe_output
-            cmd.error = (error or "")[:500] if cmd.step.get("action") != "vault_fill" else ("vault_fill_failed" if not ok else "")
+                address = safe_output["url"].strip()
+                sess.current_url = _page_address(_origin_of(address) if sess.runs_plans else address, self._filled)
+            cmd.output = _masked(safe_output, self._filled)
+            cmd.error = _masked(error or "", self._filled)[:500] if cmd.step.get("action") != "vault_fill" else ("vault_fill_failed" if not ok else "")
             return {
                 "ok": True,
                 "command_id": cmd.command_id,
@@ -947,7 +1353,8 @@ class BrowserControlBroker:
                 "status": cmd.status,
                 "created_at": cmd.created_at,
                 "completed_at": cmd.completed_at,
-                "output": dict(cmd.output) if isinstance(cmd.output, dict) else None,
+                # What a plan read in the owner's browser is for that plan, not for this page.
+                "output": dict(cmd.output) if isinstance(cmd.output, dict) and not cmd.plan_id else None,
                 "error": cmd.error,
             }
 

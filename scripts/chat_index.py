@@ -12,6 +12,7 @@ from itertools import zip_longest
 from pathlib import Path
 
 from agents.core import backup, install_identity
+from agents.core.memory import earlier_turns
 from agents.core.memory import session_index as index
 from agents.core.memory.private_db import ensure_private
 from agents.core.session_files import is_session_stem
@@ -32,7 +33,8 @@ def _stamp(path: Path):
 
 def _inputs(root: Path):
     return {p: _stamp(p) for p in root.iterdir()
-            if p.match("*.json") and is_session_stem(p.stem)}
+            if is_session_stem(p.name.removesuffix(earlier_turns.SUFFIX if p.name.endswith(earlier_turns.SUFFIX)
+                                                   else ".json"))}
 
 
 def _sidecars(db: Path) -> bool:
@@ -84,7 +86,7 @@ def _offline(root: Path, rebuild: bool) -> dict:
         staged = Path(tmp) / index.INDEX_NAME
         with closing(index._connect_once(staged, index.OPEN_TIMEOUT)) as fresh:
             fresh.execute("BEGIN IMMEDIATE")
-            for path in inputs:
+            for path in (path for path in inputs if path.suffix == ".json"):
                 index._index_file(fresh, path.stem, path)
             index._commit(fresh)
             _verify(fresh)

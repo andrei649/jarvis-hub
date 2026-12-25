@@ -24,10 +24,12 @@ from itertools import chain
 
 from ..capability_manifests import RollbackContract
 from ..native_human_wait import native_human_wait_window
+from ..turn_runtime import note_turn_progress
 from .clarify_protocol import _normalize_questions
 from .ephemeral import EphemeralReply
 from .pending_input import SECRET_STORED, PendingInputs, parse_clarify, parse_confirmation
 from .pending_input_cards import NativePromptCards
+from .send_result import confirmed
 from .session import SessionSource, build_session_key
 
 
@@ -177,7 +179,7 @@ class ChannelPendingRuntime:
                 "telegram", EphemeralReply(text, 0), **binding.delivery, voice=False, plain=True)
         except Exception:
             return False
-        if sent is not True or not binding.active or not self._allowed(binding.source):
+        if not confirmed(sent) or not binding.active or not self._allowed(binding.source):
             return False
         self._delivered[prompt.id] = binding
         return True
@@ -273,6 +275,11 @@ class ChannelPendingRuntime:
             return None
         prompt = self.inputs.pending(pending_key(binding.source), active.kind)
         return prompt if prompt is not None and prompt.id == prompt_id else None
+
+    def http_waiting(self, prompt_id) -> bool:
+        """Whether a streamed question is still open, so a replayed page may show it again."""
+        binding = self._delivered.get(prompt_id) or self._offered.get(prompt_id)
+        return binding is not None and binding.active and self._live_prompt(binding, prompt_id) is not None
 
     def acknowledge_http(self, prompt_id, actor):
         """A response's completed send acknowledges this exact live offer."""
@@ -393,6 +400,7 @@ class ChannelPendingRuntime:
                             binding.source.channel, binding.source.sender,
                             binding.delivery.get("chat_id")).admin):
                     return None
+                note_turn_progress()      # waiting for the owner is not a stalled turn (H061)
                 await asyncio.wait({waiter}, timeout=0.5)
             answer = await waiter
             return answer.choice if answer and self._card_eligible(prompt) else None
@@ -508,6 +516,7 @@ class ChannelPendingRuntime:
                     if (not binding.active or not self._allowed(binding.source)
                             or (binding.source.channel != "telegram" and not self._card_eligible(prompt))):
                         return {"ok": False, "reason": "prompt_binding_lost"}
+                    note_turn_progress()
                     await asyncio.wait({waiter}, timeout=0.5)
                 answer = await waiter
             if answer is None:
@@ -548,10 +557,11 @@ class ChannelPendingRuntime:
 
     def _declared_secret_name(self, name):
         """A key an owner-vouched loaded skill declares as required, passable to code
-        under the code-environment rules (no provider, control or hub credential name)."""
-        from ..code_env import _passable_name
+        under the code-environment rules (no provider, control or hub credential name, and
+        none that decides what a program loads or launches: H270)."""
+        from ..code_env import grantable
 
-        if not _SECRET_NAME.match(name) or not _passable_name(name):
+        if not _SECRET_NAME.match(name) or not grantable(name):
             return False
         loader = getattr(self.orch, "skills", None)
         try:
@@ -631,6 +641,7 @@ class ChannelPendingRuntime:
                     if (not binding.active or not self._allowed(binding.source)
                             or not self._card_eligible(prompt)):
                         return {"ok": False, "reason": "prompt_binding_lost"}
+                    note_turn_progress()
                     await asyncio.wait({waiter}, timeout=0.5)
                 answer = await waiter
             if answer is None or not self._secret_stored(name):

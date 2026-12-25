@@ -19,7 +19,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
+from agents.core import session_runtime
 from agents.core.commands import Principal
+from agents.core.image_reply import ImageTurn, respond
+from agents.core.llm.local_keys import authorization as server_key
 from agents.core.llm.vision_review import VisionReviewRefused, VisionReviewStore
 from agents.core.routers._deps import admin_guard, owner_web_principal, user_guard
 from agents.core.web_helpers import nocache_json
@@ -93,6 +96,14 @@ def validate_raster(raw, mime):
         raise ValueError("invalid, animated or excessive raster image") from error
 
 
+def _reviewed(identity):
+    """What a review is bound to: the destination with every account of its key pool (H372). The
+    owner reads the destination; whose turn it is may change before the picture is sent."""
+    from agents.core.llm.key_pools import every_account
+
+    return every_account(identity.provider, identity.binding)
+
+
 def destination_revision(config, *, identity=None):
     """Public nonce independent of credential entropy, stable across workers.
 
@@ -103,7 +114,7 @@ def destination_revision(config, *, identity=None):
     from agents.core.llm.vision_policy import describe
 
     fingerprint = hashlib.sha256(
-        json.dumps((identity if identity is not None else describe(config)).binding).encode()
+        json.dumps(_reviewed(identity if identity is not None else describe(config))).encode()
     ).hexdigest()
     settings_db.ensure_initialized()
     conn = settings_db.get_conn()
@@ -282,9 +293,10 @@ class PreparedComposerVisionBody(ComposerVisionBody):
 
 async def _prepare_config(*, refresh_catalog: bool = False, main_config=None):
     from agents.core.env_config import env_str
+    from agents.core.llm.auxiliary_routes import vision_env
     from agents.core.llm.vlm import resolve_vlm_config
 
-    provider = env_str("JARVIS_ROLE_VISION_PROVIDER", "").strip().lower()
+    provider = vision_env("JARVIS_ROLE_VISION_PROVIDER", env_str).strip().lower()
     if provider == "deepinfra":
         from agents.core.llm.vision_deepinfra import prepare_config
         return await prepare_config(force_refresh=refresh_catalog)
@@ -331,6 +343,14 @@ async def _selected_config(*, prompt: str, agent: str, session_id: str | None,
     return turn, config
 
 
+def _refuse_local_only(agent: str, config) -> None:
+    """A strictly local agent's image is never offered to a cloud, reviewed or not."""
+    from agents.core.llm.hybrid_router import LOCAL_ONLY_AGENTS
+
+    if agent in LOCAL_ONLY_AGENTS and not config.is_local:
+        raise VisionReviewRefused("vlm_local_only_unavailable")
+
+
 def _main_candidate(backend, model, route):
     from agents.core.llm.vision_capability import main_vision_eligibility, owner_vision_eligibility
     from agents.core.llm.vision_catalog import cached_vision_eligibility
@@ -361,12 +381,13 @@ def _review_route(config, turn=None):
 
 
 def _review_binding(identity, *, turn=None, image_digests=None, active_signature=None):
+    binding = _reviewed(identity)
     if turn is None:
-        return identity.binding
+        return binding
     if active_signature is not None:
-        return identity.binding + ("reviewed-image-history:v1", tuple(image_digests or ()),
+        return binding + ("reviewed-image-history:v1", tuple(image_digests or ()),
                                    active_signature)
-    return identity.binding + ("reviewed-image-digests:v1", tuple(image_digests))
+    return binding + ("reviewed-image-digests:v1", tuple(image_digests))
 
 
 def _active_history(orch, session_id, agent_id, handles):
@@ -385,8 +406,11 @@ def _active_history(orch, session_id, agent_id, handles):
     return turns, (instance, tuple(handles), digests)
 
 
-def _selected_resolver(turn, *, active_check=None):
-    """Synchronous config check used by the final physical-request guard."""
+def _selected_resolver(turn, *, active_check=None, sent=False):
+    """Synchronous config check used by the final physical-request guard.
+
+    Nothing is sent for a conversation the owner has left. Once *sent*, choosing another chat no
+    longer matters: the answer belongs to the conversation the question was asked in."""
     from agents.core.app_state import get_orch
     from agents.core.env_config import env_str
     from agents.core.llm.vision_auto import resolve_config as resolve_auto
@@ -394,12 +418,13 @@ def _selected_resolver(turn, *, active_check=None):
     from agents.core.llm.vlm import resolve_vlm_config
 
     orch = get_orch()
-    if (orch is None or orch.session_id != turn.session_id
+    if (orch is None or (orch.session_id != turn.session_id and not sent)
             or history_fingerprint(orch, turn.session_id) != turn.history_digest):
         raise ValueError("image history changed")
     if active_check is not None:
         active_check(orch)
-    backend, model, route = orch.llm_router.select_backend(turn.agent_id, turn.prompt)
+    with session_runtime.peek(orch, channel="web", session=turn.session_id):
+        backend, model, route = orch.llm_router.select_backend(turn.agent_id, turn.prompt)
     if backend is not turn.backend or model != turn.model or route != turn.route:
         raise ValueError("image selected route changed")
     if env_str("JARVIS_ROLE_VISION_PROVIDER", "").strip().lower() == "auto":
@@ -460,6 +485,7 @@ async def _composer_prepare(body: ComposerPrepareBody, refresh_catalog: bool):
             prompt=body.prompt, agent=body.agent, session_id=body.session_id,
             refresh_catalog=refresh_catalog,
         ) if body.selected_turn else (None, await _prepare_config(refresh_catalog=refresh_catalog)))
+        _refuse_local_only(body.agent, config)
         active_signature = None
         active_count = 0
         if body.active_image_handles:
@@ -500,10 +526,11 @@ async def _composer_prepare(body: ComposerPrepareBody, refresh_catalog: bool):
 async def composer_describe_prepared(body: PreparedComposerVisionBody, request: Request):
     """Consume a reviewed route before invoking the existing physical guard."""
     async with _selected_owner_scope(request, body.selected_turn):
-        return await _composer_describe_prepared(body)
+        return await respond(request, lambda turn: _composer_describe_prepared(body, turn),
+                             session=body.session_id, question=body.prompt, agent=body.agent, saves=False)
 
 
-async def _composer_describe_prepared(body: PreparedComposerVisionBody):
+async def _composer_describe_prepared(body: PreparedComposerVisionBody, asked: ImageTurn):
     """Consume a reviewed route before invoking the existing physical guard."""
     from agents.core.llm.vision_policy import VisionPolicyUnavailable
     from agents.core.llm.vlm import VLMNotConfigured
@@ -520,8 +547,8 @@ async def _composer_describe_prepared(body: PreparedComposerVisionBody):
                              "reason": "vlm_destination_changed"}, status_code=409)
     if turn is not None:
         return await _composer_describe_with_config(
-            body, config, resolve_config=lambda: _selected_resolver(turn),
-            image_prompt=turn.prompt,
+            body, config, resolve_config=lambda: _selected_resolver(turn, sent=asked.sent),
+            image_prompt=turn.prompt, asked=asked,
         )
     return await composer_describe(body)
 
@@ -538,6 +565,7 @@ async def _consume_prepared_review(body: PreparedComposerVisionBody, *, require_
         turn, config = (await _selected_config(
             prompt=body.prompt, agent=body.agent, session_id=body.session_id,
         ) if body.selected_turn else (None, resolve_vlm_config()))
+        _refuse_local_only(body.agent, config)
         if require_main and (turn is None or config.route_source != "auto:main"):
             raise VLMNotConfigured("vlm_main_image_route_unavailable")
         if body.active_image_handles and not require_main:
@@ -585,10 +613,11 @@ async def _consume_prepared_review(body: PreparedComposerVisionBody, *, require_
 async def composer_chat_prepared(body: PreparedComposerVisionBody, request: Request):
     """Commit one reviewed selected image reply to the actual conversation."""
     async with _selected_owner_scope(request, body.selected_turn):
-        return await _composer_chat_prepared(body, request)
+        return await respond(request, lambda turn: _composer_chat_prepared(body, turn),
+                             session=body.session_id, question=body.prompt, agent=body.agent, saves=True)
 
 
-async def _composer_chat_prepared(body: PreparedComposerVisionBody, request: Request):
+async def _composer_chat_prepared(body: PreparedComposerVisionBody, asked: ImageTurn):
     """Commit one reviewed selected image reply to the actual conversation."""
     from agents.core.app_state import get_orch
     from agents.core.llm.vision_policy import VisionPolicyUnavailable
@@ -606,6 +635,9 @@ async def _composer_chat_prepared(body: PreparedComposerVisionBody, request: Req
         if not acquired:
             return nocache_json({"error": "Conversation is busy",
                                  "reason": "vlm_turn_busy"}, status_code=409)
+        paused = asked.begin()
+        if paused is not None:
+            return paused
         try:
             turn, config, active_turns, active_check = await _consume_prepared_review(
                 body, require_main=True)
@@ -617,8 +649,11 @@ async def _composer_chat_prepared(body: PreparedComposerVisionBody, request: Req
                                  "reason": "vlm_destination_changed"}, status_code=409)
 
         async def commit(answer: str, latency: float):
-            if await request.is_disconnected():
+            if await asked.disconnected():
                 raise VisionReviewRefused("vlm_client_disconnected")
+            await asked.commit(save(answer, latency))
+
+        async def save(answer: str, latency: float):
             await orch.complete_selected_image_turn(
                 session_id=turn.session_id, agent_id=turn.agent_id,
                 question=body.prompt, answer=answer,
@@ -643,9 +678,9 @@ async def _composer_chat_prepared(body: PreparedComposerVisionBody, request: Req
 
         return await _composer_describe_with_config(
             body, config, resolve_config=lambda: _selected_resolver(
-                turn, active_check=active_check),
-            image_prompt=turn.prompt, on_success=commit,
-            disconnected=request.is_disconnected,
+                turn, active_check=active_check, sent=asked.sent),
+            image_prompt=turn.prompt, on_success=commit, asked=asked,
+            disconnected=asked.disconnected,
             history_turns=active_turns or None,
         )
 
@@ -685,7 +720,7 @@ async def _await_image_or_disconnect(operation_factory, disconnected):
 
 async def _composer_describe_with_config(body, config, *, resolve_config, image_prompt=None,
                                          on_success=None, disconnected=None,
-                                         history_turns=None):
+                                         history_turns=None, asked=None):
     from agents.core.commands import Principal
     from agents.core.llm import selection_guards as sg
     from agents.core.llm.vision_policy import (
@@ -740,6 +775,8 @@ async def _composer_describe_with_config(body, config, *, resolve_config, image_
                                     if config.backend == "openai-responses" else {}),
                                  **({"reasoning_effort": config.reasoning_effort}
                                     if config.backend == "xai" else {}))
+            if asked is not None:
+                asked.watch(backend.client)
             with composer_request_scope(config, backend, resolve_config=resolve_config,
                                         remote_ack=body.remote_ack, principal=Principal(channel="web", admin=False),
                                         frozen=identity, cleared_findings=identity.selection_findings) as recheck:
@@ -1034,7 +1071,7 @@ async def composer_selected_prepare(body: SelectedImagePrepare,
         reset_turn_principal(principal_token)
 
 
-async def _composer_selected_chat(body: SelectedImageSend, request: Request, profile):
+async def _composer_selected_chat(body: SelectedImageSend, asked: ImageTurn, profile):
     from agents.core.app_state import get_orch
     from agents.core.llm.data_handling import physical_request_scope
     from agents.core.llm.direct_transport import require_direct_async_transport
@@ -1048,6 +1085,9 @@ async def _composer_selected_chat(body: SelectedImageSend, request: Request, pro
     async with orch.turn_lease(body.session_id) as acquired:
         if not acquired:
             return nocache_json({"error": "Conversation is busy", "reason": "vlm_turn_busy"}, status_code=409)
+        paused = asked.begin()
+        if paused is not None:
+            return paused
         try:
             turn, destination = await _selected_turn(orch, body)
             if (body.expected_destination != destination or body.expected_binding != body.review_token
@@ -1087,7 +1127,8 @@ async def _composer_selected_chat(body: SelectedImageSend, request: Request, pro
             def check():
                 if history_fingerprint(orch, body.session_id) != turn.history_digest:
                     raise VisionReviewRefused("vlm_destination_changed")
-                current, model, route = orch.llm_router.select_backend(body.agent, turn.prompt)
+                with session_runtime.peek(orch, channel="web", session=body.session_id):
+                    current, model, route = orch.llm_router.select_backend(body.agent, turn.prompt)
                 if current is not turn.backend or model != turn.model or route != turn.route:
                     raise VisionReviewRefused("vlm_destination_changed")
                 try:
@@ -1107,12 +1148,14 @@ async def _composer_selected_chat(body: SelectedImageSend, request: Request, pro
 
             def request_check(wire):
                 if (wire.method != "POST" or wire.url != expected.url or
-                        wire.content != expected.content or wire.headers.get("Authorization") or
+                        wire.content != expected.content or
+                        # H382: Ollama's own key at most, which its client adds.
+                        wire.headers.get("Authorization", "") != server_key(str(expected.url)) or
                         wire.headers.get("Cookie")):
                     raise VisionReviewRefused("vlm_destination_changed")
 
             check()
-            if await request.is_disconnected():
+            if await asked.disconnected():
                 raise VisionReviewRefused("vlm_client_disconnected")
             started = time.perf_counter()
             with physical_request_scope(check, request_check=request_check):
@@ -1124,16 +1167,16 @@ async def _composer_selected_chat(body: SelectedImageSend, request: Request, pro
                         if len(result) > 128 * 1024:
                             raise ValueError("vision response too large")
             check()
-            if await request.is_disconnected():
+            if await asked.disconnected():
                 raise VisionReviewRefused("vlm_client_disconnected")
             answer = chat_answer(json.loads(result))
             if not answer:
                 raise ValueError("empty vision answer")
             check()
-            await orch.complete_selected_image_turn(
+            await asked.commit(orch.complete_selected_image_turn(
                 session_id=body.session_id, agent_id=body.agent, question=body.prompt,
                 answer=answer, image_count=count, model=turn.model,
-                backend="ollama", local=True, route_name=turn.route, latency=time.perf_counter() - started)
+                backend="ollama", local=True, route_name=turn.route, latency=time.perf_counter() - started))
             instance = orch.memory.conversation.active_image_instance(body.session_id)
             try:
                 handle = orch.memory.conversation.active_images.remember(
@@ -1165,6 +1208,7 @@ async def composer_selected_chat(body: SelectedImageSend, request: Request,
     profile = _owner_profile(principal)
     principal_token = bind_turn_principal(principal)
     try:
-        return await _composer_selected_chat(body, request, profile)
+        return await respond(request, lambda turn: _composer_selected_chat(body, turn, profile),
+                             session=body.session_id, question=body.prompt, agent=body.agent, saves=True)
     finally:
         reset_turn_principal(principal_token)

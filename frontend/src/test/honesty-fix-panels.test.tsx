@@ -53,6 +53,63 @@ describe('OAuthPanel — bare {service: status} map renders (dead-fallback fix)'
   });
 });
 
+describe('OAuthPanel — a sign-in is renewed as the owner, and a refusal is shown', () => {
+  const GMAIL = { connected: true, configured: true, needs: [], label: 'Gmail', auth_url: null };
+  const hub = (status, refresh) => {
+    const asked = [];
+    global.fetch = vi.fn().mockImplementation(async (url, init) => {
+      if (!String(url).includes('/api/oauth/refresh')) return { ok: true, status: 200, json: async () => status() };
+      asked.push({ url: String(url), headers: init.headers });
+      const [code, body] = refresh;
+      return { ok: code < 400, status: code, json: async () => body, text: async () => JSON.stringify(body) };
+    });
+    return asked;
+  };
+
+  it('sends the admin token and says the sign-in was renewed', async () => {
+    localStorage.setItem('hud.admin_token', 'owner-token');
+    const asked = hub(() => ({ gmail: GMAIL }), [200, { ok: true, service: 'gmail' }]);
+    render(<OAuthPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'refresh gmail' }));
+    await screen.findByText('gmail · renewed');
+    expect(asked).toHaveLength(1);
+    expect(asked[0].url).toContain('service=gmail');
+    expect(asked[0].headers['X-Admin-Token']).toBe('owner-token');
+  });
+
+  it.each([
+    [[401, { error: 'admin token required' }], 'admin token required'],
+    [[200, { ok: false, error: 'Google did not renew the sign-in: disconnect, then connect again' }], 'Google did not renew'],
+  ])('shows why when the hub answers %j', async (refresh, why) => {
+    hub(() => ({ gmail: GMAIL }), refresh);
+    render(<OAuthPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'refresh gmail' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(why);
+  });
+
+  it('names the missing setting instead of a connect button that cannot work', async () => {
+    hub(() => ({ calendar: { connected: false, configured: false, needs: ['GOOGLE_CLIENT_ID'], auth_url: null } }), []);
+    render(<OAuthPanel />);
+    await screen.findByText('GOOGLE_CLIENT_ID');
+    expect(screen.queryByText('connect')).toBeNull();
+  });
+
+  it('after a failed sign-in in the other tab, connect opens the new address', async () => {
+    let n = 1;
+    hub(() => ({ calendar: { connected: false, configured: true, needs: [], missing_permission: true, auth_url: `https://google.test/?state=${n}` } }), []);
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    render(<OAuthPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'connect calendar' }));
+    expect(screen.getByText('no permission')).toBeTruthy();
+    n = 2;
+    fireEvent.focus(window);
+    await waitFor(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'connect calendar' }));
+      expect(open).toHaveBeenLastCalledWith('https://google.test/?state=2', '_blank');
+    });
+  });
+});
+
 describe('AuthProfilesPanel — {pools: {provider: status}} renders (dead-fallback fix)', () => {
   it('lists each provider pool', async () => {
     mockFetch({

@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import re
 
-from . import env_provenance, support_bundle
+from . import env_provenance, outbound, support_bundle
 from .channels.outbound_safety import sanitize_text
-from .env_config import env_str
+from .env_config import env_str, other_spelling
 from .observability.egress_monitor import EGRESS_MONITOR
+from .security import child_network
 
-_PROXY_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "WSS_PROXY",
+_PROXY_KEYS = (outbound.PROXY_ENV, outbound.STRAIGHT_ENV, "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "WSS_PROXY",
                "DISCORD_PROXY", "TELEGRAM_PROXY", "http_proxy", "https_proxy",
                "all_proxy", "no_proxy", "wss_proxy")
 _CREDENTIAL_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,127}\Z")
@@ -67,9 +68,15 @@ def _collect(orch) -> str:
         value = row.get("layer") if isinstance(row, dict) else None
         return value if isinstance(value, str) and value in env_provenance.LABELS else "unknown"
 
-    proxies = [f"{name} ({layer(name)})" for name in _PROXY_KEYS if env_str(name)]
-    proxy_status = (_listed(proxies) + "; configured only, actual route unverified"
-                    if proxies else "no proxy environment variable configured; actual route unverified")
+    # H281 — the one way every request of the hub takes, and the variables that are set beside it.
+    proxies = [f"{other_spelling(name) or name} ({layer(name)})" for name in _PROXY_KEYS if env_str(name)]
+    try:
+        proxy_status = outbound.describe()
+        repair = outbound.policy().problem
+    except Exception:
+        proxy_status, repair = "unavailable", ""
+    if proxies:
+        proxy_status += f". Set: {_listed(proxies)}"
 
     try:
         inventory = support_bundle._credentials()
@@ -101,6 +108,40 @@ def _collect(orch) -> str:
     except Exception:
         handle_status = "unavailable"
 
+    # H035/H493 — which keys a script or a local server uses without holding them, and which
+    # a server still holds itself.
+    try:
+        gate = getattr(orch, "credential_boundary", None)
+        servers = list(getattr(getattr(orch, "mcp", None), "servers", {}).values())
+        coverage = gate.status(servers=servers) if gate is not None else None
+        if coverage is None or coverage.get("problem"):
+            raise ValueError("no usable boundary status")
+        exchanged = _listed([row["name"] for row in coverage["bindings"] if _safe(row["name"])])
+        held = _listed([f"{row['server']} ({', '.join(row['names'])})" for row in coverage["uncovered_servers"]])
+        stopped = _listed([f"{row['server']} ({', '.join(row['names'])})" for row in coverage["refused_servers"]])
+        boundary_status = (f"{exchanged}; MCP servers holding a real key: {held}; "
+                           f"not started because they would: {stopped}")
+    except Exception:
+        boundary_status = "unavailable"
+
+    # H645 — whether the programs the hub starts are held to the owner's network lists.
+    try:
+        programs = child_network.status()
+        opened = _listed([name for name in programs["open"] if _safe(name)]) if programs["open"] else "none"
+        if programs.get("problem"):
+            program_status = programs["problem"]
+        elif not programs["restricted"]:
+            program_status = "not restricted (no refused websites, no host list)"
+        elif programs["can_hold"]:
+            program_status = f"held to your lists; let out: {opened}"
+        else:
+            program_status = f"cannot be held on this machine, so not started; let out: {opened}"
+        if programs.get("unknown_addresses"):
+            program_status += (f"; the addresses of {programs['unknown_addresses']} refused websites are not known, "
+                               "so under another name they are not recognised")
+    except Exception:
+        program_status = "unavailable"
+
     if not persistent or ledger_error or not counts_available:
         next_step = ("Check /api/admin/network/calls and the hub log; repair unavailable "
                      "ledger or count data before treating this as complete history.")
@@ -110,18 +151,20 @@ def _collect(orch) -> str:
     elif handle_status == "unavailable":
         next_step = ("Stored secret handle names are unavailable. Check the secret broker "
                      "before relying on this status.")
-    elif proxies:
-        next_step = ("Proxy routing is unverified. Check the specific client transport and "
-                     "CA trust before relying on this proxy configuration.")
+    elif repair:
+        next_step = (f"Repair {outbound.SHOWN} (docs/PROXY.md) and start Nerva again; {outbound.SHOWN}=direct "
+                     "goes out without a proxy.")
     else:
         next_step = ("No action indicated by this snapshot. If a selected cloud service "
                      "reports an authentication failure, check that provider's credential "
                      "source; local-only use needs no cloud key.")
 
     reply = "\n".join(("Egress status", f"Ledger: {ledger_status}", counts,
-                       f"Outbound proxy: {proxy_status}",
+                       f"Way out: {proxy_status}",
                        f"Credential sources (environment layer only): {credential_status}",
                        f"Secret handles: {handle_status}",
+                       f"Keys exchanged at the hub's boundary: {boundary_status}",
+                       f"Commands, hooks and local MCP servers: {program_status}",
                        "Coverage: instrumented model and plugin attempts only; zero is not proof of no network egress.",
                        f"Next: {next_step}"))
     try:

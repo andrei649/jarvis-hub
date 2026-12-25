@@ -1,4 +1,5 @@
-"""Admission against recorded UTC spend, including known costs in an open turn."""
+"""Whether today's UTC spend leaves room for cloud work: asked when a route is chosen and again for
+each request. What one request may cost is set aside by ``cloud_ledger``."""
 from __future__ import annotations
 
 import math
@@ -27,38 +28,74 @@ def effective_cap(router) -> float | None:
         return None
 
 
+UNREADABLE_LIMIT = "Cannot verify the daily cloud limit. Check Provider Quota and Settings before retrying."
+UNREADABLE_SPEND = "Cannot verify daily cloud spending. Check the local usage record before retrying."
+
+
+def saved_cap() -> float | None:
+    """The saved limit alone, for a request that no router chose (the approval judge, a video)."""
+    return effective_cap(_NoRouter)
+
+
+class _NoRouter:
+    _daily_cost_cap = 0
+
+
 def _reason(router) -> str:
-    """A positive cap stops further cloud work when the meter cannot be trusted."""
+    """A positive cap stops further cloud work once it is reached, or when the meter cannot be
+    trusted. What one request may still cost is for ``cloud_ledger.admit``, which knows it."""
     cap = effective_cap(router)
     if cap is None:
-        return "Cannot verify the daily cloud limit. Check Provider Quota and Settings before retrying."
+        return UNREADABLE_LIMIT
     if not cap:
         return ""
-    from agents.core import cost_tracker
-    from agents.core.turn_usage import current_turn_usage
+    from . import cloud_ledger
 
-    unavailable = "Cannot verify daily cloud spending. Check the local usage record before retrying."
+    if cloud_ledger.in_flight():
+        return ""
     try:
-        report = cost_tracker.daily_report()
-        if report["today_unpriced_calls"]:
-            return "A call today has no known price. The daily cloud limit holds further cloud requests until the next UTC day."
-        spent = report["today_usd"]
-        turn = current_turn_usage()
-        if turn is not None:
-            spent += turn.known_cost_usd()
+        return cloud_ledger.does_not_fit(cloud_ledger.standing(), cap, 0.0)
     except Exception:
-        return unavailable
-    if not math.isfinite(spent) or spent < 0:
-        return unavailable
-    if spent >= cap:
-        return "The daily cloud limit was reached. Check Provider Quota or wait for the next UTC day."
-    return ""
+        return UNREADABLE_SPEND
+
+
+def _too_little(router) -> str:
+    """No route is chosen while less is free than the smallest request that did not fit today: the
+    turn would only be refused, where a local model can answer it."""
+    from . import cloud_ledger
+
+    cap = effective_cap(router)
+    if not cap or cloud_ledger.in_flight():
+        return ""
+    try:
+        now = cloud_ledger.standing()
+    except Exception:
+        return UNREADABLE_SPEND
+    short = now["short_usd"] or 0.0
+    if now["counted_usd"] + short <= cap:
+        return ""
+    return (f"{cloud_ledger.dollars(max(0.0, cap - now['counted_usd']))} of the daily cloud limit is free, less than the "
+            f"smallest request that did not fit today ({cloud_ledger.dollars(short)}). Check Provider Quota or raise the "
+            "limit in Settings.")
+
+
+def blocked(router) -> str:
+    """Why no cloud route is chosen now, or empty; for a caller that reports it itself."""
+    return _reason(router) or _too_little(router)
 
 
 def refusal(router) -> str:
+    return _noted(blocked(router))
+
+
+def request_refusal(router) -> str:
+    """:func:`refusal` for one request, or a model the owner chose by name: only a limit that is reached."""
+    return _noted(_reason(router))
+
+
+def _noted(reason: str) -> str:
     from agents.core.turn_notices import record_turn_notice
 
-    reason = _reason(router)
     if reason:
         record_turn_notice("daily_cloud_spend", reason)
     return reason

@@ -124,14 +124,14 @@ async def test_finish_settles_the_message_and_sends_the_overflow_as_new_messages
     draft = TelegramDraft(channel, 7, interval=0.0, clock=_clock([0.0, 1.0, 2.0, 3.0]))
     await draft.push("first ")
     long_tail = "\n\n".join("para " * 400 for _ in range(4))
-    assert await draft.finish("**first**\n\n" + long_tail) is True
+    assert bool(await draft.finish("**first**\n\n" + long_tail)) is True
     edits = _edits(channel.client)
     assert edits[-1]["message_id"] == 101 and edits[-1]["text"].startswith("<b>first</b>")
     assert " ▍" not in edits[-1]["text"]
     extra = _sends(channel.client)[1:]
     assert len(extra) >= 1 and all(len(b["text"]) <= TELEGRAM_MAX_MESSAGE_LENGTH for b in extra)
     assert draft.finished is True
-    assert await draft.finish("again") is False
+    assert bool(await draft.finish("again")) is False
     before = len(channel.client.posts)
     await draft.push("late")
     assert len(channel.client.posts) == before
@@ -142,7 +142,7 @@ async def test_markup_telegram_rejects_is_retried_as_plain_text():
     channel = _channel({"editMessageText": [400, 200]})
     draft = TelegramDraft(channel, 7, interval=0.0, clock=_clock([0.0, 1.0, 2.0]))
     await draft.push("a ")
-    assert await draft.finish("`code` here") is True
+    assert bool(await draft.finish("`code` here")) is True
     edits = _edits(channel.client)
     assert edits[0]["text"] == "<code>code</code> here" and edits[0]["parse_mode"] == "HTML"
     assert edits[1] == {"chat_id": 7, "message_id": 101, "text": "code here"}
@@ -154,7 +154,7 @@ async def test_uncertain_edit_stops_the_draft_without_a_duplicate_send():
     draft = TelegramDraft(channel, 7, interval=0.0, clock=_clock([0.0, 1.0, 2.0, 3.0]))
     await draft.push("hello ")
     await draft.push("there ")
-    assert await draft.finish("hello there") is False
+    assert bool(await draft.finish("hello there")) is False
     assert len(_sends(channel.client)) == 1 and len(_edits(channel.client)) == 1
 
 
@@ -164,7 +164,7 @@ async def test_definite_edit_rejection_keeps_the_final_fresh_send_fallback():
     draft = TelegramDraft(channel, 7, interval=0.0, clock=_clock([0.0, 1.0, 2.0]))
     await draft.push("hello ")
     await draft.push("there ")
-    assert await draft.finish("hello there") is True
+    assert bool(await draft.finish("hello there")) is True
     assert _sends(channel.client)[-1] == {
         "chat_id": 7, "text": "hello there", "parse_mode": "HTML"}
 
@@ -173,10 +173,10 @@ async def test_definite_edit_rejection_keeps_the_final_fresh_send_fallback():
 async def test_a_draft_that_never_started_sends_normally_and_nothing_sends_nothing():
     channel = _channel()
     draft = TelegramDraft(channel, 7)
-    assert await draft.finish("plain reply") is True
+    assert bool(await draft.finish("plain reply")) is True
     assert _sends(channel.client) == [{"chat_id": 7, "text": "plain reply", "parse_mode": "HTML"}]
     draft = TelegramDraft(channel, 7)
-    assert await draft.finish("   ") is False
+    assert bool(await draft.finish("   ")) is False
     assert len(channel.client.posts) == 1
 
 

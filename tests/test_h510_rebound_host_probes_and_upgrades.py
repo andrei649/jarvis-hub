@@ -37,6 +37,7 @@ from agents import web  # noqa: E402
 from agents.core import host_policy, profile_endpoint, safe_mode  # noqa: E402
 from agents.core.kanban import dashboard_api  # noqa: E402
 from agents.core.routers import hermes_runtime, kanban, ops  # noqa: E402
+from agents.core.security import socket_tickets  # noqa: E402
 from tests._route_introspect import (  # noqa: E402
     iter_effective_routes,
     iter_mounts,
@@ -416,7 +417,10 @@ UPGRADES = {
 
 def test_every_upgrade_route_is_proved_here():
     served = {route.path for route in iter_websocket_routes(web.app)}
-    assert served == set(UPGRADES), (
+    # H177: /chat/wire opens with a single-use ticket, not with a credential or the local bypass,
+    # so the credential proofs below do not fit it. tests/test_h177_reconnect_replay.py holds it
+    # to a rebound Host, a foreign Origin and every misuse of a ticket.
+    assert served == {*UPGRADES, "/chat/wire"}, (
         "a WebSocket route was added or removed: the HTTP Host guard does not cover an "
         "upgrade, so add it to UPGRADES and it is held to every proof below")
 
@@ -460,12 +464,14 @@ def test_upgrade_refusal_is_the_same_whatever_credential_is_offered(
     reached = setup(monkeypatch)
     monkeypatch.setattr(web, "ADMIN_TOKEN", OWNER_TOKEN)
     in_header = {"extra": [("x-admin-token", OWNER_TOKEN)]}
-    in_subprotocol = {"subprotocols": [protocol, f"nerva-admin.{OWNER_TOKEN}"]}
+    ticket = socket_tickets.issue({"nerva-kanban": "kanban"}.get(protocol, "hermes"), "owner",
+                                  [(b"x-admin-token", OWNER_TOKEN.encode())])
+    in_subprotocol = {"subprotocols": [protocol, f"nerva-ticket.{ticket}"]}
     offers = {
         "nothing": {},
         "a wrong credential": {"extra": [("x-admin-token", "synthetic-h510-wrong-token")]},
         "the owner credential in a header": in_header,
-        "the owner credential in a subprotocol": in_subprotocol,
+        "the owner's ticket in a subprotocol": in_subprotocol,
     }
     # Under the hub's own name the credential is what decides.
     own = {"host": OWN_HOST, "origin": f"http://{OWN_HOST}"}

@@ -15,10 +15,10 @@ data for good, later a session purge or a memory forget):
   accept or edit on it (the ``permission_ledger.apply_grant`` rule): a machine decider
   such as ``policy`` is refused, and so is any other decision.
 
-``settings.voice_command`` has an exact kernel registration and can enter the
-``enforce`` queue with signed evidence; its tier-three human floor remains.
-``settings.retention`` is still unregistered and strict intake refuses it.
-``hold`` refuses classified intake too. No settings wildcard is registered.
+Every built-in kind has an exact kernel registration (``kernel/registry.py``), so under
+``JARVIS_TASK_MEDIATION=enforce`` its card enters the queue with a signed receipt; whatever
+the kernel answers, tier three keeps it waiting for a person. ``hold`` refuses them all.
+There is no prefix rule: a new kind is refused under ``enforce`` until it is registered.
 """
 
 from __future__ import annotations
@@ -32,8 +32,9 @@ logger = logging.getLogger("jarvis.autonomy.irreversible")
 
 #: ``RiskTier.IRREVERSIBLE_OR_MONEY``: the policy always asks.
 RISK_TIER = 3
-#: Deciders that are not a person (the ``permission_ledger`` / ``goal_contract`` set).
-MACHINE_DECIDERS = frozenset({"policy", "system", "kernel", "auto", "worker", "scheduler", ""})
+#: Deciders that are not a person (``worker.MACHINE_DECIDERS``; this module stays free of it).
+MACHINE_DECIDERS = frozenset({"policy", "system", "kernel", "auto", "worker", "scheduler", "",
+                              "smart_approval", "owner_once", "consent", "aux_llm", "runtime"})
 #: The decisions that approve a task.
 HUMAN_DECISIONS = frozenset({"accept", "approve", "edit"})
 
@@ -43,8 +44,15 @@ BUILTIN_KINDS: dict[str, tuple[str, str]] = {
     "settings.retention": ("agents.core.retention", "apply_approved"),   # H262
     "settings.voice_command": ("agents.core.voice.command_settings", "apply_approved"),   # H613
     "memory.forget": ("agents.core.memory.removal", "apply_approved"),
+    # H218: erasing the kept copies of deleted chats, the step after which no undo is left.
+    "session.purge": ("agents.core.session_prune", "apply_approved"),
+    # H064: a conversation /save'd from chat while the Action Kernel is on.
+    "report.export": ("agents.core.session_save", "apply_approved"),
     "backup.restore": ("agents.core.backup", "apply_approved"),   # H010: staged, then the hub restarts
     "skills.tap_add": ("agents.core.skills.taps", "apply_approved"),   # H025: a skill source is a trust root
+    # H352: a repository skills may be published to, and each pull request opened or closed there.
+    "skills.publish_target": ("agents.core.skills.publish_targets", "apply_target"),
+    "skills.publish": ("agents.core.skills.remote_publish", "apply_approved"),
     # G21 · H142: the HUD file browser's rename and delete, re-walked before they apply.
     "files.delete": ("agents.core.file_browser", "apply_approved"),
     "files.rename": ("agents.core.file_browser", "apply_approved"),
@@ -54,22 +62,41 @@ BUILTIN_KINDS: dict[str, tuple[str, str]] = {
     "hooks.define": ("agents.core.hooks.store", "apply_approved"),
     # H566: installing a third-party author's extension package (signed, sandbox-verified).
     "extensions.install": ("agents.core.extensions.submission", "apply_approved"),
+    # H353: installing a capability Nerva generated itself, signed and sandbox-only.
+    "skill.install": ("agents.core.acquisition.approval", "apply_approved"),
     # H624: updating the hub's own code, rolling it back, and which commits it may update to.
     "hub.update": ("agents.core.hub_update_apply", "apply_approved"),
     "hub.restart": ("agents.core.hub_restart_apply", "apply_approved"),
+    # H160: the restart asked for in the HUD, where the owner's approval mode asks first.
+    "host.control": ("agents.core.hub_restart_request", "apply_approved"),
     "hub.update_rollback": ("agents.core.hub_update_apply", "apply_approved"),
     "hub.update_trust": ("agents.core.hub_update_apply", "apply_approved"),
+    # A local model download starts when the owner accepts it; the hub shows how it goes.
+    "model.pull": ("agents.core.llm.model_setup", "apply_approved"),
+    # What the Media Director plays or stops: the kernel asks for a person each time.
+    "media.present": ("agents.core.media_approval", "apply_approved"),
+    "media.restore": ("agents.core.media_approval", "apply_approved"),
 }
 _APPLY: dict[str, Apply] = {}
 #: Kinds some processes must leave for another one: kind → (module, function), the
 #: function answering ``task`` with a reason to leave it APPROVED here, or None.
 BUILTIN_HOLDS: dict[str, tuple[str, str]] = {
     "memory.forget": ("agents.core.memory.removal", "held_here"),
+    "session.purge": ("agents.core.session_prune", "held_here"),
     "backup.restore": ("agents.core.backup", "restore_held_here"),   # H010 review r6
     # H624: only the hub can restart itself into the new (or previous) code.
     "hub.update": ("agents.core.hub_update_apply", "held_here"),
     "hub.restart": ("agents.core.hub_restart_apply", "held_here"),
+    "host.control": ("agents.core.hub_restart_request", "held_here"),
     "hub.update_rollback": ("agents.core.hub_update_apply", "held_here"),
+    # H089: only the hub has the channels an approved reply goes out on.
+    "channel.reply": ("agents.core.channel_reply", "held_here"),
+    "model.pull": ("agents.core.llm.model_setup", "held_here"),
+    # H353: only the hub offers an installed capability to its agents.
+    "skill.install": ("agents.core.acquisition.approval", "held_here"),
+    # Only the hub holds the devices and what plays on them.
+    "media.present": ("agents.core.media_approval", "held_here"),
+    "media.restore": ("agents.core.media_approval", "held_here"),
 }
 
 
@@ -90,25 +117,57 @@ def _apply_for(kind: str) -> Apply | None:
     return _APPLY.get(kind)
 
 
-def enqueue(orch: Any, kind: str, *, title: str, payload: dict, preview: dict) -> dict:
+#: The longest title a signed receipt binds (``mediation._title``).
+TITLE_MAX = 512
+#: Room the task's other signed fields (title, receipt, ids) take next to the payload.
+_SIGNED_FIELDS_BYTES = 4096
+
+
+def card_title(text: str, limit: int = TITLE_MAX) -> str:
+    """*text* as one line a receipt can bind: a control character is written out (``\\x1b``)
+    and a line over *limit* loses its middle, marked with ``…`` (a file's name and
+    its folder are at the ends; the card's preview holds the whole of a title)."""
+    line = "".join(f"\\x{ord(ch):02x}" if ord(ch) < 32 or ord(ch) == 127 else ch for ch in str(text)).strip()
+    if len(line) <= limit:
+        return line
+    head = limit // 2
+    return f"{line[:head]}…{line[-(limit - head - 1):]}"
+
+
+def _signable(payload: dict) -> bool:
+    from .mediation import MAX_CANONICAL_BYTES, canonical_json
+
+    try:
+        # One level down, as the queue signs it (``TaskQueue._task_binding``).
+        return len(canonical_json({"payload": payload})) <= MAX_CANONICAL_BYTES - _SIGNED_FIELDS_BYTES
+    except ValueError:
+        return False
+
+
+def enqueue(orch: Any, kind: str, *, title: str, payload: dict, preview: dict, private: bool = False) -> dict:
     """Queue the owner's request for a human decision: ``{"pending": task id}``, or
     ``{"refused": reason}`` (``unknown_kind``, ``approval_queue_unavailable``,
-    ``approval_queue_refused``) — never a write."""
+    ``approval_queue_refused``; under ``enforce`` also ``request_cannot_be_signed``, with a
+    ``detail`` for the owner) — never a write. A *private* card is not pushed to a channel."""
     if kind not in kinds():
         return {"refused": "unknown_kind"}
+    from .mediation import CANNOT_BE_SIGNED
     from .queue import HubRestartActive, HubRestartReplay, HubUpdateActive
 
     worker = getattr(orch, "autonomy", None) if orch is not None else None
     govern = getattr(worker, "govern_enqueue", None)
     if not callable(govern):
         return {"refused": "approval_queue_unavailable"}
+    card = {**payload, "risk_tier": RISK_TIER, "reversible": False, "preview": preview}
+    if getattr(getattr(worker, "queue", None), "mediation_mode", "off") == "enforce" and not _signable(card):
+        logger.warning("a %s request does not fit on a signed card", kind)
+        return {"refused": "request_cannot_be_signed", "detail": CANNOT_BE_SIGNED}
     try:
         task_id = govern(
-            agent="owner", kind=kind, title=title,
-            payload={**payload, "risk_tier": RISK_TIER, "reversible": False, "preview": preview},
+            agent="owner", kind=kind, title=card_title(title), payload=card,
             risk_tier=RISK_TIER, autonomy_level="ask", origin="manual",
             # Keep reviewed private memory IDs in the local decision inbox.
-            **({"attention_mode": "none"} if kind == "memory.forget" else {}),
+            **({"attention_mode": "none"} if private or kind == "memory.forget" else {}),
         )
     except HubUpdateActive:
         # A different signed update card already owns the durable singleton.
@@ -184,4 +243,4 @@ async def execute(task: Any, *, orch: Any) -> dict:
         return {"status": "failed", "reason": "apply_failed"}
 
 
-__all__ = ["HUMAN_DECISIONS", "MACHINE_DECIDERS", "RISK_TIER", "enqueue", "execute", "held_here", "kinds", "pending", "register"]
+__all__ = ["HUMAN_DECISIONS", "MACHINE_DECIDERS", "RISK_TIER", "TITLE_MAX", "card_title", "enqueue", "execute", "held_here", "kinds", "pending", "register"]

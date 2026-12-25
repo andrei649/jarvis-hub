@@ -105,12 +105,16 @@ _UNCAPPED_AT_0 = "more-loosens, 0 uncapped"
 FORCED_SETTINGS: dict[str, object] = {
     "llm.inbound_actuation": _ON_LOOSENS,
     "llm.internal_actuation": _ON_LOOSENS,
+    "llm.chat_cloud_models": _ON_LOOSENS,
     "llm.tool_loop_enabled": _ON_LOOSENS,
     "llm.kanban": _ON_LOOSENS,
     "llm.kanban_dispatch": _ON_LOOSENS,
     "llm.kanban_network_attachments": _ON_LOOSENS,
     "llm.kanban_max_workers": _MORE_LOOSENS,
     "llm.kanban_max_workers_per_agent": _MORE_LOOSENS,
+    "llm.kanban_failure_limit": _MORE_LOOSENS,
+    "llm.kanban_planning_daily": _MORE_LOOSENS,
+    "llm.kanban_auto_decompose_per_tick": _MORE_LOOSENS,
     "autonomy.earned_autonomy_enabled": _ON_LOOSENS,
     "ambient.enabled": _ON_LOOSENS,
     "acquisition.enabled": _ON_LOOSENS,
@@ -129,7 +133,9 @@ FORCED_SETTINGS: dict[str, object] = {
     "autonomy.worktree_auto_reclaim": _ON_LOOSENS,          # G18: removes worktrees on the tick
     "channels.rate_limit": _MORE_LOOSENS,
     "channels.max_inbound_media_bytes": _MORE_LOOSENS,
+    "channels.max_inbound_voice_seconds": _MORE_LOOSENS,
     "learning.review_daily_budget": _MORE_LOOSENS,
+    "llm.model_catalog_refresh": _ON_LOOSENS,               # H369: a request nobody asked for
     # H378: a higher line, or 0 (never ask), asks before fewer expensive models.
     "llm.cost_confirm_usd_per_mtok": _UNCAPPED_AT_0,
     # A list: only the shipped names the owner also kept, in the owner's order.
@@ -231,6 +237,20 @@ def stricter(key: str, owner, shipped):
     order = list(rule)
     owner_rank = order.index(owner) if owner in order else len(order)
     return order[min(owner_rank, order.index(shipped))]
+
+
+def served(key: str, value) -> tuple[bool, object]:
+    """Whether a hub in safe mode has the setting *key* at all when its value is *value*,
+    and the value it has: what :func:`override_settings` does to one setting, whether or not
+    safe mode is on here (a view of a normal hub names it)."""
+    if key in FORCED_SETTINGS:
+        return True, stricter(key, value, shipped_default(key))
+    if key in UNSEEDED_SETTINGS:
+        return False, None
+    if key in ABSENT_SETTINGS:
+        kept = stricter_overrides(value)
+        return bool(kept), kept or None
+    return True, value
 
 
 def override_settings(flat: dict) -> dict:

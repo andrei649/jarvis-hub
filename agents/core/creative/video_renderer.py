@@ -6,8 +6,8 @@ Bridges ``creative/video_pipeline.py`` (pure production planner) to local offlin
   serialization from ``plan_localization`` tracks or cue lists, sanitizing control characters,
   blank-line cue splits, and ``-->`` header injection.
 * ``render_video_plan_local(...)`` — governed local ``ffmpeg`` renderer over approved workspace
-  roots with zero network protocols (``-protocol_whitelist file,pipe``), ``OwnedJobProcess``
-  containment on Windows, atomic output swap, and SHA-256 provenance receipts.
+  roots with zero network protocols and no playlists or manifests (``local_media.LOCAL_INPUT``),
+  ``OwnedJobProcess`` containment on Windows, atomic output swap, and SHA-256 provenance receipts.
 * **Publish remains held**: rendering produces a local reviewable ``.mp4`` + provenance receipt
   (``published: False``, ``release_held: True``); external publishing stays gated behind
   ``creative/publishing.py`` and the Action Kernel.
@@ -30,6 +30,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from ..env_config import env_str
+from ..local_media import LOCAL_INPUT
 from .provenance import fingerprint
 from .video_pipeline import build_video_plan, plan_localization
 
@@ -240,7 +241,7 @@ def _build_ffmpeg_command(
     post_filters = _effect_filters(effects_plan)
     concat_inputs: list[str] = []
     for idx, sc in enumerate(scenes):
-        cmd.extend(["-protocol_whitelist", "file,pipe", "-i", sc["resolved_source"]])
+        cmd.extend([*LOCAL_INPUT, "-i", sc["resolved_source"]])
         dur = sc["seconds"]
         chain = [
             f"trim=duration={dur:.3f}",

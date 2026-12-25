@@ -36,9 +36,9 @@ class _RecordingGemini(GeminiBackend):
         self.calls: list[dict] = []
         self.lease_calls = 0
 
-    def acquire_lease(self):
+    def acquire_lease(self, session_id=None):
         self.lease_calls += 1
-        return super().acquire_lease()
+        return super().acquire_lease(session_id)
 
     async def generate(self, **kwargs) -> str:
         self.calls.append({**kwargs, "binding": self.current_binding()})

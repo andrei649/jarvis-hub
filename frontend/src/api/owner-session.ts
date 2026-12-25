@@ -1,11 +1,16 @@
 import { appUrl } from '../base-path';
+import { isNetworkedOrigin, pageOriginHeaders } from './page-origin';
 /* Owner browser sign-in for a networked Nerva (H509). The hub keeps the session in an
    HttpOnly cookie the page never sees; what the page holds is the session's CSRF token,
    in memory only, which it echoes in X-CSRF-Token on every write. On a loopback origin
    none of this runs: a fresh box trusts a direct loopback browser exactly as before. */
 
-const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
-const PROFILE_LOOPBACK = /^nerva-[0-9a-f]{32}\.localhost$/;
+export { isNetworkedOrigin };
+
+/** What this browser can do from where it is, as the hub decides it: open a session with
+    the owner secret, use a session, or authenticate with a header token (the owner's or a
+    guest's). */
+export type Capabilities = { password: boolean; token: boolean; session: boolean };
 
 export type OwnerSession = {
   signed_in: boolean;
@@ -13,20 +18,17 @@ export type OwnerSession = {
   expires_at?: number;
   idle_expires_at?: number;
   sign_in_available?: boolean;
-  reason?: string;
+  capabilities?: Capabilities;
+  /** A guest token works on the hub now, so one can be used here whatever `reason` says. */
+  guest_token_available?: boolean;
+  /** Why `sign_in_available` is false: the error a sign-in from here would meet. */
+  reason?: 'origin_mismatch' | 'no_owner_credential' | 'https_required';
 };
 
 let _session: OwnerSession | null = null;
 let _loading: Promise<OwnerSession> | null = null;
 const _subs = new Set<(s: OwnerSession | null, wanted: boolean) => void>();
 let _wanted = false;
-
-/** True when the HUD was opened by a network name or address, not loopback. */
-export function isNetworkedOrigin(): boolean {
-  if (typeof window === 'undefined' || !window.location) return false;
-  const host = (window.location.hostname || '').toLowerCase();
-  return !!host && !LOOPBACK.has(host) && !PROFILE_LOOPBACK.test(host);
-}
 
 export function ownerSession(): OwnerSession | null { return _session; }
 export function csrfToken(): string { return _session?.signed_in ? _session.csrf || '' : ''; }
@@ -48,11 +50,16 @@ export function requireSignIn(): void {
   if (!_wanted) { _wanted = true; publish(); }
 }
 
+/** Close the sign-in screen: this browser goes on with the owner token it keeps. */
+export function dismissSignIn(): void {
+  if (_wanted) { _wanted = false; publish(); }
+}
+
 /** Read the session from the hub (once; `force` re-reads, e.g. after a CSRF refusal). */
 export function loadOwnerSession(force = false): Promise<OwnerSession> {
   if (_loading && !force) return _loading;
   _loading = fetch(appUrl('/api/auth/session'), {
-    headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store',
+    headers: { Accept: 'application/json', ...pageOriginHeaders() }, credentials: 'same-origin', cache: 'no-store',
   }).then(async (res) => {
     const body = res.ok ? await res.json() as OwnerSession : { signed_in: false };
     _session = body;
@@ -68,14 +75,14 @@ export function loadOwnerSession(force = false): Promise<OwnerSession> {
 
 export type SignInResult = { ok: true } | { ok: false; status: number; message: string; retryAfter?: number };
 
-/** Exchange the owner secret for the session cookie. The secret is never stored. */
-export async function signIn(secret: string): Promise<SignInResult> {
+/** Exchange the owner secret, or a one-time code (H159), for the session cookie. Neither is stored. */
+export async function signIn(entered: string, as: 'secret' | 'code' = 'secret'): Promise<SignInResult> {
   let res: Response;
   try {
     res = await fetch(appUrl('/api/auth/login'), {
       method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ secret }),
+      body: JSON.stringify({ [as]: entered }),
     });
   } catch {
     return { ok: false, status: 0, message: 'The hub could not be reached.' };
@@ -83,17 +90,40 @@ export async function signIn(secret: string): Promise<SignInResult> {
   let body: any = {};
   try { body = await res.json(); } catch { /* non-JSON answer */ }
   if (res.ok && body?.signed_in) {
-    _session = { signed_in: true, csrf: body.csrf, expires_at: body.expires_at, sign_in_available: true };
+    _session = { signed_in: true, csrf: body.csrf, expires_at: body.expires_at, sign_in_available: true,
+      guest_token_available: _session?.guest_token_available };
     _loading = Promise.resolve(_session);
     _wanted = false;
     publish();
     return { ok: true };
   }
   const retryAfter = Number(res.headers.get('Retry-After')) || body?.retry_after_seconds || undefined;
-  const message = res.status === 401 ? "That is not this hub's owner secret."
+  const message = res.status === 401 && as === 'secret' ? "That is not this hub's owner secret."
     : res.status === 429 ? `Too many failed attempts. Try again in ${Math.max(1, Math.ceil((retryAfter || 60) / 60))} min.`
     : (typeof body?.message === 'string' && body.message) || `Sign-in failed (${res.status}).`;
   return { ok: false, status: res.status, message, retryAfter };
+}
+
+/** The identity provider the owner may sign in with from here, or null (H159). */
+export async function outsideProvider(): Promise<{ name: string } | null> {
+  try {
+    const res = await fetch(appUrl('/api/auth/providers'), { credentials: 'same-origin', cache: 'no-store',
+      headers: { Accept: 'application/json', ...pageOriginHeaders() } });
+    const listed = res.ok ? (await res.json())?.providers : null;
+    const row = Array.isArray(listed) ? listed.find((p) => p?.id === 'oidc') : null;
+    return row ? { name: String(row.name || 'identity provider') } : null;
+  } catch { return null; }
+}
+
+/** Leave for the provider's own page. It sends the browser back to the hub, which opens the session. */
+export async function signInAtProvider(): Promise<string> {
+  try {
+    const res = await fetch(appUrl('/api/auth/oidc/start'), { method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      redirect: 'error', headers: { Accept: 'application/json' } });
+    const body = await res.json();
+    if (res.ok && /^https?:\/\//.test(String(body?.url))) { window.location.assign(body.url); return ''; }
+    return String(body?.message || `Sign-in failed (${res.status}).`);
+  } catch { return 'The hub could not be reached.'; }
 }
 
 async function post(path: string, csrf?: string): Promise<boolean> {
@@ -106,10 +136,15 @@ async function post(path: string, csrf?: string): Promise<boolean> {
   } catch { return false; }
 }
 
+/** What is left after a sign-out: this browser could sign in, so it still can. */
+function signedOut(): OwnerSession {
+  return { signed_in: false, sign_in_available: true, guest_token_available: _session?.guest_token_available };
+}
+
 /** End this browser's session (the hub revokes it and expires the cookie). */
 export async function signOut(): Promise<boolean> {
   const ok = await post('/api/auth/logout');
-  _session = { signed_in: false, sign_in_available: true };
+  _session = signedOut();
   _loading = Promise.resolve(_session);
   _wanted = true;
   publish();
@@ -120,7 +155,7 @@ export async function signOut(): Promise<boolean> {
 export async function signOutEverywhere(): Promise<boolean> {
   const ok = await post('/api/auth/logout-all', csrfToken());
   if (ok) {
-    _session = { signed_in: false, sign_in_available: true };
+    _session = signedOut();
     _loading = Promise.resolve(_session);
     _wanted = true;
     publish();

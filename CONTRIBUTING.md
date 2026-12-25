@@ -48,6 +48,7 @@ Typical local commands, after the locked installs:
 .venv/bin/python -m pytest -q tests/test_relevant_module.py
 .venv/bin/ruff check path/to/changed.py tests/test_relevant_module.py
 cd frontend && npm run typecheck && npm run typecheck:e2e && npm test && npm run build
+cd frontend && npm run typecheck:strict   # after a change in frontend/src/workspace
 cd mobile && npm test && npx tsc --noEmit
 ```
 

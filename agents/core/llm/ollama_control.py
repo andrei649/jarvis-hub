@@ -40,8 +40,9 @@ class OllamaController:
         self,
         *,
         ollama_bin: str = "ollama",
-        server_url: str = "http://localhost:11434",
+        server_url: str | None = None,
         router=None,
+        capacity=None,
         permission_gate=None,
         enabled: bool = True,
         exec_fn: ExecFn | None = None,
@@ -52,8 +53,10 @@ class OllamaController:
         verify_delay: float = 0.75,
     ) -> None:
         self.ollama_bin = ollama_bin
-        self.server_url = server_url.rstrip("/")
+        self._server_url = server_url
         self.router = router
+        # H382: what measures the memory around a load and an unload (local_capacity.LocalCapacity).
+        self.capacity = capacity
         self.permission_gate = permission_gate
         self.enabled = bool(enabled)
         self._exec_fn = exec_fn or _default_exec
@@ -61,11 +64,15 @@ class OllamaController:
         self.timeout = timeout
         self.verify_attempts = verify_attempts
         self.verify_delay = verify_delay
-        parsed = urlparse(self.server_url)
-        self._host = parsed.hostname or "localhost"
-        self._port = parsed.port or 11434
         self._owns_client = client is None
         self._client = client
+        self._client_url = self.server_url
+        self._retired: list[Any] = []
+
+    @property
+    def server_url(self) -> str:
+        """The server the hub uses now (its router's), unless this controller was given one."""
+        return str(self._server_url or getattr(self.router, "ollama_url", None) or "http://localhost:11434").rstrip("/")
 
     def set_enabled(self, value: bool) -> None:
         self.enabled = bool(value)
@@ -103,6 +110,10 @@ class OllamaController:
             return blocked
         if self._probe():
             return self._done("ok", "start_server", already_running=True, online=True)
+        from .model_setup import is_loopback_url
+
+        if not is_loopback_url(self.server_url):
+            return self._done("failed", "start_server", reason="Ollama is set to another computer; start it there")
         blocked = self._contract_blocked("ollama.start", "start_server", agent=agent)
         if blocked:
             return blocked
@@ -121,7 +132,12 @@ class OllamaController:
             output=((result.stdout or result.stderr) or "")[:500],
         )
 
-    async def load_model(self, model: str, agent: str = "jarvis") -> dict:
+    async def load_model(self, model: str, agent: str = "jarvis", *, make_room: bool = False,
+                         refresh: bool = True) -> dict:
+        """Load *model* when it fits the memory that is free now (H382). *make_room*: the owner
+        asked that loaded models are unloaded for it, as few as it takes. Without *refresh* the
+        router is left alone: looking for its servers again closes the client of every answer
+        that is under way."""
         if not self.enabled:
             return self._done("disabled", "load_model", model=model,
                               reason="Ollama control is disabled")
@@ -143,22 +159,62 @@ class OllamaController:
                 model=model,
                 reason="Ollama server is not running; authorize and start it first",
             )
+        if self.capacity is None:
+            return await self._load(model, refresh)
+        async with self.capacity.lock:
+            async def unload(victim: str) -> bool:
+                return (await self._unload(victim, agent)).get("status") == "ok"
+
+            load = await self.capacity.before_load("ollama", model, unload=unload if make_room else None,
+                                                   in_use=getattr(self.router, "active_model", None) or "")
+            if load.refused:
+                return self._done("no_room", "load_model", model=model, **load.refusal())
+            result = await self._load(model, refresh)  # one that is loaded already is kept loaded from now on
+            if result["status"] != "ok":
+                return {**result, "unloaded": list(load.unloaded)} if load.unloaded else result
+            found = await self.capacity.after_load("ollama", load)
+        if found["resident"] is False:
+            return self._done("failed", "load_model", model=model, capacity=found["capacity"], unloaded=list(load.unloaded),
+                              reason="Ollama said it loaded the model, but does not list it as loaded")
+        return {**result, **found}
+
+    async def _load(self, model: str, refresh: bool = True) -> dict:
+        from .local_fitness import _saved_num_ctx
+
+        # With the window the chats ask for: another one would load the model again at the first message.
+        window = await asyncio.to_thread(_saved_num_ctx)
         try:
             response = await self._http_client().post("/api/generate", json={
                 "model": model,
                 "prompt": "",
                 "keep_alive": -1,
                 "stream": False,
+                **({"options": {"num_ctx": window}} if window else {}),
             })
             response.raise_for_status()
         except Exception as exc:
             return self._done("failed", "load_model", model=model, reason=str(exc))
-        await self._refresh_router()
+        if refresh:
+            await self._refresh_router()
         return self._done("ok", "load_model", model=model)
 
     async def unload_model(
-        self, model: str | None = None, agent: str = "jarvis"
+        self, model: str | None = None, agent: str = "jarvis", *, refresh: bool = True
     ) -> dict:
+        if self.capacity is None:
+            return await self._unload(model, agent, refresh)
+        async with self.capacity.lock:
+            before = await self.capacity.before_unload("ollama")
+            result = await self._unload(model, agent, refresh)
+            if result["status"] != "ok":
+                return result
+            found = await self.capacity.after_unload("ollama", before, (model,) if model else ())
+        if found["resident"]:
+            return self._done("failed", "unload_model", model=model, capacity=found["capacity"],
+                              reason="Ollama said it unloaded the model, but still lists it as loaded")
+        return {**result, **found}
+
+    async def _unload(self, model: str | None, agent: str, refresh: bool = True) -> dict:
         if not self.enabled:
             return self._done("disabled", "unload_model", model=model,
                               reason="Ollama control is disabled")
@@ -199,15 +255,17 @@ class OllamaController:
                 response.raise_for_status()
             except Exception as exc:
                 return self._done("failed", "unload_model", model=target, reason=str(exc))
-        await self._refresh_router()
+        if refresh:
+            await self._refresh_router()
         return self._done("ok", "unload_model", model=model, unloaded=targets)
 
     async def aclose(self) -> None:
         if not self._owns_client:
             return
-        closer = getattr(self._client, "aclose", None)
-        if callable(closer):
-            await closer()
+        for client in (*self._retired, self._client):
+            closer = getattr(client, "aclose", None)
+            if callable(closer):
+                await closer()
 
     def _gate(self, agent: str, action: str) -> dict | None:
         if self.permission_gate is not None and not self.permission_gate.check_call(
@@ -241,8 +299,9 @@ class OllamaController:
         return None
 
     def _probe(self) -> bool:
+        parsed = urlparse(self.server_url)
         try:
-            return bool(self._probe_fn(self._host, self._port))
+            return bool(self._probe_fn(parsed.hostname or "localhost", parsed.port or 11434))
         except Exception:
             logger.warning("Ollama probe failed", exc_info=True)
             return False
@@ -280,12 +339,19 @@ class OllamaController:
 
     def _http_client(self):
         """Create the pooled localhost client only when an HTTP operation needs it."""
-        if self._client is None:
+        if self._owns_client and (self._client is None or self._client_url != self.server_url):
             import httpx
 
-            self._client = httpx.AsyncClient(
-                base_url=self.server_url, timeout=self.timeout
-            )
+            from agents.core.outbound import client_options
+
+            from .local_keys import authorize
+
+            if self._client is not None:                # the owner gave Ollama another address
+                self._retired = [*self._retired, self._client]
+            self._client_url = self.server_url
+            self._client = httpx.AsyncClient(base_url=self._server_url or self.server_url, timeout=self.timeout,
+                                             event_hooks={"request": [authorize]},
+                                             **client_options(base_url=self._server_url or self.server_url))
         return self._client
 
     async def _refresh_router(self) -> None:

@@ -1,8 +1,13 @@
-"""Prove the asynchronous HTTPX route selected for one actual request URL."""
+"""Prove the asynchronous HTTPX route selected for one actual request URL.
+
+The owner's declared way out (``outbound.py``) is a direct route in this sense: what is at home it
+sends straight, and nothing but the owner's own declaration names its proxy."""
 from __future__ import annotations
 
 import httpcore
 import httpx
+
+from agents.core.outbound import is_the_owners_way
 
 from .data_handling import DataHandlingRefused
 
@@ -25,7 +30,7 @@ def require_direct_async_transport(client, url) -> None:
                 or getattr(selector, '__self__', None) is not client):
             raise ValueError('unsupported route selector')
         transport = selector(httpx.URL(url))
-        direct = (type(transport) is httpx.MockTransport
+        direct = (type(transport) is httpx.MockTransport or is_the_owners_way(transport)
                   or (type(transport) is httpx.AsyncHTTPTransport
                       and type(transport._pool) is httpcore.AsyncConnectionPool))
         if not direct:

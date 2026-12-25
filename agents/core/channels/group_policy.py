@@ -47,18 +47,23 @@ class GroupPolicy:
     require_mention: bool = True
     allowed_chat_ids: frozenset[str] = frozenset()
     observe_mode: bool = False
+    allowed_sender_ids: frozenset[str] = frozenset()
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> GroupPolicy:
-        """``TELEGRAM_GROUP_REQUIRE_MENTION`` / ``TELEGRAM_ALLOWED_CHAT_IDS`` / ``TELEGRAM_GROUP_OBSERVE``.
+        """``TELEGRAM_GROUP_REQUIRE_MENTION`` / ``TELEGRAM_ALLOWED_CHAT_IDS`` /
+        ``TELEGRAM_GROUP_OBSERVE`` / ``TELEGRAM_GROUP_ALLOWED_USER_IDS``.
 
-        An allowlist entry is a chat id, or ``chat_id:thread_id`` for one forum topic.
+        A chat allowlist entry is a chat id, or ``chat_id:thread_id`` for one forum topic.
+        The sender list (H059) only narrows who is heard in a room: a sender it names still
+        has to be paired or on the owner's list, and direct messages never look at it.
         """
         env = os.environ if environ is None else environ
         return cls(
             require_mention=_flag(env.get("TELEGRAM_GROUP_REQUIRE_MENTION"), default=True),
             allowed_chat_ids=frozenset(_csv(env.get("TELEGRAM_ALLOWED_CHAT_IDS"))),
             observe_mode=_flag(env.get("TELEGRAM_GROUP_OBSERVE"), default=False),
+            allowed_sender_ids=frozenset(_csv(env.get("TELEGRAM_GROUP_ALLOWED_USER_IDS"))),
         )
 
     def chat_allowed(self, chat_id: Any, thread_id: Any = None) -> bool:
@@ -68,6 +73,10 @@ class GroupPolicy:
         if thread_id is not None and f"{chat}:{thread_id}" in self.allowed_chat_ids:
             return True
         return chat in self.allowed_chat_ids
+
+    def sender_allowed(self, sender_id: Any) -> bool:
+        """Whether *sender_id* may be heard in a room (an unnamed sender never passes a list)."""
+        return not self.allowed_sender_ids or str(sender_id) in self.allowed_sender_ids
 
 
 @dataclass(frozen=True)
@@ -84,6 +93,7 @@ def gate_message(
     chat_id: Any,
     text: str,
     thread_id: Any = None,
+    sender_id: Any = None,
     entities: Iterable[Any] = (),
     reply_to_from_id: Any = None,
     bot_id: Any = None,
@@ -101,6 +111,8 @@ def gate_message(
         return GateDecision(DROP, "unknown_chat_type", text)
     if not policy.chat_allowed(chat_id, thread_id):
         return GateDecision(DROP, "chat_not_allowed", text)
+    if not policy.sender_allowed(sender_id):
+        return GateDecision(DROP, "sender_not_allowed", text)
     addressed, stripped = _addressed(
         text,
         entities,

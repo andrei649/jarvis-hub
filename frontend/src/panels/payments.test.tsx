@@ -10,6 +10,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { PaymentsPanel } from './payments';
+import { showDateTime } from '../clock';
 
 const M1 = {
   id: 'mnd_abc',
@@ -82,7 +83,7 @@ describe('PaymentsPanel — the mandate ledger and the request gate, without imp
     expect(screen.getByText('remaining —')).toBeTruthy();
     expect(screen.queryByText('remaining 20')).toBeNull();
     // expiry in the past → the expired tag plus the note saying the comparison is derived.
-    expect(screen.getByText('expired 2020-01-01 00:00:00Z')).toBeTruthy();
+    expect(screen.getByText(`expired ${showDateTime('2020-01-01T00:00:00Z')}`)).toBeTruthy();
     expect(screen.getByText(/is derived here from/)).toBeTruthy();
   });
 

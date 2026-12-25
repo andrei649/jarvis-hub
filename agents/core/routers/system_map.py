@@ -10,7 +10,9 @@ Rules this surface lives by (plan: docs/superpowers/plans/2026-08-31-live-system
 
 - **One bounded read.** Every reducer composes *existing* cached readers
   (tracer rollups, plugin honesty verdicts, kernel metrics, egress tallies,
-  queue stats). Nothing here probes the network or blocks the event loop.
+  queue stats). No reducer probes the network or blocks the event loop; the route
+  first asks the Apple Health bridge, for two seconds at most, and that answer is
+  kept (``plugins.honesty.check_bridges``).
 - **Unknown never renders green.** A reader that raises, or a subsystem with
   no evidence, reduces to ``unknown`` — a first-class, visibly gray state.
 - **Payload-free.** Statuses, counts and model/backend names only — never task
@@ -186,6 +188,9 @@ def _reduce_plugin_honesty(orch, ctx) -> dict:
     )
 
     counts = {"live": 0, "needs_config": 0, "unknown": 0}
+    failed = getattr(getattr(orch, "plugin_manager", None), "failed", None)
+    if isinstance(failed, dict) and failed:
+        counts["failed"] = len(failed)          # not in the registry, so not in the loop below
     mock_active = 0
     for pid, plugin in plugins.items():
         configured, source = _safe(lambda p=plugin: runtime_configuration(p), (False, ""))
@@ -204,8 +209,8 @@ def _reduce_plugin_honesty(orch, ctx) -> dict:
     violations = ctx.get("egress_violations", [])
     if violations:
         status = "attention"  # a LOCAL_ONLY plugin made an external call
-    elif mock_active:
-        status = "degraded"  # something is actively serving mock data
+    elif mock_active or counts.get("failed"):
+        status = "degraded"  # something is actively serving mock data, or could not start
     else:
         status = "ok"
     stats = dict(counts, mock_active=mock_active, egress_violations=len(violations))
@@ -397,7 +402,11 @@ async def system_map_page(request: Request):
 @router.get("/api/system-map", dependencies=[Depends(user_guard)])
 async def system_map_feed():
     """Live subsystem-health snapshot driving the map — read-only."""
+    from agents.core.plugins.honesty import check_bridges
+
+    orch = get_orch()
+    await check_bridges(orch)
     egress = await asyncio.to_thread(_egress_snapshot)
-    feed = build_system_map(get_orch(), egress=egress)
+    feed = build_system_map(orch, egress=egress)
     feed["topology"] = load_topology()
     return nocache_json(feed)

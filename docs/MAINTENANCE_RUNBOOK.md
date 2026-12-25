@@ -48,14 +48,52 @@ Everything else is reproducible from git + `pip install`.
 ## 4. Backup & restore (do this before ANY upgrade or experiment)
 
 ```bash
-scripts/backup-data.sh                # or backup-data.ps1 on Windows → ./backups/
-scripts/backup-data.sh restore <file> # restore (overwrites)
+python scripts/nerva.py backup create # the data folder in use, encrypted; the hub may be running
+scripts/backup-data.sh                # the data folders of this checkout, encrypted → ./backups/ (backup-data.ps1 on Windows)
+scripts/backup-data.sh restore <file> # restore (overwrites; stop the hub first)
 python -m agents.core.data_export     # portable data export CLI (H23.9; also POST /api/admin/export)
 ```
 
-Backups are encrypted once a key is set (AUD-1). The restore drill is part of
+The two backup commands encrypt, and name the key to keep: without it their archives cannot be
+opened. `backup-data.sh backup --plain` (`-Plain` on Windows) writes a readable copy that
+holds the stored credentials. An older release cannot open an encrypted `backup-data` copy, so
+restore it before you check that release out. The restore drill is part of
 [MANUAL_TESTING.md](MANUAL_TESTING.md). Forget/erase: `POST /api/admin/forget` or the CLI
 (AUD-2) — clears memory at rest *and* live.
+
+### The skill library (curator)
+
+With the learning loop on, a nightly pass marks skills the agent made as stale after 30
+idle days and archives them after 90. Nothing is deleted, and your own, imported, shipped
+and pinned skills are left alone. In the console this is Trust → Skill curator; on the
+command line:
+
+| To | Run |
+|----|-----|
+| see what a pass would retire, and why | `nerva curator run --dry-run` |
+| run it now (asks for your approval) | `nerva curator run` |
+| read what past passes did | `nerva curator reports`, then `nerva curator reports ID` |
+| undo a whole pass | `nerva curator rollback --ledger-id ID` (the report names it) |
+| see what an undo would change | `nerva curator rollback --ledger-id ID --dry-run` |
+| get one skill back | `nerva curator list-archived`, then `nerva curator restore ID` |
+| clear an archive listed as `damaged` | `nerva curator purge --archive-id ID --days 1` |
+| protect a skill | `nerva curator pin NAME` |
+| stop the nightly pass | `nerva curator pause` (and `resume`) |
+| delete old archives for good | `nerva curator purge --days 180` (never automatic; the bytes are saved first) |
+
+An undo is whole or refused: when a skill's name is in use again it says so, and works once
+you retire the newer skill. What you did to a skill since the pass (a pin, an edit, a restore)
+stands. Undoing a retirement is final; to retire the skill again, run `nerva curator archive
+NAME`. If the hub stopped in the middle of a pass, `nerva curator status` names it under
+`cut_short`; undo it by that ID. That gives back only what the pass had retired. A skill whose
+folder cannot be moved (open in another program, or a read-only parent folder) stays installed
+and the pass names it. An archive in such a folder can still be restored; its old copy is
+deleted by a later curator change. When a restore says `folder_in_the_way`, move away the folder
+of that name in your skills folder: it is not a skill and holds files of its own. Restoring a whole snapshot (`rollback --backup-id`) also puts
+back the pins and the pause of that moment; the preview lists each change. If the hub stops in the
+middle of that, the next start puts the library back as it was and the history says so; a skill whose
+place was taken meanwhile goes to the archive. An archive listed as `damaged` does not stop the
+others: a backup leaves it out and names it, and only a purge that names its ID deletes it.
 
 ## 5. Upgrading
 
@@ -145,10 +183,24 @@ the tree (`codeql.yml`, `e2e.yml` and the other heavy workflows have no `pull_re
 `security.yml` and `lockfile.yml` were deleted by #981 and **restored on 2026-09-02** by CTO
 decision D1b — they post `Secret scan (gitleaks)`, `SAST (semgrep)`, `Dependency audit (pip-audit)`,
 `SAST (bandit — blocking gate)` and `in-sync` on every PR again, and `ci.yml` posts `hud-v2-build`
-on PRs — but none of them is *required* until the owner says so). The **settings** half is owner-side and cannot be observed
-from the repo — `docs/OWNER_TASKS.md` itself notes that if #981 was merged via admin bypass rather
+on PRs — but none of them is *required* until the owner says so). The **settings** half is owner-side and is not
+in the tree — `docs/OWNER_TASKS.md` itself notes that if #981 was merged via admin bypass rather
 than by clearing the settings, the stale names are still there. This deadlock is what that looks
 like.
+
+**See what GitHub enforces.** One command reads it and changes nothing:
+
+```
+python scripts/check_repo_controls.py
+```
+
+It needs the `gh` program, signed in as an administrator of the repository. It reads both places where GitHub
+keeps rules for `main` (rulesets, and the older branch protection) and says which one each rule comes from:
+how many approvals are required, whether an old approval is dropped after a push, whether the last push needs
+someone else's approval, and which checks are required. Next to each required check it says whether a workflow
+of this checkout reports it on a pull request; a line with `no workflow in this checkout posts it` is the
+deadlock of this section. The last part lists the differences from `selfdev-policy.json`. A part that it
+could not read is marked `UNKNOWN`, and the exit code is then 1: that is not the same as "no rule".
 
 **Resolution ladder:**
 

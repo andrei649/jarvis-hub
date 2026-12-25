@@ -84,6 +84,24 @@ def _transport_identity(target, sandbox):
     return None
 
 
+def target_config(target, sandbox) -> dict | None:
+    """What an owner agreed to when they named *target*: its policy and where it leads.
+    None while its transport is off or cannot be read."""
+    transport = _transport_identity(target, sandbox)
+    if transport is None:
+        return None
+    return {'name': target.name, 'backend': target.backend, 'enabled': target.enabled,
+            'allowed_agents': sorted(target.allowed_agents),
+            'capabilities': sorted(target.capabilities),
+            'approval_required': sorted(target.approval_required),
+            'transport': transport}
+
+
+def target_digest(target, sandbox) -> str | None:
+    config = target_config(target, sandbox)
+    return None if config is None else _hash(config)
+
+
 def build_terminal_consent_resolver(orch, registry, server, spec):
     """Bind one registered producer to its current worker, policy and target scope."""
     worker = getattr(orch, 'autonomy', None)
@@ -114,7 +132,9 @@ def build_terminal_consent_resolver(orch, registry, server, spec):
             args = task.payload.get('args')
             if (task.payload.get('tool') != 'terminal_run'
                     or task.payload.get('target') != 'terminal_run' or type(args) is not dict
-                    or producer.get('request') != {'tool': 'terminal_run', 'args': args}):
+                    or producer.get('request') != {'tool': 'terminal_run', 'args': args}
+                    # A program that goes on in the background (H302) is asked for each time.
+                    or set(args) - {'target', 'command', 'cwd', 'timeout'}):
                 return None
             current_registry = registry() if callable(registry) else registry
             target = current_registry.snapshot(args.get('target'))
@@ -122,8 +142,8 @@ def build_terminal_consent_resolver(orch, registry, server, spec):
                     or ('*' not in target.allowed_agents and task.agent not in target.allowed_agents)
                     or 'terminal.exec' not in target.capabilities):
                 return None
-            transport = _transport_identity(target, getattr(orch, 'sandbox', None))
-            if transport is None:
+            config = target_config(target, getattr(orch, 'sandbox', None))
+            if config is None:
                 return None
             categories = terminal_consent_categories(
                 args.get('command'),
@@ -132,15 +152,10 @@ def build_terminal_consent_resolver(orch, registry, server, spec):
             )
             if not categories:
                 return None
-            target_config = {'name': target.name, 'backend': target.backend, 'enabled': target.enabled,
-                             'allowed_agents': sorted(target.allowed_agents),
-                             'capabilities': sorted(target.capabilities),
-                             'approval_required': sorted(target.approval_required),
-                             'transport': transport}
             context = ConsentContext(
                 principal=producer['principal'], surface=producer['surface'],
                 session_id=producer['session_id'], session_instance=producer['session_instance'],
-                registration_key=key, policy_revision=_hash(policy), target_scope=_hash(target_config),
+                registration_key=key, policy_revision=_hash(policy), target_scope=_hash(config),
             )
             return ConsentDescriptor(context, categories, spec['_grouping_epoch'])
         except Exception:

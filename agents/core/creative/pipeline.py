@@ -8,7 +8,8 @@ Two properties keep it honest:
 * **Nothing is faked as generated.** This is a *planner*: every stage and export pack
   records its inputs + the (null) generator it *would* call and ``generated: False``. The
   actual media generation (image/video models) is owner-gated wiring — the planner never
-  invents a rendered asset and passes it off as real.
+  invents a rendered asset and passes it off as real. The pack files themselves are made from
+  an approved cut by ``export_render.py``; only its measured result says ``generated: True``.
 * **Publish is held.** The pipeline plans and drafts freely (the Action Kernel GRANTs
   reversible draft/plan work), but the terminal **release** — publishing a finished
   campaign to the world — is an irreversible side-effect the kernel QUEUEs for approval.
@@ -21,9 +22,11 @@ API, the platform upload APIs) is owner-gated (`docs/OWNER_TASKS.md`).
 
 from __future__ import annotations
 
+from .video_pipeline import build_video_plan
+
 # Export targets → a deterministic render spec (NOT a rendered file). Aspect/size/format
-# mirror each platform's canonical delivery; `caption_kind` tells the (owner-gated) render
-# step what copy to attach. README is the docs/marketing embed (markdown, no media-gen).
+# mirror each platform's canonical delivery; `caption_kind` names the copy that goes with the
+# file. README is the docs/marketing embed: one still picture. `export_render.py` makes the files.
 EXPORT_TARGETS: dict[str, dict] = {
     "youtube": {"aspect": "16:9", "width": 1920, "height": 1080, "format": "mp4",
                 "caption_kind": "title+description", "max_seconds": 600},
@@ -53,11 +56,15 @@ def _slug(text: str) -> str:
 
 
 def plan_pipeline(brief) -> dict:
-    """Plan a creative pipeline from *brief* ``{goal, format?, platforms?, inputs?}``.
+    """Plan a creative pipeline from *brief* ``{goal, format?, platforms?, inputs?, scenes?,
+    base_lang?, target_langs?}``.
 
     Returns the ordered stages (each carrying provenance: its inputs + the null generator
     it would call + ``generated: False``) and the export-pack specs for the requested
-    platforms. Pure + deterministic; an empty/garbage brief yields a minimal honest plan.
+    platforms. A brief with ``scenes`` also gets its ``storyboard``: those scenes in order on
+    one timeline, with their captions as one track per language (``video_pipeline.py``). The
+    scenes are the ones given; none is invented from the goal. Pure + deterministic; an
+    empty/garbage brief yields a minimal honest plan.
     """
     b = brief if isinstance(brief, dict) else {}
     goal = str(b.get("goal") or "").strip()
@@ -76,7 +83,7 @@ def plan_pipeline(brief) -> dict:
             "generated": False,        # planner only — nothing is actually produced here
         })
 
-    return {
+    plan = {
         "goal": goal,
         "format": fmt,
         "slug": _slug(goal or fmt),
@@ -85,12 +92,18 @@ def plan_pipeline(brief) -> dict:
         "provenance": {"source_inputs": inputs, "generated": False,
                        "note": "plan only — render/publish are owner-gated"},
     }
+    if b.get("scenes"):
+        plan["storyboard"] = build_video_plan({
+            "title": goal, "scenes": b["scenes"],
+            "base_lang": b.get("base_lang"), "target_langs": b.get("target_langs"),
+        })
+    return plan
 
 
 def build_export_packs(title, targets) -> list[dict]:
     """Per-platform export-pack *specs* (dimensions/format/caption-kind) — never rendered media.
 
-    Each pack is a deterministic delivery spec for the (owner-gated) render step, with
+    Each pack is a deterministic delivery spec for the render step (``export_render.py``), with
     ``generated: False`` so a spec is never mistaken for a finished asset. Unknown targets
     are dropped (honest — no spec is invented for a platform we don't model).
     """

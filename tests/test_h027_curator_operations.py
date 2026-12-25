@@ -321,7 +321,7 @@ def test_approved_proposal_pass_has_durable_before_after_receipt(tmp_path):
     assert entry["before"]["agent"] != entry["after"]["agent"]
 
 
-def test_archive_control_metadata_drift_refuses_restore_and_recoverable_listing(tmp_path):
+def test_archive_control_metadata_drift_refuses_restore_and_is_listed_as_damaged(tmp_path):
     loader, usage, approvals, ops = setup(tmp_path)
     loader.add("agent", tmp_path / "agent")
     usage.note_created("agent", ORIGIN_AGENT)
@@ -330,7 +330,7 @@ def test_archive_control_metadata_drift_refuses_restore_and_recoverable_listing(
     archive_id = ops.read("list-archived")["items"][0]["id"]
     (ops.archive_dir / archive_id / "SKILL.sig").write_text("forged", encoding="utf-8")
     assert ops.preview("restore", {"archive_id": archive_id})["reason"] == "archive_drifted"
-    assert ops.read("list-archived")["status"] == "refused"
+    assert [(row["id"], row["damaged"]) for row in ops.read("list-archived")["items"]] == [(archive_id, True)]
 
 
 def test_rollback_itself_is_recoverable_for_state_and_snapshot(tmp_path):

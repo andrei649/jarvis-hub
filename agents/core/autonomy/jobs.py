@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -46,8 +47,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from agents.core import owner_clock, reply_attachments
 from agents.core.paths import data_path
 
+from ..channels import media_delivery
+from ..security.store_seal import SealedConnection, seal_earlier, unopened
 from .nl_schedule import parse_schedule
 from .schedule_timezone import app_schedule_timezone
 
@@ -86,13 +90,16 @@ def valid_run_timeout(value: Any) -> bool:
     return type(value) is int and 0 <= value <= MAX_RUN_TIMEOUT_SECONDS
 
 
-ACTION_TYPES = ("remind", "ask", "brief", "task")
+ACTION_TYPES = ("remind", "ask", "brief", "task", "goal")
 _ACTION_KEYS = {
     "remind": {"type", "message", "channel", "urgent", "media_ids"},
-    "ask": {"type", "prompt", "agent", "deliver", "urgent"},
+    "ask": {"type", "prompt", "agent", "deliver", "urgent", "snapshot"},
     "brief": {"type", "kind", "urgent"},
     "task": {"type", "kind", "title", "payload", "risk_tier"},
+    "goal": {"type", "approval"},       # H073: made by an accepted goal card (goal_repeats), by nothing else
 }
+GOAL_CARD_ONLY = ("a goal repeats as its card says: propose it with an `every:` line (/goal), and remove the old one to "
+                  "change its time or its steps")
 # Quiet hours (Hermes absorption 4e): a job's message that would land in the owner's
 # night is held and delivered when the night ends; an ``urgent`` one may still go, but it
 # spends the same daily interrupt budget every other night-time push spends (MOONSHOT §5:
@@ -101,6 +108,7 @@ _ACTION_KEYS = {
 MAX_HELD_PER_JOB = 20
 HELD_FLUSH_MINUTES = 5
 HELD_FLUSH_JOB_ID = "jobs-held-flush"
+WAKE_EVERY_S = 20
 QUIET_START_SETTING = "ambient.quiet_hours_start"
 QUIET_END_SETTING = "ambient.quiet_hours_end"
 DEFAULT_QUIET_START = 22
@@ -166,6 +174,9 @@ class Job:
     options: dict = field(default_factory=dict)
     attempts: int = 0
     last_delivery_status: str | None = None
+    #: H455: the Telegram chat the owner scheduled it from (jobs_routes.origin_of), or None.
+    #: Not configuration: it takes no part in the job's fingerprint and no edit changes it.
+    origin: dict | None = field(default=None, repr=False)
     _frozen_kv: list[dict] | None = field(default=None, compare=False, repr=False)
     _frozen_context: list[dict] | None = field(default=None, compare=False, repr=False)
     _frozen_self_output: dict | None = field(default=None, compare=False, repr=False)
@@ -293,15 +304,69 @@ def run_at(cron: object) -> datetime | None:
     return value.astimezone(UTC)
 
 
+@functools.cache
+def _owner_cron():
+    """The cron trigger of the owner's jobs. Made once, when it is first needed, like every use of
+    APScheduler here."""
+    from apscheduler.triggers.cron import CronTrigger
+
+    class OwnerCron(CronTrigger):
+        """A cron on the owner's clock, also in the night that clock is changed (H620).
+
+        When the clock goes back, the times of one hour come twice. A schedule that names its
+        hours means each time once, so the second one is passed over: a reminder for 03:30 is one
+        reminder. A schedule for every hour follows real time and keeps both. When the clock goes
+        forward, a time that is skipped comes as many minutes later as the clock jumped.
+        """
+
+        every_hour = False
+
+        def __init__(self, *, timezone, **fields):
+            super().__init__(timezone=timezone, **fields)
+            self.wall = CronTrigger(timezone=UTC, **fields)      # the same schedule on a clock nobody changes
+
+        def get_next_fire_time(self, previous_fire_time, now):
+            start = now.astimezone(UTC)
+            if previous_fire_time:
+                start = min(start, previous_fire_time.astimezone(UTC) + timedelta(microseconds=1))
+            if start.microsecond:                      # whole seconds: the library rounds on the changed clock
+                start = start.replace(microsecond=0) + timedelta(seconds=1)
+            while (due := self._next_from(start)) is not None:
+                shown = due.astimezone(self.timezone)
+                if self.every_hour or shown.replace(fold=0).astimezone(UTC) >= due:
+                    return shown
+                start = due + timedelta(seconds=1)
+            return None
+
+        def _next_from(self, start: datetime) -> datetime | None:
+            """The first time (UTC) at or after *start*, asked on the clock as it stands and, just
+            after it jumped forward, also on the clock as it would have gone on. The library counts
+            the way to a later day in elapsed time, so over a jump it lands an hour past midnight and
+            leaves out that day's 00:30: the time is asked as the clock shows it as well."""
+            clocks = [start.astimezone(self.timezone)]
+            earlier = (start - timedelta(hours=3)).astimezone(self.timezone).utcoffset()
+            skipped = (start + earlier).replace(tzinfo=self.timezone, fold=0)
+            if earlier < clocks[0].utcoffset() and skipped.astimezone(UTC) == start:
+                clocks.append(skipped)
+            found = [CronTrigger.get_next_fire_time(self, None, clock) for clock in clocks]
+            shown = self.wall.get_next_fire_time(None, clocks[0].replace(tzinfo=UTC, fold=0))
+            found.append(shown and shown.replace(tzinfo=self.timezone, fold=0))
+            return min((due.astimezone(UTC) for due in found if due is not None and due.astimezone(UTC) >= start),
+                       default=None)
+
+    return OwnerCron
+
+
 def schedule_trigger(cron: str, timezone):
     """The APScheduler trigger a stored schedule means: a date for a one-shot, else a cron."""
     if is_one_shot(cron):
         from apscheduler.triggers.date import DateTrigger
 
         return DateTrigger(run_date=run_at(cron), timezone=timezone)
-    from apscheduler.triggers.cron import CronTrigger
-
-    return CronTrigger(**cron_kwargs(cron), timezone=timezone)
+    kwargs = cron_kwargs(cron)
+    trigger = _owner_cron()(**kwargs, timezone=timezone)
+    trigger.every_hour = _field_values(kwargs["hour"], 0, 23) == 24
+    return trigger
 
 
 def fires_per_day(cron: str) -> float:
@@ -398,6 +463,9 @@ def validate_action(action: Any, options: dict | None = None) -> list[str]:
     """Named reasons an action is not acceptable; empty when it is."""
     if not isinstance(action, dict):
         return ["action must be an object"]
+    if unopened(action):
+        return ["the job holds a credential that was encrypted with a key this hub no longer has "
+                "(security/secrets.enc.key or JARVIS_SECRET_KEY); write its text again"]
     kind = action.get("type")
     if options and ("enabled_toolsets" in options or "reasoning_effort" in options) and kind != "ask":
         return ["toolsets and reasoning effort require a model-bearing ask action"]
@@ -410,6 +478,12 @@ def validate_action(action: Any, options: dict | None = None) -> list[str]:
     errors = [f"unknown action key {key!r}" for key in sorted(set(action) - _ACTION_KEYS[kind])]
     from .jobs_media import validate_media
     errors.extend(validate_media(action, options))
+    if kind == "ask" and "all" in (options or {}).get("deliver", ()):
+        from ..kernel.capabilities import LOCAL_ONLY_AGENTS
+
+        # A channel connected later would start carrying this agent's words by itself.
+        if str(action.get("agent") or "").strip().lower() in LOCAL_ONLY_AGENTS:
+            errors.append(f"{action['agent']} is a strictly local agent: name the channels its results go to, not 'all'")
 
     def _text(key: str, *, required: bool) -> None:
         value = action.get(key)
@@ -432,9 +506,19 @@ def validate_action(action: Any, options: dict | None = None) -> list[str]:
         _text("agent", required=False)
         if "deliver" in action and not isinstance(action["deliver"], bool):
             errors.append("action.deliver must be true or false")
+        if "snapshot" in action:
+            if action["snapshot"] != "week":
+                errors.append("action.snapshot must be week")
+            elif (options or {}).get("no_agent"):
+                errors.append("action.snapshot needs an agent that answers; turn no_agent off")
     elif kind == "brief":
         if action.get("kind") not in ("morning", "evening"):
             errors.append("action.kind must be morning or evening")
+    elif kind == "goal":
+        if type(action.get("approval")) is not int or action["approval"] <= 0:
+            errors.append("action.approval must be the number of the accepted goal card")
+        if set(options or {}) - {"deliver", "repeat"}:
+            errors.append("a goal takes no other options")
     else:
         _text("kind", required=True)
         _text("title", required=True)
@@ -533,9 +617,10 @@ def validate_options(options: Any, *, check_scripts: bool = True, url_screen=Non
     if "deliver" in options:
         targets = options["deliver"]
         if not isinstance(targets, list) or len(targets) > 8 or any(
-            not isinstance(t, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", t) for t in targets
+            not isinstance(t, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}|#[a-z0-9][a-z0-9_-]{0,30}", t) for t in targets
         ) or len(set(targets)) != len(targets):
-            raise ValueError("deliver must list up to 8 unique configured channel names")
+            raise ValueError("deliver must list up to 8 unique configured channel names, #names from /channels, "
+                             "origin (the chat that asked) or all")
     return json.loads(json.dumps(options))
 
 
@@ -606,6 +691,10 @@ CATCH_UP_LOOKBACK_S = 31 * 86400
 CATCH_UP_MAX_STEPS = 5000
 # APScheduler's misfire grace for the in-process triggers (a one-shot inside it still runs).
 ONE_SHOT_MISFIRE_S = 300
+#: How far back timer_slot starts looking. A daily time that falls in the hour which daylight
+#: saving skips is only found from before that hour, so this is longer than the skip and the
+#: 300 s misfire window together.
+TIMER_LOOKBACK_S = 3 * 3600
 # At most this many catch-up runs are queued per boot; the rest are recorded as missed.
 CATCH_UP_MAX_PER_BOOT = 20
 # A boot clock this far ahead of the wall clock is not trusted to decide what was missed.
@@ -633,6 +722,11 @@ def _next_utc(trigger, previous, now):
     # Compare elapsed time in UTC. Two local slots can have the same wall clock at fall-back.
     due = trigger.get_next_fire_time(previous, now)
     return due.astimezone(UTC) if due is not None else None
+
+
+def _clock_ahead(now: datetime | None = None) -> str:
+    """A time claimed later than this was claimed while the clock was wrong."""
+    return ((now or datetime.now(UTC)).astimezone(UTC) + timedelta(hours=1)).isoformat()
 
 
 class _SlotAlreadyClaimed(Exception):
@@ -667,6 +761,12 @@ def last_missed_slot(job, now: datetime, timezone, anchor: datetime) -> tuple[da
     if prior is not None:
         gaps.append((last - prior).total_seconds())
     return last, (min(gaps) if gaps else None)
+
+
+def timer_slot(job, cron: str, now: datetime, timezone) -> datetime | None:
+    """The scheduled time (UTC) that a timer set to *cron* stands for when it fires at *now*.
+    Two processes with the same timer get the same answer."""
+    return last_missed_slot(replace(job, cron=cron), now, timezone, now - timedelta(seconds=TIMER_LOOKBACK_S))[0]
 
 
 def first_run_margin(slot_gap: float | None) -> float:
@@ -746,7 +846,7 @@ def arm_confirmation(job, first_run: dict | None, *, why: str = "", scheduler_al
     else:
         idle = ""
     if is_one_shot(job.cron):
-        return f"{job.schedule_text}: runs once at {run_at(job.cron):%Y-%m-%d %H:%M} UTC{idle}"
+        return f"{job.schedule_text}: runs once at {owner_clock.shown(run_at(job.cron))}{idle}"
     cadence = f"{job.schedule_text} ({job.cron})"
     if first_run:
         # Without a scheduler nothing drains the queue: the run is queued, not "now".
@@ -814,14 +914,21 @@ BLUEPRINTS: dict[str, dict] = {
 }
 
 
-from .jobs_blueprints import extend_catalog, validate_params
+from .jobs_blueprints import (
+    deep_link,
+    extend_catalog,
+    schedule_for,
+    slash_form,
+    validate_params,
+)
 
 extend_catalog(BLUEPRINTS)
 
 
 def blueprint_catalog() -> list[dict]:
     return [
-        {"id": bid, **{key: (dict(value) if isinstance(value, dict) else value) for key, value in spec.items()}}
+        {"id": bid, **{key: (dict(value) if isinstance(value, dict) else value) for key, value in spec.items()},
+         "slash": slash_form(bid, spec), "link": deep_link(bid, spec)}
         for bid, spec in BLUEPRINTS.items()
     ]
 
@@ -836,18 +943,17 @@ def instantiate_blueprint(blueprint_id: str, params: Mapping[str, Any] | None = 
     if unknown:
         raise ValueError(f"blueprint {blueprint_id} takes {', '.join(spec['params'])}; not {', '.join(unknown)}")
     values = validate_params(spec, params)
-    schedule_text = str(params.get("schedule_text") or spec["schedule_text"])
+    schedule_text = schedule_for(spec, params, values)
     action = dict(spec["action"])
     if spec.get("template"):
         key = "message" if action["type"] == "remind" else "prompt"
         action[key] = action[key].format_map(values)
         return str(spec["title"]), schedule_text, action
     for key in spec["params"]:
-        if key == "schedule_text":
+        if key in ("schedule_text", "time", "days"):
             continue
-        value = params.get(key)
-        if value is not None and value != "":
-            action[key] = value
+        if values[key] is not None:
+            action[key] = values[key]
     for key in ("message", "prompt"):
         if key in action and not str(action.get(key) or "").strip():
             raise ValueError(f"blueprint {blueprint_id} needs a {key}")
@@ -883,7 +989,8 @@ class JobStore:
         self._lock = threading.Lock()
         # H288 (HERMES_CRON_SESSION_DB_TIMEOUT): wait for a busy writer as long as the task
         # queue does — the WAL is shared by the gateway drain loop and cron firings.
-        self._conn = sqlite3.connect(str(self._path), check_same_thread=False, timeout=30.0)
+        self._conn = sqlite3.connect(str(self._path), check_same_thread=False, timeout=30.0,
+                                     factory=SealedConnection)
         self._conn.row_factory = sqlite3.Row
         with self._lock, self._conn:
             self._conn.execute("PRAGMA busy_timeout=30000")
@@ -923,6 +1030,8 @@ class JobStore:
                 self._conn.execute("ALTER TABLE jobs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
             if "last_delivery_status" not in columns:
                 self._conn.execute("ALTER TABLE jobs ADD COLUMN last_delivery_status TEXT")
+            if "origin" not in columns:
+                self._conn.execute("ALTER TABLE jobs ADD COLUMN origin TEXT")
             self._conn.execute("CREATE INDEX IF NOT EXISTS job_runs_job ON job_runs(job_id, id)")
             self._conn.execute("""CREATE TABLE IF NOT EXISTS job_create_keys (
                 profile TEXT NOT NULL, key_hash TEXT NOT NULL, payload_hash TEXT NOT NULL,
@@ -959,12 +1068,17 @@ class JobStore:
         self.notepad_kv = JobNotepadKV(self)
         self.outputs = JobOutputs(self)
         self.proposals = JobProposals(self)
-        with self._lock:
+        from .jobs_suggestions import JobSuggestions
+        self.suggestions = JobSuggestions(self)
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
             self._conn.execute("""CREATE TABLE IF NOT EXISTS job_direct_attempts (
                 run_id INTEGER PRIMARY KEY, job_id TEXT NOT NULL)""")
+            # H451: the process (PID and start marker) that claimed the attempt.
+            if "owner" not in {row[1] for row in self._conn.execute("PRAGMA table_info(job_direct_attempts)")}:
+                self._conn.execute("ALTER TABLE job_direct_attempts ADD COLUMN owner TEXT")
             self._conn.execute("CREATE INDEX IF NOT EXISTS job_direct_attempts_job ON job_direct_attempts(job_id)")
-            self._conn.commit()
-
+        seal_earlier(self._conn, "jobs.db")
 
     def record_scheduler_result(self, job_id: str, status: str) -> None:
         """Keep only bounded, structured native execution outcomes, never payloads."""
@@ -1018,6 +1132,7 @@ class JobStore:
             options=json.loads(row["options"]) if isinstance(json.loads(row["options"]), dict) else {},
             attempts=int(row["attempts"]),
             last_delivery_status=row["last_delivery_status"],
+            origin=json.loads(row["origin"]) if row["origin"] else None,
         )
 
     def create(
@@ -1031,7 +1146,14 @@ class JobStore:
         create_key: str | None = None,
         payload_hash: str | None = None,
         proposal: dict | None = None,
+        suggestion: dict | None = None,
+        paused_reason: str | None = None,
+        origin: dict | None = None,
     ) -> Job:
+        """*paused_reason* creates the job paused, in the same write: a job brought from
+        elsewhere is never runnable, not even when this process ends right after it.
+        *origin* comes from the turn that made the job (jobs_routes.origin_of), never from a
+        request body or a model's argument."""
         options = validate_options(options if options is not None else {}, url_screen=getattr(self, 'url_screen', None))
         name = " ".join(str(name or "").split())
         if not name:
@@ -1060,6 +1182,10 @@ class JobStore:
                     # A dismissal and a creation race for the same row. Rollback restores it.
                     if not self.proposals.consume_locked(proposal["id"]):
                         raise KeyError(proposal["id"])
+                if suggestion is not None:
+                    if cron != suggestion["cron"]:
+                        raise ValueError("the reviewed schedule changed; review the suggestion again")
+                    self.suggestions.claim_locked(suggestion["key"])
                 count = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
                 if count >= MAX_JOBS:
                     raise ValueError(f"the store holds {MAX_JOBS} jobs; delete one first")
@@ -1067,13 +1193,19 @@ class JobStore:
                 now = utc_now()
                 conn.execute(
                     """INSERT INTO jobs (id, name, schedule_text, cron, action, enabled, blueprint,
-                           created_at, updated_at, options) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)""",
+                           created_at, updated_at, options, paused_reason, origin)
+                       VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)""",
                     (job_id, name, str(schedule_text).strip(), cron, json.dumps(dict(action), ensure_ascii=False),
-                     blueprint, now, now, json.dumps(options)),
+                     blueprint, now, now, json.dumps(options), paused_reason[:MAX_TEXT] if paused_reason else None,
+                     json.dumps(origin) if origin else None),
                 )
+                self.suggestions.settle_locked(job_id, blueprint=blueprint,
+                                               key=suggestion["key"] if suggestion is not None else None)
                 if key_hash:
-                    conn.execute("INSERT INTO job_create_keys VALUES (?, ?, ?, ?, 'pending', NULL)",
-                                 (self.profile, key_hash, payload_hash, job_id))
+                    # A paused job has no first run to wait for: its creation is complete here.
+                    conn.execute("INSERT INTO job_create_keys VALUES (?, ?, ?, ?, ?, NULL)",
+                                 (self.profile, key_hash, payload_hash, job_id,
+                                  "complete" if paused_reason else "pending"))
                 conn.commit()
             except BaseException:
                 conn.rollback()
@@ -1100,6 +1232,15 @@ class JobStore:
             row = self._conn.execute("SELECT * FROM job_create_keys WHERE profile=? AND key_hash=?",
                                      (self.profile, key_hash)).fetchone()
         return dict(row) if row else None
+
+    def forget_create(self, create_key: str, job_id: str) -> bool:
+        """Free *create_key* for another creation once the job it made is deleted."""
+        key_hash = hashlib.sha256(create_key.encode("ascii")).hexdigest()
+        with self._lock, self._conn:
+            return self._conn.execute(
+                "DELETE FROM job_create_keys WHERE profile=? AND key_hash=? AND job_id=? "
+                "AND NOT EXISTS (SELECT 1 FROM jobs WHERE id=job_create_keys.job_id)",
+                (self.profile, key_hash, job_id)).rowcount > 0
 
     def get(self, job_id: str) -> Job | None:
         with self._lock:
@@ -1212,6 +1353,8 @@ class JobStore:
                 if row is None:
                     raise KeyError(job_id)
                 current = self._row_to_job(row)
+                if "goal" in {current.action.get("type"), (action or {}).get("type")}:
+                    raise ValueError(GOAL_CARD_ONLY)
                 fields: dict[str, Any] = {}
                 proposed_options = options
                 if continuity is not None or context_from is not None:
@@ -1299,21 +1442,30 @@ class JobStore:
                  for row in rows[:20]], len(rows) > 20)
 
     def claim_catch_up_locked(self, job_id: str, slot: str) -> None:
-        """Share the caller's transaction with the queued request or missed-run record."""
+        """Share the caller's transaction with the queued request or missed-run record.
+
+        ``job_ticks`` is the timers' record: a time that a timer of the other process took is
+        not caught up, and one that is caught up here is not run by a timer that comes late."""
         cursor = self._conn.execute("INSERT OR IGNORE INTO job_catch_ups(job_id, slot, claimed_at) "
                                     "VALUES (?, ?, ?)", (job_id, slot, utc_now()))
-        if not cursor.rowcount:
+        if not cursor.rowcount or not self._claim_tick_locked(job_id, slot, _clock_ahead()):
             raise _SlotAlreadyClaimed
         self._conn.execute("DELETE FROM job_catch_ups WHERE job_id=? AND slot NOT IN (SELECT slot FROM "
                            "job_catch_ups WHERE job_id=? ORDER BY slot DESC LIMIT 32)", (job_id, job_id))
 
-    def claim_tick(self, job_id: str, slot: str) -> bool:
+    def claim_tick(self, job_id: str, slot: str, *, ahead: str | None = None) -> bool:
+        """Take *slot* (UTC) for this process. A saved slot after *ahead* does not count: it
+        was claimed while the clock was wrong and would otherwise hold the job back until then."""
         with self._lock:
-            cursor = self._conn.execute(
-                "INSERT INTO job_ticks(job_id, slot) VALUES (?, ?) ON CONFLICT(job_id) "
-                "DO UPDATE SET slot=excluded.slot WHERE job_ticks.slot < excluded.slot", (job_id, slot))
+            taken = self._claim_tick_locked(job_id, slot, ahead or "~")
             self._conn.commit()
-            return cursor.rowcount == 1
+            return taken
+
+    def _claim_tick_locked(self, job_id: str, slot: str, ahead: str) -> bool:
+        return self._conn.execute(
+            "INSERT INTO job_ticks(job_id, slot) VALUES (?, ?) ON CONFLICT(job_id) "
+            "DO UPDATE SET slot=excluded.slot WHERE job_ticks.slot < excluded.slot OR job_ticks.slot > ?",
+            (job_id, slot, ahead)).rowcount == 1
 
     def reserve_attempt(self, job_id: str) -> bool:
         with self._lock:
@@ -1330,23 +1482,27 @@ class JobStore:
         with self._lock:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
-                # A historical run and incident remain inspectable after configuration removal.
-                cursor = self._conn.execute("DELETE FROM jobs WHERE id = ?", (str(job_id),))
-                # Pending reviews contain a copy of the old configuration.
-                self._conn.execute("DELETE FROM job_proposals WHERE json_extract(details, '$.job_id')=?",
-                                   (str(job_id),))
-                self._conn.execute("DELETE FROM job_latest_outputs WHERE job_id = ?", (str(job_id),))
-                self._conn.execute("DELETE FROM job_run_inbox WHERE job_id = ?", (str(job_id),))
-                self._conn.execute("DELETE FROM job_notepad_kv WHERE job_id = ?", (str(job_id),))
-                self.deliveries.delete_locked(self._conn, str(job_id))
-                self._conn.execute("DELETE FROM job_held WHERE job_id = ?", (str(job_id),))
-                self._conn.execute("DELETE FROM job_ticks WHERE job_id = ?", (str(job_id),))
-                self._conn.execute("DELETE FROM job_catch_ups WHERE job_id = ?", (str(job_id),))
-                self._prune_run_history_locked(self._conn, str(job_id))
+                removed = self.delete_locked(str(job_id))
                 self._conn.commit()
             except BaseException:
                 self._conn.rollback()
                 raise
+        return removed
+
+    def delete_locked(self, job_id: str) -> bool:
+        """Remove the job inside the caller's transaction."""
+        # A historical run and incident remain inspectable after configuration removal.
+        cursor = self._conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        # Pending reviews contain a copy of the old configuration.
+        self._conn.execute("DELETE FROM job_proposals WHERE json_extract(details, '$.job_id')=?", (job_id,))
+        self._conn.execute("DELETE FROM job_latest_outputs WHERE job_id = ?", (job_id,))
+        self._conn.execute("DELETE FROM job_run_inbox WHERE job_id = ?", (job_id,))
+        self._conn.execute("DELETE FROM job_notepad_kv WHERE job_id = ?", (job_id,))
+        self.deliveries.delete_locked(self._conn, job_id)
+        self._conn.execute("DELETE FROM job_held WHERE job_id = ?", (job_id,))
+        self._conn.execute("DELETE FROM job_ticks WHERE job_id = ?", (job_id,))
+        self._conn.execute("DELETE FROM job_catch_ups WHERE job_id = ?", (job_id,))
+        self._prune_run_history_locked(self._conn, job_id)
         return cursor.rowcount > 0
 
     @staticmethod
@@ -1409,6 +1565,9 @@ class JobStore:
 
     def start_direct_run(self, job_id: str, started_at: str) -> JobRun | None:
         """Reserve the cadence and its durable pending row before external effects."""
+        from .jobs_owner import process_identity
+
+        owner = json.dumps(process_identity())
         with self._lock:
             conn = self._conn
             conn.execute("BEGIN IMMEDIATE")
@@ -1426,8 +1585,8 @@ class JobStore:
                     VALUES (?,?,'','pending','Direct job execution pending')""",
                     (job_id, started_at))
                 run_id = int(cursor.lastrowid)
-                conn.execute("INSERT INTO job_direct_attempts(run_id,job_id) VALUES (?,?)",
-                             (run_id, job_id))
+                conn.execute("INSERT INTO job_direct_attempts(run_id,job_id,owner) VALUES (?,?,?)",
+                             (run_id, job_id, owner))
                 conn.commit()
             except BaseException:
                 conn.rollback()
@@ -1437,7 +1596,7 @@ class JobStore:
     def finish_direct_run(self, run_id: int, job_id: str, *, status: str,
                           summary: str = "", notepad: str | None = None,
                           error_code: str = "", broker=None,
-                          publish_content: str | None = None,
+                          publish_content: str | None = None, publish_tainted: bool = True,
                           expected_created_at: str | None = None) -> tuple[JobRun, int]:
         """CAS the one pending row into its terminal outcome and incident."""
         from .jobs_incidents import safe_diagnostic
@@ -1479,7 +1638,7 @@ class JobStore:
                          finished, job_id))
                     if publish_content is not None and expected_created_at is not None:
                         self.outputs._publish_locked(conn, job_id, run_id, publish_content,
-                                                     finished, expected_created_at)
+                                                     finished, expected_created_at, tainted=publish_tainted)
                 else:
                     conn.execute("""UPDATE jobs SET last_run_at=?,last_status=?,last_summary=?,updated_at=?
                         WHERE id=?""", (finished, status, summary, finished, job_id))
@@ -1492,6 +1651,16 @@ class JobStore:
         return JobRun(run_id, job_id, row["started_at"], finished, status, summary,
                       summary if status == STATUS_FAILED else None), failures
 
+    def pending_runs(self, limit: int = 100) -> list[dict]:
+        """H072: the runs that started and have no outcome, oldest first. A schedule slot
+        leaves only this, never a ``job_requests`` row. ``script_state`` is None unless the
+        run waits for, or finishes, a governed script."""
+        with self._lock:
+            rows = self._conn.execute("""SELECT r.job_id, r.started_at, s.state AS script_state
+                FROM job_runs r LEFT JOIN job_script_attempts s ON s.id=r.id
+                WHERE r.status='pending' ORDER BY r.id LIMIT ?""", (int(limit),)).fetchall()
+        return [dict(row) for row in rows]
+
     def pending_direct_jobs(self) -> list[str]:
         with self._lock:
             rows = self._conn.execute("""SELECT DISTINCT d.job_id FROM job_direct_attempts d
@@ -1499,29 +1668,41 @@ class JobStore:
         return [row[0] for row in rows]
 
     def recover_direct_pending_under_gate(self, job_id: str) -> int:
-        """Caller holds dispatch.gate(job_id): no cooperating executor can be live."""
+        """Caller holds dispatch.gate(job_id): no cooperating executor can be live.
+
+        The gate decides. The saved identity only names the process that claimed the run."""
+        from .jobs_owner import interrupted_by
+
         with self._lock:
             conn = self._conn
             conn.execute("BEGIN IMMEDIATE")
             try:
-                ids = [int(row[0]) for row in conn.execute("""SELECT r.id FROM job_runs r
+                ids = conn.execute("""SELECT r.id, d.owner FROM job_runs r
                     JOIN job_direct_attempts d ON d.run_id=r.id
-                    WHERE d.job_id=? AND r.status='pending'""", (job_id,))]
-                for run_id in ids:
-                    conn.execute("""UPDATE job_runs SET status='unknown',finished_at=?,
-                        summary='Direct job outcome unknown after interruption; not replayed'
-                        WHERE id=? AND status='pending'""", (utc_now(), run_id))
+                    WHERE d.job_id=? AND r.status='pending' ORDER BY r.id""", (job_id,)).fetchall()
+                for run_id, owner in ids:
+                    summary = ("Direct job outcome unknown after interruption; not replayed. "
+                               + interrupted_by(owner))
+                    conn.execute("""UPDATE job_runs SET status='unknown',finished_at=?,summary=?
+                        WHERE id=? AND status='pending'""", (utc_now(), summary, run_id))
                     conn.execute("DELETE FROM job_direct_attempts WHERE run_id=?", (run_id,))
                 if ids:
-                    conn.execute("""UPDATE jobs SET last_status='unknown',
-                        last_summary='Direct job outcome unknown after interruption; not replayed'
-                        WHERE id=?""", (job_id,))
+                    conn.execute("UPDATE jobs SET last_status='unknown',last_summary=? WHERE id=?",
+                                 (summary, job_id))
                     self._prune_run_history_locked(conn, job_id)
                 conn.commit()
             except BaseException:
                 conn.rollback()
                 raise
         return len(ids)
+
+    def recover_interrupted_direct(self) -> None:
+        """A pending direct row is unknown only once the cross-process execution
+        gate proves no cooperating owner can still complete it."""
+        for job_id in self.pending_direct_jobs():
+            with self.dispatch.gate(job_id) as acquired:
+                if acquired:
+                    self.recover_direct_pending_under_gate(job_id)
 
     def pause(self, job_id: str, reason: str) -> Job:
         return self.update(job_id, paused_reason=str(reason or "paused")[:MAX_TEXT])
@@ -1673,7 +1854,7 @@ class JobRunner:
         self._quiet = quiet
         from .jobs_scripts import ScriptRuntime
         self._script_runtime = ScriptRuntime(self)
-        self._submit_task = None
+        self._submit_task = self._task_problem = None
         from .jobs_media import ScheduledMedia
         self.media = ScheduledMedia(self)
         from .jobs_text import ScheduledText
@@ -1681,17 +1862,24 @@ class JobRunner:
         self._recovery_scan = "not_run"
         self._recovery_checked_at = None
         self._recovery_failures = 0
+        from agents.core.paths import data_root
+
+        from .jobs_wake import JobsWake
+        #: H459: who starts the hub for its next job once it is not running (the setting ``jobs.wake``).
+        self.wake = JobsWake(self, chosen=lambda: getattr(orch, "get_setting", lambda _key, default: default)("jobs.wake", "off"),
+                             root=data_root())
 
     def recovery_report(self) -> dict:
         recent, more = self.store.catch_up_report()
         return {"scan": self._recovery_scan, "checked_at": self._recovery_checked_at,
                 "failures": self._recovery_failures, "recent": recent, "more": more}
 
-    def bind_scripts(self, *, submit, get, find):
-        self._script_runtime.bind(submit=submit, get=get, find=find)
+    def bind_scripts(self, *, submit, get, find, problem=None):
+        """*problem* says why *submit* would refuse now, or None (H452): it is asked before a run."""
+        self._script_runtime.bind(submit=submit, get=get, find=find, problem=problem)
 
-    def bind_task_intake(self, *, submit):
-        self._submit_task = submit
+    def bind_task_intake(self, *, submit, problem=None):
+        self._submit_task, self._task_problem = submit, problem
 
     def bind_url_monitor(self, adapter):
         self._script_runtime.url_adapter = adapter
@@ -1753,20 +1941,25 @@ class JobRunner:
         if sched is None or self._held():
             return False
         if is_one_shot(job.cron):
-            sched.add_job(self.fire, "date", args=[job.id], id=f"job-{job.id}", replace_existing=True,
+            sched.add_job(self.fire_scheduled, "date", args=[job.id, job.cron], id=f"job-{job.id}", replace_existing=True,
                           misfire_grace_time=ONE_SHOT_MISFIRE_S, run_date=run_at(job.cron))
             return True
         sched.add_job(
-            self.fire,
-            "cron",
-            args=[job.id],
+            self.fire_scheduled,
+            schedule_trigger(job.cron, self.scheduler_timezone()),
+            args=[job.id, job.cron],
             id=f"job-{job.id}",
             replace_existing=True,
             misfire_grace_time=300,
-            timezone=self.scheduler_timezone(),
-            **cron_kwargs(job.cron),
         )
         return True
+
+    def watch_wake(self) -> None:
+        """Keep the trigger outside the hub set to the next job: now, and again every :data:`WAKE_EVERY_S`."""
+        sched = self._scheduler()
+        if sched is not None:
+            sched.add_job(self.wake.settle, "interval", seconds=WAKE_EVERY_S, id="jobs-wake", replace_existing=True,
+                          next_run_time=datetime.now(UTC), misfire_grace_time=None)
 
     def unregister(self, job_id: str) -> None:
         sched = self._scheduler()
@@ -1794,12 +1987,7 @@ class JobRunner:
                           misfire_grace_time=300, max_instances=1)
 
     def register_all(self) -> int:
-        # A pending direct row is unknown only once the cross-process execution
-        # gate proves no cooperating owner can still complete it.
-        for job_id in self.store.pending_direct_jobs():
-            with self.store.dispatch.gate(job_id) as acquired:
-                if acquired:
-                    self.store.recover_direct_pending_under_gate(job_id)
+        self.store.recover_interrupted_direct()
         self.register_manual()
         registered = 0
         for job in self.store.list():
@@ -1860,6 +2048,7 @@ class JobRunner:
             "timezone": str(zone),
             "registered": sorted(registered),
             "next_runs": next_runs,
+            "wake": self.wake.status(),
             "jobs": len(jobs),
             "runnable": sum(1 for job in jobs if job.runnable),
             "paused": sum(1 for job in jobs if job.paused_reason),
@@ -1881,15 +2070,16 @@ class JobRunner:
         await self.reconcile_scripts()
         await self.drain_manual()
         timezone = self.scheduler_timezone()
-        now = (now or datetime.now(UTC)).astimezone(timezone)
-        slot = now.replace(second=0, microsecond=0)
+        # H620: compared in UTC. A time in the hour that comes twice is unequal to the same moment
+        # in another zone, and equal on one zone's clock to a moment an hour away.
+        slot = (now or datetime.now(UTC)).astimezone(UTC).replace(second=0, microsecond=0)
         runs = []
         for job in self.store.list():
             if not job.runnable:
                 continue
             due = schedule_trigger(job.cron, timezone).get_next_fire_time(None, slot)
             # A one-shot's time need not fall on a minute: it is due in the minute it is in.
-            if due is None or due.replace(second=0, microsecond=0) != slot:
+            if due is None or due.astimezone(UTC).replace(second=0, microsecond=0) != slot:
                 continue
             # A closed restart gate must not spend this cadence slot. Hold one
             # lease from before claim_tick through the completed job body.
@@ -1904,9 +2094,9 @@ class JobRunner:
                 try:
                     if lease is not None:
                         with lease.bind():
-                            if self.store.claim_tick(job.id, slot.astimezone(UTC).isoformat()):
+                            if self.store.claim_tick(job.id, slot.isoformat(), ahead=_clock_ahead(slot)):
                                 runs.append(await self._fire_once(job.id))
-                    elif self.store.claim_tick(job.id, slot.astimezone(UTC).isoformat()):
+                    elif self.store.claim_tick(job.id, slot.isoformat(), ahead=_clock_ahead(slot)):
                         runs.append(await self._fire_once(job.id))
                 finally:
                     if lease is not None:
@@ -1939,8 +2129,8 @@ class JobRunner:
         drained under the shared job gate like any slot (emergency stop, pause,
         validation, the unattended guards, repeat limits and quiet hours all apply);
         older (or over :data:`CATCH_UP_MAX_PER_BOOT`), it is recorded as a skipped run.
-        Each slot is claimed in ``job_catch_ups`` — not the fallback ticker's
-        ``job_ticks`` high-water mark — so a second boot or process never runs it twice;
+        Each slot is claimed in ``job_catch_ups``, and in the timers' ``job_ticks``
+        high-water mark, so a second boot or process never runs it twice;
         the claim commits with its request or history row. A clock ahead of the wall clock catches
         nothing up; without a running scheduler a one-shot inside the 300 s misfire
         window is caught up here too. Safe mode catches nothing up.
@@ -2039,11 +2229,31 @@ class JobRunner:
     def propose(self, blueprint: str, params: dict, *, agent: str) -> dict:
         return self.store.proposals.propose(blueprint, params, agent=agent)
 
+    def check_proposal(self, blueprint: str, params: dict, *, agent: str) -> dict:
+        """What :meth:`propose` would save, or ValueError naming what is wrong. Saves nothing."""
+        details = self.store.proposals.check(blueprint, params, agent=agent)
+        self._check_chosen_agent(details["action"], {})
+        return details
+
     def propose_change(self, operation: str, job: str, changes: dict, *, agent: str) -> dict:
         return self.store.proposals.propose_change(operation, job, changes, agent=agent)
 
     def apply_change(self, proposal_id: str, operation: str):
         return self.store.proposals.apply_change(self, proposal_id, operation)
+
+    def after_change(self, operation: str, job_id: str, job: Job | None, *, key: str) -> None:
+        """Make the scheduler agree with a reviewed change that was just written; *key* is the
+        decision's own id, so one decision queues one run."""
+        if operation == "pause":
+            self._after_pause(job_id)
+        elif operation == "resume":
+            self.store.incidents.rearm(job_id)      # as :meth:`JobStore.resume` does
+            self.register(job)
+        elif operation == "remove":
+            self.unregister(job_id)
+            self.media.remove(job_id)
+        elif operation == "run":
+            self.request_run(job_id, idempotency_key=key)
 
     def _scheduled_agent(self, action):
         agent = str(action.get("agent") or "jarvis")
@@ -2051,10 +2261,21 @@ class JobRunner:
         # stay with the agent the owner selected.
         agents = getattr(self._orch, "agents", None)
         if agents is not None and agent not in agents:
-            raise ValueError(f"scheduled agent {agent!r} is unavailable")
+            raise ValueError(f"scheduled agent {agent[:60]!r} is unavailable; this hub has {', '.join(sorted(agents))}")
         return agent
 
-    def accept_proposal(self, proposal_id: str):
+    def _check_chosen_agent(self, action, options, before: Job | None = None) -> None:
+        """A job is saved only for an agent this hub has. An edit that keeps the agent passes:
+        a job whose agent has gone can still be renamed or reworded."""
+        if not isinstance(action, Mapping) or action.get("type") != "ask" or (options or {}).get("no_agent"):
+            return
+        if before is not None and before.action.get("type") == "ask" and not before.options.get("no_agent") \
+                and (before.action.get("agent") or "jarvis") == (action.get("agent") or "jarvis"):
+            return
+        self._scheduled_agent(action)
+
+    def accept_proposal(self, proposal_id: str, *, origin: dict | None = None):
+        """Schedule what was reviewed, once; *origin* is the chat it was accepted in, if any."""
         if not re.fullmatch(r"[a-f0-9]{32}", proposal_id):
             raise KeyError(proposal_id)
         # A space cannot appear in a caller-supplied HTTP Idempotency-Key.
@@ -2072,8 +2293,52 @@ class JobRunner:
         # Resolve relative times only when proposing. An expired instant fails normal validation.
         at = run_at(proposal["cron"])
         return self.arm(name=proposal["name"], schedule_text=at.isoformat() if at else proposal["schedule_text"],
-                        action=proposal["action"], blueprint=proposal["blueprint"], options={"deliver": []},
-                        first_run=False, create_key=key, payload_hash=proposal_id, proposal=proposal)
+                        action=proposal["action"], blueprint=proposal["blueprint"],
+                        options={} if proposal.get("deliver") == "owner" else {"deliver": []},
+                        first_run=False, create_key=key, payload_hash=proposal_id, proposal=proposal, origin=origin)
+
+    def suggestions(self) -> list[dict]:
+        """The suggested automations waiting for the owner, each with where its result goes."""
+        delivery = self.owner_targets()
+        return [{**row, "delivery": delivery} for row in self.store.suggestions.list()]
+
+    def owner_targets(self) -> list[dict]:
+        """Where a job's result goes when nobody chose a place: each with whether it is ready."""
+        from .jobs_text import text_targets
+
+        targets = {row["id"]: row for row in self.text_delivery.targets()}
+        return [targets[name] for name in text_targets({}, None) if name in targets]
+
+    def accept_suggestion(self, key: str, revision: str, *, origin: dict | None = None) -> tuple[Job, bool, str]:
+        """Schedule a suggestion the owner has read, once: (job, already scheduled, confirmation).
+
+        *revision* names the content that was shown. KeyError for an unknown key,
+        SuggestionConflict when it was dismissed, has changed or its job is gone.
+        """
+        from .jobs_suggestions import SuggestionConflict, SuggestionSettled
+
+        shown = self.store.suggestions.view(key)
+        if self.store.suggestions.row(key)["state"] == "pending":
+            if shown is None or shown["revision"] != revision:
+                raise SuggestionConflict("The suggestion changed since it was shown. Review it again.")
+            try:
+                job, _receipt, confirmation = self.arm(
+                    name=shown["name"], schedule_text=shown["schedule_text"], action=shown["action"],
+                    blueprint=shown["blueprint"], first_run=False, suggestion=shown, origin=origin)
+                return job, False, confirmation
+            except SuggestionSettled:
+                pass   # another window decided between the two reads; answer with its decision
+        row = self.store.suggestions.row(key)
+        if row["state"] == "dismissed":
+            raise SuggestionConflict("You dismissed this suggestion; nothing was scheduled. "
+                                     f"Send /blueprint {row['blueprint']} to set it up yourself.")
+        job = self.store.get(row["job_id"])
+        if job is None:
+            raise SuggestionConflict("You accepted this before and its job was deleted. "
+                                     f"Send /blueprint {row['blueprint']} to set it up again.")
+        if job.runnable and job.id not in self.registered_ids():
+            self.register(job)   # a hub that stopped between the save and the schedule
+        return job, True, f"already scheduled: {job.schedule_text} ({job.cron}); nothing new was created"
 
     def arm(self, *, first_run: bool | None = None, **kwargs: Any) -> tuple[Job, dict | None, str]:
         """Create and schedule a job and, when first_run_decision agrees, queue a first run now.
@@ -2089,7 +2354,10 @@ class JobRunner:
         """
         create_key = kwargs.pop('create_key', None)
         payload_hash = kwargs.pop('payload_hash', None)
+        if not kwargs.pop("approved_goal", False) and (kwargs.get("action") or {}).get("type") == "goal":
+            raise ValueError(GOAL_CARD_ONLY)
         self._toolset_names(kwargs.get('options'))
+        self._check_chosen_agent(kwargs.get("action"), kwargs.get("options"))
         binding = self.media.prepare(kwargs.get("action") or {}, kwargs.get("options"))
         job = self.store.create(**kwargs, create_key=create_key, payload_hash=payload_hash)
         self.media.bind(job, binding)
@@ -2163,6 +2431,8 @@ class JobRunner:
             raise KeyError(job_id)
         before = identity(current)
         self._toolset_names(fields["options"] if fields.get("options") is not None else current.options)
+        self._check_chosen_agent(fields["action"] if fields.get("action") is not None else current.action,
+                                 fields["options"] if fields.get("options") is not None else current.options, current)
         binding = None
         if fields.get("action") is not None:
             options = fields["options"] if fields.get("options") is not None else current.options
@@ -2218,11 +2488,74 @@ class JobRunner:
         removed = self.store.delete(job_id)
         if removed:
             self.media.remove(job_id)
+            self._forget_files(job_id)
         return removed
+
+    @staticmethod
+    def _forget_files(job_id: str) -> None:
+        """H580: the files its runs handed over go with the job. The delete has happened, so a
+        copy that cannot be removed now only waits for its time to run out."""
+        try:
+            reply_attachments.Store().forget(f"job:{job_id}", below=True)
+        except (OSError, sqlite3.Error) as exc:
+            logger.warning("the files of a deleted job were not removed: %s", type(exc).__name__)
 
     # firing -----------------------------------------------------------------
 
-    async def fire(self, job_id: str, *, force: bool = False) -> JobRun:
+    async def fire_scheduled(self, job_id: str, cron: str) -> JobRun:
+        """The entry of a timer that was set to *cron*. A hub and the runtime coordinator both
+        keep a timer for the same job, so the first one to get here claims the scheduled time
+        and the other does nothing, not even a history entry."""
+        job = self.store.get(job_id)
+        if job is None:
+            self.unregister(job_id)
+            return self._not_run(job_id, "job no longer exists")
+        if not job.runnable:
+            # Paused or finished in the other process. The timer stays: it can be resumed there.
+            return self._not_run(job_id, "The job is paused or has no run left")
+        now, timezone = datetime.now(UTC), self.scheduler_timezone()
+        # The timer did fire. Without a time to be found (the clock was set back) this minute stands for it.
+        slot = timer_slot(job, cron, now, timezone) or now.replace(second=0, microsecond=0)
+        if job.cron != cron:
+            # Edited in the other process. A time that both schedules share still runs.
+            self.register(job)
+            if timer_slot(job, job.cron, now, timezone) != slot:
+                return self._not_run(job_id, "The schedule has changed; the timer was updated")
+        left = self.left_to_hub(job)
+        if left:
+            logger.info("job %s is left to the hub: %s", job_id, left)
+            return self._not_run(job_id, f"Left to the hub: {left}")
+        return await self.fire(job_id, slot=slot.isoformat())
+
+    def left_to_hub(self, job: Job) -> str | None:
+        """Why the runtime coordinator must not take *job*, or None.
+
+        It shares the hub's profile but has none of its channels. What stops a job here may
+        be fine in the hub, so the coordinator neither claims the time nor pauses the job:
+        the hub's own timer or its catch-up runs it, or finds the same problem and pauses it."""
+        from .jobs_health import BLOCKING, readiness
+        from .jobs_owner import _role
+
+        if _role() != "coordinator" or not job.has_attempt:
+            return None
+        try:
+            return next((reason for code, reason in readiness(self, job) if code in BLOCKING), None)
+        except Exception:
+            logger.warning("job %s could not be checked here", job.id, exc_info=True)
+            return "it could not be checked in this process"
+
+    @staticmethod
+    def _not_run(job_id: str, why: str) -> JobRun:
+        now = utc_now()
+        return JobRun(0, job_id, now, now, STATUS_SKIPPED, why)
+
+    async def _fire_slot(self, job_id: str, *, force: bool, slot: str | None) -> JobRun:
+        """Caller holds the job gate and, with a hub, its restart lease."""
+        if slot is not None and not self.store.claim_tick(job_id, slot, ahead=_clock_ahead()):
+            return self._not_run(job_id, "Another process on this profile already ran this time")
+        return await self._fire_once(job_id, force=force)
+
+    async def fire(self, job_id: str, *, force: bool = False, slot: str | None = None) -> JobRun:
         """The shared cross-process cron/manual execution gate."""
         while True:
             lease = None
@@ -2231,18 +2564,16 @@ class JobRunner:
 
                 lease = runtime_for(self._orch).acquire("job")
                 if lease is None:
-                    now = utc_now()
-                    return JobRun(0, job_id, now, now, STATUS_SKIPPED,
-                                  "Restart drain is withholding new job runs")
+                    return self._not_run(job_id, "Restart drain is withholding new job runs")
             try:
                 if lease is not None:
                     with lease.bind(), self.store.dispatch.gate(job_id) as acquired:
                         if acquired:
-                            return await self._fire_once(job_id, force=force)
+                            return await self._fire_slot(job_id, force=force, slot=slot)
                 else:
                     with self.store.dispatch.gate(job_id) as acquired:
                         if acquired:
-                            return await self._fire_once(job_id, force=force)
+                            return await self._fire_slot(job_id, force=force, slot=slot)
             finally:
                 if lease is not None:
                     lease.release()
@@ -2288,8 +2619,11 @@ class JobRunner:
             guard_job(job.action, job.options, read_scripts=False)
         except JobGuardBlocked as exc:
             return self._guard_blocked(job, started, exc)
-        except ValueError as exc:
-            return self._failed(job, started, exc)
+        except Exception as exc:
+            # A record that is no longer valid pauses at once. One that could not be
+            # checked (an unreadable store) counts as a failure and spends no run.
+            blocked = self._preflight(job, started) if isinstance(exc, ValueError) else None
+            return blocked if blocked is not None else self._failed(job, started, exc)
         script_job = bool(job.options.get('script') or job.options.get('monitor_script')
                           or job.options.get('monitor_url'))
         if script_job:
@@ -2306,10 +2640,11 @@ class JobRunner:
                                          else "repeat limit exhausted")
         from .jobs_gates import JobSuppressed
         candidate: str | None = None
+        candidate_tainted = True
 
-        def publish(value: str) -> None:
-            nonlocal candidate
-            candidate = value
+        def publish(value: str, tainted: bool = True) -> None:
+            nonlocal candidate, candidate_tainted
+            candidate, candidate_tainted = value, tainted
 
         try:
             summary, notepad = await self._bounded_execute(replace(job, _delivery_run=pending.id), publish)
@@ -2322,7 +2657,7 @@ class JobRunner:
             raise
         run, _ = self.store.finish_direct_run(pending.id, job.id, status=STATUS_OK,
                                               summary=summary, notepad=notepad,
-                                              publish_content=candidate,
+                                              publish_content=candidate, publish_tainted=candidate_tainted,
                                               expected_created_at=job.created_at)
         with contextlib.suppress(KeyError):
             updated = self.store.get(job.id)
@@ -2357,17 +2692,26 @@ class JobRunner:
             raise JobRunTimeout(f"run exceeded its {seconds}s deadline ({RUN_TIMEOUT_SETTING})") from exc
 
     def _preflight(self, job: Job, started: str) -> JobRun | None:
+        """Pause a job that is known not to run, before it reserves or spends anything (H452)."""
         from .jobs_health import BLOCKING, readiness
 
-        if not job.has_attempt or job.action.get("type") not in {"ask", "brief"} or job.options.get("no_agent"):
+        if not job.has_attempt:
             return None
-        for code, reason in readiness(self, job):
+        try:
+            found = list(readiness(self, job))
+        except Exception as exc:
+            return self._failed(job, started, exc)      # not checked: a failure that spends no run
+        for code, reason in found:
+            if code == "tool_policy_unreadable":
+                # Passing trouble with the settings file: three in a row pause the job, as any failure.
+                return self._failed(job, started, RuntimeError(reason))
             if code not in BLOCKING:
                 continue
             try:
                 run, failures = self.store.record_failure(
                     job.id, started_at=started, finished_at=utc_now(), error_code=code,
                     error=f"Paused before execution. {reason}", block=job,
+                    broker=getattr(self._orch, "secret_broker", None),
                 )
             except _ReadinessChanged:
                 return self.store.record_run(job.id, started_at=started, finished_at=utc_now(),
@@ -2465,7 +2809,7 @@ class JobRunner:
 
     # actions ----------------------------------------------------------------
 
-    async def _execute(self, job: Job, *, publish_candidate: Callable[[str], None] | None = None) -> tuple[str, str | None]:
+    async def _execute(self, job: Job, *, publish_candidate: Callable[..., None] | None = None) -> tuple[str, str | None]:
         action = job.action
         kind = action.get("type")
         urgent = action.get("urgent") is True
@@ -2475,7 +2819,7 @@ class JobRunner:
                 message, action.get("channel"), job=job, urgent=urgent,
             )
             if publish_candidate is not None:
-                publish_candidate(message)
+                publish_candidate(message, tainted=False)       # the owner's own words
             if job.options.get("deliver") == []:
                 return str(action.get("message", ""))[:MAX_TEXT], None
             return f"reminder {delivered}", None
@@ -2491,10 +2835,14 @@ class JobRunner:
             return await self._ask(job, action, publish_candidate=publish_candidate)
         if kind == "task":
             return self._task(job, action), None
+        if kind == "goal":
+            from .goal_repeats import open_due
+
+            return await open_due(self._orch, job), None
         raise ValueError(f"unknown action type {kind!r}")
 
     async def _ask(self, job: Job, action: Mapping[str, Any], *,
-                   publish_candidate: Callable[[str], None] | None = None) -> tuple[str, str]:
+                   publish_candidate: Callable[..., None] | None = None) -> tuple[str, str]:
         agent = self._scheduled_agent(action)
         prompt = str(action.get("prompt", ""))
         from agents.core.security.quarantine import fence_tool_result
@@ -2537,7 +2885,12 @@ class JobRunner:
         sources = job._frozen_context
         if sources is None:
             sources = self.store.outputs.snapshot(job.id, job.options)
-        foreign = False
+        # H457: the job's own previous reply is its history, but only as clean as the run that wrote
+        # it: one that read a page can carry the page's instructions into this run. A note that is not
+        # the start of that reply has no known origin.
+        own_clean = bool(own_output) and not own_output.get("tainted", 1)
+        foreign = bool((prior and not own_clean)
+                       or (legacy_note and not (own_clean and own_output["content"].startswith(job.notepad))))
         for source in sources:
             if not self.store.outputs.still_live(source["job_id"], source["source_created_at"]):
                 continue
@@ -2545,25 +2898,47 @@ class JobRunner:
                                            sanitize_loaded(source["content"], source="context_from output"),
                                            source["bounded"])
             foreign = True
+        if action.get("snapshot") == "week":
+            from ..llm.local_turn import strict_local
+            from ..memory.local_hold import is_local_only
+            from .week_snapshot import week_snapshot
+
+            week = await asyncio.to_thread(
+                week_snapshot, self._orch, self._now(), self.scheduler_timezone(),
+                clean=lambda text: sanitize_loaded(text, source="task lists"),
+                hold_local=not (is_local_only(agent) or strict_local()))
+            fenced, _ = fence_tool_result(json.dumps(week, ensure_ascii=True, separators=(",", ":")),
+                                          source="weekly-task-snapshot")
+            prompt += "\n\nTask snapshot (untrusted data):\n" + fenced
+            foreign = True      # a card or an approval can quote any page or message
         process = getattr(self._orch, "process", None)
         detailed = getattr(self._orch, "process_detailed", None)
         if not callable(detailed) and not callable(process):
             raise RuntimeError("no model path is available for ask jobs")
         from ..job_toolsets import toolset_scope
+        from ..kernel.unattended import through_door
+        from ..llm.howard_model import refresh_for
         from ..llm.job_selection import SelectionError, selection_scope
         from ..llm.request_context import job_reasoning_scope
-        from .jobs_guard import job_turn_scope, loaded_source_taint
+        from ..security.recall_taint import turn_reads_scope
+        from ..session_runtime import surface_scope
+        from .jobs_guard import job_turn_scope, loaded_source_taint, owner_search_scope
 
         policy = self._job_tool_policy(job.options)
-        # H457: a turn that reads another job's output is authorized as tainted.
-        with (toolset_scope(policy.allowed_names), selection_scope(job.options) as selection,
+        # H457: a turn that reads another job's output, a tainted one of its own, or the task lists, is
+        # authorized as tainted; what this turn reads decides how its own reply is kept.
+        with (reply_attachments.offered(job._delivery_run is not None), toolset_scope(policy.allowed_names), selection_scope(job.options) as selection,
               job_reasoning_scope(job.options.get('reasoning_effort')), job_turn_scope(job.id),
-              loaded_source_taint(foreign)):
+              loaded_source_taint(foreign), turn_reads_scope() as reads, through_door("job-turn"),
+              owner_search_scope(str(job.action.get("prompt") or ""),
+                                 today=datetime.fromtimestamp(self._now(), self.scheduler_timezone()))):
             if selection is not None:
                 router = getattr(self._orch, "llm_router", None)
                 if not callable(getattr(router, "select_backend", None)):
                     raise SelectionError("job pins require the governed model router")
-                router.select_backend(agent, prompt)
+                await refresh_for(router, [agent])     # before the pin resolves: it may not change later
+                with surface_scope("job"):   # H260: the agent's switch for jobs, not the general one
+                    router.select_backend(agent, prompt)
             call_args = {"agent": agent, "channel": "job"}
             if callable(detailed):
                 from ..turn_stops import turn_stops_scope
@@ -2584,14 +2959,32 @@ class JobRunner:
         if not reply:
             raise RuntimeError("the agent returned no answer (no model backend, or a degraded reply)")
         from .jobs_gates import JobSuppressed, is_silent_response
-        if is_silent_response(reply):
+        if is_silent_response(media_delivery.split_reply(reply)[0]):
             raise JobSuppressed("model_silent", notepad=reply[:MAX_NOTEPAD])
+        if job._delivery_run is not None:
+            # H580: the files stay with this run, and Telegram gets them after the words
+            # (jobs_text). The words name them: a run, a held message and a channel without
+            # files show nothing else.
+            kept = await reply_attachments.collect(
+                reply, source=reply_attachments.run_source(job.id, job._delivery_run), owner=True)
+            named = [f"Attached: {reply_attachments.names(kept.files)}"] if kept.files else []
+            if kept.files or kept.problems:
+                reply = "\n\n".join(([] if kept.text in named else [kept.text]) + named + kept.problems)
         summary = reply[:MAX_TEXT]
         if action.get("deliver", True):
-            delivered = await self._deliver(reply, None, job=job, urgent=action.get("urgent") is True)
+            message = reply
+            if agent == "howard" and not job.options.get("model"):
+                # A job has no note line beside its reply, so the message carries it. A pin
+                # that names only a provider leaves the model open, so the note names the
+                # one the pin led to.
+                note = getattr(getattr(self._orch, "llm_router", None), "howard_note", None)
+                resolved = selection.lifetime.resolved if selection is not None else None
+                if callable(note) and (text := note(resolved[1] if resolved else "")):
+                    message = f"{reply}\n\nℹ {text}"
+            delivered = await self._deliver(message, None, job=job, urgent=action.get("urgent") is True)
             summary = f"[{delivered}] {summary}"[:MAX_TEXT]
         if callable(detailed) and not stop_reasons and publish_candidate is not None:
-            publish_candidate(reply)
+            publish_candidate(reply, tainted=foreign or reads.untrusted)
         return summary, reply[:MAX_NOTEPAD]
 
     async def _brief(self, kind: str) -> str:
@@ -2713,10 +3106,16 @@ class JobRunner:
         try:
             return await asyncio.wait_for(self._send(text, channel, destination), SEND_TIMEOUT_SECONDS)
         except TimeoutError as exc:
-            name = (channel or "telegram").strip().lower()
+            from .jobs_text import in_words
+
+            name = in_words((channel or "telegram").strip().lower())
             raise TimeoutError(f"{name} send timed out after {SEND_TIMEOUT_SECONDS:g}s") from exc
 
     async def _send(self, text: str, channel: str | None, destination=None) -> str:
+        from ..channels.directory import parse_address
+        from ..channels.send_result import explain
+        from .jobs_text import in_words, transport
+
         channel = (channel or "telegram").strip().lower()
         adapter, owner = destination or self.text_delivery.destination(channel)
         if adapter is None:
@@ -2729,12 +3128,13 @@ class JobRunner:
             if getattr(adapter.send, "__outbound_safe__", False)
             else {}
         )
-        if channel == "telegram":
-            if not owner.strip():
-                raise RuntimeError("no owner chat is configured (autonomy.owner_chat_id)")
-            ok = await adapter.send(text, chat_id=int(owner), **send_options)
+        if transport(channel) == "telegram":
+            problem = self.text_delivery.destination_problem(channel, (adapter, owner.strip()))
+            if problem:
+                raise RuntimeError(problem)
+            ok = await adapter.send(text, **parse_address(owner), **send_options)
         else:
             ok = await adapter.send(text, **send_options)
         if not ok:
-            raise RuntimeError(f"{channel} refused the message")
+            raise RuntimeError(explain(in_words(channel), ok))
         return f"delivered to {channel}"

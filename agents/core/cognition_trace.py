@@ -56,6 +56,33 @@ def _warn_autofile_unavailable(score, threshold) -> None:
     )
 
 
+def _turn_cost(orch, agent_id, text, synthesized) -> dict:
+    """The turn's model, tokens and dollars: what the cost meter took for it, or, for a turn
+    that reached no meter, an estimate from the text and the routed agent's configured model."""
+    calls = getattr(orch, "_last_metered_calls", None)
+    if calls:
+        first = calls.get(agent_id) or next(iter(calls.values()))
+        return {
+            "model": first["model"], "locality": first["locality"],
+            "tokens_in": sum(call["input_tokens"] for call in calls.values()),
+            "tokens_out": sum(call["output_tokens"] for call in calls.values()),
+            "cost": round(sum(call["cost_usd"] for call in calls.values()), 6),
+            "unpriced_calls": sum(not call["priced"] for call in calls.values()),
+        }
+    from .llm.cost_estimator import estimate_cost
+    from .llm.tokenizer import estimate_tokens
+
+    agent = orch.agents.get(agent_id)
+    model = agent.config.get("model", "") if agent else ""
+    tokens_in, tokens_out = estimate_tokens(text or ""), estimate_tokens(synthesized or "")
+    try:
+        cost = estimate_cost(model, tokens_in, tokens_out).get("total", 0.0)
+    except Exception:
+        cost = 0.0
+    return {"model": model, "locality": "", "tokens_in": tokens_in, "tokens_out": tokens_out,
+            "cost": cost, "unpriced_calls": 0}
+
+
 def update_cognition(orch, text, intent, plugin_data, synthesized,
                      t_classify, t_route, t_plugin, t_synthesize):
     from core.router import INTENT_RULES
@@ -110,35 +137,21 @@ def update_cognition(orch, text, intent, plugin_data, synthesized,
     # H9.2: persist to tracer ring buffer (defensive — never breaks a request)
     try:
         if orch.tracer is not None:
-            model = ""
+            from .security.log_redaction import scrub_credentials
+
             agents_selected = decision.get("agents_selected", [])
-            if agents_selected:
-                first_agent = agents_selected[0]
-                agent_obj = orch.agents.get(first_agent)
-                if agent_obj:
-                    model = agent_obj.config.get("model", "")
-            from .llm.tokenizer import estimate_tokens as _et
-            tokens_in = _et(text or "")
-            tokens_out = _et(synthesized or "")
-            # H10.24: estimate $ cost for this trace (local models → $0).
-            try:
-                from .llm.cost_estimator import estimate_cost as _ec
-                cost = _ec(model, tokens_in, tokens_out).get("total", 0.0)
-            except Exception:
-                cost = 0.0
             trace_dict = {
+                # H10.24: model, locality, tokens, cost and the calls no price is known for.
+                **_turn_cost(orch, agents_selected[0] if agents_selected else "", text, synthesized),
                 "channel": getattr(orch, "_last_channel", "unknown"),
-                "text_preview": (text or "")[:120],
+                # Masked before it is cut: half a key matches no rule (H418).
+                "text_preview": scrub_credentials(text or "")[:120],
                 # O26-P0.4 (F4): the assistant reply, so response-quality axes
                 # (honesty/sycophancy, non-empty, no-error) score the OUTPUT.
-                "output_preview": (synthesized or "")[:240],
+                "output_preview": scrub_credentials(synthesized or "")[:240],
                 "intent": decision.get("source", ""),
                 "route": agents_selected[0] if agents_selected else "",
                 "agents": agents_selected,
-                "model": model,
-                "tokens_in": tokens_in,
-                "tokens_out": tokens_out,
-                "cost": cost,
                 "timings": {
                     "classify": t_classify,
                     "route": t_route,
@@ -154,10 +167,10 @@ def update_cognition(orch, text, intent, plugin_data, synthesized,
                 first_agent = agents_selected[0] if agents_selected else ""
                 agent_obj = orch.agents.get(first_agent) if first_agent else None
                 soul_entry = None
-                soul_versions = getattr(orch, "soul_versions", None)
-                if soul_versions is not None and first_agent:
+                if first_agent:
                     try:
-                        soul_entry = soul_versions.current(first_agent)
+                        from .soul_edit import version_in_force
+                        soul_entry = version_in_force(orch, first_agent)
                     except Exception:
                         soul_entry = None
                 soul_text = ""

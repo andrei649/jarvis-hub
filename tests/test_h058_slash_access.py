@@ -591,7 +591,7 @@ async def test_a_stored_floor_reset_trigger_never_takes_help_or_whoami_away(hub,
     assert [reset_triggered(hub.orch.get_setting, text) for text in ("/new", "/reset", *FLOOR_SPELLINGS)] \
         == [True, True] + [False] * len(FLOOR_SPELLINGS)
     if not pending_inputs:
-        assert await hub.say("/new", user=OWNER_ID) == RESET_ACK
+        assert (await hub.say("/new", user=OWNER_ID)).startswith(f"{RESET_ACK} Session: ")   # H064: and its state
 
 
 async def test_whoami_lists_only_what_the_channel_will_run(hub, web_chat, store):
@@ -604,7 +604,7 @@ async def test_whoami_lists_only_what_the_channel_will_run(hub, web_chat, store)
     whoami = await hub.say("/whoami")
     assert whoami.splitlines()[-1] == "Slash commands you can run: /help, /whoami, /sessions"
     help_lines = (await hub.say("/help")).splitlines()
-    assert [line.split(" —")[0] for line in help_lines if line.startswith("/")] == ["/help", "/sessions", "/whoami"]
+    assert [line.split()[0] for line in help_lines if line.startswith("/")] == ["/help", "/sessions", "/whoami"]
     assert (await hub.say("/status")).startswith(
         "⛔ /status is admin-only here. You can run: /help, /whoami, /sessions. ")
     assert (await hub.say("/recap")).startswith(

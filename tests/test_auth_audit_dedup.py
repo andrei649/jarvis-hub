@@ -1,13 +1,14 @@
-"""H512: one row per repeated admission per window; every failure is its own row.
+"""H512: one row per repeated admission per window; every wrong secret is its own row.
 
 A guard admits every request, so a browser polling the HUD used to append one
 identical ``auth_success`` row per request. The chain filled with copies, and a
 burst of them could take all 64 queue slots, so a failure submitted during the
 burst was dropped. These checks pin the merge rules: an identical per-request
 admission (same tier, reason, client, surface and audit chain) is written once
-per window, failures and explicit sign-in/sign-out or credential changes are
+per window, wrong secrets and explicit sign-in/sign-out or credential changes are
 never merged, a failure lets that client's next admission through, and the
-merge table is bounded and holds only already-sanitized fields.
+merge table is bounded and holds only already-sanitized fields. Refusals other than a
+wrong secret are merged with a count: tests/test_h512_every_signin_decision.py.
 """
 
 import sys
@@ -106,7 +107,7 @@ async def test_repeated_admission_is_one_row_per_window(hub):
     assert _auth_rows(hub.audit) == [("auth_success", "user:credential", "10.0.0.9")] * 2
 
 
-async def test_every_failure_is_written(hub):
+async def test_every_wrong_secret_is_written(hub):
     hub.store.issue("user")
     for _ in range(4):
         with pytest.raises(HTTPException) as denial:
@@ -215,7 +216,7 @@ def test_an_admission_dropped_at_the_queue_cap_is_written_next_time(hub, monkeyp
     monkeypatch.setattr(auth_audit, "_active_sink", lambda: blocking)
     try:
         for _ in range(64):
-            auth_audit.submit_auth_event("auth_failure", tier="admin", reason="missing", client="10.0.0.7")
+            auth_audit.submit_auth_event("auth_failure", tier="admin", reason="invalid", client="10.0.0.7")
         assert entered.wait(timeout=2)
         assert auth_audit._queue.unfinished_tasks == 64
         auth_audit.submit_auth_event("auth_success", tier="user", reason="session", client="10.0.0.9")
@@ -226,7 +227,7 @@ def test_an_admission_dropped_at_the_queue_cap_is_written_next_time(hub, monkeyp
     auth_audit.submit_auth_event("auth_success", tier="user", reason="session", client="10.0.0.9")
     rows = _auth_rows(hub.audit)
     assert rows.count(("auth_success", "user:session", "10.0.0.9")) == 1
-    assert rows.count(("auth_failure", "admin:missing", "10.0.0.7")) == 64
+    assert rows.count(("auth_failure", "admin:invalid", "10.0.0.7")) == 64
 
 
 @pytest.mark.parametrize("shared_address", [False, True])

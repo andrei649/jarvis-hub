@@ -48,13 +48,20 @@ export interface TalkMessage extends ReplyStamps {
   readonly _complete?: boolean;
   readonly _stopPending?: boolean;
   readonly _turnNotice?: string;
-  readonly interruptedReply?: { readonly text: string; readonly truncated: boolean };
+  /** What the hub does while there is nothing of the answer yet; the first words replace it. */
+  readonly _status?: string;
+  /** H678: the reply to this message was cut off: the words that are kept, `''` when none are, and
+      `live` while it was still being written when the chat was read. */
+  readonly interruptedReply?: { readonly text: string; readonly truncated: boolean; readonly live?: boolean };
   readonly toolOutcomes?: readonly SavedToolOutcome[];
   readonly _unattributed?: boolean;
   /** Tool cards, one per call (turn-tools.tsx mergeToolEvent). */
   readonly tools?: readonly ToolCard[];
   /** The approval cards this turn queued (turn-tools.tsx approvalIds). */
   readonly approvals?: readonly number[];
+  /** H580: the files this reply handed over, and why one it named was not (a reopened chat). */
+  readonly files?: readonly import('./ReplyFiles').ReplyFile[];
+  readonly fileNotes?: readonly string[];
   readonly toolActivity?: unknown;
   readonly replyUsage?: import('../../model-call-provenance').ReplyUsage;
   /** Measured provider/model pairs (model-call-provenance). */
@@ -75,7 +82,11 @@ export interface Thinking { readonly label: string; readonly route: readonly str
 export type SubmitFn = (text: string, vision?: unknown, excerpts?: readonly unknown[], directReply?: boolean, options?: unknown) => boolean | Promise<boolean>;
 
 /** Ordinary text waiting in this tab for an explicit send. */
-export interface HeldFollowup { readonly id: number; readonly text: string; readonly agent: string; readonly session: string | null; readonly samePrincipal: () => boolean; readonly instance: string | null; readonly originTurn: number; readonly guidance?: { queue?: string; position?: number; workshop?: boolean } }
+export interface HeldFollowup { readonly id: number; readonly text: string; readonly agent: string; readonly session: string | null; readonly samePrincipal: () => boolean; readonly instance: string | null; readonly originTurn: number; readonly guidance?: { queue?: string; position?: number; workshop?: boolean };
+  /** H060: the hub keeps it under this id, and sends it once. */
+  readonly hub?: string;
+  /** H395: written while a Stop waited for the hub's answer. */
+  readonly forStop?: boolean }
 
 /** Today's Conversation props (cockpit.tsx), unchanged. */
 export interface ConversationProps {
@@ -94,19 +105,43 @@ export interface ConversationProps {
   readonly t: Readonly<Record<string, any>>;
 }
 
+export interface ComposerDraft {
+  read(): string;
+  /** Nothing typed, attached or under review: a reload loses nothing. */
+  idle(): boolean;
+  /** Takes a text out again: the whole of it, or the part `add` put below. Edited text stays. */
+  clear(text: string): void;
+  add(text: string): void;
+}
+
 /** Today's InputBar props (cockpit.tsx), unchanged. */
 export interface InputBarProps {
-  readonly chatWindow?: { open?: () => void; refresh: () => void; notice?: string };
+  readonly chatWindow?: { open?: () => void; /** It opens in the desktop app's floating window. */ floats?: boolean; refresh: () => void; notice?: string;
+    /** Another window writes in this conversation: this one reads until it takes it back. */
+    peer?: { poppedOut: boolean; take: () => void; focus: () => void };
+    /** A reply another page is reading, which this window can continue instead. */
+    elsewhere?: () => void };
+  /** The unsent text, for the window a conversation moves to. */
+  readonly composerDraft?: React.RefObject<ComposerDraft | null>;
+  readonly onReconnectNow?: () => void;
   readonly holdFollowups?: boolean;
   readonly heldFollowups?: readonly HeldFollowup[];
   readonly heldBusy?: boolean;
   readonly holdAfterStop?: boolean;
+  /** H395: the hub has not answered a Stop pressed here, so a new message waits in this tab. */
+  readonly stopUnanswered?: boolean;
   readonly heldProblem?: 'unsupported' | 'stale' | 'busy' | null;
   readonly onHoldFollowupsChange?: (enabled: boolean) => void;
   readonly onReleaseHeld?: (id: number) => Promise<boolean>;
   readonly onDiscardHeld?: (id: number) => void;
+  /** H060: what the hub keeps unsent in this conversation, for every window alike. */
+  readonly hubHeld?: import('./held-on-hub').HubHeld;
+  readonly onSendHubHeld?: (id: string) => Promise<boolean>;
   readonly reconnectChat?: boolean;
   readonly reconnectingChat?: boolean;
+  /** Seconds the hub keeps the waiting replies without a page; null while it is not known
+   *  whether it got the question. */
+  readonly reconnectKept?: number | null;
   readonly onReconnectChatChange?: (enabled: boolean) => void;
   readonly draftInstance?: string | null;
   readonly saveInterruptedText?: boolean;
@@ -166,6 +201,12 @@ export interface TalkInput extends ConversationProps, InputBarProps {
    *  transcript takes the newest turn it has seen, which is right unless the register mounted
    *  after that turn's bubble was removed (a board or chat source the hub did not use). */
   readonly outcomeTurnId?: number | null;
+  /** The newest turn, when it ended without an answer: the transcript offers what to do about it.
+   *  `resend` is false for a question that had more than its text (a file, an image, a source).
+   *  `acted`: a tool ran or a step waits for approval, so it has to be checked first (no `resend`). */
+  readonly unanswered?: { turn: number; acted: boolean; resend: boolean } | null;
+  /** Sends that question once more, to the same agent in the same conversation. */
+  readonly onAskAgain?: () => void;
   /** Optional: the change of recipient the owner asked for while a reply was being written, waiting
    *  for the owner's answer in the composer's To (PHASE_B_PLAN.md §12 item 11). App keeps it, so the
    *  question outlives the composer: leaving Home and coming back shows the same question. It is

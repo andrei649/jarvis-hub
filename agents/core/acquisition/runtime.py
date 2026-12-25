@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -33,6 +34,9 @@ class AcquisitionRuntime:
         self.promotion_broker = None
         self._promotion_config: dict | None = None
         self._reconciled = False
+        # One install at a time, and never a reconcile of the journal while one is running:
+        # its open entry would read as an install a crash left behind (H353).
+        self._install_lock = asyncio.Lock()
         self.ledger = None
         self.sandbox_profile = None
         self.extension_runtime = None
@@ -453,7 +457,7 @@ class AcquisitionRuntime:
         from agents.core.paths import data_path
 
         from .generator import CapabilityContract, GenerationError, StrictLocalGenerator
-        from .promotion import PromotionError
+        from .promotion import PromotionError, score_ahead
         from .sandbox_profile import SandboxVerifier
 
         request = self.request_store.get(request_id)
@@ -508,6 +512,7 @@ class AcquisitionRuntime:
             return None
 
         try:
+            await score_ahead(broker, package)
             return broker.propose(package.artifact_id, contract=contract)
         except PromotionError:
             logger.warning("acquisition promotion proposal failed", exc_info=True)
@@ -524,18 +529,89 @@ class AcquisitionRuntime:
         broker = self.ensure_promotion()
         if broker is None:
             return {"status": "failed", "reason": "acquisition_unavailable"}
-        # Known outcome gap (review round 5, item 10; documented, not changed): the first
-        # install task of a process reconciles the promotion journal before it runs. When
-        # an earlier attempt of THIS proposal began an install and was reaped mid-way,
-        # reconcile commits or rolls that install back here — and ``execute_task`` then
-        # reads the proposal as no longer promotable: ``promotion_refused``, which records
-        # nothing although the capability was attempted (the reaped task itself was
-        # failed by the reaper, recording nothing either). Only reachable after a crash
-        # mid-install; the reconcile's own journal row keeps what happened.
+        # The first install of a process reconciles the promotion journal before it runs. An
+        # approved card settles that first (``approval.apply_approved``), so it reads what
+        # became of an earlier attempt of its own proposal instead of a refusal (H353).
+        async with self._install_lock:
+            await self._reconcile_once(broker)
+            return await broker.execute_task(task)
+
+    async def _reconcile_once(self, broker) -> None:
+        """Asked again while something waits for the key that signed it."""
         if not self._reconciled:
             await broker.reconcile()
-            self._reconciled = True
-        return await broker.execute_task(task)
+            self._reconciled = not broker.journal.open_entries()
+
+    def restore_installed_tools(self) -> None:
+        """At a start of the hub: offer the installed packages to the agents again, without
+        waiting for someone to open a page (H353). Reads and checks the signed store and runs
+        nothing. Leaves the disk alone when acquisition is off, when nothing was ever installed
+        and in a process that works next to the hub: the audit log is one process's to write."""
+        if self.promotion_broker is not None or self._promotion_config is None:
+            return
+        from agents.core.install_identity import hub_lock_held_elsewhere
+        from agents.core.paths import data_path
+
+        base = Path(self._root) if self._root is not None else data_path("acquisition")
+        if (not (base / "packages" / "registry.enc").is_file() or not self.is_enabled()
+                or hub_lock_held_elsewhere()):
+            return
+        try:
+            self.ensure_promotion()
+        except Exception:
+            logger.warning("installed capabilities could not be offered at this start", exc_info=True)
+
+    async def settled_promotion(self):
+        """The promotion broker, once what a crash left half installed is committed or rolled
+        back; None when acquisition is off or not composed (H353)."""
+        broker = self.ensure_promotion()
+        if broker is None:
+            return None
+        async with self._install_lock:
+            await self._reconcile_once(broker)
+        return broker
+
+    async def recover_failed_install(self) -> None:
+        """An install broke in this process: finish it or take it back now, not at the next
+        restart, so the owner is not left with a proposal that is neither (H353)."""
+        async with self._install_lock:
+            self._reconciled = False
+            broker = self.ensure_promotion()
+            if broker is not None:
+                await self._reconcile_once(broker)
+
+    def signing_key_ready(self) -> bool:
+        broker = self.ensure_promotion()
+        if broker is None:
+            return False
+        from .managed_signing import SigningError
+
+        try:
+            broker.packages.signing.active_identity()
+        except SigningError:
+            return False
+        return True
+
+    def create_signing_key(self) -> str:
+        """The key this hub signs installed packages with: ``created``, ``exists``, or
+        ``unavailable`` when there is no signed store yet. Never returned. One rule with the
+        provider packages, which are signed with the same key (``first_key``): an existing key is
+        never replaced, and ``SigningError`` says why and what to do when it cannot be read or is
+        gone while something it signed is there."""
+        from .first_key import make_first_key
+
+        broker = self.ensure_promotion()
+        if broker is None:
+            return "unavailable"
+        return "created" if make_first_key(broker.packages.signing) else "exists"
+
+    def signing_key_lost(self) -> str | None:
+        """Why the signing key cannot be used, and the way back; None when it can or none was made yet.
+        It names folders of this computer: for the owner's routes only."""
+        from .first_key import key_lost
+
+        broker = self.ensure_promotion()
+        return key_lost(broker.packages.signing) if broker is not None else None
 
     def ensure_ledger(self):
         if not self.is_enabled():
@@ -604,7 +680,8 @@ class AcquisitionRuntime:
                     broker.packages.signing.active_identity()
                     status, reason = "ready", None
                 except Exception:
-                    status, reason = "blocked", "managed_signing_key_required"
+                    status, reason = "blocked", ("signing_store_unavailable" if self.signing_key_lost()
+                                                 else "managed_signing_key_required")
             return {
                 "enabled": True,
                 "status": status,

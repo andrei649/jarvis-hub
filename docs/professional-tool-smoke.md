@@ -1,5 +1,23 @@
 # Check a professional tool through Nerva
 
+## Godot: use the repository's own bridge first
+
+This needs no other server and no approval. `scripts/mcp_godot_bridge.py` is a read-only bridge in this repository. It reads the saved scene file, not unsaved editor memory, so save in Godot before each check. Run both commands from the repository root with the hub's Python (`.venv\Scripts\python.exe` on Windows).
+
+1. Write a small disposable project. The folder must be new or empty:
+   ```powershell
+   python scripts/godot_walkthrough.py prepare C:\scratch\godot-smoke
+   ```
+2. Import `project.godot` from that folder in Godot 4 and open `main.tscn`. Rename the node `RenameMe` to a name you choose and save the scene.
+3. Check it:
+   ```powershell
+   python scripts/godot_walkthrough.py check C:\scratch\godot-smoke --name "Harbour lantern 58"
+   ```
+
+`check` starts the bridge through Nerva's own MCP client and prints `PASS` or `FAIL`, the scene, the node and the SHA-256 of the file that was read. The exit code is 0 for a pass, 1 for a fail and 2 when the check was refused. It is refused for a folder that `prepare` did not write, for a name shorter than 16 characters or with other characters than letters, digits, spaces, `_` and `-`, and for a name that is already part of the path. The name is not given to the bridge.
+
+## Another bridge or another application
+
 Open a disposable project in the real application. Give a layer, node or object a unique synthetic name of at least 16 characters. Confirm the name in the app. Select a read-only MCP tool that reads the current object or its hierarchy. Keep the expected name out of the tool arguments, paths and bridge configuration.
 
 Save the connection details in a private JSON file. Note the strict harness checks in `tests/test_finish_line_professional_tools.py`:

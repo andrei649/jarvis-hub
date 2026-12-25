@@ -40,6 +40,9 @@ class _RaisingStore:
     def __init__(self, exc):
         self._exc = exc
 
+    def get(self, _workflow_id):
+        return None
+
     def save(self, raw):
         raise self._exc
 

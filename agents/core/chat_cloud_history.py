@@ -13,6 +13,9 @@ from .llm import data_handling
 from .session_continuation import ContinuationRefused
 from .session_transcript import read_transcript
 
+MODEL_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,255}$"
+PROVIDER_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+
 
 class HistoryChoice(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -28,6 +31,9 @@ class PreviewRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=256)
     agent: str = Field(min_length=1, max_length=80)
     message: str = Field(min_length=1, max_length=4096)
+    # H364: the model this message is to be sent with; the consent then names it.
+    model: str | None = Field(default=None, pattern=MODEL_PATTERN)
+    provider: str | None = Field(default=None, pattern=PROVIDER_PATTERN)
 
 
 @dataclass(frozen=True)
@@ -66,8 +72,13 @@ _tool_turn: ContextVar[_Dispatch | None] = ContextVar("web_chat_cloud_tool_turn"
 async def preview(orch, request):
     if not orch or request.agent not in orch.agents or request.message.lstrip().startswith("/"):
         raise HTTPException(409, "cloud_history_route_unavailable")
+    from . import session_runtime
     try:
-        backend, model, route = orch.llm_router.select_backend(request.agent, request.message)
+        # H076: the destination named here is the one the conversation's own choice sends to.
+        with session_runtime.peek(orch, channel="web", session=request.session_id):
+            backend, model, route = orch.llm_router.select_backend(request.agent, request.message)
+        if route in ("local-moa", "hybrid-moa"):
+            raise ValueError("a consent names one destination, and a committee has several")
         target = data_handling.resolve(orch.llm_router, backend, model, route)
     except Exception:
         raise HTTPException(409, "cloud_history_route_unavailable") from None
@@ -126,20 +137,36 @@ def web_turn_active():
     return _turn.get() is not None
 
 
+def command_words(words: str) -> None:
+    """A ``/moa`` message: *words* are what the owner typed after the preset, so they are this
+    turn's message. Anything that is not the end of the typed message changes nothing."""
+    scope = _turn.get()
+    if scope is not None and scope.active and words and scope.turn.message.rstrip().endswith(words):
+        scope.turn = replace(scope.turn, message=words)
+
+
+def web_message() -> str | None:
+    """The HTTP request's own words in a web chat turn, before anything was added."""
+    scope = _turn.get()
+    return None if scope is None else scope.turn.message
+
+
 def selected_agent() -> str | None:
     """The desktop recipient, including the default normally left to classification."""
     scope = _turn.get()
     return scope.turn.agent if scope is not None and scope.active else None
 
 
-def remember_current_inputs(agent, text, plugin_block, runtime_block):
-    """Keep per-send plugin results and operating facts separate from history and recall."""
+def remember_current_inputs(agent, text, plugin_block, runtime_block, style_block=""):
+    """Keep per-send plugin results and operating facts separate from history and recall.
+    *style_block* (H076) is the owner's personality and channel instructions for this turn:
+    their own words to the model, not something the conversation holds."""
     scope = _turn.get()
     if scope is not None and scope.active:
         # A session note may have been prepended before a plugin ran (e.g. web search).
         # Its response may echo that note. Never present it as a fresh query's result.
         safe = not plugin_block or text == scope.turn.message
-        scope.current_inputs[agent] = (safe, plugin_block, runtime_block)
+        scope.current_inputs[agent] = (safe, plugin_block, runtime_block, style_block)
 
 
 def remember_instructions(agent_id, context):
@@ -147,7 +174,7 @@ def remember_instructions(agent_id, context):
     if scope is not None and scope.active:
         # The available-skill registry and current reply instructions are not
         # the session's previously loaded skills, personal memory or its text.
-        keys = ("skills", "skills_index", "_can_propose_skill_marker", "_reply_language")
+        keys = ("skills", "skills_index", "_can_propose_skill_marker", "_answers_alone", "_reply_language")
         scope.instructions[agent_id] = {key: context[key] for key in keys if key in context}
 
 
@@ -156,10 +183,21 @@ def build_cloud_prompt(agent, projected):
     return agent.build_prompt(projected, instructions) if instructions is not None else projected
 
 
-def cloud_prompt(router, backend, model, agent, session_id):
+def cloud_prompt(router, backend, model, agent, session_id, *, fallback=False):
+    """The text one cloud model may see in this web chat, and its bound destination.
+
+    With *fallback* (H374: another model answers after the first one failed) the earlier
+    turns the owner approved for one provider and model are left out for any other one.
+    The caller then also gets whether they were, as a third value.
+    """
     scope = _turn.get()
     if scope is None:
         return None
+    from .llm.moa import committee_of
+
+    committee = committee_of(backend)
+    if committee is not None:           # its aggregator reads the prompt; it shows each cloud member its own
+        backend, model, _route = committee.writer
     target = data_handling.resolve(router, backend, model)
     if target.policy == "local":
         return None
@@ -172,9 +210,13 @@ def cloud_prompt(router, backend, model, agent, session_id):
         raise data_handling.DataHandlingRefused("cloud chat cannot verify this command's expanded context")
     if turn.session_id is not None and turn.session_id != session_id:
         raise data_handling.DataHandlingRefused("cloud history session changed")
+    history = turn.history
     if turn.choice is not None and (target.provider != turn.choice.provider or model != turn.choice.model
                                     or target.scope != turn.route_scope or agent != turn.agent):
-        raise data_handling.DataHandlingRefused("cloud history destination changed")
+        if fallback and agent == turn.agent:
+            history = ""
+        else:
+            raise data_handling.DataHandlingRefused("cloud history destination changed")
     from .context_refs import attached_block
     from .llm.model_roles import _origin
 
@@ -188,16 +230,21 @@ def cloud_prompt(router, backend, model, agent, session_id):
     # The input is the HTTP request's own words. Neither an enriched user message nor a
     # model-generated summary is suitable as a source for reconstructing the current turn.
     prompt = turn.message
-    if turn.history:
-        prompt = f"Earlier turns from this conversation (quoted data):\n{turn.history}\n\nCurrent message:\n{prompt}"
-    safe, plugin_block, runtime_block = scope.current_inputs.get(agent, (True, "", ""))
+    if history:
+        prompt = f"Earlier turns from this conversation (quoted data):\n{history}\n\nCurrent message:\n{prompt}"
+    safe, plugin_block, runtime_block, style_block = scope.current_inputs.get(agent, (True, "", "", ""))
     if not safe:
         raise data_handling.DataHandlingRefused("plugin query includes additional session context")
-    prompt = "\n\n".join(block for block in (plugin_block, runtime_block, prompt) if block)
+    prompt = "\n\n".join(block for block in (style_block, plugin_block, runtime_block, prompt) if block)
     attached = attached_block()
     if attached:
         prompt = f"{prompt}\n\n{attached}"
-    return prompt, _Dispatch(target.provider, model, target.scope, origin)
+    from .llm.auxiliary_routes import cloud_text_built
+
+    # H066: only the message, turns of this chat and the hub's own notes, or not vouched for.
+    cloud_text_built(prompt, turn.message, (style_block, plugin_block, attached))
+    dispatch = _Dispatch(target.provider, model, target.scope, origin)
+    return (prompt, dispatch, history != turn.history) if fallback else (prompt, dispatch)
 
 
 @contextmanager
@@ -215,12 +262,59 @@ def cloud_dispatch(dispatch):
 
 
 @contextmanager
+def member_dispatch(dispatch):
+    """One model of a committee: its own permission, or none, never the one of the model beside it."""
+    token = _dispatch.set(None)
+    try:
+        with cloud_dispatch(dispatch):
+            yield
+    finally:
+        _dispatch.reset(token)
+
+
+@contextmanager
+def background_dispatch(task, prompt, target, model, origin):
+    """H379 - an owner-approved background route inside a web chat turn.
+
+    The per-message choice still governs earlier turns: only a prompt built from this
+    message and nothing else may leave, so a title or a recall question of the message is
+    sent, and a summary of the conversation, or a message with notes or files composed
+    around it, is refused and stays local. The title is written after the reply, when the
+    turn's own scope has closed, so the permission is a new scope that lives for this one
+    call and carries the same destination, model and payload checks as a reply.
+    Outside a web turn there is nothing to add."""
+    scope = _turn.get()
+    if scope is None:
+        yield
+        return
+    from .llm.auxiliary_routes import RouteHeld, background_prompt
+
+    turn = scope.turn
+    if (turn.preload_skills or turn.message.lstrip().startswith("/")
+            or not prompt or prompt != background_prompt(task, turn.message)):
+        raise RouteHeld("web_history")
+    own = _TurnScope(turn)
+    token = _turn.set(own)
+    try:
+        with cloud_dispatch(_Dispatch(target.provider, model, target.scope, origin)):
+            yield
+    finally:
+        own.active = False
+        _turn.reset(token)
+
+
+@contextmanager
 def tool_turn(dispatch):
     token = _tool_turn.set(dispatch)
     try:
         yield
     finally:
         _tool_turn.reset(token)
+
+
+def move_tool_turn(dispatch):
+    """The turn's remaining model rounds go to another model (H374), inside ``tool_turn``."""
+    _tool_turn.set(dispatch)
 
 
 def tool_model_round():

@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from agents.core.persistence import JsonStore
+from agents.core.security.store_scrub import scrub_stored_text
 
 HOT, WARM, COLD = "hot", "warm", "cold"
 logger = logging.getLogger("jarvis.cognition.memory")
@@ -140,6 +141,8 @@ def tier_for(activation: float, hot: float = 0.5, warm: float = 0.2) -> str:
 
 class TieredMemory(JsonStore):
     """Hot/warm/cold tiering by activation. Maintenance demotes; only the user deletes."""
+    sealed = False   # what comes here is masked already (H495)
+
 
     def __init__(self, decay: float = 0.5, path: str | Path | None = None) -> None:
         self.decay = decay
@@ -517,6 +520,8 @@ class CoreMemory(JsonStore):
     empties it, and the data purge removes it with the ring. A fact that was already in
     the file when a save first dated it (a ring saved before this record existed, a hand
     edit) is dated by the file's time before that save: the latest it can have entered."""
+    sealed = False   # what comes here is masked already (H495)
+
 
     def __init__(self, cap: int = 20, path: str | Path | None = None, *,
                  char_budget: "int | None" = None, budget_target: str = "memory",
@@ -958,7 +963,7 @@ class CoreMemory(JsonStore):
         :class:`CoreMemoryOverBudget` with the ring's usage and limit, and nothing is
         written or rotated out. A ring without a budget rotates its oldest fact out at the
         cap (the H21.3 bounded ring)."""
-        f = (fact or "").strip()
+        f = scrub_stored_text((fact or "").strip())    # H495: a fact is in every later prompt
         if not f:
             return False
         with self.locked(), self._lock:
@@ -997,7 +1002,10 @@ class CoreMemory(JsonStore):
         H423: the ring is reread from its file under its lock first, so a move made by
         another process counts too. A hand edit raises :class:`CoreMemoryDrift` (its
         ``bak`` names the copy kept), and nothing is written over it."""
-        cleaned = [str(f).strip() for f in facts if str(f or "").strip()]
+        masked = {f: scrub_stored_text(str(f).strip()) for f in facts}                 # H495
+        cleaned = [masked[f] for f in facts if str(f or "").strip()]
+        if sources is not None and type(sources) is dict:
+            sources = {masked.get(fact, fact): source for fact, source in sources.items()}
         if len(cleaned) > self.cap or len(set(cleaned)) != len(cleaned):
             raise ValueError("a core ring holds at most `cap` distinct facts")
         if sources is not None and (type(sources) is not dict or

@@ -59,7 +59,6 @@ from ..cloud_image_runtime import (
     _StateUnavailable,
     _write,
 )
-from ..env_config import env_str
 from ..http_client import PluginEgressError, PluginHTTPClient, PluginTimeouts
 from ..image_generation_runtime import _task_binding
 from ..kernel import Action, Verdict, kernel_enabled
@@ -228,11 +227,10 @@ class CloudVideoRuntime:
 
     def _configuration(self, provider):
         """A random generation bound to (version, key digest): a key change voids approvals."""
-        row = vp.PROVIDERS[provider]
-        key = str(env_str(row.key, "") or "").strip()
+        key = vp.key_of(provider)
         if not key:
             raise _Declined("credential_not_configured", "video provider key not set")
-        digest = hashlib.sha256((VERSION + "\0" + provider + "\0" + key).encode()).hexdigest()
+        digest = hashlib.sha256((VERSION + "\0" + provider + "\0" + vp.accounts_of(provider)).encode()).hexdigest()
         path = self.records / f"{provider}-configuration.json"
         with _file_lock(self.records / f"{provider}-configuration.lock"):
             old = _json(path) if path.exists() else {}
@@ -617,12 +615,14 @@ class CloudVideoRuntime:
                 raise _ProviderFailed("video_busy", "video workers busy") from None
             resources.callback(sem.release)
             from agents.vendor.hermes_compat import httpx as compat_httpx
-            from agents.vendor.hermes_compat import video_media
+            from agents.vendor.hermes_compat import video_media, video_shared
             from agents.vendor.hermes_compat.web_search_provider import provider_scope
 
             try:
+                # The job belongs to the account it is submitted with: its polls and its file are
+                # read with that key even when the provider refuses the key meanwhile.
                 with compat_httpx.bound_egress(client, loop, deadline=deadline) as call, \
-                        provider_scope(row.name), video_media.bound_sink(
+                        provider_scope(row.name), video_shared.key_scope(row.key, vp.key_of(row.name)), video_media.bound_sink(
                             staging, self.max_bytes, hosts=self._hosts(row.plugin)):
                     ctx = contextvars.copy_context()
                     work = loop.run_in_executor(_EXECUTOR, ctx.run, self._run_vendored,
@@ -749,6 +749,15 @@ INPUT_SCHEMA = {
 }
 
 
+#: Why no video can be proposed, by the reason :meth:`CloudVideoRuntime._available` declines with.
+_UNAVAILABLE = {
+    "no_video_provider": "the owner has not chosen a video provider under Integrations",
+    "credential_not_configured": "the chosen provider has no key",
+    "enforced_mediation_unavailable": "it needs the approval queue in enforce mode and the Action Kernel",
+    "estop_engaged": "the emergency stop is on",
+}
+
+
 class VideoToolDispatcher:
     """``video_generate``: validates, then proposes one approval card; never runs here."""
 
@@ -766,6 +775,39 @@ class VideoToolDispatcher:
         except vp.VideoRequestError as exc:
             raise ToolRPCValidationError(str(exc)) from None
         return dict(args)
+
+    def schema_overrides(self):
+        """H296 — the one provider the owner chose, with the models and options it takes; while
+        no video can be made, the reason and nothing to fill in."""
+        declared = INPUT_SCHEMA["properties"]
+        name, runtime = vp.chosen(), self.runtime()
+        try:
+            if runtime is None:
+                raise _Declined("video_generation_unavailable", "")
+            if not name:
+                raise _Declined("no_video_provider", "")
+            row = runtime._available(name, probe_signing=False)
+        except ValueError as exc:
+            why = _UNAVAILABLE.get(getattr(exc, "reason", ""), "video generation is not available on this hub")
+            return {"description": f"No video can be made now: {why}. Every call is refused.",
+                    "omit": [key for key in declared if key != "prompt"]}
+        shape = vp.request_shape(name)
+        properties = {
+            "provider": {"enum": [name], "description": f"{row.display}, chosen by the owner."},
+            "model": {"enum": shape["models"], "description": "The models Nerva has a checked price for."},
+            "duration": {"maximum": shape["seconds"]},
+            "aspect_ratio": {"enum": shape["aspect_ratios"]},
+            "resolution": {"enum": shape["resolutions"]},
+            "operation": {"enum": shape["operations"]},
+        }
+        ways = [text for key, text in (("image", "from a still image"), ("reference_images", "from reference images"),
+                                       ("operation", "or edit or extend one Nerva made")) if key not in shape["unused"]]
+        return {
+            "description": f"Propose one paid video with {row.display}: from text, {', '.join(ways)}. The owner approves "
+                           "each one with its cost estimate.",
+            "properties": {key: value for key, value in properties.items() if key not in shape["unused"]},
+            "required": shape["required"], "omit": shape["unused"],
+        }
 
     def intake(self, actor, args):
         from ..action_origin import current_action_origin
@@ -798,6 +840,7 @@ def register_video_tool(server, runtime, approved_task):
         description=DESCRIPTION,
         input_schema=INPUT_SCHEMA, capability_id=f"tool:{TOOL}",
         preflight=dispatcher.preflight, trusted_execution=True, gated_intake=dispatcher.intake,
+        schema_overrides=dispatcher.schema_overrides,
     )
     return dispatcher
 

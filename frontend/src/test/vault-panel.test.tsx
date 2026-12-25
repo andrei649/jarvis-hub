@@ -103,6 +103,36 @@ describe('VaultPanel — the encrypted blob vault is live', () => {
     });
   });
 
+  it('says a captured note waits for approval instead of calling it saved', async () => {
+    mockFetch({
+      '/api/os/status': { vaultAvailable: true, vaultPath: 'Library', indexedNotes: 4, captureTarget: true, inboxFolder: 'Journal/Inbox' },
+      '/api/os/brain/capture': { ok: true, pending: true, applied: false, proposal_id: 'mp-1' },
+      '/api/vault': { items: [], stats: { items: 0, bytes: 0 } },
+    });
+    render(<VaultPanel />);
+    fireEvent.change(await screen.findByPlaceholderText('Note title'), { target: { value: 'Quick Idea' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Capture to inbox' }));
+    expect(await screen.findByText(/Not saved yet: it waits for your approval/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'View in 3D' })).toBeNull();
+  });
+
+  it('says why a captured note was refused and keeps what was typed', async () => {
+    mockFetch({
+      '/api/os/status': { vaultAvailable: true, vaultPath: 'Library', indexedNotes: 4, captureTarget: true, inboxFolder: 'Journal/Inbox' },
+      '/api/vault': { items: [], stats: { items: 0, bytes: 0 } },
+    });
+    const usual = global.fetch;
+    const body = { ok: false, reason: 'too_large_to_review', error: 'Not saved: this is too large to keep for your approval (limit 512 KiB).' };
+    global.fetch = vi.fn((url, init) => String(url).includes('/api/os/brain/capture')
+      ? Promise.resolve(new Response(JSON.stringify(body), { status: 413, headers: { 'content-type': 'application/json' } }))
+      : usual(url, init));
+    render(<VaultPanel />);
+    fireEvent.change(await screen.findByPlaceholderText('Note title'), { target: { value: 'Quick Idea' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Capture to inbox' }));
+    expect(await screen.findByText(body.error)).toBeTruthy();
+    expect(screen.getByPlaceholderText('Note title').value).toBe('Quick Idea');
+  });
+
   it('searches Obsidian notes, inspects a matched note, and captures into the vault inbox', async () => {
     const fn = mockFetch({
       '/api/os/status': {

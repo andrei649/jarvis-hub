@@ -28,7 +28,8 @@ proprii pentru angajați, departamente și roluri:
   (SMTP), audit cu lanț HMAC verificabil, statistici de utilizare.
 
 **Ce nu face acest pilot:** nu există OIDC/SAML nativ (doar SSO printr-un proxy, §11), nici
-conectori ERP/CRM/contabilitate, nici OCR (§18). Spațiul de lucru nu folosește niciodată
+conectori ERP/CRM/contabilitate (§18). PDF-urile scanate se citesc doar dacă porniți OCR-ul local
+(§4.1). Spațiul de lucru nu folosește niciodată
 memoria, agenții sau conversațiile personale ale proprietarului hub-ului.
 
 **Arhitectura pe un server:**
@@ -78,12 +79,23 @@ sudo -u jarvis bash -c 'cd /opt/jarvis-hub && ./install.sh --no-start'
 Digitaholic. Nu instalați ramura implicită: un pilot rulează o versiune numită, nu ultimul commit, iar
 upgrade-ul (§15) trece de la o etichetă la alta. Eticheta pilotului o creează proprietarul
 proiectului, după ce aprobă lucrarea pilotului; la data acestui ghid ea **nu există încă**, iar
-ghidul nu îi dă un nume — folosiți exact numele comunicat, nu unul presupus. Singura etichetă
-publicată (`v1.0.0`) și ramura implicită sunt mai vechi decât spațiul de lucru: până apare eticheta
-pilotului, folosiți checkout-ul primit de la Digitaholic. Acesta trebuie să fie un depozit git complet, cu
+ghidul nu îi dă un nume — folosiți exact numele comunicat, nu unul presupus. Numele nu începe cu
+`v`: etichetele `v…` sunt versiunile publice ale proiectului, iar `v1.0.0` este mai veche decât
+spațiul de lucru, deci nu îl conține. Ramura implicită îl conține, dar se schimbă zilnic: până apare
+eticheta pilotului, folosiți checkout-ul primit de la Digitaholic. Acesta trebuie să fie un depozit git complet, cu
 directorul `.git` — de exemplu un pachet `git bundle`, clonat cu `sudo git clone --branch
 <eticheta-pilotului> /cale/nerva-pilot.bundle /opt/jarvis-hub` —, nu o simplă copie a fișierelor:
-upgrade-ul și revenirea (§15) folosesc `git describe`, `git fetch --tags` și `git checkout`.
+upgrade-ul și revenirea (§15) folosesc `git describe`, `git fetch` și `git checkout`.
+
+**Repetiția (la Digitaholic, înainte de a crea eticheta).** Din checkout-ul complet al proiectului,
+`python scripts/pilot_rehearsal.py <commit>` face într-un director temporar pașii acestui ghid
+pentru un server fără acces la GitHub: pachetul `git bundle`, clonarea, `scripts/bootstrap.py`,
+`check`, pornirea hub-ului pe un port liber de pe loopback, configurarea (§6), autentificarea și un
+document, apoi copia de siguranță și upgrade-ul la o a doua etichetă (§15), după care verifică
+organizația, contul, documentul și jurnalul de audit. Se termină cu commit-ul și `ready to tag`, sau
+cu `NOT ready` și motivul. Pentru versiunea următoare adăugați `--from <eticheta-instalată>`: se
+repetă și upgrade-ul de la ea. Depozitul este doar citit și nimic nu se publică; systemd, Caddy,
+modelul și emailul firmei nu fac parte din repetiție.
 
 **Home-ul separat.** `sudo -u jarvis` setează `HOME` la home-ul utilizatorului, iar instalarea scrie
 acolo cache-ul pip (~45 MB pentru `requirements-beta.lock`) și `~/.config/jarvis/`. Copia de
@@ -320,13 +332,17 @@ JARVIS_OLLAMA_URL=http://127.0.0.1:11434
 # ── Nerva Workspace ───────────────────────────────────────────────────────────────
 NERVA_WORKSPACE=1
 NERVA_WORKSPACE_COOKIE_SECURE=1
-# Opționale, cu valorile implicite:
+# Opționale, cu valorile implicite. Când activați un rând, ștergeți și comentariul de după valoare:
+# systemd l-ar lua drept parte din valoare.
 # NERVA_WORKSPACE_SETUP_CODE=            # gol = cod generat (§6)
 # NERVA_WORKSPACE_MAX_UPLOAD_MB=25       # 1..200, în MiB; ridicați și limita din Caddy
 # NERVA_WORKSPACE_SESSION_IDLE_HOURS=12  # 1..168
 # NERVA_WORKSPACE_SESSION_MAX_DAYS=7     # 1..90
 # NERVA_WORKSPACE_MAX_CONCURRENT_LLM=2   # 1..16, apeluri simultane la model (chat + rapoarte)
 # NERVA_WORKSPACE_SCHEDULER=1            # rapoarte programate + curățenie
+# NERVA_WORKSPACE_KILLABLE_EXTRACTION=0  # 1 = cerut de OCR (§4.1)
+# NERVA_WORKSPACE_OCR=0                  # 1 = citește PDF-urile scanate (§4.1)
+# NERVA_WORKSPACE_OCR_LANG=eng           # limbile scanărilor, ex. ron+eng (§4.1)
 # NERVA_WORKSPACE_SSO_HEADER=            # §11
 # NERVA_WORKSPACE_SSO_SECRET=            # §11
 ```
@@ -344,6 +360,9 @@ secțiunea *Nerva Workspace*):
 | `NERVA_WORKSPACE_SESSION_MAX_DAYS` | 7 | Durata maximă a unei sesiuni, oricât de activă (1–90). |
 | `NERVA_WORKSPACE_MAX_CONCURRENT_LLM` | 2 | Câte apeluri la model rulează simultan în tot procesul (1–16); restul așteaptă până la 30 s. |
 | `NERVA_WORKSPACE_SCHEDULER` | pornit | Planificatorul intern (rapoarte programate, expirări, curățenie), la fiecare 30 s. |
+| `NERVA_WORKSPACE_KILLABLE_EXTRACTION` | oprit | Citește fișierele PDF și Office într-un proces separat, oprit la limita de timp sau de memorie. Cerut de OCR (§4.1). |
+| `NERVA_WORKSPACE_OCR` | oprit | Citește local paginile scanate ale PDF-urilor; are nevoie și de variabila de mai sus (§4.1). |
+| `NERVA_WORKSPACE_OCR_LANG` | `eng` | Limbile scanărilor, cu numele din Tesseract, legate cu `+` (`ron+eng`); fiecare trebuie instalată (§4.1). |
 | `NERVA_WORKSPACE_SSO_HEADER` / `_SSO_SECRET` | nesetate | SSO prin proxy; ambele sunt necesare (§11). |
 
 Valorile numerice peste maxim sunt aduse la maxim; zero, valorile negative și cele nenumerice
@@ -364,6 +383,85 @@ journalctl -u jarvis-hub -f        # așteptați "LLM backend online: …" și r
 curl -s http://127.0.0.1:8080/readyz
 curl -s http://127.0.0.1:8080/api/workspace/session   # {"enabled": true, "setup_required": true, …}
 ```
+
+### 4.1 PDF-uri scanate (OCR), opțional
+
+Un PDF scanat este o imagine: fără OCR, încărcarea lui se termină `failed` cu `no_text`. OCR-ul este
+**oprit** implicit și rulează doar pe acest server; niciun document nu pleacă la un furnizor. Pașii
+de mai jos sunt pentru Ubuntu și Debian; pachetele nu fac parte din instalarea Nerva.
+
+**1. Pachetele.** Programul Tesseract cu limba română, apoi cele două pachete Python, în `.venv`-ul
+hub-ului:
+
+```bash
+sudo apt install tesseract-ocr tesseract-ocr-ron
+sudo -u jarvis /opt/jarvis-hub/.venv/bin/python -m pip install pypdfium2 pytesseract
+tesseract --list-langs                    # trebuie să apară eng și ron
+```
+
+**2. Cele trei setări**, în `/etc/jarvis-hub/jarvis.env`, fără niciun comentariu după valoare. Primele
+două sunt necesare împreună; fără a treia se folosește doar engleza:
+
+```ini
+NERVA_WORKSPACE_KILLABLE_EXTRACTION=1
+NERVA_WORKSPACE_OCR=1
+NERVA_WORKSPACE_OCR_LANG=ron+eng
+```
+
+**3. Verificarea, apoi repornirea:**
+
+```bash
+nerva-run -m agents.core.workspace ocr-check
+sudo systemctl restart jarvis-hub
+```
+
+`ocr-check` numește pe câte un rând `missing:` fiecare parte care lipsește (o setare oprită,
+`pypdfium2`, `pytesseract`, programul Tesseract, o limbă), cu remediul ei. Dacă nu lipsește nimic,
+citește o scanare de două pagini generată pe loc, prin același proces ca o încărcare, și se termină cu
+`OCR works here` (codul 0). Orice altceva se termină cu codul 1. Rândul `ocr` din
+`scripts/doctor.py` caută aceleași părți, dar nu citește nicio pagină.
+
+**4. Documentele încărcate înainte.** Un PDF scanat rămas `failed` cu `no_text` își păstrează
+originalul: apăsați **Reindexează** pe el. Scanările citite înainte de schema 9 (§15) primesc singure
+rândul de mai jos după upgrade; dacă programatorul este oprit, tot prin **Reindexează**. Reindexarea consumă din limita de 60 de încărcări pe oră (§12).
+
+**Limite.** Cel mult 50 de pagini scanate într-un document (peste: `too_many_pages`), 20 s pentru o
+pagină și 60 s pentru tot documentul, inclusiv așteptarea la coadă (peste: `timeout`), 512 MiB de
+memorie. O singură pagină fără text lizibil, chiar și una goală, face tot documentul `failed` cu
+`no_text`: scoateți paginile goale înainte de încărcare. Paginile care au deja text nu trec prin OCR.
+Imaginile (JPG, PNG, TIFF) nu se încarcă; salvați-le întâi ca PDF.
+
+> **Verificați cifrele pe pagina originală.** OCR-ul poate pierde o virgulă, un minus sau un rând și
+> poate confunda litere cu cifre, de obicei fără niciun semn în document. Când citește
+> motorul din Windows, nu Tesseract, o cantitate necitită dintr-un tabel apare de regulă în text ca
+> `[quantity not read]` (la fel și un rând tipărit fără cantitate, cum e transportul), iar una care nu se potrivește
+> cu suma rândului ca `[quantity and amount do not match]`; un rând fără semn poate fi totuși greșit.
+> Nu folosiți o sumă, o cantitate sau un cod citit dintr-o scanare fără să deschideți originalul.
+> Documentul și fiecare citare din el poartă rândul
+> „Citit dintr-o scanare. Verifică cifrele pe pagină.”, și în exporturile și emailurile rapoartelor.
+> El spune că textul vine dintr-o scanare, nu că o cifră anume este greșită.
+
+**Cât de bine citește scanările voastre.** Alegeți un PDF scanat și scrieți într-un fișier text
+rândurile lui de tabel, câte unul pe linie. Coloanele se pot despărți cu `|`, `;` sau Tab, iar `...` ține
+locul oricâtor cuvinte:
+
+```text
+SKU-101 | Cafea boabe | 12 | 2,35 | 28,20
+SKU-102 | ... | 3 | 19,90 | 59,70
+```
+
+```bash
+nerva-run -m agents.core.workspace ocr-check --pdf /cale/scanare.pdf --expect /cale/randuri.txt
+```
+
+Comanda arată câte rânduri au fost citite întocmai (`matched rows: 3/4`), numărul liniilor
+nepotrivite, timpul și limita de memorie, și se termină cu codul 1 dacă lipsește vreun rând. Nu afișează
+textul documentului, nu îl păstrează și nu îl trimite nicăieri. Folosiți căi absolute, spre fișiere pe
+care utilizatorul `jarvis` le poate citi.
+
+**Upgrade și oprire.** Upgrade-ul (§15) păstrează cele două pachete Python; dacă refaceți `.venv`,
+instalați-le din nou. Pentru oprire, scoateți cele trei setări și reporniți: documentele deja citite
+rămân, iar scanările noi răspund iar `no_text`.
 
 ## 5. Hostname dedicat în spatele Caddy
 
@@ -394,7 +492,8 @@ Ce asigură fișierul (varianta A, conturi locale):
   `X-Forwarded-Proto`, ignorând valorile trimise de client. Cu `JARVIS_TRUSTED_PROXIES=127.0.0.1`
   hub-ul crede aceste antete doar de la Caddy: vede adresa reală a clientului (folosită la
   limitarea încercărilor și în audit) și schema `https` (linkurile de invitație încep cu
-  `https://`, cookie-ul primește `Secure`).
+  `https://`, cookie-ul primește `Secure`). Fără această variabilă hub-ul nu poate ști că
+  utilizatorul a venit prin HTTPS și refuză autentificarea (`403 https_required`).
 - **`JARVIS_ALLOWED_HOSTS=nerva.firma.ro`:** fără el, garda anti-DNS-rebinding a hub-ului răspunde
   `400 host not allowed` pentru orice nume care nu e loopback sau IP.
 - **Răspunsurile în flux (SSE)** ale asistentului sunt transmise imediat; Caddy nu le tamponează.
@@ -617,7 +716,8 @@ adaptată a Caddy (vizibilă prin API-ul lui de administrare).
 | Text | ≤ 10 000 000 de caractere extrase per document | `failed`: `too_much_text` |
 | DOCX/XLSX | arhiva: ≤ 2 000 de fișiere interne și ≤ 100 MiB decomprimat; ≤ 500 000 de elemente XML într-un paragraf, tabel, celulă sau parte mică (≈ un tabel Word de 5 000 de rânduri); adâncime ≤ 256; codurile de format numeric peste 255 de caractere sunt tăiate | `failed`: `too_much_text` / `invalid_file` |
 | Extracție | 60 s per document, **inclusiv așteptarea la coadă**; 2 extracții simultane în tot procesul (un fond de fire dedicat) | `failed`: `timeout` |
-| Fără text | un PDF scanat fără strat de text | `failed`: `no_text` (fișierul rămâne; se poate reindexa) |
+| Fără text | un PDF scanat fără strat de text, cât timp OCR-ul este oprit | `failed`: `no_text` (fișierul rămâne; se poate reindexa) |
+| OCR (§4.1) | ≤ 50 de pagini scanate per document; 20 s per pagină, în cele 60 s ale documentului; fiecare pagină scanată trebuie să dea text | `failed`: `too_many_pages` / `timeout` / `no_text` |
 | Asistent | ≤ 8 000 de caractere per întrebare; 30 de întrebări pe minut per utilizator (numărate din auditul append-only — ștergerea conversațiilor nu resetează contorul) | `422 invalid_request` / `429 rate_limited` |
 | Asistent | o singură întrebare în lucru per conversație | `409 conversation_busy` |
 | Model | `NERVA_WORKSPACE_MAX_CONCURRENT_LLM` (2) apeluri simultane, comune chatului și rapoartelor; așteptare ≤ 30 s pentru un loc | `503 model_busy`, `retry_after_seconds=10` |
@@ -695,11 +795,14 @@ recuperează: un raport programat ratat rulează o dată, aprobările trecute de
   verificate niciodată, dar rămân fixate, deci o modificare ulterioară a lor tot se vede. Limita
   cunoscută: lipsa celor mai noi rânduri (trunchierea la coadă) nu este detectabilă fără o ancoră
   externă. Detaliile de audit nu conțin parole, tokenuri, prompturi, răspunsuri sau text din
-  documente.
+  documente. Administratorul serverului vede și în auditul hub-ului (`GET /api/admin/audit`,
+  rânduri cu `surface` `workspace`) fiecare autentificare reușită, refuzată sau închisă: motivul și
+  adresa, fără email.
 - **Secrete:** parola SMTP stă în `<JARVIS_HOME>/business/secrets.enc`. **`JARVIS_SECRET_KEY` și
   `JARVIS_BACKUP_KEY` sunt obligatorii pe un pilot:** fără `JARVIS_SECRET_KEY`, cheia secretelor este
   generată în `secrets.enc.key`, chiar lângă ele, în directorul de date; fără `JARVIS_BACKUP_KEY`,
-  copiile de siguranță nocturne nu sunt criptate — deci o copie conține și secretele, și cheia lor.
+  copiile de siguranță nocturne sunt criptate cu `JARVIS_SECRET_KEY` sau cu un fișier-cheie generat în
+  `JARVIS_KEY_DIR`, pe care trebuie să îl păstrați separat ca să le puteți deschide.
 - **Datele companiei au directorul lor: `<JARVIS_HOME>/business/`** (baza `workspace.db`,
   originalele `files/`, `secrets.enc`, codul de configurare). Nu îl folosește niciun alt modul al
   hub-ului — în special **nu** `<JARVIS_HOME>/workspace/`, care este rădăcina implicită a
@@ -764,8 +867,8 @@ recuperează: un raport programat ratat rulează o dată, aprobările trecute de
 **Ce se salvează.** Hub-ul face o copie în fiecare noapte la 03:20 și păstrează ultimele 7, în
 `<JARVIS_HOME>/backups/`. Copia cuprinde tot directorul de date — inclusiv `business/workspace.db`
 (prin API-ul de backup SQLite, consistent cu serverul pornit), originalele documentelor
-`business/files/<id>.bin` și `business/secrets.enc`. Cu `JARVIS_BACKUP_KEY` arhiva este criptată
-(`.tar.gz.enc`).
+`business/files/<id>.bin` și `business/secrets.enc`. Arhiva este criptată (`.tar.gz.enc`) cu
+`JARVIS_BACKUP_KEY` și nu conține cheia care o deschide.
 
 **Ce NU se salvează și trebuie păstrat separat, off-site:** `/etc/jarvis-hub/jarvis.env` (toate
 cheile) și `/var/lib/jarvis-keys/` (fișierul cheii de audit când `JARVIS_AUDIT_KEY` nu e setată și
@@ -791,14 +894,15 @@ acolo după politica de retenție a companiei.
 
 ```bash
 journalctl -u jarvis-hub --since "8 days ago" | grep 'nightly backup'
-#   … INFO  jarvis.orchestrator  nightly backup: [REDACTED:high_entropy_secret].tar.gz.enc (61440 bytes), pruned 1
+#   … INFO  jarvis.orchestrator  nightly backup: jarvis-backup-20261224T021011_123456Z_a1b2c3.tar.gz.enc (61440 bytes), pruned 1
 #   … WARNING  jarvis.orchestrator  nightly backup failed     ← motivul urmează în traceback
 nerva-run -m agents.core.backup list               # arhiva cea mai nouă trebuie să fie de azi-noapte
 ```
 
-Numele arhivei apare mascat (`[REDACTED:high_entropy_secret]`): filtrul de secrete al jurnalului
-maschează orice șir lung care pare aleator (§17); `backup list` îl arată întreg. Un rând cu
-`.tar.gz` în loc de `.tar.gz.enc` înseamnă că `JARVIS_BACKUP_KEY` lipsește din mediul serviciului.
+Un rând cu `.tar.gz` în loc de `.tar.gz.enc` este o copie necriptată, făcută cu `--plain` sau de o
+versiune mai veche: conține secretele în clar și nu poate fi descărcată din interfață. Dacă rândul spune
+`the backup key cannot be kept in …`, directorul `JARVIS_KEY_DIR` nu poate fi scris și nu s-a făcut
+nicio copie.
 
 Comenzi manuale:
 
@@ -881,9 +985,10 @@ sudo systemctl restart jarvis-hub                                # 4. repornire 
 ```
 
 La pasul 1 notați valoarea `"archive"` (calea arhivei) sau numele pe care îl arată
-`backup list`: `verify` și `restore` le acceptă pe amândouă (§14). Cu un pachet `git bundle` primit în locul accesului la GitHub (§2), pasul 2 este
-`sudo -u jarvis git -C /opt/jarvis-hub fetch --tags /cale/nerva-pilot-nou.bundle` (pachetul trebuie
-să poată fi citit de utilizatorul `jarvis`). Pe Debian, pasul 3 este comanda cu
+`backup list`: `verify` și `restore` le acceptă pe amândouă (§14). Cu un pachet `git bundle` primit în locul accesului la GitHub (§2), prima comandă de la pasul 2 este
+`sudo -u jarvis git -C /opt/jarvis-hub fetch /cale/nerva-pilot-nou.bundle tag <eticheta-nouă>`
+(pachetul trebuie să poată fi citit de utilizatorul `jarvis`; `fetch --tags` cu un pachet care conține
+doar eticheta se oprește cu `couldn't find remote ref HEAD`). Pe Debian, pasul 3 este comanda cu
 `/usr/local/bin/python3.12 scripts/bootstrap.py` din §2 (pe Ubuntu cu `python3.13` instalat,
 `python3.12 scripts/bootstrap.py`). Ca la instalare, ignorați rândurile finale „Start it … / Then
 open …”.
@@ -894,16 +999,15 @@ devin `failed` / `interrupted`, iar un răspuns în flux al asistentului se term
 faceți upgrade-ul în afara programului. Un email de raport aflat chiar atunci în trimitere se
 încheie `failed` / `delivery_interrupted` (nu se știe dacă a ajuns; §17).
 
-Schema actuală este **3** (față de 1: rulările de raport au în plus starea livrării pe email,
-motivul exact al unei erori și — de la schema 3 — câți destinatari avea emailul lor). Pe o bază încă
-la schema 1 (sau 2), `check` spune `schema 1; this code migrates it to 3 at the first start` și se
+Schema actuală este **9** (ultimul pas ține minte ce documente au fost citite prin OCR, §4.1). Pe o
+bază mai veche, `check` spune, de exemplu, `schema 3; this code migrates it to 9 at the first start` și se
 termină tot cu `ready`; prima pornire face migrarea pe loc, scrie în jurnal câte un rând pentru
-fiecare pas (`workspace database migrated to schema 2`, apoi `… schema 3`) și păstrează toate
-datele (rulările vechi nu au stare de livrare).
+fiecare pas (`workspace database migrated to schema 4`, apoi `… schema 5` și așa mai departe) și
+păstrează toate datele (rulările vechi nu au stare de livrare).
 
 **Revenire.** Un cod mai vechi decât baza de date doar avertizează în jurnal („workspace database is
 at schema N, newer than this code”; `check` spune atunci `NOT ready`) — de exemplu codul de dinainte
-de schema 3 pe o bază deja migrată —, deci nu rulați un cod vechi pe o bază nouă: reveniți la codul
+de schema 9 pe o bază deja migrată —, deci nu rulați un cod vechi pe o bază nouă: reveniți la codul
 de la pasul 0 **și** la datele de la pasul 1, împreună.
 
 ```bash
@@ -933,6 +1037,9 @@ jurnal ale spațiului de lucru numesc comenzile în această formă, de exemplu
   …”): un rând semnat cu altă cheie ar rupe lanțul definitiv. Singura excepție este `audit-rekey`,
   a cărui treabă este tocmai o cheie diferită.
 
+`ocr-check` nu deschide datele spațiului de lucru, deci nu refuză din aceste motive; codul 2 înseamnă
+la el că fișierul dat cu `--pdf` sau `--expect` nu poate fi folosit.
+
 **Codul 1:** utilizator inexistent, cont dezactivat (la `reset-link`), configurare deja făcută (la
 `setup-code`), `--base-url` invalid, mediu care nu este gata (la `check`), lanț de audit rupt din
 alt motiv decât cheia (la `audit-rekey`). Linkurile, promovările și înlocuirea cheii de audit sunt auditate cu
@@ -944,6 +1051,7 @@ alt motiv decât cheia (la `audit-rekey`). Linkurile, promovările și înlocuir
 | `nerva-run -m agents.core.workspace reset-link --email ana@firma.ro --base-url https://nerva.firma.ro` | Un link nou: de invitație pentru un cont `invited`, de resetare a parolei pentru unul `active` (72 h, o singură folosire). Linkul se afișează pe ecran; dați-l persoanei pe un canal sigur. Un cont dezactivat trebuie întâi reactivat sau promovat. |
 | `nerva-run -m agents.core.workspace promote --email ana@firma.ro` | Face contul administrator (și îl reactivează dacă era dezactivat; fără parolă rămâne `invited` — emiteți apoi `reset-link`). Îi închide sesiunile. Pentru situația în care niciun administrator nu se mai poate autentifica. |
 | `nerva-run -m agents.core.workspace check` | Verificarea mediului, doar citire (baza de date deschisă numai pentru citire, nicio cheie creată), oricând — și cu serviciul oprit: dacă spațiul de lucru este pornit, directorul de date, baza de date și versiunea schemei, starea cheii de audit (`ok`, `missing`, `unreadable`, `mismatch`, cu amprentele cheilor, niciodată cheia). Se termină cu `ready` (codul 0) sau `NOT ready` (codul 1), cu remediul sub rândul greșit. De rulat după o restaurare sau o mutare (§14) și înainte de un upgrade. |
+| `nerva-run -m agents.core.workspace ocr-check` · `… ocr-check --pdf <scanare.pdf> --expect <rânduri.txt>` | Spune dacă OCR-ul funcționează aici și ce parte lipsește, apoi citește o scanare generată; cu `--pdf` și `--expect` numără rândurile citite întocmai din scanarea voastră (§4.1). Doar citire. |
 | `nerva-run -m agents.core.workspace audit-rekey` · `… audit-rekey --confirm` | **Doar pentru o cheie de audit pierdută cu adevărat** (nicio copie, nicăieri): dacă cheia serviciului mai există, puneți-o la loc. Fără `--confirm` arată ce ar face — câte rânduri au fost semnate cu altă cheie — și se termină cu codul 2, fără nicio modificare. Cu `--confirm` scrie un rând `audit.rekeyed` (actor `cli`), semnat cu cheia din mediu, care fixează toate rândurile anterioare; de acum hub-ul semnează cu ea. Rândurile semnate cu cheia veche nu mai pot fi verificate niciodată, dar o modificare sau o ștergere ulterioară a lor tot se vede. Refuză (fără nicio modificare) un lanț rupt din alt motiv decât cheia (restaurați o copie, §14) și un mediu fără nicio cheie (nu creează una). |
 
 `--base-url` este adresa hub-ului, așa cum o folosesc utilizatorii: schema și numele
@@ -985,14 +1093,42 @@ bucată, nu în flux — interfața spune asta.
 | Rând | Ce înseamnă |
 |---|---|
 | `INFO httpx HTTP Request: POST http://127.0.0.1:8000/v1/chat/completions "HTTP/1.1 500 Internal Server Error"` | Adresa exactă apelată și codul HTTP primit de la serverul de model (rândul vine chiar înaintea celui de mai jos). |
-| `ERROR jarvis.llm.base LM Studio request failed — serving a degraded reply: [REDACTED:high_entropy_secret] \| server said: {…}` | Serverul a răspuns cu o eroare (`model_error`). După `server said:` este textul serverului de model. Partea mascată este mesajul bibliotecii HTTP (cod, adresă și un link spre documentația codului HTTP): linkul seamănă cu un secret, iar filtrul jurnalului maschează tot mesajul — adresa și codul sunt în rândul `httpx` de deasupra. |
+| `ERROR jarvis.llm.base LM Studio request failed — serving a degraded reply: Server error '500 Internal Server Error' for url 'http://127.0.0.1:8000/v1/chat/completions' … \| server said: {…}` | Serverul a răspuns cu o eroare (`model_error`). Mesajul bibliotecii HTTP dă codul și adresa, apoi un link spre documentația codului HTTP. După `server said:` este textul serverului de model. |
 | `WARNING jarvis.llm.base LM Studio unreachable — serving a degraded reply: All connection attempts failed` | Serverul nu poate fi contactat (`model_unreachable`). |
 | `INFO nerva.workspace.llm workspace posture: the lm-studio model server does not answer` | Verificarea cipului nu a primit niciun răspuns de la server. |
 
-`[REDACTED:high_entropy_secret]` apare și în alte rânduri: filtrul de secrete al jurnalului maschează
-orice șir lung de litere, cifre, `/`, `-` și `_` care pare aleator (chei, identificatori, căi cu cifre
-precum numele arhivelor de backup sau `business/files/12.bin`). Este intenționat; nu îl opriți pe un
-pilot (`JARVIS_LOG_REDACTION=0` ar lăsa secretele în jurnal).
+`[REDACTED:high_entropy_secret]` apare în unele rânduri: filtrul de secrete al jurnalului maschează
+orice șir lung de litere, cifre, `/`, `-` și `_` care pare aleator (chei, identificatori ca
+`3f2504e0-4f89-11d3-9a0c-0305e82c3301`). Dintr-o cale completă rămân vizibile dosarele dinaintea părții
+suspecte (`/api/run/[REDACTED:high_entropy_secret]`). Este intenționat; nu îl opriți pe un pilot
+(`JARVIS_LOG_REDACTION=0` ar lăsa secretele în jurnal). Cele mai multe căi și nume de fișiere din cuvinte
+obișnuite, ca numele arhivelor de backup sau `business/files/12.bin`, rămân lizibile. Un nume neobișnuit
+este mascat uneori: din 210 căi personale și de server inventate pentru măsurare, 8 % (`Dostoyevsky`,
+`traefik`); dintre căile de sistem ale unui Linux, circa 30 %. O cerere de aprobare cu un astfel de nume se
+aprobă din Decision Inbox, în interfața web, nu de pe telefon.
+
+Filtrul nu este o garanție. Un text aleator pus într-o cale lungă trece uneori drept cuvânt și apare în
+jurnal. Măsurat pe mii de chei generate, trec:
+
+| Ce stă în cale sau în nume | Cât trece |
+|---|---|
+| cel mult 5 litere, 4 litere și cifre sau 6 cifre; un hash de 6–7 caractere hexazecimale | (aproape) mereu |
+| 8 / 12 / 16 litere aleatoare | 2 % / 0,1 % / 0,01 % |
+| 8 litere și cifre aleatoare | sub 0,4 % |
+| o parolă de început ca `Kak66932`, `Jili4066` sau `Wenjon2145` | circa 1 % sau mai puțin (3 litere și 4 cifre: 3 %) |
+| 8 litere aleatoare, prima mare | 9 % |
+| 8 litere făcute să poată fi pronunțate; două silabe și două cifre | 20–68 %; 12–40 % |
+| trei sau mai multe grupuri aleatoare de cel puțin 4 caractere | cel mult 0,2 % (cu prima literă mare: până la 2 %) |
+| trei grupuri, unele de 3 litere | 1–2 % |
+| două grupuri aleatoare de 4 sau 5 caractere (numai hexazecimale: 0,15 %) | 0,5–6 % (cu prima literă mare: 18–30 %) |
+| două grupuri de 3 litere | 12 % |
+| două sau trei grupuri făcute să poată fi pronunțate (`kovit-dasul`) | până la jumătate, uneori mai mult |
+
+După un cuvânt ca `password` sau `recovery-codes` în aceeași cale procentele scad mult (8 litere: 0,3 %).
+O parolă din cuvinte legate cu `-` sau `_` arată ca un nume de fișier și trece de cele mai multe ori. Este
+mascată când textul din jur spune ce este: `password: …`, `--pass …`, `-p …`, `parola este …`,
+`https://nume:…@server`; nu există o listă completă a felurilor în care se poate spune asta. Nu puneți
+parole sau coduri în nume de fișiere.
 
 **Email (`502 smtp_failed`, cu `reason`).**
 
@@ -1033,6 +1169,7 @@ sunt câmpurile `status`, `error_code`, `error_reason` și `delivery_state` din
 | `429 too_many_attempts` la autentificare | 5 eșecuri pentru acel email (sau 20 de la acea adresă) în 15 min. Blocarea se ridică singură pe măsură ce fereastra avansează (`retry_after_seconds`); un succes resetează contorul emailului. O parolă uitată: `reset-link` (§16). |
 | Toți utilizatorii par să vină de la `127.0.0.1` și se blochează unii pe alții | `JARVIS_TRUSTED_PROXIES` lipsește: hub-ul nu crede antetele Caddy. Setați-l la `127.0.0.1` și reporniți. |
 | Linkurile de invitație încep cu `http://` | La fel: `X-Forwarded-Proto` nu e crezut fără `JARVIS_TRUSTED_PROXIES`. |
+| `403 https_required`, ecranul „Conexiunea nu este securizată” sau „Conectarea nu este posibilă de la această adresă” | Primul ecran: pagina e deschisă prin `http://` de pe alt dispozitiv. Al doilea: pagina e pe HTTPS, dar proxy-ul nu trimite `X-Forwarded-Proto` (sau, cu un browser vechi, schimbă `Host`), ori `JARVIS_TRUSTED_PROXIES` lipsește și hub-ul nu îl crede. Folosiți adresa `https://`, setați proxy-ul să transmită `Host` și `X-Forwarded-Proto`, puneți adresa lui în `JARVIS_TRUSTED_PROXIES` și numele site-ului în `JARVIS_ALLOWED_HOSTS` (altfel, odată ce `Host` ajunge la hub, fiecare pagină răspunde `400 host not allowed`), apoi reporniți. Pe serverul însuși, `http://127.0.0.1:8080` funcționează. `JARVIS_ALLOW_INSECURE_SIGNIN=1` permite HTTP simplu, dar parolele și sesiunile circulă atunci necriptat: nu îl folosiți într-un pilot. |
 | `400 host not allowed` | Numele nu e în `JARVIS_ALLOWED_HOSTS`. |
 | `403 csrf_failed` | Pagina e servită de pe alt nume decât API-ul, sau o extensie/proxy modifică `Origin`. Folosiți un singur nume pentru tot. |
 | Cookie-ul nu „ține” (autentificare în buclă) | `NERVA_WORKSPACE_COOKIE_SECURE=1` pe HTTP simplu: browserul refuză un cookie `Secure`. Accesați prin HTTPS. |
@@ -1052,7 +1189,8 @@ sunt câmpurile `status`, `error_code`, `error_reason` și `delivery_state` din
 | Verificarea auditului răspunde `ok` după un `audit-rekey` | Normal: rândurile semnate cu cheia pierdută nu se mai pot verifica, dar sunt fixate de rândul `audit.rekeyed` („Cheia de audit înlocuită (din linia de comandă)” în listă). Pagina spune câte intrări a verificat și, separat, câte intrări de dinaintea schimbării cheii (intrarea #N, rândul re-cheierii) au fost semnate cu cheia pierdută și nu mai pot fi verificate; răspunsul API le numără în `unverified`, cu `rekeyed_at`. |
 
 **Documente.** Un document `failed` are un cod stabil: `invalid_file` (fișier corupt sau structură
-nevalidă), `encrypted_pdf`, `too_many_pages`, `no_text` (PDF scanat — faceți OCR înainte),
+nevalidă), `encrypted_pdf`, `too_many_pages`, `no_text` (PDF scanat cu OCR-ul oprit sau incomplet, ori o
+pagină scanată fără text lizibil: `nerva-run -m agents.core.workspace ocr-check` spune ce lipsește, §4.1),
 `timeout`, `too_much_text`, `interrupted` (extracția a fost oprită de o repornire sau de o cădere a
 hub-ului; curățenia planificatorului, §12, marchează astfel documentele rămase `processing` —
 **Reindexează** o reia). `404 file_missing` la descărcare sau reindexare: originalul lipsește de
@@ -1082,8 +1220,8 @@ fără traceback.
 | Mesaj | Cauza și remediul |
 |---|---|
 | ``no such backup: <…> — verify and restore take a file name from `list`, or a path to an archive inside <…>/backups (copy one from elsewhere there first)`` (codul 2) | Argumentul nu numește o arhivă din `backups/`: un nume greșit, o copie aflată în alt director sau o cale care iese din `backups/`. Directorul din mesaj arată ce `JARVIS_HOME` are comanda: dacă nu este `/var/lib/jarvis-hub/backups`, nu rulează cu mediul serviciului — folosiți `nerva-run`. O arhivă adusă din afară se pune întâi în `<JARVIS_HOME>/backups/` (§14). |
-| `cannot decrypt <nume>: JARVIS_BACKUP_KEY in this environment is not the key the archive was made with, or the archive is damaged; nothing was checked` (la `restore`: `…; nothing was restored`) (codul 1). Linia numește cheia încercată de fapt: `JARVIS_BACKUP_KEY in this environment (a passphrase, with the salt …/backup.cipher.salt)` pentru o cheie-frază; fără `JARVIS_BACKUP_KEY`, `JARVIS_SECRET_KEY in this environment (JARVIS_BACKUP_KEY is not set: run with the service's environment: nerva-run, PILOT_GUIDE §2)` sau `the key file <JARVIS_KEY_DIR>/backup.cipher.key (JARVIS_BACKUP_KEY is not set: …)` | Cheia numită nu este cea cu care a fost făcută arhiva (sau arhiva e deteriorată). Nu s-a verificat sau restaurat nimic. Dacă linia spune `JARVIS_BACKUP_KEY is not set`, comanda a rulat fără mediul serviciului: rulați-o cu `nerva-run` (§2). Altfel folosiți cheia din copia off-site a `/etc/jarvis-hub/jarvis.env`; pentru o cheie-frază, și `/var/lib/jarvis-keys/` (§14). |
-| `cannot decrypt <nume>: JARVIS_BACKUP_KEY is not set (run with the service's environment: nerva-run, PILOT_GUIDE §2) and there is no key file …/backup.cipher.key — no key was made; nothing was checked` sau `cannot decrypt <nume>: JARVIS_BACKUP_KEY in this environment is a passphrase and its salt …/backup.cipher.salt does not exist (the key directory is kept off-site, PILOT_GUIDE §14) — no key was made; …` (codul 1) | Lipsește materialul cheii: comanda a rulat fără mediul serviciului (fără `nerva-run`), cu alt `JARVIS_KEY_DIR`, sau, pe un server nou, fără `/var/lib/jarvis-keys/` adus din copia off-site. `verify` și `restore` nu creează nicio cheie și nicio sare (una nouă n-ar deschide arhiva și ar rămâne pentru copiile următoare). Rulați cu `nerva-run` (§2) sau aduceți înapoi directorul cheilor (§14), apoi repetați comanda. |
+| `cannot decrypt <nume>: JARVIS_BACKUP_KEY in this environment is not the key the archive was made with, or the archive is damaged; nothing was checked` (la `restore`: `…; nothing was restored`) (codul 1). Linia numește cheia încercată de fapt: `JARVIS_BACKUP_KEY in this environment (a passphrase, with the salt …/backup.cipher.salt)` pentru o cheie-frază; fără `JARVIS_BACKUP_KEY`, `JARVIS_SECRET_KEY in this environment (JARVIS_BACKUP_KEY is not set: put the key … in the hub's .env, …, or run with the service's environment: nerva-run, PILOT_GUIDE §2)` sau `the key file <JARVIS_KEY_DIR>/backup.cipher.key (JARVIS_BACKUP_KEY is not set: …)` | Cheia numită nu este cea cu care a fost făcută arhiva (sau arhiva e deteriorată). Nu s-a verificat sau restaurat nimic. Dacă linia spune `JARVIS_BACKUP_KEY is not set`, cheia nu este nici în mediul comenzii, nici în `.env`-ul hub-ului: rulați comanda cu `nerva-run` (§2). Altfel folosiți cheia din copia off-site a `/etc/jarvis-hub/jarvis.env`; pentru o cheie-frază, și `/var/lib/jarvis-keys/` (§14). |
+| `cannot decrypt <nume>: JARVIS_BACKUP_KEY is not set (put the key … in the hub's .env, …, or run with the service's environment: nerva-run, PILOT_GUIDE §2) and there is no key file …/backup.cipher.key — no key was made; nothing was checked` sau `cannot decrypt <nume>: JARVIS_BACKUP_KEY in this environment is a passphrase and its salt …/backup.cipher.salt does not exist (the key directory is kept off-site, PILOT_GUIDE §14) — no key was made; …` (codul 1). `the key file … is empty or damaged` în loc de `there is no key file` înseamnă că fișierul există, dar nu conține o cheie: aduceți copia lui. | Lipsește materialul cheii: comanda a rulat fără mediul serviciului (fără `nerva-run`), cu alt `JARVIS_KEY_DIR`, sau, pe un server nou, fără `/var/lib/jarvis-keys/` adus din copia off-site. `verify` și `restore` nu creează nicio cheie și nicio sare (una nouă n-ar deschide arhiva și ar rămâne pentru copiile următoare). Rulați cu `nerva-run` (§2) sau aduceți înapoi directorul cheilor (§14), apoi repetați comanda. |
 | `target <director> is not empty, nothing restored — restore into a new, empty directory (--force overwrites, but never restore over the data directory in use)` (codul 1) | Directorul țintă al `restore` nu este gol — sau ținta este o legătură simbolică ce nu duce nicăieri (mesajul spune tot „is not empty”; nu se restaurează nimic și destinația legăturii nu se creează). Folosiți un director nou și gol, ca în §14. |
 | `no such backup: <nume> (it is no longer in <director>)` (codul 1) | Arhiva a dispărut între căutare și citire (de exemplu curățată de copia nocturnă, care păstrează doar ultimele 7). Rulați din nou `backup list`. |
 | `verify failed: …` / `restore failed: …` (codul 1) | O eroare de sistem, numită în rând: de exemplu o țintă care este un fișier (`Not a directory`) sau lipsa unui drept de scriere. |
@@ -1091,8 +1229,8 @@ fără traceback.
 
 ## 18. Limitele cunoscute ale pilotului
 
-- **Fără OCR:** un PDF scanat fără strat de text eșuează cu `no_text`; treceți-l printr-un OCR
-  înainte de încărcare.
+- **Scanările se citesc aproximativ:** OCR-ul local este oprit implicit și se instalează separat (§4.1);
+  cifrele citite dintr-o scanare se verifică pe pagina originală.
 - **Fără OIDC/SAML nativ:** SSO doar prin proxy (§11). Fără auto-provizionare a conturilor.
 - **Fără conectori ERP/CRM/contabilitate/e-Factura:** cunoașterea vine doar din documentele
   încărcate. Conectorii (MCP-first) sunt felia următoare.

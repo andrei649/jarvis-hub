@@ -262,9 +262,16 @@ _SCHEMA_V8 = """
 ALTER TABLE messages ADD COLUMN error_reason TEXT;
 """
 
+# v9: whether the indexed text of a document came from OCR, in whole or in part (1) or from
+# the file's own text (0). NULL until a file is read: a new or failed upload, and every document
+# read before schema 9, which the scheduler settles (``documents.settle_scan_marks``).
+_SCHEMA_V9 = """
+ALTER TABLE documents ADD COLUMN ocr INTEGER CHECK (ocr IS NULL OR ocr IN (0, 1));
+"""
+
 MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3),
                                      (4, _SCHEMA_V4), (5, _SCHEMA_V5), (6, _SCHEMA_V6),
-                                     (7, _SCHEMA_V7), (8, _SCHEMA_V8)]
+                                     (7, _SCHEMA_V7), (8, _SCHEMA_V8), (9, _SCHEMA_V9)]
 
 _migrate_lock = threading.Lock()
 

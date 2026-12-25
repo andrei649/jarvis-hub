@@ -6,7 +6,8 @@
 > voice/tokens: [`docs/BRAND_BOOK.md`](../../docs/BRAND_BOOK.md); positioning:
 > [`marketing/competitive-brief/COMPETITIVE_BRIEF.md`](../competitive-brief/COMPETITIVE_BRIEF.md).
 > **Honesty discipline applies** — no claim beyond what ships or is core-built; owner/host-gated
-> features are described as such. **Perishable** — re-verify quarterly. Last synced 2026-07-11.
+> features are described as such. **Perishable** — re-verify quarterly. What is said about other
+> products was last checked on 2026-07-11; [`competitor-comparison.md`](competitor-comparison.md) lists it.
 
 ---
 
@@ -16,12 +17,12 @@
 |---|---|---|---|
 | P1 | local-first personal AI assistant | evaluators wanting privacy | true core — runs on your hardware |
 | P1 | self-hosted AI assistant | homelab / privacy buyers | one-click `install.sh` / `INSTALL.bat`, self-hostable |
-| P1 | private AI assistant no cloud | privacy-first buyers | `LOCAL_ONLY_AGENTS`, on-device VLM |
-| P2 | governed AI agent / AI with approval queue | safety-conscious | Action Kernel — irreversible actions held for approval |
+| P1 | private AI assistant no cloud | privacy-first buyers | no cloud model until you connect one; `LOCAL_ONLY_AGENTS` never use one |
+| P2 | governed AI agent / AI with approval queue | safety-conscious | irreversible actions held for approval |
 | P2 | OpenClaw alternative | rival's users post-security-crisis | governance is our design strength |
 | P2 | getjarvis alternative local | namesake searchers | same UX thesis, local-first + governed |
-| P3 | AI second brain knowledge graph | memory-focused | KG + nightly consolidation, not just vector RAG |
-| P3 | multi-agent personal assistant | power users | 17-agent cabinet |
+| P3 | AI second brain knowledge graph | memory-focused | a knowledge graph with opt-in nightly consolidation, not just vector RAG |
+| P3 | multi-agent personal assistant | power users | 16-agent cabinet |
 
 Avoid bidding/optimizing for "better than GPT/Gemini" — a fight the brief says we lose. Rank on
 ownership, privacy-by-architecture, governance, and $0 cost.
@@ -44,14 +45,14 @@ ownership, privacy-by-architecture, governance, and $0 cost.
 ## Section outline (H2s → proof)
 
 1. **What it is** — always-on, local-first, multi-agent personal AI you self-host.
-2. **Why local-first** — data never leaves device/LAN; $0/mo; trains no one.
-3. **Governed, not just capable** — approval queue + tamper-evident audit log + strict-local family agent.
+2. **Why local-first** — no cloud model until you connect one; $0/mo; trains no one.
+3. **Governed, not just capable** — approval queue + hash-chained audit log (tamper-evident once you set
+   `NERVA_AUDIT_KEY`) + strict-local family agent.
    *(These three are ours alone — brief §4.)*
-4. **Remembers like a brain** — knowledge graph + nightly consolidation + preference learning that
-   stops re-asking.
-5. **The last mile, closing** — floating-bar command service, one-hotkey screen reflex, and SaaS
-   connectors: **cores built** (offline, tested); OS host overlay, screen-capture, and OAuth are the
-   owner-gated wiring. *(Describe honestly — do not show as live.)*
+4. **Remembers like a brain** — knowledge graph, with a nightly consolidation you switch on.
+5. **The last mile, closing** — one-hotkey screen reflex and SaaS connectors: **cores built** (offline,
+   tested); screen capture and OAuth are the wiring that is left. A hotkey opens the floating chat in the
+   desktop shell, which has no ready-made download yet. *(Describe honestly — do not show as live.)*
 6. **How it compares** — link to [`competitor-comparison.md`](competitor-comparison.md).
 7. **Get started** — one-click install; first screen guides you to load a local model.
 
@@ -60,17 +61,18 @@ ownership, privacy-by-architecture, governance, and $0 cost.
 ## FAQ (schema-ready — grounded in the brief's objection handling)
 
 **Q: Is my data sent to the cloud?**
-No. Nerva runs on your hardware; local-only agents never make network calls, and the family
-agent never touches the internet. Cloud escalation for heavy tasks is explicit, per-agent, and audited.
+Not unless you connect a cloud model. Nerva runs on your hardware with a local model, and no cloud model is
+used until you add one. The family, security and digital-twin agents never use one, even then. Services you
+connect yourself, such as Telegram, see what you send through them.
 
 **Q: How is it different from getjarvis.eu / OpenClaw?**
 Same always-on thesis, opposite architecture. getjarvis.eu is cloud SaaS that holds your data and the
-model keys; OpenClaw ships without action governance. Nerva is local-first and governed — approval
+model keys; OpenClaw ships without action governance (both last checked on 2026-07-11). Nerva is local-first and governed — approval
 queue, encrypted secrets, audit log — with the brain running on your machine.
 
 **Q: Is local AI worse than GPT or Gemini?**
-It's hybrid: local for the 99% of daily tasks at $0, with an explicit, auditable cloud escalation for
-the heavy 1%. You choose per task instead of trading capability for privacy.
+A small local model is weaker at heavy reasoning. Local is the default at $0, and you can connect a cloud
+model for the agents you choose. One agent, Athena, is cloud-only and stays unavailable until you do.
 
 **Q: What does it cost?**
 $0/month to run — it uses your hardware. Optional cloud escalation uses your own API keys if you enable it.
@@ -82,7 +84,7 @@ Yes — one-click `install.sh` / `INSTALL.bat`; it's open and inspectable, so yo
 
 ## Honesty guardrails for whoever ships the page
 
-- Every capability shown as "live" must be shipped, not owner-gated. Floating bar / screen reflex /
+- Every capability shown as "live" must be shipped, not owner-gated. Screen reflex /
   connectors = "core built, host wiring pending," never "available now."
 - No proof-point number that isn't in `BACKLOG.md` / `DESIGN_BRIEF.md` §5, and no capability
   presented as working that sits on `docs/OWNER_TASKS.md` → "Production-verification checklist"

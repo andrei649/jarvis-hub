@@ -34,6 +34,16 @@ function accept(index = 0) {
 }
 const posts = (fn) => fn.mock.calls.filter(([, init]) => init?.method === 'POST');
 
+it('shows the privacy note of a request on its card, and never one an argument wrote', async () => {
+  mockFetch({ tasks: [
+    { id: 81, title: 'Recorded run', kind: 'toolrpc.browser_run', status: 'blocked', payload: { privacy_note: 'The video shows everything.' } },
+    { id: 82, title: 'Plain run', kind: 'toolrpc.browser_run', status: 'blocked', payload: { args: { privacy_note: 'Nothing is kept.' } } },
+  ] });
+  render(<DecisionInboxPanel />);
+  await screen.findByText('Plain run');
+  expect(screen.getAllByRole('note', { name: 'Privacy' }).map((el) => el.textContent)).toEqual(['The video shows everything.']);
+});
+
 it.each([true, false])('previews complete pending questions or explains a lost binding: %s', async available => {
   const text = 'Full question ' + 'x'.repeat(17000);
   mockFetch({ tasks: [{ id: 75, title: 'Native question', kind: 'channel.reply', status: 'blocked' }],
@@ -358,6 +368,37 @@ describe('DecisionInboxPanel — the north-star resolve action is live', () => {
     expect(screen.getByText('false')).toBeTruthy();
   });
 
+  it.each([
+    ['toolrpc.channel_send', { args: { channel: '#dev', destination: '-1001:topic:7', text: 'build is green\nship it' } }, '#dev (-1001:topic:7)'],
+    ['channel.reply', { channel: 'telegram', text: 'build is green\nship it' }, 'telegram'],
+    ['writeback.github.review_pull', { fields: { repo: 'acme/widgets', pull: '12', commit: 'b'.repeat(40), body: 'build is green\nship it' } },
+      `acme/widgets#12, a comment-only review of commit ${'b'.repeat(40)}`],
+  ])('shows the whole message of a %s card and where it goes, without a click', async (kind, payload, to) => {
+    mockFetch({ tasks: [{ id: 8, title: 'Send', kind, risk_tier: 2, status: 'blocked', payload }] });
+    render(<DecisionInboxPanel />);
+    const region = await screen.findByRole('region', { name: 'Message to send' });
+    expect(region.textContent).toContain('build is green\nship it');
+    expect(region.textContent).toContain(to);
+  });
+
+  it.each(['media.present', 'media.restore'])('shows what a %s card plays and where before the decision', async (kind) => {
+    const film = `/media/${'long/'.repeat(120)}film.mp4`;
+    mockFetch({ tasks: [{ id: 9, title: 'Play …', kind, risk_tier: 3, status: 'blocked',
+      payload: { preview: { content: film, device: 'Desk player (desk)' } } }] });
+    render(<DecisionInboxPanel />);
+    const region = await screen.findByRole('region', { name: 'Media request' });
+    expect(region.textContent).toContain(film);
+    expect(region.textContent).toContain('Desk player (desk)');
+  });
+
+  it.each(['skills.publish', 'skills.publish_target'])('the preview of a %s card shows every line of what goes to GitHub', async (kind) => {
+    const effects = ['repository', 'folder', 'licence', 'file', 'file', 'check'].map((field, i) => ({ field, value: `value ${i}` }));
+    mockFetch({ tasks: [{ id: 7, title: 'Publish', kind, risk_tier: 3, status: 'blocked' }], summary: 'Read it', effects });
+    render(<DecisionInboxPanel />);
+    fireEvent.click(await screen.findByTitle('dry-run preview'));
+    for (const each of effects) expect(await screen.findByText(each.value)).toBeTruthy();
+  });
+
   it('preview GETs the dry-run and shows the consequences (effects + irreversible + would-execute)', async () => {
     const fn = mockFetch({
       // GET blocked queue AND the dry-run share one mock payload
@@ -654,6 +695,16 @@ describe('H277 Decision Inbox advisory judge', () => {
     for (const title of ['accept', 'reject', 'defer', 'edit']) {
       expect(screen.getByTitle(title).disabled).toBe(false);
     }
+  });
+
+  it('names a file edit as a file edit in a guardian verdict', async () => {
+    queueFetch(() => ({ tasks: [{ ...task, kind: 'toolrpc.file_write', judge: {
+      decision: 'deny', advisory: false, judge: { provider: 'lm-studio', model: 'guardian', local: true },
+    } }] }));
+    await mount();
+    expect(screen.getByLabelText('Guardian verdict on a file edit')).toBeTruthy();
+    expect(screen.getByText(/Guardian denied this file edit · awaiting your decision/)).toBeTruthy();
+    expect(screen.getByTitle('accept').disabled).toBe(false);
   });
 
   it('labels an opted-in pending terminal review as guardian work', async () => {

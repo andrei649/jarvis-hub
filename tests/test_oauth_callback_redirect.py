@@ -38,7 +38,7 @@ def test_provider_redirect_completes_the_exchange(client):
     resp = client.get("/api/oauth/callback", params={"code": "c1", "state": "good"})
     assert resp.status_code == 200
     assert "text/html" in resp.headers["content-type"]
-    assert "spotify is connected" in resp.text
+    assert "Spotify is connected" in resp.text
     assert client.calls == [("c1", "good")]
     assert "spotify" not in routes._cached_auth_urls
 
@@ -53,4 +53,5 @@ def test_bad_state_or_denied_consent_does_not_exchange(client):
 
 def test_the_post_callback_still_works(client):
     resp = client.post("/api/oauth/callback", json={"code": "c2", "state": "good"})
-    assert resp.json() == {"ok": True, "service": "spotify", "has_refresh": True}
+    assert resp.json() == {"ok": True, "service": "spotify", "has_refresh": True,
+                           "connected": ["Spotify"], "missing": []}

@@ -15,6 +15,17 @@ APP_TIMEZONE_DEFAULT = "Europe/Bucharest"
 _ZONE_ALIASES = {"US/Eastern": "America/New_York"}
 
 
+def zone_problem(value: object) -> str | None:
+    """Why *value* names no time zone, or None."""
+    if isinstance(value, str):
+        try:
+            ZoneInfo(_ZONE_ALIASES.get(value, value))
+            return None
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            pass
+    return "expected an IANA time zone, such as Europe/Bucharest or America/New_York"
+
+
 def app_schedule_timezone() -> ZoneInfo:
     """Read and validate the saved app zone; never substitute the host's zone."""
     try:
@@ -31,5 +42,5 @@ def app_schedule_timezone() -> ZoneInfo:
         # Some minimal Unix zoneinfo installations omit the historical US/Eastern
         # link even though it is a shipped Settings option.
         return ZoneInfo(_ZONE_ALIASES.get(name, name))
-    except (ZoneInfoNotFoundError, ValueError) as exc:
+    except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
         raise ValueError("configured app timezone is invalid; choose a valid general.timezone") from exc

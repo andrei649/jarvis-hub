@@ -23,6 +23,24 @@ def _seed(loop, agent_id, n, success):
         loop.record(agent_id=agent_id, task="t", response="r", success=success, latency=0.1)
 
 
+# ── Reading the records back ───────────────────────────────────────────────
+def test_the_memory_ledgers_journal_in_the_same_folder_is_not_read_as_an_agents_records(loop, caplog):
+    """The proposal ledger keeps its journal beside the records (``….json.reasons.jsonl``):
+    every start read it as interactions, failed on its first line and logged a warning."""
+    from core.learning.memory_proposals import MemoryProposalStore
+
+    _seed(loop, "jarvis", 3, True)
+    ledger = MemoryProposalStore(loop.db_path / "memory_proposals.json")
+    assert ledger.admit("chat-a") and ledger.revoke("chat-a", "undecidable")
+    ledger.flush()
+    assert ledger.journal_path.read_text(encoding="utf-8").strip()
+
+    with caplog.at_level("WARNING"):
+        again = LearningLoop(db_path=str(loop.db_path))
+    assert [r.agent_id for r in again.interactions] == ["jarvis"] * 3
+    assert not [r for r in caplog.records if "Failed to load" in r.getMessage()]
+
+
 # ── Health scoring & ranking ───────────────────────────────────────────────
 def test_success_rate_untracked_is_neutral(loop):
     assert loop.get_success_rate("nobody") == 1.0

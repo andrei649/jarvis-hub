@@ -25,7 +25,11 @@ non-loopback bind without a token, an inbound channel nothing guards, a mistyped
 flag, a hardened profile without its audit key, a refused profile name. A refusal that
 comes from a `.env` file exits 1 and is retried (the file may have been caught mid-save,
 or you are still editing it); it becomes 78 once the same refusal has persisted for 60 s
-or three starts in a row. Every variable the launcher
+or three starts in a row. The sixth start after five crashes in a row is 78 as well (H082:
+the crash cycle stops, naming its causes; under launchd it is 0, and in a container, which
+restarts on every status, the hub stays up without serving). A port that is taken, an address
+that is not up yet and a data root another hub holds are not crashes: those starts are retried
+for as long as it takes. Every variable the launcher
 does not pin can be written either way. The full list is in
 [`docs/FLAGS.md`](../docs/FLAGS.md#variable-names--nerva_x-and-jarvis_x-are-one-variable-rb-2).
 

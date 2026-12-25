@@ -134,8 +134,10 @@ async def test_status_and_sessions_read_the_orchestrator(estop_state, user_tier_
     status = await registry.dispatch("/status", orch=_orch(), principal=GUEST)
     assert "backend lm-studio, 2 agents loaded" in status.reply
     assert "autonomy mode: ask" in status.reply and "e-stop: not engaged" in status.reply
-    sessions = await registry.dispatch("/sessions", orch=_orch(), principal=GUEST)
+    sessions = await registry.dispatch("/sessions", orch=_orch(), principal=OWNER)
     assert "s-1  2026-09-07" in sessions.reply
+    theirs = await registry.dispatch("/sessions", orch=_orch(), principal=GUEST)      # H435: not the owner's
+    assert "s-1" not in theirs.reply
 
 
 @pytest.mark.asyncio
@@ -213,8 +215,10 @@ async def test_the_telegram_owner_is_the_admin_principal_and_a_guest_is_not(esto
 
     reply = await orch.channel_handler("/resume", channel="telegram", chat_id=1, sender="7")
     assert "owner command" in reply
-    assert seen["principal"].admin is False
     assert estop_state["engaged"] is not None  # the guest changed nothing
+    # H060: the refusal comes before any turn; their next message shows who they are.
+    await orch.channel_handler("hello", channel="telegram", chat_id=1, sender="7")
+    assert seen["principal"].admin is False
 
     # An explicit owner may still administer the configured group destination.
     reply = await orch.channel_handler("/resume", channel="telegram", chat_id=-500, sender="42")
@@ -235,9 +239,9 @@ async def test_group_destination_does_not_make_a_stranger_an_admin(estop_state, 
     orch.channels["telegram"].allowed_users = allowed
     reply = await orch.channel_handler("/pause", channel="telegram", chat_id=-500, sender="7")
     assert "owner command" in reply
-    assert seen["principal"].admin is False
     assert estop_state["engaged"] is None
     assert await orch.channel_handler("hello", channel="telegram", chat_id=-500, sender="7") == "model reply"
+    assert seen["principal"].admin is False
 
 
 @pytest.mark.asyncio
@@ -301,14 +305,23 @@ def test_the_default_registry_names_the_first_wave(monkeypatch, tmp_path):
         "platform", "update", "restart",  # H083/H084: failure controls and governed owner intake
         "whoami",              # H058: a user command, so in both sets
         "approvals",           # H484: the approval dial, an owner command
+        "approve", "deny",     # H065: answer one waiting request, owner commands
         "memory",              # H443: held memory writes, an owner command (DM only)
-        "plan", "loop", "proactive", "heartbeat", "bg",  # owner session commands
+        "plan", "loop", "proactive", "heartbeat", "bg", "agents",  # owner session commands
         "context", "compress",         # H412: the context meter, owner commands
+        "topic", "retry", "branch", "open", "save", "insights",   # H064: conversation lifecycle, owner commands
         "verify",                      # G5 (H023/H405): project verification, an owner command
         "worktree", "review", "delegations",   # G18 (H474, H404, H401): owner commands
         "pet", "hatch", "skin",        # H214/H238/H590/H052/H591: Petdex, Hatch-a-Pet & CLI skins (owner)
         "commands",                    # H079: paginated, caller-filtered discovery
         "steer",                       # H395: mid-turn owner guidance
+        "queue",                       # H060: what waits unsent after a Stop, an owner command
+        "processes",                   # H302: programs left running, an owner command
+        "blueprint", "suggestions",    # H458: ready-made automations, owner commands
+        "sethome", "channels",         # H062: the home channel and channel names, owner commands
+        "verbose",                     # H068: what a long turn shows, an owner command
+        "model", "reasoning",          # H076: the model and effort of a message or conversation
+        "moa",                         # H375: one question to a preset of several models, an owner command
     }
     # H058: a guest sees /help and /whoami until the owner allows more; allowed everything
     # a non-owner may be allowed, it sees the user tier, never an owner command.

@@ -287,6 +287,8 @@ For H462 and H463, [scheduled grading tests](../tests/test_h464d_company_run_gra
 
 As of December 23 the preview has specific progress notes for **109 of the 220 P0 requirements**. A note can cover a single workflow. Keep the original counts above until each complete requirement has been reassessed.
 
+Each requirement is now being taken up against its whole acceptance sentence. The [closure record](research/2026-12-23-hermes-closure.md) lists the closed ones with the test that shows it, the ones that keep an open part and the ones that wait for the owner. Where the record and a note below disagree, the record is newer.
+
 The table groups each requirement by its original backlog family. A zero means this preview has no new result listed for that family. Existing capabilities still count in the audit.
 
 | Backlog family | P0 at review | With new evidence | IDs and trials |
@@ -318,7 +320,7 @@ Each row links to its check. Most of these checks fail without the change. H364 
 | [H411](../tests/test_h411_wire_recovery.py) | A tool call sent twice in one response under one ID runs once. Each call in a turn has its own ID. | Repeats across responses and repair of malformed arguments. |
 | [H481](../tests/test_h481_wrapper_prefix_floor.py) | Options such as `sudo -u root` no longer hide a catastrophic command from the terminal floor. | `rm` inside a command substitution, wrappers the floor does not know, and risk levels on approval cards. |
 | [H483](../tests/test_h483_policy_preview.py) | `nerva kernel explain terminal.exec --command` previews the terminal floor's own refusal without running anything. | A local or SSH target can still refuse after approval. |
-| [H486](../tests/test_h486_denial_counting.py) | A chat tool card that is rejected, or expires, counts once toward the stop on repeated denials. | Image, video and speech cards. Chat cards have no deadline yet. |
+| [H486](../tests/test_h486_denial_counting.py) | A chat tool card that is rejected, or expires, counts once toward the stop on repeated denials. | A rejected image, video or speech card counts since December 24, but no test of this row shows it. Chat cards have no deadline unless you set one with `/approvals expire`. |
 | [H495](../tests/test_h495_secret_canary.py) | The audit log and the signed intent log mask credentials before a row is sealed. | Queued task payloads, the data export, saved conversations and older rows. |
 | [H496](../tests/test_h496_identity_credentials.py) | An owner credential shared with one guest is refused to every other guest. | A guest cannot hold a credential of its own. |
 | [H497](../tests/test_pairing_code_lockout.py) | Five wrong pairing codes close code checks for one hour, also across a restart. | Code generation, code expiry and a cap on pending requests. |
@@ -396,7 +398,7 @@ Each row links to its check. Most of these checks fail without the change. H364 
 | Requirement | What now holds | Still open |
 | --- | --- | --- |
 | [H053](../tests/test_h053_worktree_prune.py) | `/worktree prune` previews the untracked files it would archive and never deletes them. | Cleaning up merged branches and squash merges. |
-| [H084](../tests/test_h084_restart_stop_gate.py) | The desktop restart is refused while the emergency stop or a kill switch is on. | The automatic rollback after a failed update does not check the stop. |
+| [H084](../tests/test_h084_rollback_stop_gate.py) | While the emergency stop or a kill switch for every agent or for your own actions is on, the hub does not update, roll back, restart itself, or reload skills or MCP servers. The refusal names the stop. The automatic rollback after a failed update waits until the stop is lifted. | Nothing in the repository. The restart from Telegram has not been tried on a real service install. |
 
 For a first switch, try text chat and a copy of one project. Keep the original history and scheduled work available in the existing assistant until recovery and duplicate prevention pass with your own workflows.
 

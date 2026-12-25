@@ -70,6 +70,7 @@ export function DocumentDrawer({ id, version, departmentName, onClose, onReindex
           {doc.status === 'failed' && (
             <Notice tone="danger" title={t('documents.field.error')}>{documentErrorText(i18n, doc.error)}</Notice>
           )}
+          {doc.ocr && <Notice tone="warning">{t('source.scan')}</Notice>}
           <dl className="ws-dl">
             <dt>{t('documents.field.filename')}</dt><dd className="ws-mono">{doc.filename}</dd>
             <dt>{t('documents.field.type')}</dt><dd>{fileKind(doc)}</dd>

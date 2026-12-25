@@ -33,6 +33,15 @@ values here instead:
   start, :func:`apply_stored` fills only names the environment left unset, after the
   ``.env`` files are loaded, so a key in ``.env`` keeps winning across restarts.
 
+* **An external secret source wins over both (H254).** A name the owner bound to a
+  password manager or vault (``nerva secrets``) is read from there alone: a stored copy
+  is not placed, storing a new one is refused, and :func:`status` says ``external``.
+
+* **Account tokens (H268).** :data:`OWNER_KEYS` are access tokens of a connected account
+  (Google, Spotify) given by hand, which no panel row carries. They are kept the same way
+  and set through the one owner edit path (``owner_config``); their readers take them once,
+  at start.
+
 Values never leave this module except into the process environment: :func:`status`
 answers whether a name is set, by whom, and at most the value's last four characters.
 """
@@ -45,6 +54,8 @@ import os
 import threading
 from pathlib import Path
 
+from agents.core.env_config import env_str, names_secret
+
 logger = logging.getLogger("jarvis.integration_keys")
 
 #: The secret-store namespace (the secret broker keeps it internal).
@@ -52,18 +63,40 @@ PREFIX = "integration."
 KEY_PREFIX = PREFIX + "key."
 CHOICE_PREFIX = PREFIX + "choice."
 OWNER_PREFIX = PREFIX + "owner."
+#: H382: the address the key of a local model server was given for (``llm.local_keys``).
+ORIGIN_PREFIX = PREFIX + "origin."
 #: The longest key the panel takes (a real key is far shorter).
 MAX_VALUE = 4096
 #: A value shorter than this shows no characters at all, only "set".
 HINT_MIN_LENGTH = 20
 
+#: H268 — a connected account's tokens: what each one is. Read once, at start
+#: (``PluginManager.build``), right after :func:`apply_stored`. The owner's own app at that
+#: account is the panel's (``integrations_catalog.ACCOUNT_APPS``).
+OWNER_KEYS: dict[str, str] = {
+    "GMAIL_ACCESS_TOKEN": "Gmail access token (else the one the Google sign-in stores)",  # nosec B105 - what it is, not a value
+    "GOOGLE_CALENDAR_TOKEN": "Google Calendar access token (else the one the Google sign-in stores)",  # nosec B105 - what it is, not a value
+    "SPOTIFY_ACCESS_TOKEN": "Spotify access token (else the one the Spotify sign-in stores)",  # nosec B105 - what it is, not a value
+    "SPOTIFY_REFRESH_TOKEN": "Spotify refresh token (else the one the Spotify sign-in stores)",  # nosec B105 - what it is, not a value
+}
+
 _LOCK = threading.Lock()
 #: name -> sha256 of the value this module placed in os.environ (never the value).
 _PLACED: dict[str, str] = {}
+#: name -> the address the placed key of a local model server belongs to (H382).
+_ORIGINS: dict[str, str] = {}
 
 
 class EnvManaged(Exception):
     """The environment (process or ``.env``) sets this name: it is edited there."""
+
+
+class InvalidKey(ValueError):
+    """A value that cannot be a key. The text says why and never holds any of the value."""
+
+
+class ExternalManaged(EnvManaged):
+    """The name is bound to an external secret source (H254): a copy here would not be read."""
 
 
 class UnknownName(KeyError):
@@ -137,6 +170,21 @@ def env_owned(name: str) -> bool:
     return False
 
 
+def externally_bound(name: str) -> bool:
+    """H254 — whether the running hub reads *name* from an external secret source only."""
+    from agents.core.security.secret_sources.leases import LEASES
+
+    return LEASES.bound(name)
+
+
+def withdraw_bound() -> None:
+    """Take the stored copies of externally bound names out of the environment. The copies
+    stay in the store (the owner sees them as conflicts) and are not read."""
+    with _LOCK:
+        for name in [n for n in _PLACED if externally_bound(n)]:
+            _unplace(name)
+
+
 def _place(name: str, value: str) -> None:
     os.environ[name] = value
     _PLACED[name] = _digest(value)
@@ -146,6 +194,27 @@ def _unplace(name: str) -> None:
     if placed_here(name):
         os.environ.pop(name, None)
     _PLACED.pop(name, None)
+    _ORIGINS.pop(name, None)
+
+
+def given_for(name: str) -> str:
+    """H382 — the address the stored key *name* was given for, "" when that is not known."""
+    return _ORIGINS.get(name, "")
+
+
+def _origin_now(name: str, value: str, *, from_env: bool = False, address: str = "") -> dict[str, str]:
+    """The store entry that ties the key of a local model server to its address now ({} for any
+    other key). :class:`InvalidKey` when a key may not be sent to that address."""
+    from agents.core.llm import local_keys
+
+    if not (server := local_keys.server_of(name)):
+        return {}
+    if " " in value:
+        raise InvalidKey("the key of a local model server has no spaces in it")
+    address = address or (local_keys.given_for(server) if from_env else local_keys.current_address(server))
+    if why := local_keys.unsafe_reason(address):
+        raise InvalidKey(f"the key cannot be used with {local_keys.LABELS[server]}: {why}")
+    return {ORIGIN_PREFIX + name: local_keys.origin_of(address)}
 
 
 def _check(name: str, allowed: frozenset[str] | None) -> None:
@@ -196,28 +265,65 @@ def stored_copy(name: str) -> bool:
         return False
 
 
+def clean_key(value: str) -> str:
+    """*value* as it would be stored, or :class:`InvalidKey` (its text holds no part of it)."""
+    value = str(value or "").strip()
+    if not value or len(value) > MAX_VALUE or any(ch in value for ch in "\r\n\x00"):
+        raise InvalidKey("a key is one line of at most 4096 characters")
+    if not all(32 <= ord(ch) <= 126 for ch in value):
+        # A pasted ellipsis or curly quote: no request header can carry it (H008).
+        raise InvalidKey("the key contains a character that no key has; copy it again, whole and without quotes")
+    return value
+
+
 def set_key(name: str, value: str, *, allowed: frozenset[str] | None = None, owner: str = "",
-            keep_owners: bool = False) -> dict:
+            keep_owners: bool = False, address: str = "") -> dict:
     """Store *value* for key *name* (encrypted) and put it in effect now. *owner* is the
     panel entry it was typed for; *keep_owners* keeps the entries that already vouched for
-    the same key (the owner confirmed it is the same key), else they are replaced."""
+    the same key (the owner confirmed it is the same key), else they are replaced. *address*
+    is the one a local model server's key is for (H382), when it is not the one this process
+    reads."""
     _refuse_denied(name)                # H499: first, whatever the caller's allowlist says
     _check(name, allowed)
     _refuse_undeclared(name)            # H270: and only a declared name, whoever calls
     _refuse_managed(name)
-    value = str(value or "").strip()
-    if not value or len(value) > MAX_VALUE or any(ch in value for ch in "\r\n\x00"):
-        raise ValueError("a key is one line of at most 4096 characters")
+    value = clean_key(value)
+    if names_secret(value):             # H272: a reference that would read as unset is not stored
+        from agents.core.secret_refs import problem
+
+        if why := problem(name, value, ask=False):
+            raise InvalidKey(why)
     with _LOCK:
+        if externally_bound(name):
+            raise ExternalManaged(name)
         if env_owned(name):
             raise EnvManaged(name)
         before = owners(name) if keep_owners else []
+        origin = _origin_now(name, value, address=address)
         store = _store()
-        store.set(KEY_PREFIX + name, value)
+        store.update({KEY_PREFIX + name: value, **origin}, ())      # one write: never a key without its address
         if owner:
             store.set(_owners_name(name), ",".join(dict.fromkeys([*before, owner])))
         _place(name, value)
+        if origin:
+            _ORIGINS[name] = origin[ORIGIN_PREFIX + name]
     return status(name)
+
+
+def keep_copy(name: str, value: str, vouched: list[str]) -> None:
+    """H187 — store the *value* that ``.env`` supplies for key *name* as well, for the entries *vouched*, and read
+    it back from the file. Nothing is put in effect here: the caller takes the line out of ``.env`` next."""
+    _refuse_denied(name)
+    _refuse_undeclared(name)
+    _refuse_managed(name)
+    value = clean_key(value)
+    with _LOCK:
+        if externally_bound(name):
+            raise ExternalManaged(name)
+        _store().update({KEY_PREFIX + name: value, _owners_name(name): ",".join(vouched),
+                         **_origin_now(name, value, from_env=True)}, ())
+        if _store().get(KEY_PREFIX + name) != value:
+            raise OSError("the stored key does not read back as it was given")
 
 
 def release_key(name: str, owner: str, *, allowed: frozenset[str] | None = None) -> dict:
@@ -235,6 +341,7 @@ def release_key(name: str, owner: str, *, allowed: frozenset[str] | None = None)
             store = _store()
             store.delete(KEY_PREFIX + name)
             store.delete(_owners_name(name))
+            store.delete(ORIGIN_PREFIX + name)
         env = env_owned(name)
         if not env:
             _unplace(name)
@@ -252,6 +359,7 @@ def clear_key(name: str, *, allowed: frozenset[str] | None = None) -> dict:
             store = _store()
             store.delete(KEY_PREFIX + name)
             store.delete(_owners_name(name))
+            store.delete(ORIGIN_PREFIX + name)
         _unplace(name)
     return status(name)
 
@@ -259,7 +367,13 @@ def clear_key(name: str, *, allowed: frozenset[str] | None = None) -> dict:
 def status(name: str) -> dict:
     """``{"set", "source", "hint"}`` for *name*: source ``env`` (.env or the process),
     ``hub`` (stored here), or None; ``hint`` is ``…`` and the last four characters of a
-    value at least :data:`HINT_MIN_LENGTH` long, else None. Never the value."""
+    value at least :data:`HINT_MIN_LENGTH` long, else None. Never the value. A key an
+    external secret source supplies (H254) is source ``external``, with no characters."""
+    from agents.core.security.secret_sources.leases import LEASES
+
+    claimed, external = LEASES.read(name)
+    if claimed and not admin_managed(name):
+        return {"set": bool(external), "source": "external", "hint": None}
     for spelling in _spellings(name):
         value = os.environ.get(spelling)
         if value is None or not value.strip():
@@ -267,6 +381,11 @@ def status(name: str) -> dict:
         source = ("managed" if admin_managed(spelling)          # G1: pinned by the administrator
                   else "hub" if placed_here(spelling) else "env")
         value = value.strip()
+        if names_secret(value):                                 # H272: set when the store has it
+            from agents.core.secret_refs import is_reference
+
+            return {"set": bool(env_str(spelling).strip()), "source": source,
+                    "hint": value if is_reference(value) else None}     # a plain part is not shown
         hint = f"…{value[-4:]}" if len(value) >= HINT_MIN_LENGTH else None
         return {"set": True, "source": source, "hint": hint}
     return {"set": False, "source": None, "hint": None}
@@ -315,6 +434,7 @@ def _allowed_names() -> tuple[frozenset[str], dict[str, frozenset[str]]]:
         keys = keys | secret_names()
     except Exception:  # noqa: BLE001 — no channel secret is applied then
         logger.warning("channel secret names unavailable; none applied")
+    keys = keys | frozenset(OWNER_KEYS)         # H268: a connected account's tokens
     backends = frozenset(row.name for row in integrations_catalog.SEARCH_ROWS)
     try:
         from agents.core.creative.video_providers import PROVIDERS
@@ -359,7 +479,8 @@ def apply_stored() -> list[str]:
                 allowed_here = name in choices
             else:
                 continue
-            if not name or not allowed_here or env_owned(name) or placed_here(name):
+            if (not name or not allowed_here or env_owned(name) or placed_here(name)
+                    or externally_bound(name)):
                 continue
             if persistent_write_refusal(name) is not None:
                 # H499: stored by an older build, by hand or by another tool, and named by
@@ -381,8 +502,41 @@ def apply_stored() -> list[str]:
                 continue
             if value:
                 _place(name, value)
+                if ORIGIN_PREFIX + name in names:
+                    try:
+                        _ORIGINS[name] = store.get(ORIGIN_PREFIX + name) or ""
+                    except Exception:  # noqa: BLE001 — without its address the key is sent nowhere
+                        logger.warning("the address of integration value %s could not be read", name)
                 applied.append(name)
     return applied
+
+
+def sync_stored() -> None:
+    """H268 — bring a running hub to what the store holds now: a value another process
+    changed is placed again, one it removed is taken out of the environment, and a new one
+    is applied. A name the environment or a ``.env`` file sets stays theirs. A store that
+    cannot be read changes nothing."""
+    if _store_path().exists():
+        try:
+            store = _store()
+            names = set(store.names())
+            held = {name: store.get(prefix + name) for name in list(_PLACED)
+                    for prefix in (KEY_PREFIX, CHOICE_PREFIX) if prefix + name in names}
+            origins = {name: store.get(ORIGIN_PREFIX + name) or "" for name in list(_ORIGINS)
+                       if ORIGIN_PREFIX + name in names}
+        except Exception as exc:  # noqa: BLE001 — an unreadable store must not unset a working key
+            logger.warning("stored integration values not re-read (type=%s)", type(exc).__name__)
+            return
+    else:
+        held = origins = {}
+    with _LOCK:
+        for name in list(_ORIGINS):             # the same key given again, for another address
+            _ORIGINS[name] = origins.get(name, "")
+        for name in list(_PLACED):
+            value = held.get(name)
+            if not value or (placed_here(name) and _digest(value) != _PLACED[name]):
+                _unplace(name)                  # apply_stored places what the store still holds
+    apply_stored()
 
 
 def reset_for_tests() -> None:
@@ -391,5 +545,5 @@ def reset_for_tests() -> None:
             _unplace(name)
 
 
-__all__ = ["CHOICE_PREFIX", "EnvManaged", "KEY_PREFIX", "PREFIX", "UnknownName", "apply_stored",
-           "clear_key", "env_owned", "placed_here", "set_choice", "set_key", "status"]
+__all__ = ["CHOICE_PREFIX", "EnvManaged", "KEY_PREFIX", "OWNER_KEYS", "PREFIX", "UnknownName", "apply_stored",
+           "clean_key", "clear_key", "env_owned", "placed_here", "set_choice", "set_key", "status", "sync_stored"]

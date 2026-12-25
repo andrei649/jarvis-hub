@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -9,6 +10,11 @@ from functools import wraps
 
 from ..env_config import env_flag
 from .data_handling import DataHandlingRefused
+from .local_turn import held, strict_local
+
+
+class NotThisComputer(DataHandlingRefused):
+    """The model request would leave this computer, or cannot be proven not to."""
 
 
 class _Scope:
@@ -52,8 +58,11 @@ def check_physical_local_request(request, client, backend: str) -> None:
             raise DataHandlingRefused("strict-local model backend changed")
         if (request.method != "POST" or request.url.scheme not in {"http", "https"}
                 or not public_local_origin(str(request.url))):
-            raise DataHandlingRefused("strict-local model destination is not loopback")
-        require_direct_async_transport(client, request.url)
+            raise NotThisComputer("strict-local model destination is not loopback")
+        try:
+            require_direct_async_transport(client, request.url)
+        except DataHandlingRefused as exc:
+            raise NotThisComputer(str(exc)) from exc
         selector = _OLLAMA_WIRE.get()
         if backend == "ollama" and request.url.path in {"/api/generate", "/api/chat"}:
             if selector is None:
@@ -105,20 +114,40 @@ def hard_local_agent_call(method):
     async def call(self, *args, **kwargs):
         from .hybrid_router import LOCAL_ONLY_AGENTS
 
-        if getattr(self, "id", None) not in LOCAL_ONLY_AGENTS and not env_flag("JARVIS_STRICT_LOCAL", False):
+        local_only = getattr(self, "id", None) in LOCAL_ONLY_AGENTS or env_flag("JARVIS_STRICT_LOCAL", False)
+        if not local_only and not held():
             return await method(self, *args, **kwargs)
-        with physical_local_scope():
-            return await method(self, *args, **kwargs)
+        try:
+            with physical_local_scope():
+                return await method(self, *args, **kwargs)
+        except NotThisComputer:
+            if local_only:
+                raise
+            # Bank figures: the person gets the reason and the way out, not an internal error.
+            from .base import BANK_FIGURES_ELSEWHERE_REPLY
+
+            on_token = kwargs.get("on_token")
+            if on_token is not None:
+                emitted = on_token(BANK_FIGURES_ELSEWHERE_REPLY)
+                if inspect.isawaitable(emitted):
+                    await emitted
+            return BANK_FIGURES_ELSEWHERE_REPLY
     return call
 
 
 def hard_local_synthesis(method):
     @wraps(method)
     async def call(self, responses, *args, **kwargs):
-        if not self._strict_local_contributors(responses) and not env_flag("JARVIS_STRICT_LOCAL", False):
+        local_only = bool(self._strict_local_contributors(responses)) or env_flag("JARVIS_STRICT_LOCAL", False)
+        if not local_only and not held():
             return await method(self, responses, *args, **kwargs)
-        with physical_local_scope():
-            return await method(self, responses, *args, **kwargs)
+        try:
+            with physical_local_scope():
+                return await method(self, responses, *args, **kwargs)
+        except NotThisComputer:
+            if local_only:
+                raise
+            return self._join_answers(responses) or "Done, sir."      # bank figures: merged without a model
     return call
 
 
@@ -129,7 +158,7 @@ def hard_local_moa_call(method):
         from .hybrid_router import LOCAL_ONLY_AGENTS
 
         if ((self._agent_id not in LOCAL_ONLY_AGENTS
-             and not env_flag("JARVIS_STRICT_LOCAL", False))
+             and not self.preset.local_only and not strict_local())
                 or physical_local_required()):
             return await method(self, *args, **kwargs)
         with physical_local_scope():

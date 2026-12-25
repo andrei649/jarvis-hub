@@ -25,7 +25,7 @@ repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
 
-from agents.core.cors_policy import normalize_cors_origins  # noqa: E402
+from agents.core.cors_policy import CORS_HEADERS, CORS_METHODS, normalize_cors_origins  # noqa: E402
 
 
 def test_wellformed_origins_pass_through_unchanged():
@@ -95,3 +95,49 @@ def test_the_app_only_installs_cors_for_usable_origins(monkeypatch):
     ok, bad = normalize_cors_origins(["example.com", "https://b.example/"])
     assert ok == []          # nothing usable
     assert len(bad) == 2     # and both are reported, not swallowed
+
+
+def _asked(method="POST", headers="content-type, x-user-token"):
+    """The browser's question before the request itself, answered by the hub's own middleware."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from agents.core.workspace.http import WorkspaceExemptCORSMiddleware
+
+    app = FastAPI()
+    app.add_middleware(WorkspaceExemptCORSMiddleware, allow_origins=["https://a.example"], allow_credentials=True,
+                       allow_methods=list(CORS_METHODS), allow_headers=list(CORS_HEADERS))
+    return TestClient(app).options("/chat", headers={
+        "Origin": "https://a.example", "Access-Control-Request-Method": method,
+        "Access-Control-Request-Headers": headers})
+
+
+def test_a_listed_origin_may_use_the_methods_and_headers_nerva_uses():
+    for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+        assert _asked(method).status_code == 200, method
+    answer = _asked(headers=", ".join(CORS_HEADERS).lower())
+    assert answer.status_code == 200 and answer.headers["access-control-allow-origin"] == "https://a.example"
+
+
+def test_it_may_not_use_any_other():
+    for refused in (_asked("TRACE"), _asked("PROPFIND"), _asked(headers="x-forwarded-for"), _asked(headers="x-made-up")):
+        assert refused.status_code == 400
+        assert "*" not in refused.headers.get("access-control-allow-headers", "")
+        assert "*" not in refused.headers.get("access-control-allow-methods", "")
+
+
+def test_the_hub_installs_these_lists_and_they_cover_what_the_console_sends():
+    import re
+
+    web = (repo_root / "agents" / "web.py").read_text(encoding="utf-8")
+    assert "allow_methods=list(CORS_METHODS)" in web and "allow_headers=list(CORS_HEADERS)" in web
+    sent, read = set(), set()
+    for path in (repo_root / "frontend" / "src" / "api").glob("*.ts"):
+        if ".test." not in path.name and "gen" not in path.name:
+            text = path.read_text(encoding="utf-8")
+            sent |= {name.lower() for name in re.findall(r"['\"](X-[A-Za-z-]+)['\"]", text)}
+            read |= {name.lower() for name in re.findall(r"headers(?:\?)?\.get(?:\?\.)?\(['\"]([A-Za-z-]+)['\"]\)", text)}
+    sent -= read        # the hub's own answer headers, in whichever file they are named again
+    assert {"x-admin-token", "x-user-token", "x-nerva-turn-id"} <= sent, "the scan works"
+    assert sent <= {name.lower() for name in CORS_HEADERS}, sent - {name.lower() for name in CORS_HEADERS}
+

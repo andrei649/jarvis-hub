@@ -27,9 +27,11 @@ listed and resumed; the only deletion was the install-wide ``/api/admin/forget``
   again just before the chat's embeddings are forgotten, and a last time in the SQL that
   deletes the session row, in the same transaction as the other rows and before any file
   (a pin, unarchive or resume in between keeps the chat: ``no_longer_expired``; the backup
-  already written stays). It leaves the backups unpruned until the sweep is done, so a bulk
-  sweep never prunes the backups of its own deletes. The residual: a pin landing between
-  the embeddings' forget and the row delete keeps the chat but not its recall embeddings.
+  just written is removed and the recall embeddings are stored again). It leaves the backups
+  unpruned until the sweep is done, so a bulk sweep never prunes the backups of its own deletes.
+- **Several at once, and undo (H141).** ``agents/core/session_prune.py`` reviews a selection
+  or a rule, deletes the chats through :func:`delete_leased` with one ``batch`` in the names
+  of their backups, and puts a kept set back.
 """
 from __future__ import annotations
 
@@ -169,7 +171,9 @@ def default_backup_dir() -> Path:
 
 def _parse_lines(text: str) -> list[Any]:
     out: list[Any] = []
-    for line in text.splitlines():
+    # H141: only a newline ends a record. ``splitlines`` also cuts at U+2028, U+2029 and
+    # U+0085, which the writers leave as they are inside a turn's text.
+    for line in text.split("\n"):
         line = line.strip()
         if not line:
             continue
@@ -180,7 +184,52 @@ def _parse_lines(text: str) -> list[Any]:
     return out
 
 
+def _rejoin(lines: list[Any]) -> list[str]:
+    """The text of each record. A copy made before ``_parse_lines`` was right holds a turn with
+    such a separator in pieces: they are one record again when joined they parse. Which of
+    the three separators stood there was not kept."""
+    texts = [line if isinstance(line, str) else json.dumps(line, ensure_ascii=False) for line in lines]
+    out, at = [], 0
+    while at < len(texts):
+        end = at + 1
+        if isinstance(lines[at], str) and texts[at].startswith("{"):
+            for stop in range(at + 1, len(texts)):
+                if isinstance(lines[stop], dict):
+                    break
+                if texts[stop].endswith("}"):
+                    try:
+                        json.loads("\u2028".join(texts[at:stop + 1]))
+                    except ValueError:
+                        continue
+                    end = stop + 1
+                    break
+        out.append("\u2028".join(texts[at:end]))
+        at = end
+    return out
+
+
+def file_bytes(record: dict, name: str) -> bytes | None:
+    """H141 — one of :func:`_files` as the copy ``record`` holds it, None when there was none.
+    For a copy :func:`collect` makes now these are the bytes of the file."""
+    if name in (record.get("raw") or {}):
+        return record["raw"][name].encode("utf-8")
+    value = record.get(name)
+    if name in (record.get("unreadable") or []):
+        return base64.b64decode(value)
+    if name == "snapshot":
+        return None if value is None else json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8")
+    return ("\n".join(_rejoin(value)) + "\n").encode("utf-8") if value else None
+
+
+def _reproduces(record: dict, name: str, raw: bytes) -> bool:
+    try:
+        return file_bytes(record, name) == raw
+    except (ValueError, RecursionError):
+        return False
+
+
 def _files(session_id: str, archive_root: Path | None) -> dict[str, Path]:
+    from agents.core.memory import earlier_turns
     from agents.core.memory.persistence import memory_dir
     from agents.core.memory.precompress import TranscriptArchive
     from agents.core.trajectory import path_for as trajectory_path_for
@@ -189,6 +238,8 @@ def _files(session_id: str, archive_root: Path | None) -> dict[str, Path]:
     return {
         "snapshot": base / f"{session_id}.json",
         "log": base / f"{session_id}.jsonl",
+        # H640: the messages that left a full chat's window.
+        "earlier": earlier_turns.path_for(base, session_id),
         "compaction_archive": TranscriptArchive(archive_root).path_for(session_id),
         # H652: the session's saved full turns (opt-in training capture), backed up and
         # deleted with the rest of it.
@@ -201,9 +252,13 @@ def collect(session_id: str, *, checkpoints: Any, todos: Any, notes: Any = None,
             session_instance: str | None = None) -> dict:
     """Everything the hub keeps under one session's id, as one JSON-able record. A file
     that is not UTF-8, or a snapshot that does not parse (a torn write), is kept byte for
-    byte, base64, and named in ``unreadable``."""
-    record: dict[str, Any] = {"session_id": session_id, "taken_at": _now().isoformat(), "unreadable": []}
+    byte, base64, and named in ``unreadable``. H141: the text of a file that its parsed form
+    would not reproduce exactly (:func:`file_bytes`) is kept beside it, in ``raw``."""
+    record: dict[str, Any] = {"session_id": session_id, "taken_at": _now().isoformat(), "unreadable": [],
+                              "mtimes": {}}
     record.update(checkpoints.session_rows_for_backup(session_id) if checkpoints is not None else {})
+    extras = getattr(checkpoints, "session_extras_for_backup", None)
+    record["extras"] = extras(session_id) if callable(extras) else {}
     if outcomes_queue is not None and session_instance is not None:
         record["chat_approval_outcomes"] = outcomes_queue.chat_outcomes_for_backup(
             session_id, session_instance=session_instance)
@@ -212,15 +267,63 @@ def collect(session_id: str, *, checkpoints: Any, todos: Any, notes: Any = None,
             record[name] = None if name == "snapshot" else []
             continue
         raw = path.read_bytes()
+        record["mtimes"][name] = path.stat().st_mtime_ns       # H141: an undo is not a new chat
         try:
             text = raw.decode("utf-8")
             record[name] = json.loads(text) if name == "snapshot" else _parse_lines(text)
+            if not _reproduces(record, name, raw):
+                record.setdefault("raw", {})[name] = text
         except ValueError:
             record[name] = base64.b64encode(raw).decode("ascii")
             record["unreadable"].append(name)
     record["todo"] = todos.read(session_id) if todos is not None else None
     record["note"] = notes.get(session_id) if notes is not None else None
     return record
+
+
+#: In a backup but not part of what the chat holds: when and from where it was read, the
+#: chats after it (gone first in a bulk delete), and what is derived from its turns.
+_NOT_CONTENT = {"taken_at", "mtimes", "continued_by", "recall", "editor", "copy"}
+
+
+def record_digest(record: dict, *, ignore_undo: bool = False) -> str:
+    """H141 — a digest of everything the hub keeps under one session's id, the same for
+    :func:`collect`'s record and for that record read back from its backup.
+    ``ignore_undo`` leaves out the two marks an undo writes, to compare a chat with a copy."""
+    content = {key: value for key, value in record.items() if key not in _NOT_CONTENT}
+    if not content.get("earlier"):
+        content.pop("earlier", None)                       # H640: a copy made before it was kept has no such part
+    session = dict(content.get("session") or {})
+    session.pop("title_key", None)                         # an index on the title in the metadata
+    if ignore_undo:
+        try:
+            meta = json.loads(session.get("metadata") or "{}")
+        except ValueError:
+            meta = None
+        if isinstance(meta, dict):
+            session["metadata"] = {k: v for k, v in meta.items() if k not in ("kept_at", "restored_copies")}
+    content["session"] = session
+    clock = content.get("clock") or {}
+    if not clock.get("revision") and not clock.get("compaction_sha256"):
+        content["clock"] = None                            # made when first asked for, says nothing yet
+    content["checkpoints"] = [{k: v for k, v in row.items() if k != "id"} for row in content.get("checkpoints") or []]
+    return hashlib.sha256(json.dumps(content, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _pack_embeddings(rows: list[dict] | None) -> list[dict] | None:
+    """The chat's recall entries for its backup, each vector as base64 of 32-bit floats."""
+    from array import array
+
+    return None if rows is None else [
+        {"id": row["id"], "metadata": row["metadata"],
+         "vector": base64.b64encode(array("f", row["vector"]).tobytes()).decode("ascii")} for row in rows]
+
+
+def unpack_embeddings(rows: list[dict] | None) -> list[dict]:
+    """:func:`_pack_embeddings`, read back."""
+    from array import array
+
+    return [{**row, "vector": array("f", base64.b64decode(row["vector"])).tolist()} for row in rows or []]
 
 
 def _is_session(session_id: str, record: dict) -> bool:
@@ -282,11 +385,12 @@ def read_backup(path: str | Path) -> dict:
     return json.loads(_backup_cipher(None).decrypt_bytes(Path(path).read_bytes()))
 
 
-_SET_RE = re.compile(r"\.c-([0-9a-f]{16})" + re.escape(BACKUP_SUFFIX) + "$")
+#: H141: ``.b-<run>`` in front of the conversation key names the bulk delete a copy is from.
+_SET_RE = re.compile(r"(?:\.b-([0-9a-f]{16}))?\.c-([0-9a-f]{16})" + re.escape(BACKUP_SUFFIX) + "$")
 
 
 #: ``<session>-<stamp>.c-<key>.json.enc`` → the session id (the stamp has no dash).
-_COPY_RE = re.compile(r"(.+)-\d{8}T\d{12}Z\.c-[0-9a-f]{16}" + re.escape(BACKUP_SUFFIX) + "$")
+_COPY_RE = re.compile(r"(.+)-(\d{8}T\d{12}Z)(?:\.b-[0-9a-f]{16})?\.c-[0-9a-f]{16}" + re.escape(BACKUP_SUFFIX) + "$")
 
 
 def conversation_key(record: dict) -> str:
@@ -302,15 +406,27 @@ def conversation_key(record: dict) -> str:
     return hashlib.sha256(f"{root}\x00{instance or ''}".encode()).hexdigest()[:16]
 
 
-def backup_name(session_id: str, stamp: str, key: str) -> str:
-    """``<session>-<stamp>.c-<conversation key>.json.enc``."""
-    return f"{session_id}-{stamp}.c-{key}{BACKUP_SUFFIX}"
+def backup_name(session_id: str, stamp: str, key: str, batch: str | None = None) -> str:
+    """``<session>-<stamp>.c-<conversation key>.json.enc``; H141: ``.b-<batch>`` before the
+    key for a chat deleted together with others."""
+    return f"{session_id}-{stamp}{f'.b-{batch}' if batch else ''}.c-{key}{BACKUP_SUFFIX}"
+
+
+def set_id(name: str) -> str:
+    """H141 — the set a backup file belongs to, as ``b-<batch>`` or ``c-<conversation
+    key>``; ``""`` for a name written before sets existed."""
+    match = _SET_RE.search(name)
+    if match is None:
+        return ""
+    return f"b-{match.group(1)}" if match.group(1) else f"c-{match.group(2)}"
 
 
 def backup_sets(root: Path) -> list[list[Path]]:
     """The session backups under ``root`` as sets, newest set first: the backups of one
     conversation (the same ``.c-<key>`` in their names) are one set, whenever and however
     its sessions were deleted; a backup written before sets existed is a set of its own.
+    H141: the backups of one bulk delete (the same ``.b-<batch>``) are one set too, so an
+    undo of a long selection is whole or gone, never half of it.
     A set is as new as its newest file."""
     sets: dict[str, list[tuple[int, str, Path]]] = {}
     for path in root.glob(f"*{BACKUP_SUFFIX}"):
@@ -318,8 +434,7 @@ def backup_sets(root: Path) -> list[list[Path]]:
             modified = path.stat().st_mtime_ns
         except OSError:
             continue
-        match = _SET_RE.search(path.name)
-        sets.setdefault(match.group(1) if match else f"/{path.name}", []).append((modified, path.name, path))
+        sets.setdefault(set_id(path.name) or f"/{path.name}", []).append((modified, path.name, path))
     ordered = sorted(sets.values(), key=max, reverse=True)
     return [[path for _modified, _name, path in sorted(files, reverse=True)] for files in ordered]
 
@@ -361,16 +476,23 @@ def prune_backups(root: Path, keep: int | None = None) -> list[str]:
 
 
 def _delete_traces(session_id: str, checkpoints: Any, files: dict[str, Path],
-                   expired: tuple[str, str] | None = None) -> dict:
-    """The rows (retention's: only while still expired, else nothing at all), then the files."""
+                   expired: tuple[str, str] | None = None,
+                   unchanged: Callable[[dict], bool] | None = None) -> dict:
+    """The rows (only while ``unchanged``, retention's also only while still expired, else
+    nothing at all), then the files."""
     if checkpoints is None:
         rows: Any = {}
-    elif expired is None:
-        rows = checkpoints.delete_session_rows(session_id)
     else:
-        rows = checkpoints.delete_session_rows(session_id, expired=expired)
+        differs: list[bool] = []
+
+        def same(now: dict) -> bool:
+            if not unchanged(now):
+                differs.append(True)
+            return not differs
+
+        rows = checkpoints.delete_session_rows(session_id, expired=expired, unchanged=same if unchanged else None)
         if rows is None:
-            raise SessionDeleteError("no_longer_expired")
+            raise SessionDeleteError("changed" if differs else "no_longer_expired")
     try:
         removed: dict[str, Any] = {"rows": rows}
         for name, path in files.items():
@@ -403,18 +525,55 @@ def _memory_locks(memory: Any) -> list[asyncio.Lock]:
     return locks
 
 
+def _unused(backup: Path, session_id: str, checkpoints: Any, record: dict, exc: Exception) -> bool:
+    """H141 — a delete that stopped before any row went leaves no copy: it would be listed as
+    a delete that can be undone, and push a real one out of the kept few. Whether it was so."""
+    row = record.get("session")
+    if not isinstance(exc, SessionDeleteError):          # raised only while everything is still there
+        now = checkpoints.session_rows_for_backup(session_id)["session"] if row else None
+        if now is None or now.get("instance_id") != row.get("instance_id"):
+            return False
+    try:
+        backup.unlink(missing_ok=True)
+    except OSError:                                      # the refusal is what the caller must hear
+        logger.warning("the copy of a chat that was kept could not be removed: %s", backup.name)
+    return True
+
+
+async def _recall_back(memory: Any, session_id: str, rows: list[dict] | None) -> None:
+    """H141 — the chat stays after its recall entries went: store the missing ones again."""
+    put, listed = getattr(memory, "restore_session_embeddings", None), getattr(memory, "session_embeddings", None)
+    if not rows or not callable(put) or not callable(listed):
+        return
+    try:
+        here = {row["id"] for row in await listed(session_id) or []}
+        await put(session_id, [row for row in rows if row["id"] not in here])
+    except Exception:  # noqa: BLE001 - the chat and its transcript are untouched; only recall is short
+        logger.warning("recall entries of a chat that was kept could not be stored again", exc_info=True)
+
+
 async def delete_session(session_id: str, *, checkpoints: Any, memory: Any = None, todos: Any = None,
                          notes: Any = None, active: str | None = None, backup_root: Path | None = None,
                          archive_root: Path | None = None, prune: bool = True,
-                         expired: tuple[str, str] | None = None, outcomes_queue: Any = None) -> dict:
+                         expired: tuple[str, str] | None = None, outcomes_queue: Any = None,
+                         batch: str | None = None, matches: Callable[[dict], bool] | None = None) -> dict:
     """Back the session up, then delete it. Raises :class:`SessionDeleteError`
     (``active_session``, ``not_found``, ``has_continuations``, ``backup_failed``,
-    ``recall_unavailable``) before anything is deleted. ``prune=False`` leaves the older
-    backups for the caller to prune once (the lifecycle sweep's bulk delete).
+    ``changed``, ``recall_unavailable``) before anything is deleted; the copy it had written is
+    then removed again. ``prune=False`` leaves the older backups for the caller to prune once
+    (the lifecycle sweep's bulk delete).
+
+    H141: what is deleted is what the backup holds. Whatever is kept under the id is read
+    again after the backup was written, and the rows, the note and the checklist a last time
+    inside the transaction that deletes the rows; a pin, a new title or a note that landed
+    since keeps the chat (``changed``).
 
     ``expired`` (``(before, archived_before)``, retention's delete): the session must
     still be expired just before its embeddings are forgotten and in the row delete's own
     transaction, else ``no_longer_expired`` with nothing deleted.
+
+    ``matches`` (H141, a delete the owner confirmed from a review): asked about the very
+    record the backup is written from; when it says no, ``changed`` with nothing deleted.
 
     The caller holds the session's turn lease (the route does). The memory locks are held
     here from the first read to the last delete, so a turn written meanwhile is in the
@@ -428,40 +587,71 @@ async def delete_session(session_id: str, *, checkpoints: Any, memory: Any = Non
     async with contextlib.AsyncExitStack() as held:
         for lock in _memory_locks(memory):
             await held.enter_async_context(lock)
+        settled = getattr(getattr(memory, "conversation", memory), "settled", None)
+        if callable(settled) and not await settled(session_id):      # H426: what is deleted is what was saved
+            raise SessionDeleteError("session_busy")
+        def read() -> dict:
+            return collect(session_id, checkpoints=checkpoints, todos=todos, notes=notes, archive_root=archive_root,
+                           outcomes_queue=outcomes_queue, session_instance=instance)
+
+        def unchanged(now: dict) -> bool:               # called inside the row delete's transaction
+            return not now["continued_by"] and record_digest({
+                **record, **now, "note": notes.get(session_id) if notes is not None else None,
+                "todo": todos.read(session_id) if todos is not None else None}) == digest
+
         try:
             snapshot = (await asyncio.to_thread(checkpoints.clock_snapshot, session_id)
                         if outcomes_queue is not None else None)
             instance = snapshot.instance_id if snapshot is not None else None
-            record = await asyncio.to_thread(collect, session_id, checkpoints=checkpoints, todos=todos,
-                                             notes=notes, archive_root=archive_root,
-                                             outcomes_queue=outcomes_queue, session_instance=instance)
+            record = await asyncio.to_thread(read)
         except Exception as exc:
             logger.warning("session delete refused: the session could not be read (%s)", type(exc).__name__)
             raise SessionDeleteError("backup_failed") from exc
         if not _is_session(session_id, record):
             raise SessionDeleteError("not_found")
+        if matches is not None and not matches(record):
+            raise SessionDeleteError("changed")
+        digest = record_digest(record)
+        embedded = getattr(memory, "session_embeddings", None)
+        recall = await embedded(session_id) if callable(embedded) else None
+        record["recall"] = _pack_embeddings(recall)
+        if session_id.startswith("acp_"):
+            from agents.core.acp import sessions as acp_sessions
+
+            record["editor"] = await asyncio.to_thread(acp_sessions.known, session_id)
         if record.get("continued_by"):
             # A continued chat walks its ancestry back to this one; delete it first.
             raise SessionDeleteError("has_continuations")
         stamp = _now().strftime("%Y%m%dT%H%M%S%fZ")
         try:
             backup = await asyncio.to_thread(
-                _write_backup, record, root / backup_name(session_id, stamp, conversation_key(record)))
+                _write_backup, record, root / backup_name(session_id, stamp, conversation_key(record), batch))
         except (OSError, ValueError, TypeError, SecretStoreError) as exc:
             logger.warning("session delete refused: the backup did not land (%s)", type(exc).__name__)
             raise SessionDeleteError("backup_failed") from exc
-        if expired is not None and not await asyncio.to_thread(
-                checkpoints.is_expired, session_id, expired[0], archived_before=expired[1]):
-            raise SessionDeleteError("no_longer_expired")
-        forget = getattr(memory, "forget_session_embeddings", None)
+        forgetting = False
         try:
-            embeddings = await forget(session_id) if callable(forget) else 0
-        except Exception as exc:
-            logger.warning("session delete refused: its turn embeddings could not be removed (%s)",
-                           type(exc).__name__)
-            raise SessionDeleteError("recall_unavailable") from exc
-        removed = await asyncio.to_thread(_delete_traces, session_id, checkpoints, _files(session_id, archive_root),
-                                          expired)
+            if expired is not None and not await asyncio.to_thread(
+                    checkpoints.is_expired, session_id, expired[0], archived_before=expired[1]):
+                raise SessionDeleteError("no_longer_expired")
+            # Turns wait for the locks held here; a pin, a title, a note or a schedule does not.
+            if await asyncio.to_thread(lambda: record_digest(read())) != digest:
+                raise SessionDeleteError("changed")
+            forget = getattr(memory, "forget_session_embeddings", None)
+            forgetting = True
+            try:
+                embeddings = await forget(session_id) if callable(forget) else 0
+            except Exception as exc:
+                logger.warning("session delete refused: its turn embeddings could not be removed (%s)",
+                               type(exc).__name__)
+                raise SessionDeleteError("recall_unavailable") from exc
+            removed = await asyncio.to_thread(_delete_traces, session_id, checkpoints,
+                                              _files(session_id, archive_root), expired, unchanged)
+        except Exception as exc:       # not a cancellation: the thread may still be deleting then
+            kept = await asyncio.to_thread(_unused, backup, session_id, checkpoints, record, exc)
+            if kept and forgetting:
+                await _recall_back(memory, session_id, recall)
+            raise
         outcome_cleanup_error = None
         if outcomes_queue is not None and instance is not None:
             try:
@@ -474,14 +664,19 @@ async def delete_session(session_id: str, *, checkpoints: Any, memory: Any = Non
         removed["embeddings"] = embeddings
         conversation = getattr(memory, "conversation", memory)
         for live in (getattr(conversation, "sessions", None), getattr(conversation, "instances", None),
-                     getattr(conversation, "foreign_origins", None)):
+                     getattr(conversation, "foreign_origins", None), getattr(conversation, "evicted", None),
+                     getattr(conversation, "_leaving", None), getattr(conversation, "_rewound_at", None)):
             if isinstance(live, dict):
                 live.pop(session_id, None)
+        getattr(conversation, "_unsaved", set()).discard(session_id)
         removed["todo"] = bool(todos.forget(session_id)) if todos is not None else False
         removed["note"] = bool(notes.clear(session_id)) if notes is not None else False
     if outcome_cleanup_error is not None:
         raise SessionDeleteError("approval_outcomes_unavailable") from outcome_cleanup_error
     forget_skill_loads(session_id)
+    from agents.core import reply_attachments
+
+    await reply_attachments.forget(reply_attachments.session_source(session_id))     # H580
     if session_id.startswith("acp_"):
         # H542 review: a deleted editor conversation leaves the editors' list too.
         from agents.core.acp import sessions as acp_sessions
@@ -507,12 +702,13 @@ def live_session_ids(orch: Any) -> set[str]:
 
 async def delete_leased(orch: Any, session_id: str, *, live: Iterable[str] | None = None,
                         still_eligible: Callable[[], bool] | None = None, prune: bool = True,
-                        expired: tuple[str, str] | None = None) -> dict:
+                        expired: tuple[str, str] | None = None, batch: str | None = None,
+                        matches: Callable[[dict], bool] | None = None) -> dict:
     """The permanent delete with what the orchestrator adds around it: refuse a live session
     (``live``, by default the session in use), hold the session's turn lease
     (``session_busy`` when a turn keeps it past the wait), repeat ``still_eligible`` inside
-    it (``no_longer_expired``), delete with the chat's checklist and note (``expired``: see
-    :func:`delete_session`), and forget the channel binding. Shared by ``DELETE
+    it (``no_longer_expired``), delete with the chat's checklist and note (``expired``,
+    ``matches``: see :func:`delete_session`), and forget the channel binding. Shared by ``DELETE
     /sessions/{id}`` and the lifecycle sweep."""
     from agents.core import todo_tool
 
@@ -523,6 +719,10 @@ async def delete_leased(orch: Any, session_id: str, *, live: Iterable[str] | Non
     async with orch.turn_lease(session_id) as acquired:
         if not acquired:
             raise SessionDeleteError("session_busy")
+        from agents.core.after_turn import settled
+
+        if not await settled(orch, session_id):      # H426: a late write would bring it back
+            raise SessionDeleteError("session_busy")
         if still_eligible is not None and not await asyncio.to_thread(still_eligible):
             raise SessionDeleteError("no_longer_expired")
         queue = getattr(orch, "autonomy_queue", None)
@@ -530,7 +730,7 @@ async def delete_leased(orch: Any, session_id: str, *, live: Iterable[str] | Non
             result = await delete_session(
                 session_id, checkpoints=orch.checkpoints, memory=getattr(orch, "memory", None), todos=todo_tool.TODOS,
                 notes=getattr(orch, "notes", None), active=active, prune=prune, expired=expired,
-                outcomes_queue=queue)
+                outcomes_queue=queue, batch=batch, matches=matches)
         except SessionDeleteError as exc:
             if (exc.reason == "approval_outcomes_unavailable"
                     and await asyncio.to_thread(orch.checkpoints.clock_snapshot, session_id) is None):
@@ -549,6 +749,13 @@ async def delete_leased(orch: Any, session_id: str, *, live: Iterable[str] | Non
                 raise
             result = {"ok": True, "session": session_id, "backup": None,
                       "removed": {"chat_approval_outcomes": count}, "pruned": []}
+        # H487: a tool card this chat asked for stops naming the deleted conversation.
+        purge_cards = getattr(getattr(orch, "action_approvals", None), "purge_chat_outcomes", None)
+        if callable(purge_cards):
+            try:
+                await asyncio.to_thread(purge_cards, session_id)
+            except Exception as exc:
+                raise SessionDeleteError("approval_outcomes_unavailable") from exc
         forget = getattr(orch, "forget_channel_session", None)
         if callable(forget):
             forget(session_id)
@@ -623,7 +830,7 @@ async def delete_expired(orch: Any, session_id: str, before: str, *, archived_be
 __all__ = [
     "BACKUP_KEEP_DEFAULT", "BACKUP_SUFFIX", "CONFIRM", "MAX_AUTO_DAYS", "SETTING_AUTO_DAYS",
     "SessionDeleteError", "auto_archive_days", "backup_name", "backup_sets", "collect", "conversation_key",
-    "default_backup_dir", "delete_expired", "delete_leased",
+    "default_backup_dir", "delete_expired", "file_bytes", "set_id", "unpack_embeddings", "delete_leased",
     "delete_lineage",
-    "delete_session", "live_session_ids", "prune_backups", "read_backup", "run_auto_archive",
+    "delete_session", "live_session_ids", "prune_backups", "read_backup", "record_digest", "run_auto_archive",
 ]

@@ -583,6 +583,7 @@ def test_advisory_failures_do_not_fail_the_run(healthy_root):
     statuses = {c.name: c.status for c in report.checks}
     assert statuses["runtimes"] == doctor.WARN and statuses["readyz"] == doctor.WARN
     assert statuses["runtime_resolves"] == doctor.SKIP
+    assert report.by_name()["update_finished"].reason == "no_update_cut_off"     # H695
 
 
 def test_a_route_that_does_not_resolve_is_advisory_not_a_failed_install(healthy_root):
@@ -645,8 +646,9 @@ def test_report_serialises(healthy_root):
     assert all(set(c) - {"data", "help"} == {"name", "status", "reason", "detail"} for c in payload["checks"])
     assert all(("help" in c) == (c["status"] in (doctor.FAIL, doctor.WARN) and c["name"] in doctor.HELP_SECTIONS)
                for c in payload["checks"])
-    # H273: only the configuration table carries data, and it is names and layers
-    assert [c["name"] for c in payload["checks"] if "data" in c] == ["config_sources"]
+    # H273: the configuration table carries data (names and layers), and so do the task mediation
+    # row (DRA-59: what is missing before it can be turned on) and the row on reading scans
+    assert [c["name"] for c in payload["checks"] if "data" in c] == ["config_sources", "task_mediation", "ocr"]
     buf = io.StringIO()
     print(doctor.format_report(report), file=buf)
     assert "Nerva doctor" in buf.getvalue()
@@ -693,3 +695,133 @@ def test_runtime_resolves_links_by_reason(reason, section):
 def test_model_roles_attention_links_the_feels_dumber_checklist():
     check = doctor.Check("model_roles", doctor.WARN, "model_roles_attention:vision:x")
     assert doctor.help_for(check) == "docs/TROUBLESHOOTING.md#my-agent-feels-dumber"
+
+
+# ── D13: which hub answers, and is it this checkout's ───────────────
+NEW, OLD = "b" * 12, "a" * 12
+
+
+@pytest.fixture()
+def preview(healthy_root, monkeypatch):
+    """This checkout at one revision, and a hub on another port that says what ``said`` holds."""
+    import http.server
+    import threading
+
+    (healthy_root / ".git").mkdir()
+    (healthy_root / ".git" / "HEAD").write_text("b" * 40, encoding="ascii")
+    assets = healthy_root / "agents" / "web" / "v2" / "assets"
+    assets.mkdir(parents=True)
+    (assets / "index-New.js").touch()
+    (assets.parent / "index.html").write_text(
+        '<script type="module" crossorigin src="./assets/index-New.js"></script>', encoding="utf-8")
+    said: dict = {"status": 200}
+
+    class Hub(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            known = self.path in ("/readyz", "/api/status/runtime")
+            code = said["status"] if self.path != "/readyz" else 200 if known else 404
+            body = json.dumps(said["body"] if self.path == "/api/status/runtime" else {}).encode()
+            self.send_response(code if known else 404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hub)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    said["body"] = {"startup_revision": NEW, "checkout_revision": NEW, "hud_entry": "index-New.js",
+                    "profile": "default", "scope": "custom", "port": port, "pid": 4242,
+                    "started_by": "service", "service_manager": "systemd"}
+    data = healthy_root / "data"
+    data.mkdir()
+    (data / "hub.lock").write_text("4242", encoding="ascii")
+    env = {"JARVIS_HOME": str(data), "NERVA_HUB_URL": f"http://127.0.0.1:{port}"}
+    yield healthy_root, env, said, data
+    server.shutdown()
+    server.server_close()
+
+
+def test_the_doctor_shows_the_running_hub_and_warns_of_an_old_preview(preview, capsys):
+    root, env, said, _data = preview
+    port = said["body"]["port"]
+
+    row = doctor.check_running_hub(root, env=env)
+    assert (row.status, row.reason) == ("ok", "this_checkout")
+    assert row.detail == (f"revision {NEW}, port {port}, profile default, process 4242, "
+                          "started by a service manager (systemd)")
+    said["body"].update(startup_revision=OLD, started_by="desktop", service_manager=None)
+    doctor.main(["--root", str(root)], env=env)
+    text = capsys.readouterr().out
+    assert "[warn] running_hub" in text and "wrong_build:old_revision" in text
+    assert f"revision {OLD}, port {port}, profile default, process 4242, started by the desktop app" in text
+    assert f"the hub started at {OLD} and this checkout is now at {NEW}: restart the hub" in text
+
+
+@pytest.mark.parametrize(("change", "status", "reason", "said_so"), [
+    ({"checkout_revision": OLD, "startup_revision": OLD}, "warn", "wrong_build:other_checkout", "another checkout"),
+    ({"checkout_revision": OLD}, "warn", "wrong_build:other_checkout", "another checkout"),
+    ({"hud_entry": "index-Old.js"}, "warn", "wrong_build:other_interface", "index-Old.js"),
+    ({"profile": "work", "scope": "named"}, "warn", "wrong_build:other_profile", "nerva -p work"),
+    ({"pid": 7}, "warn", "wrong_build:other_data", "another folder"),
+    ({"startup_revision": OLD, "profile": "work"}, "warn", "wrong_build:old_revision,other_profile", "restart the hub"),
+    ({"startup_revision": None, "checkout_revision": None}, "skip", "revision_unknown", "cannot be compared"),
+    # an older hub, or something hostile at that address: unknown, never printed
+    ({"port": "8080\x1b[2J", "pid": True, "started_by": "\x1b[31mroot", "service_manager": "x" * 9999, "profile": "../x"},
+     "ok", "this_checkout", "port unknown, profile unknown, process unknown, started by: unknown"),
+    (None, "warn", "malformed_reply", "did not say"),
+    (404, "warn", "wrong_build:older_hub", "too old"),
+    (401, "warn", "needs_token", "JARVIS_USER_TOKEN"),
+    (500, "warn", "http_status:500", "did not say"),
+])
+def test_every_way_the_answering_hub_can_differ_is_named(preview, change, status, reason, said_so):
+    root, env, said, _data = preview
+    if isinstance(change, int):
+        said["status"] = change
+    else:
+        said["body"] = {**said["body"], **change} if change is not None else ["not an object"]
+    check = doctor.check_running_hub(root, env=env)
+    assert (check.status, check.reason) == (status, reason), check
+    text = " ".join([check.detail, *check.data.get("steps", [])])
+    assert said_so in text and "\x1b" not in text
+
+
+def test_a_hub_on_a_data_folder_no_hub_uses_is_named_and_a_down_hub_is_not_judged(preview):
+    root, env, _said, data = preview
+    (data / "hub.lock").write_text("", encoding="ascii")      # an offline operation leaves it empty
+    assert doctor.check_running_hub(root, env=env).reason == "wrong_build:other_data"
+    (data / "hub.lock").unlink()
+    assert doctor.check_running_hub(root, env=env).reason == "wrong_build:other_data"
+    down = doctor.check_running_hub(root, env=env, readyz=doctor.Check("readyz", doctor.WARN, "server_not_running"))
+    assert (down.status, down.reason) == (doctor.SKIP, "skipped:hub_down")
+
+
+# ── D14: memory and disk while the hub is down ──────────────────────
+@pytest.mark.parametrize(("memory", "disk", "status", "reason", "step"), [
+    (40.0, 60.0, "ok", "enough", None),
+    (91.0, 60.0, "warn", "low:memory", "smaller local model"),
+    (40.0, 97.0, "warn", "low:disk", "free space on"),
+    (91.0, 97.0, "warn", "low:memory,disk", "free space on"),
+    (None, 60.0, "skip", "resources_unreadable", None),
+])
+def test_the_doctor_warns_of_low_memory_or_disk_without_a_hub(healthy_root, memory, disk, status, reason, step):
+    from agents.core.resource_pressure import Sample
+
+    check = doctor.check_host_resources(
+        healthy_root, sample=lambda paths: Sample(memory=memory, disks=dict.fromkeys(paths, disk)))
+    assert (check.status, check.reason) == (status, reason)
+    assert step is None or any(step in line for line in check.data["steps"])
+
+
+def test_the_doctor_reads_this_computers_memory_and_data_drive_while_the_hub_is_down(healthy_root, capsys):
+    import re
+
+    doctor.main(["--root", str(healthy_root), "--json"], env={"JARVIS_HOME": str(healthy_root / "not-yet" / "data"),
+                                                             "JARVIS_PORT": "1"})
+    rows = {row["name"]: row for row in json.loads(capsys.readouterr().out)["checks"]}
+    assert rows["readyz"]["reason"] == "server_not_running"
+    detail = rows["host_resources"]["detail"]
+    assert re.match(r"memory \d{1,3}% used, ", detail), rows["host_resources"]
+    assert re.search(re.escape(str(healthy_root)) + r"\S* \d{1,3}% full", detail), detail

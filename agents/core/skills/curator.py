@@ -20,6 +20,7 @@ the caller gates on ``cognition.review_enabled``.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import shutil
 import threading
@@ -27,6 +28,7 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from . import mutation_ledger
 from .proposals import CARD_TOOL, STATUS_APPROVED, STATUS_PENDING, STATUS_REJECTED
 from .usage import STATE_ACTIVE, STATE_ARCHIVED, STATE_STALE, latest_activity_at
 
@@ -51,6 +53,7 @@ class SkillCurator:
         self._last_run: date | None = None
         self._last_result: dict | None = None
         self._apply_lock = threading.Lock()   # two decisions at once apply one after the other
+        self._snapshotted: set[Path] = set()  # skills folders recorded whole in the pass that runs now
 
     async def run(self, *, force: bool = False) -> dict:
         """One curator pass. Idempotent per calendar day; never raises."""
@@ -65,8 +68,10 @@ class SkillCurator:
             except Exception:
                 logger.debug("curator run-store read skipped", exc_info=True)
 
-        lifecycle = self._lifecycle_pass()
-        proposals = self._proposals_pass()
+        self._snapshotted.clear()
+        # H332: in a thread, because an approved change is scored before it lands.
+        lifecycle = await asyncio.to_thread(self._lifecycle_pass)
+        proposals = await asyncio.to_thread(self._proposals_pass, nightly=True)
 
         self._last_run = today
         result = {"date": today.isoformat(), "lifecycle": lifecycle,
@@ -153,15 +158,18 @@ class SkillCurator:
             # bound to the archived bytes (restorable with them; nothing a later skill of
             # the name inherits).
             hold = getattr(self._usage, "removal", None)
+            self._snapshot(src.parent)
             if not callable(hold):
-                shutil.move(str(src), str(dest))
+                with mutation_ledger.mutation(src, "archive", actor="curator", skill=name):
+                    shutil.move(str(src), str(dest))
                 self._loader.skills.pop(name, None)
                 self._usage.set_state(name, STATE_ARCHIVED)
             else:
                 with hold([name], respect_pins=True) as held:
                     if held.blocked:
                         return False
-                    shutil.move(str(src), str(dest))
+                    with mutation_ledger.mutation(src, "archive", actor="curator", skill=name):
+                        shutil.move(str(src), str(dest))
                     self._loader.skills.pop(name, None)
                     if not held.retire(name, getattr(skill, "source_fingerprint", None) or ""):
                         self._usage.set_state(name, STATE_ARCHIVED)
@@ -170,6 +178,14 @@ class SkillCurator:
         except Exception:
             logger.warning("skill archive failed for %s", name, exc_info=True)
             return False
+
+    def _snapshot(self, root: Path) -> None:
+        """H346: the whole skills folder is recorded once per pass, before the pass changes
+        anything in it. A pass that changes nothing records nothing; one whose snapshot
+        cannot be kept changes nothing (the caller stops on the error)."""
+        if root not in self._snapshotted:
+            mutation_ledger.ledger().snapshot(root, "before_curator_pass", actor="curator")
+            self._snapshotted.add(root)
 
     # ── pass 2: apply owner decisions on patch proposals ─────────────────────
 
@@ -183,11 +199,13 @@ class SkillCurator:
         a change the other applied as stale."""
         return self._proposals_pass()
 
-    def _proposals_pass(self) -> dict:
+    def _proposals_pass(self, *, nightly: bool = False) -> dict:
         # The nightly run and a decision's apply both come here, so both take the lock:
         # the night pass took none, and a decision beside it saw the change the night
         # applied reported as not approved (review-H318c n-1).
         with self._apply_lock:
+            if not nightly:
+                self._snapshotted.clear()       # a decision's apply is a pass of its own
             return self._proposals_pass_locked()
 
     def _proposals_pass_locked(self) -> dict:
@@ -198,7 +216,14 @@ class SkillCurator:
         backup_dir = self._archive_dir or Path(".")
         for rec in self._proposals.list(STATUS_APPROVED):
             try:
+                skill = getattr(self._loader, "skills", {}).get(rec["skill"])
+                if skill is not None:
+                    self._snapshot(Path(skill.path).parent)
                 out = self._proposals.apply(rec["id"], self._loader, backup_dir)
+            except mutation_ledger.SkillLedgerError:
+                logger.warning("skill proposal %s not applied: the skill ledger could not record it", rec["id"],
+                               exc_info=True)
+                out = {"ok": False, "reason": "ledger_unavailable"}
             except Exception:
                 # One proposal's failure never stops the others' (review-H318d n-4).
                 logger.warning("skill proposal %s could not be applied", rec["id"], exc_info=True)

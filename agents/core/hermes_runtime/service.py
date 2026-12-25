@@ -10,13 +10,17 @@ from agents.core.app_state import get_orch
 from agents.core.env_config import env_flag
 from agents.core.kernel import kernel_enabled
 from agents.core.paths import data_path
+from agents.core.security.child_network import ChildNetworkRefused
 
 from .approvals import HermesApprovals
 from .bridge import AuthorizationBridge
 from .client import HermesRPCClient, RuntimeUnavailable
 from .distribution import load_pin
 from .policy import HermesGate, RuntimeDenied, catalog, classify
-from .process import RuntimeProcess
+from .process import RuntimeProcess, refuse_unheld
+
+#: How often a running worker is checked against the owner's network lists.
+NETWORK_CHECK_S = 30.0
 
 
 class HermesRuntimeService:
@@ -24,6 +28,7 @@ class HermesRuntimeService:
         self._process, self._client, self._bridge = process, None, None
         self._approvals = None
         self._loop = None
+        self._watch = None
         self._gate = gate or HermesGate(orchestrator=get_orch)
         self._lock = asyncio.Lock()
 
@@ -73,11 +78,31 @@ class HermesRuntimeService:
             reason = "Hermes runtime disabled; provision it and enable JARVIS_HERMES_ENABLED"
         elif not self._process and not Path(data_path("hermes-runtime", "runtime.json")).is_file():
             reason = "Provision Hermes first: python scripts/hermes_runtime.py install"
+        elif unheld := await self._unheld():
+            reason = unheld.detail
         elif state["ready"] and not approvals_ready:
             reason = "Privileged approvals require JARVIS_TASK_MEDIATION=enforce and JARVIS_ACTION_KERNEL=1"
         return {"enabled": self.enabled(), "ready": state["ready"] and bool(self._client and self._client.connected),
                 "generation": state["generation"], "pid": state["pid"], "source_sha": load_pin()["commit"],
                 "reason": reason, "approvals_ready": approvals_ready}
+
+    @staticmethod
+    async def _unheld() -> ChildNetworkRefused | None:
+        """H645 — why the worker may not run while the owner restricts where programs connect."""
+        try:
+            await asyncio.to_thread(refuse_unheld)
+        except ChildNetworkRefused as refusal:
+            return refusal
+        return None
+
+    async def _stop_unheld(self) -> None:
+        """End a worker that was started before the owner restricted anything."""
+        while True:
+            await asyncio.sleep(NETWORK_CHECK_S)
+            if await self._unheld():
+                self._watch = None  # stop() must not cancel the task that calls it
+                await self.stop()
+                return
 
     def _configured_process(self):
         # Only the owner CLI writes this descriptor; HTTP cannot choose a source,
@@ -95,6 +120,8 @@ class HermesRuntimeService:
         async with self._lock:
             if not self.enabled():
                 raise RuntimeUnavailable("Hermes runtime is disabled")
+            if unheld := await self._unheld():
+                raise RuntimeUnavailable(unheld.detail) from unheld
             if self._client and self._client.connected:
                 return await self.status()
             self._gate.authorize("control", "start", {}, "startup")
@@ -129,10 +156,16 @@ class HermesRuntimeService:
                 await asyncio.to_thread(self._bridge.stop)
                 self._bridge = self._client = None
                 raise RuntimeUnavailable("Hermes startup failed; inspect private worker logs") from exc
+            if self._watch:
+                self._watch.cancel()
+            self._watch = asyncio.create_task(self._stop_unheld())
             return await self.status()
 
     async def stop(self):
         async with self._lock:
+            if self._watch:
+                self._watch.cancel()
+                self._watch = None
             if self._approvals:
                 self._approvals.revoke()
                 self._approvals = None
@@ -149,6 +182,11 @@ class HermesRuntimeService:
             return await self.status()
 
     def _bridge_authorize(self, frame):
+        # Runs in a thread of the bridge. The worker's tools ask here first.
+        try:
+            refuse_unheld()
+        except ChildNetworkRefused as refusal:
+            raise RuntimeDenied(refusal.detail) from refusal
         approvals = self._live_approvals()
         if approvals is None:
             # The worker can contact the bridge before client.open() completes.
@@ -203,8 +241,15 @@ class HermesRuntimeService:
             raise RuntimeUnavailable()
         return self._client
 
-    async def rpc(self, method: str, params: dict):
+    async def _allowed_client(self):
         client = self._require_client()
+        if unheld := await self._unheld():
+            await self.stop()
+            raise RuntimeUnavailable(unheld.detail) from unheld
+        return client
+
+    async def rpc(self, method: str, params: dict):
+        client = await self._allowed_client()
         classify("rpc", method)
         if not isinstance(params, dict) or len(json.dumps(params, allow_nan=False).encode()) > 1024 * 1024:
             raise RuntimeDenied("Hermes arguments exceed the request contract")
@@ -213,7 +258,7 @@ class HermesRuntimeService:
         return await client.rpc(method, params)
 
     async def reply(self, frame: dict):
-        return await self._require_client().reply(frame)
+        return await (await self._allowed_client()).reply(frame)
 
     async def events(self):
         async for frame in self._require_client().events():

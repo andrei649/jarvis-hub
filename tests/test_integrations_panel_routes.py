@@ -94,7 +94,7 @@ def test_one_list_covers_search_models_and_the_skills_catalog(hub):
     assert deepseek["status"] == "not_set_up"
     assert deepseek["facts"]["host"] == "api.deepseek.com"
     assert deepseek["facts"]["data_policy"] == "unknown"
-    assert deepseek["facts"]["price_known"] == "no"
+    assert deepseek["facts"]["price_known"] == "yes"            # from the hub's model list (H369)
     assert next(r for r in rows if r["id"] == "model.kimi-coding-cn")["facts"]["host_country"] == "China (mainland)"
     assert body["skills"]["kind"] == "skills" and body["skills"]["where"] == "skills-import"
     assert body["precedence"] == "env"
@@ -205,22 +205,23 @@ def test_stored_keys_are_applied_at_start_only_where_env_left_a_gap(hub, monkeyp
 
 
 def test_choosing_an_adopted_model_provider_collects_the_audited_consent(hub):
+    new = "deepseek-new-1"             # neither Nerva's table nor the hub's model list has its price (H369)
     hub.client.put(f"{BASE}/model.deepseek/key", json={"value": MODEL_KEY}, headers=ADMIN)
-    refused = hub.client.post(f"{BASE}/model.deepseek/use", json={"model": "deepseek-v4-pro"}, headers=ADMIN)
+    refused = hub.client.post(f"{BASE}/model.deepseek/use", json={"model": new}, headers=ADMIN)
     assert refused.status_code == 409
     body = refused.json()
     assert body["error"] == "selection_guard"
     assert set(body["needs"]) == {"acknowledge_training", "confirm_expensive"}
     assert settings_db.get_value("llm", "compatible_provider", "") != "deepseek"
     half = hub.client.post(f"{BASE}/model.deepseek/use", headers=ADMIN,
-                           json={"model": "deepseek-v4-pro", "acknowledge_training": True})
+                           json={"model": new, "acknowledge_training": True})
     assert half.status_code == 409 and half.json()["needs"] == ["confirm_expensive"]
     before = hub.orch.llm_router.detects
     ok = hub.client.post(f"{BASE}/model.deepseek/use", headers=ADMIN, json={
-        "model": "deepseek-v4-pro", "acknowledge_training": True, "confirm_expensive": True})
+        "model": new, "acknowledge_training": True, "confirm_expensive": True})
     assert ok.status_code == 200, ok.text
     assert settings_db.get_value("llm", "compatible_provider", "") == "deepseek"
-    assert settings_db.get_value("llm", "compatible_model", "") == "deepseek-v4-pro"
+    assert settings_db.get_value("llm", "compatible_model", "") == new
     actions = [a for a, _ in hub.orch.audit.rows]
     assert "model_training_consent" in actions and "model_cost_confirmed" in actions
     assert hub.orch.llm_router.detects == before + 1

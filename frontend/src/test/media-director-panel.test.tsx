@@ -137,6 +137,24 @@ describe('MediaDirectorPanel (H29)', () => {
     expect(screen.queryByText(/verified success/i)).toBeNull();
   });
 
+  it('names the card to approve and links to the page that decides it', async () => {
+    mockRoutes({
+      '/api/media/devices': {
+        enabled: true,
+        devices: [{ id: 'desk', name: 'Desk player', kind: 'local', supports: ['play'] }],
+      },
+      '/api/media/session': { enabled: true, sessions: [{ device_id: 'desk', content: { type: 'local', value: '/m/a.mp4' }, state: 'playing' }] },
+      '/api/media/restore/desk': { enabled: true, status: 'queued', reason: 'ask', output: null, task_id: 41 },
+    });
+    render(<MediaDirectorPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'restore desk' }));
+
+    const link = await screen.findByRole('link', { name: 'decision #41' });
+    expect(link.getAttribute('href')).toBe('/v2/console/decision-inbox?card=41');
+    expect(screen.getByText(/it runs after you approve/i)).toBeTruthy();
+    expect(screen.queryByText(/success/i)).toBeNull();
+  });
+
   it('renders a kernel refusal as denied without implying device actuation', async () => {
     mockRoutes({
       '/api/media/devices': {

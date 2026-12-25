@@ -92,7 +92,7 @@ async def test_ordinary_reply_append_uses_only_its_own_live_outcome(monkeypatch)
             _log_session=Mock(), _record_interactions=Mock(),
             audit=SimpleNamespace(preview=lambda content, length: content[:length], log=Mock()),
             _nudge_persona_after_turn=Mock(), _record_living_memory_after_turn=AsyncMock(),
-            _update_cognition=Mock(), _spawn_background_review=Mock(),
+            _update_cognition=Mock(), _spawn_background_review=Mock(), _spawn_fact_extraction=Mock(),
         )
         sink, token = turn_outcome.open_turn_outcome()
         try:

@@ -1,7 +1,9 @@
-import {windowCommand} from './chat-window';
+import {startsNewChat, windowCommand} from './chat-window';
+import { appUrl } from './base-path';
 import { UnsentCopies, recoveryTitle } from './home/talk/UnsentCopies';
 import {ComposerImages,useComposerImages} from './composer-images';
 import { useVaultNotes, VaultNoteReview } from './composer-vault';
+import { ComposerModel, turnModelWords, type TurnModel } from './composer-model';
 import { ComposerSkills, selectedSkillInstruction, skillDraftWarning } from './composer-skills';
 import { OfficeAttached, OfficeButton, OfficeReview, useOfficeDocument } from './composer-office';
 import { openWorkshopImport } from './workshop-import';
@@ -24,6 +26,7 @@ import './blender-export.css';
 import { OfficeExportButton } from './office-export';
 import { TurnApprovals } from './turn-tools';
 import { MicLeases } from './mic-leases';
+import { TurnFailureNote } from './turn-failure';
 import { StatusStrip, type TurnOutcome } from './turn-outcome';
 import type { PowerState } from './power-chip';
 import { RememberMessageDialog } from './remember-message';
@@ -40,15 +43,21 @@ import { obsidianOpenUri } from '../../apps/jarvis-os/public/js/obsidian-source.
 import { LABEL } from './theme/type';
 import { isLocalOnlyAgent } from './signals/agents-policy';
 import { apiGet, apiPost } from './api/client';
+import { saveChatWire, savedChatWire } from './api/chat-wire';
 import { cloudHistoryPreview, type CloudHistoryPreview } from './cloud-history';
 import type { TabTurn } from './signals/types';
 import { fmt, plural } from './frame/strings';
 import { TalkMenu } from './home/talk/TalkMenu';
+import { HeldOnHub } from './home/talk/HeldOnHub';
 import { RecipientPicker, agentDisplayName, recipientRefusalText } from './home/talk/RecipientPicker';
+import { openChatEditsForm } from './frame/ChatEdits';
 import { ComposerMode, type ApprovalModeInput } from './home/talk/ComposerMode';
 import { talkStrings } from './home/talk/strings';
+import { internalLink } from './base-path';
+import { HTTPS_STEPS, micNeedsHttps } from './mic-secure';
 import type { RecipientHold, RecipientRefusal, RecipientSwitch, RecipientSwitchDropped, TalkMessage, TalkVariant } from './home/talk/types';
 import { WorkingReply, PendingReply } from './home/talk/WorkingReply';
+import { ReplyFiles, type ReplyFile } from './home/talk/ReplyFiles';
 import { ReplyFootnote } from './home/talk/ReplyFootnote';
 import { ReplyActions, OwnerActions } from './home/talk/ReplyActions';
 import { RecalledFactSourceDialog, mayFindSavedSource } from './home/talk/RecalledFactSourceDialog';
@@ -96,7 +105,7 @@ function TtsButton({ text, lang, words }: { text: string; lang?: string; words: 
      awaitingAnswer   a mid-turn question waits for the owner ("Waiting for your answer"): the
                       turn id that asked, or true (drawn only when one turn is in flight) */
 function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exportAllowed = false, messageActionsAllowed = false, messageScope, sessionId, agent, lang, t,
-  variant = 'home', turns = [], agents = [], outcome = null, outcomeTurnId, power, awaitingAnswer = false }: any) {
+  variant = 'home', turns = [], agents = [], outcome = null, outcomeTurnId, power, awaitingAnswer = false, unanswered = null, onAskAgain }: any) {
   const endRef = useRef(null);
   const [action, setAction] = useState<{ kind: 'remember' | 'task' | 'teach' | 'obsidian' | 'saved-source'; message: any; scope: string; opener: HTMLElement; credential?: string } | null>(null);
   const [sourceAllowed, setSourceAllowed] = useState(mayFindSavedSource);
@@ -203,9 +212,9 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
               <div className="n-turn__body">
                 <p className="n-turn__said" data-turn-body="">{text}</p>
                 {m.interruptedReply && <aside className="n-turn__saved-fragment" data-saved-fragment="">
-                  <strong>{s.savedFragment}</strong>
-                  <p>{s.savedFragmentHelp}{m.interruptedReply.truncated ? ` ${s.savedFragmentTruncated}` : ''}</p>
-                  <pre>{m.interruptedReply.text}</pre>
+                  <strong>{m.interruptedReply.live ? s.liveFragment : m.interruptedReply.text ? s.savedFragment : s.lostFragment}</strong>
+                  <p>{m.interruptedReply.live ? s.liveFragmentHelp : s.savedFragmentHelp}{m.interruptedReply.truncated ? ` ${s.savedFragmentTruncated}` : ''}</p>
+                  {m.interruptedReply.text && <pre>{m.interruptedReply.text}</pre>}
                 </aside>}
                 {!!m.toolOutcomes?.length && <aside className="n-turn__tool-outcomes" data-tool-outcomes="">
                   <strong>{s.toolOutcomesTitle}</strong>
@@ -215,7 +224,9 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
                     {' — '}{item.outcome === 'read_only' ? s.toolOutcomeReadOnly
                       : item.outcome === 'applied' ? s.toolOutcomeApplied
                       : item.outcome === 'refused' ? s.toolOutcomeRefused
-                      : item.outcome === 'pending' ? s.toolOutcomePending : s.toolOutcomeUnknown}
+                      : item.outcome === 'pending' ? s.toolOutcomePending
+                      : item.outcome === 'not_run' ? s.toolOutcomeNotRun
+                      : item.outcome === 'started' ? s.toolOutcomeStarted : s.toolOutcomeUnknown}
                   </li>)}</ul>
                 </aside>}
                 {Array.isArray(m.imageNames) && m.imageNames.length > 0 && <p className="n-turn__attach">{fmt(s.imagesSent, { names: m.imageNames.join(', ') })}</p>}
@@ -279,8 +290,17 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
               ) : (
                 <div className="n-turn__said" data-turn-body=""><Bubble text={m.text as string} tableExport={canExport(m, i)} codeExport={canExport(m, i)} lang={lang} /></div>
               )}
+              {!working && <ReplyFiles files={m.files as ReplyFile[] | undefined} notes={m.fileNotes as string[] | undefined} lang={lang} />}
               <TurnApprovals ids={m.approvals as number[] | undefined} slip floating={variant === 'floating'} lang={lang} />
               {typeof m._turnNotice === 'string' && <p className="n-turn__warn" role="status">{m._turnNotice}</p>}
+              {own && <TurnFailureNote failure={own.failure} lang={lang} />}
+              {own && unanswered && unanswered.turn === m._turnId && <div className="n-turn__unanswered" role="group" aria-label={s.unansweredTitle}>
+                <p>{s.unansweredTitle} {unanswered.acted ? s.unansweredHelpActed : unanswered.resend ? s.unansweredHelp : s.unansweredHelpResend}</p>
+                <div>
+                  {unanswered.resend && onAskAgain && <button type="button" className="n-btn" onClick={onAskAgain}>{s.askAgain}</button>}
+                  <a className="n-btn" href={appUrl('/v2/console/model-setup')} target="_blank" rel="noreferrer">{s.openModelSetup}</a>
+                </div>
+              </div>}
               {receipt && <div role="status" className="n-turn__receipt">{lang === 'ro' ? 'Salvat în Obsidian: ' : 'Saved to Obsidian: '}{receipt.relPath}
                 {receipt.source && <> · <a href={obsidianOpenUri(receipt.source) || undefined}>
                   {lang === 'ro' ? 'Deschide în Obsidian' : 'Open in Obsidian'}</a></>}</div>}
@@ -348,7 +368,7 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
       <BlenderModel source={visibleMeshReview.source} lang={lang}/>
     </section></div>, document.body)}
     {selected?.kind === 'task' && <ChatTaskDialog text={selected.message.text} opener={selected.opener} lang={lang} onClose={() => setAction(null)} />}
-    {selected?.kind === 'teach' && <TeachProcedureDialog message={selected.message} agent={selected.message.who || 'jarvis'} lang={lang} opener={selected.opener} onClose={() => setAction(null)} />}
+    {selected?.kind === 'teach' && <TeachProcedureDialog message={selected.message} agent={selected.message.who || 'jarvis'} sessionId={sessionId} lang={lang} opener={selected.opener} onClose={() => setAction(null)} />}
     {selected?.kind === 'obsidian' && <ObsidianChatNote text={selected.message.text} lang={lang} opener={selected.opener}
       onClose={() => setAction(null)} onTarget={(target: Target | null) => {
         const matches = (value: Target) => !!target && value.id === target.id && value.vault === target.vault && value.inbox === target.inbox;
@@ -424,7 +444,8 @@ function Seg({ cur, opts, on }) {
                     Dismiss; without them the composer says it of the To's own question
    `outcome` and `power` stay in the props (InputBarProps) and are not drawn here: the turn's
    outcome lines are its reply's "Turn details" (Conversation). */
-function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, t, lang='en', demo=false, agent='jarvis', agents=[], recipientStatus='ready', sessionId='', selectedTurn=false, projectForChat, onProjectReviewed, workshopCard, onDismissWorkshopCard, boardResultForChat, onBoardResultReviewed, inspectBlend, turnActive=false, canContinue, onSteer, onSelectAgent, approvalMode, variant='home', openHistory, recipientSwitch, onRecipientSwitch, recipientRefusal = null, recipientHold = null, recipientSwitchDropped, onRecipientSwitchDropped, reconnectChat, reconnectingChat, onReconnectChatChange, draftInstance, saveInterruptedText=false, onSaveInterruptedTextChange, holdFollowups=false, heldFollowups=[], heldBusy=false, holdAfterStop=false, heldProblem=null, onHoldFollowupsChange, onReleaseHeld, onDiscardHeld }: { chatWindow?: import('./home/talk/types').InputBarProps['chatWindow']; missingChat?: import('./home/talk/types').InputBarProps['missingChat']; onSubmit?: any; mic?: any; setMic?: any; voice?: any; cfg?: any; onCfg?: any; micMuted?: any; motion?: any; t?: any; lang?: string; demo?: boolean; agent?: string; agents?: ChatAgent[]; recipientStatus?: 'ready' | 'checking' | 'choose'; sessionId?: string; selectedTurn?: boolean; outcome?: TurnOutcome | null; power?: PowerState; projectForChat?: WorkshopRef | null; onProjectReviewed?: () => void; workshopCard?: WorkshopCardRef | null; onDismissWorkshopCard?: () => void; boardResultForChat?: BoardResultRef | null; onBoardResultReviewed?: () => void; inspectBlend?: React.RefObject<((file: File) => boolean) | null>; turnActive?: boolean; canContinue?: () => boolean; onSteer?: (text: string, stillInComposer: () => boolean) => Promise<boolean>; onSelectAgent?: (id: string) => void; approvalMode?: ApprovalModeInput | null; variant?: TalkVariant; openHistory?: React.MutableRefObject<((opener: HTMLElement) => boolean) | null>; recipientSwitch?: RecipientSwitch | null; onRecipientSwitch?: (id: string | null) => void; recipientRefusal?: RecipientRefusal | null; recipientHold?: RecipientHold | null; recipientSwitchDropped?: RecipientSwitchDropped | null; onRecipientSwitchDropped?: () => void; reconnectChat?: boolean; reconnectingChat?: boolean; onReconnectChatChange?: (enabled: boolean) => void; draftInstance?: string | null; saveInterruptedText?: boolean; onSaveInterruptedTextChange?: (enabled: boolean) => void; holdFollowups?: boolean; heldFollowups?: import('./home/talk/types').InputBarProps['heldFollowups']; heldBusy?: boolean; holdAfterStop?: boolean; heldProblem?: import('./home/talk/types').InputBarProps['heldProblem']; onHoldFollowupsChange?: (enabled: boolean) => void; onReleaseHeld?: (id: number) => Promise<boolean>; onDiscardHeld?: (id: number) => void }) {
+const keptTime = (seconds: number) => seconds < 60 ? `${Math.round(seconds)} s` : `${Math.floor(seconds / 60)} min`;
+function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, t, lang='en', demo=false, agent='jarvis', agents=[], recipientStatus='ready', sessionId='', selectedTurn=false, projectForChat, onProjectReviewed, workshopCard, onDismissWorkshopCard, boardResultForChat, onBoardResultReviewed, inspectBlend, turnActive=false, canContinue, onSteer, onSelectAgent, approvalMode, variant='home', openHistory, recipientSwitch, onRecipientSwitch, recipientRefusal = null, recipientHold = null, recipientSwitchDropped, onRecipientSwitchDropped, reconnectChat, reconnectingChat, reconnectKept, onReconnectChatChange, draftInstance, saveInterruptedText=false, onSaveInterruptedTextChange, holdFollowups=false, heldFollowups=[], heldBusy=false, holdAfterStop=false, stopUnanswered=false, heldProblem=null, onHoldFollowupsChange, onReleaseHeld, onDiscardHeld, hubHeld, onSendHubHeld }: { chatWindow?: import('./home/talk/types').InputBarProps['chatWindow']; composerDraft?: import('./home/talk/types').InputBarProps['composerDraft']; onReconnectNow?: () => void; missingChat?: import('./home/talk/types').InputBarProps['missingChat']; onSubmit?: any; mic?: any; setMic?: any; voice?: any; cfg?: any; onCfg?: any; micMuted?: any; motion?: any; t?: any; lang?: string; demo?: boolean; agent?: string; agents?: ChatAgent[]; recipientStatus?: 'ready' | 'checking' | 'choose'; sessionId?: string; selectedTurn?: boolean; outcome?: TurnOutcome | null; power?: PowerState; projectForChat?: WorkshopRef | null; onProjectReviewed?: () => void; workshopCard?: WorkshopCardRef | null; onDismissWorkshopCard?: () => void; boardResultForChat?: BoardResultRef | null; onBoardResultReviewed?: () => void; inspectBlend?: React.RefObject<((file: File) => boolean) | null>; turnActive?: boolean; canContinue?: () => boolean; onSteer?: (text: string, stillInComposer: () => boolean) => Promise<boolean>; onSelectAgent?: (id: string) => void; approvalMode?: ApprovalModeInput | null; variant?: TalkVariant; openHistory?: React.MutableRefObject<((opener: HTMLElement) => boolean) | null>; recipientSwitch?: RecipientSwitch | null; onRecipientSwitch?: (id: string | null) => void; recipientRefusal?: RecipientRefusal | null; recipientHold?: RecipientHold | null; recipientSwitchDropped?: RecipientSwitchDropped | null; onRecipientSwitchDropped?: () => void; reconnectChat?: boolean; reconnectingChat?: boolean; reconnectKept?: number | null; onReconnectChatChange?: (enabled: boolean) => void; draftInstance?: string | null; saveInterruptedText?: boolean; onSaveInterruptedTextChange?: (enabled: boolean) => void; holdFollowups?: boolean; heldFollowups?: import('./home/talk/types').InputBarProps['heldFollowups']; heldBusy?: boolean; holdAfterStop?: boolean; stopUnanswered?: boolean; heldProblem?: import('./home/talk/types').InputBarProps['heldProblem']; onHoldFollowupsChange?: (enabled: boolean) => void; onReleaseHeld?: (id: number) => Promise<boolean>; onDiscardHeld?: (id: number) => void; hubHeld?: import('./home/talk/types').InputBarProps['hubHeld']; onSendHubHeld?: import('./home/talk/types').InputBarProps['onSendHubHeld'] }) {
   const [val,setVal]=useState('');
   const draftEdit=useRef(0);
   const [blenderMode, setBlenderMode] = useState(false);
@@ -511,7 +532,10 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
   const workshop = useWorkshopCard(demo ? null : workshopCard, agent, sessionId, lang === 'ro', onDismissWorkshopCard);
   const taskInUse = boardResult.active || boardResult.reviewing || boardResult.busy;
   const boardInUse = !!workshopCard || taskInUse;
-  const cardCompatible = canStartAttachment && !taskInUse && !vault.selected.length && !blenderMode && !val.includes('@file:') && !val.includes('@diff');
+  // What the encrypted copy of the draft names as lost after a reload: it never holds the contents.
+  const attachedNames = [...office.attachments.map(item => item.name), ...(draft.images || []).map(image => image.name), ...vault.selected,
+    ...(workshopCard || currentHistory || boardResult.active ? [lang === 'ro' ? 'Un pasaj din Workshop sau dintr-o conversație salvată' : 'A passage from Workshop or a saved chat'] : [])];
+  const cardCompatible = canStartAttachment && !taskInUse && !vault.selected.length && !blenderMode && !val.includes('@file:') && !val.includes('@diff') && !val.includes('@url:');
   // A strictly local agent (signals/agents-policy.ts, the hub's LOCAL_ONLY_AGENTS) never sends
   // board passages to a cloud provider, so it needs no cloud consent.
   const boardCloudCapable = !isLocalOnlyAgent(agent);
@@ -540,7 +564,24 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
     };
     return () => { inspectBlend.current = null; };
   }, [inspectBlend, canStartAttachment, boardInUse, office.choose]);
+  const nothingStaged = useRef(true);
+  useLayoutEffect(() => {
+    if (!composerDraft) return;
+    composerDraft.current = {
+      read: () => val,
+      idle: () => nothingStaged.current && !val.trim(),
+      clear: text => setVal(current => current === text ? '' : current.endsWith(`\n${text}`) ? current.slice(0, -text.length - 1) : current),
+      add: text => setVal(current => current.trim() ? `${current}\n${text}` : text),
+    };
+    return () => { composerDraft.current = null; };
+  }, [composerDraft, val]);
   const directReply = selectedTurn && !draft.enabled && !val.trim().startsWith('/') && directReplyScope === `${agent}\u0000${sessionId}`;
+  // H364: a model for the next message only. It belongs to one recipient, chat and owner.
+  const [pickedModel, setPickedModel] = useState<{ model: TurnModel; scope: string } | null>(null);
+  const [modelSending, setModelSending] = useState(false);
+  const turnModel = selectedTurn && !demo && pickedModel?.scope === historyScope ? pickedModel.model : null;
+  const modelBlocked = !!turnModel && !command && (draft.enabled || officeActive || boardInUse || !!currentHistory || !!vault.selected.length || blenderMode);
+  const modelWords = turnModelWords(lang);
   const latestDraft = useRef({ val, directReply, onSubmit, scope: historyScope });
   latestDraft.current = { val, directReply, onSubmit, scope: historyScope };
   useLayoutEffect(() => { setDirectReplyScope(''); }, [agent, sessionId, selectedTurn, draft.enabled, val.trim().startsWith('/')]);
@@ -567,7 +608,7 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
   const tooLong = !blenderMode && typedLength > limit;
   // This review belongs to one draft, recipient and retained session. A changed scope cannot
   // inherit its preview, even if a response to an older preview arrives later.
-  const cloudScope = JSON.stringify([agent, sessionId, val.trim(), demo, selectedTurn]);
+  const cloudScope = JSON.stringify([agent, sessionId, val.trim(), demo, selectedTurn, turnModel]);
   const cloudScopeNow = useRef(cloudScope);
   cloudScopeNow.current = cloudScope;
   const [cloudReview, setCloudReview] = useState<{ scope: string; message: string; preview: CloudHistoryPreview } | null>(null);
@@ -599,7 +640,7 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
     setCloudReviewBusy(true); setCloudReviewError('');
     try {
       const result = cloudHistoryPreview(await apiPost('/api/chat/cloud-history/preview',
-        { session_id: sessionId, agent, message }, { admin: true }), sessionId, agent);
+        { session_id: sessionId, agent, message, ...turnModel }, { admin: true }), sessionId, agent);
       if (cloudScopeNow.current !== scope) return;
       if (!result) throw new Error('invalid preview');
       setCloudReview({ scope, message, preview: result });
@@ -616,10 +657,10 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
     setCloudReview(null); setCloudSending(true);
     try {
       const accepted = await onSubmit(review.message, undefined, undefined, directReply,
-        { cloudHistory: review.preview, reviewedMessage: review.message, awaitAdmission: true });
+        { cloudHistory: review.preview, reviewedMessage: review.message, awaitAdmission: true, ...(turnModel ? { turnModel } : {}) });
       if (accepted !== false && cloudScopeNow.current === review.scope &&
           latestDraft.current.val === sentValue && draftEdit.current === sentEdit) {
-        vault.clear(); setDirectReplyScope(''); setVal(''); setSentCount(n => n + 1);
+        vault.clear(); setDirectReplyScope(''); setPickedModel(null); setVal(''); setSentCount(n => n + 1);
       } else if (accepted === false && cloudScopeNow.current === review.scope) {
         setCloudReviewError(lang === 'ro' ? 'Trimiterea a fost refuzată. Ciorna este păstrată.' : 'Send was refused. Your draft is kept.');
       }
@@ -630,8 +671,9 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
   const cardReady = cardCompatible && !turnActive && recipientStatus === 'ready' && !switchPending && !skillWarning;
   const cardReadyNow = useRef(false);
   cardReadyNow.current = cardReady;
-  const plainChat = selectedTurn && !demo && !turnActive && !draft.enabled && !officeActive &&
-    !boardInUse && !currentHistory && !vault.selected.length && !blenderMode && !visibleCloudReview && !cloudSending;
+  nothingStaged.current = !draft.enabled && !officeActive && !boardInUse && !currentHistory && !vault.selected.length &&
+    !blenderMode && !visibleCloudReview && !cloudSending;
+  const plainChat = selectedTurn && !demo && !turnActive && nothingStaged.current;
   const localCommand = plainChat && !!windowCommand(val);
   const submit=()=>{
     if (localCommand) {
@@ -641,7 +683,7 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
     if (visibleCloudReview || cloudSending) return;
     if (recipientStatus !== 'ready' || switchPending) return;
     if (officeSending || vault.busy || boardResult.busy || boardResult.reviewing || skillWarning) return;
-    if (tooLong) return;
+    if (tooLong || modelBlocked || modelSending) return;
     if (workshopCard) {
       if (!cardReady || !val.trim() || workshop.blocked) return;
       void workshop.send(async (passage, allowWorkshopCloud) => {
@@ -716,7 +758,7 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
         office.clear(); setDirectReplyScope(''); setVal(current => current === val ? '' : current);
         setSentCount(n => n + 1);
       };
-      if (office.kind === 'docx' || office.kind === 'xlsx') {
+      if (office.kind === 'docx' || office.kind === 'xlsx' || office.kind === 'text') {
         setOfficeSending(true);
         const accepted = onSubmit(message, undefined, passages, directReply, { awaitAdmission: true });
         if (accepted?.then) void accepted.then(finish, () => finish(false));
@@ -738,10 +780,23 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
     if(draft.enabled){const vision=draft.submission();if(!vision)return;
       if(onSubmit(val.trim()||'Describe these images.',vision)===false)return;
       draft.clear();setVal('');setSentCount(n=>n+1);return;}
+    if (turnModel && !command) {
+      if (!val.trim()) return;
+      const sentValue = val, sentEdit = draftEdit.current, scope = historyScope;
+      setModelSending(true);
+      void Promise.resolve(onSubmit(val.trim(), undefined, undefined, directReply, { turnModel, awaitAdmission: true })).then(accepted => {
+        if (accepted === false || latestDraft.current.scope !== scope) return;
+        setPickedModel(null); setDirectReplyScope('');
+        if (latestDraft.current.val === sentValue && draftEdit.current === sentEdit) { setVal(''); setSentCount(n => n + 1); }
+      }, () => {}).finally(() => setModelSending(false));
+      return;
+    }
     if(!val.trim())return;if((directReply ? onSubmit(val.trim(), undefined, undefined, true) : onSubmit(val.trim()))===false)return;vault.clear();setDirectReplyScope('');setVal('');setSentCount(n=>n+1);
   };
   const showPill = voice && (voice.active || voice.error || voice.status === 'interrupted');
-  const label = voice && voice.error ? voice.error
+  // the hook refuses every start on such a page; said here in the interface's language
+  const needsHttps = !!voice && voice.supported === false && micNeedsHttps();
+  const label = voice && voice.error ? (needsHttps ? talkStrings(lang).voiceNeedsHttpsFull : voice.error)
     : voice && voice.status==='interrupted' ? 'interrupted — listening…'
     : voice && voice.status==='listening' ? (voice.bargeInterrupted ? 'barge-in interrupted · listening…' : 'listening…')
     : voice && voice.status==='transcribing' ? 'transcribing…'
@@ -772,7 +827,8 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
   }, [sessionId, draftInstance, selectedTurn, demo, variant, turnActive]);
   const attachButton = useRef<HTMLButtonElement | null>(null);
   const optionsButton = useRef<HTMLButtonElement | null>(null);
-  const whyId = useId(), skillWarningId = useId(), officeSendingId = useId(), blenderAlertId = useId(), countId = useId(), inputId = useId(), reconnectHelpId = useId(), partialHelpId = useId(), holdHelpId = useId();
+  const [chatWire, setChatWire] = useState(savedChatWire);
+  const whyId = useId(), skillWarningId = useId(), officeSendingId = useId(), blenderAlertId = useId(), countId = useId(), inputId = useId(), reconnectHelpId = useId(), wireHelpId = useId(), peerId = useId(), partialHelpId = useId(), holdHelpId = useId();
   // A document or task-result review returns focus to its trigger inside the Attach menu, so the
   // menu opens with the review (behind its dialog) and is there when the review closes.
   useEffect(() => { if (office.expanded || boardResult.reviewing) setAttachOpen(true); }, [office.expanded, boardResult.reviewing]);
@@ -805,7 +861,8 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
   const placeholder = voice && voice.active ? (cfg && cfg.mode==='ptt' ? 'listening — speak now' : 'listening — just speak (or type)')
     : recipientName ? fmt(template, { agent: recipientName }) : s.toChoose;
   const heldCount = heldFollowups?.filter(item => !item.guidance).length || 0;
-  const willHold = holdFollowups && (heldBusy || holdAfterStop || !!heldCount);
+  const hubPaused = hubHeld?.list?.paused === true && !demo;
+  const willHold = ((hubPaused || stopUnanswered) && !val.trimStart().startsWith('/')) || (holdFollowups && (heldBusy || holdAfterStop || !!heldCount));
   const sendLabel = willHold ? s.holdSend : typeof t?.transmit === 'string' && t.transmit ? t.transmit : s.send;
   const locale = lang === 'ro' ? 'ro-RO' : 'en-US';
   /* Send's existing twelve conditions, in their order, with the To's open question after the
@@ -820,6 +877,7 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
   const blenderWhy = !val.trim() ? s.whyBlenderEmpty : blenderAlertShown ? null : blenderTooLong ? s.whyBlenderLong
     : command ? s.whyBlenderCommand : s.whyBlenderBlocked;
   const blockers: Array<[boolean, string | null, string | null]> = [
+    [!!chatWindow?.peer && !startsNewChat(val), null, peerId],
     [recipientStatus !== 'ready', null, recipientHintId],
     [switchPending, null, switchWhyId],
     [!!skillWarning, null, skillWarningId],
@@ -827,6 +885,8 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
     [!!workshopCard && turnActive, lang === 'ro' ? 'Așteaptă răspunsul curent.' : 'Wait for the current reply.', null],
     [!!workshopCard && (workshop.blocked || !val.trim()), lang === 'ro' ? 'Verifică pasajul și scrie un mesaj.' : 'Review the passage and write a message.', null],
     [officeSending, null, officeSendingId],
+    [modelBlocked, modelWords.blocked, null],
+    [modelSending, modelWords.sending, null],
     [vault.busy, s.whyVaultBusy, null],
     [boardResult.busy, s.whyBoardBusy, null],
     [boardResult.reviewing, s.whyBoardReview, null],
@@ -857,7 +917,7 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
   };
   const [steeringBusy, setSteeringBusy] = useState(false);
   const [unconfirmedEdit, setUnconfirmedEdit] = useState<number | null>(null);
-  const canSteer = !!onSteer && turnActive && !demo && recipientStatus === 'ready' && !switchPending
+  const canSteer = !!onSteer && turnActive && !chatWindow?.peer && !demo && recipientStatus === 'ready' && !switchPending
     && !!val.trim() && !command && !tooLong && !blenderMode && !draft.enabled && !officeActive
     && !boardInUse && !vault.selected.length && !currentHistory && !visibleCloudReview;
   const steerActiveTurn = async () => {
@@ -882,7 +942,7 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
   return (
     <div className={`n-composer-wrap n-composer-wrap--${variant}`} data-composer-root="" data-composer-variant={variant}
       style={{position:'relative',display:'flex',flexDirection:'column',minHeight:0,flexShrink:1}} onPaste={boardInUse || currentHistory || officeActive ? undefined : draft.onPaste} onDrop={boardInUse || currentHistory || officeActive ? event => event.preventDefault() : draft.onDrop} onDragOver={event=>{if(Array.from(event.dataTransfer.types).includes('Files'))event.preventDefault();}}>
-      {selectedTurn && !demo && <UnsentCopies instance={draftInstance} draft={val} agent={agent} session={sessionId || ''} held={heldFollowups || []}
+      {selectedTurn && !demo && <UnsentCopies instance={draftInstance} draft={val} agent={agent} session={sessionId || ''} held={heldFollowups || []} attached={attachedNames}
         lang={lang} open={copiesOpen} onClose={() => { setCopiesOpen(false); if (copiesOpen) optionsButton.current?.focus(); }}/>}
       {jobsOpen && !demo && (variant === 'chat' || variant === 'floating') && <ChatJobsDialog lang={lang} opener={optionsButton.current} onClose={() => setJobsOpen(false)}
         sessionId={sessionId} instance={draftInstance || null} agent={agent} agents={agents} onHeartbeatChange={exists => { heartbeatVersion.current++; setHeartbeatExists(exists); }}/>}
@@ -892,6 +952,7 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
         {lang === 'ro' ? 'Instrucțiunea recurentă poate adăuga răspunsuri.' : 'The recurring instruction may add replies.'}{' '}
         <button type="button" disabled={turnActive} onClick={() => chatWindow.refresh()}>{lang === 'ro' ? 'Actualizează mesajele salvate' : 'Refresh saved messages'}</button>
       </div>}
+      {!demo && <HeldOnHub held={hubHeld} lang={lang} agent={agent} agents={agents} busy={heldBusy || recipientStatus !== 'ready'} onSend={onSendHubHeld}/>}
       {!!heldFollowups?.length && <section className="n-composer__staged" data-staged="held-followups" aria-label={s.heldTitle}>
         {!!heldCount && <p role="status">{heldCount === 1 ? s.heldCountOne : fmt(s.heldCount, { n: heldCount })}</p>}
         {heldFollowups.some(item => item.guidance && !item.guidance.workshop) && <p role="status">{s.guidanceReview}</p>}
@@ -980,9 +1041,9 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
         <input type="checkbox" checked={boardCloudConsent} disabled={boardResult.busy} onChange={event => setBoardCloudConsent(event.target.checked)}/>
         {lang === 'ro' ? 'Permit trimiterea pasajelor revizuite către furnizorul cloud al acestui agent.' : 'Allow these reviewed passages to reach this agent’s cloud provider.'}
       </label>}
-      {boardResult.active && val.includes('@file:') && <p role="status">{lang === 'ro'
-        ? 'Fișierele @file și rezultatele împart limita de 128.000 de octeți. Dacă nu încap toate, selectează pasaje mai scurte înainte de trimitere.'
-        : 'Files referenced with @file and task results share 128,000 bytes. If they do not fit together, select shorter passages before sending.'}</p>}
+      {boardResult.active && (val.includes('@file:') || val.includes('@url:')) && <p role="status">{lang === 'ro'
+        ? 'Fișierele @file, paginile @url și rezultatele împart limita de 128.000 de octeți. Dacă nu încap toate, selectează pasaje mai scurte înainte de trimitere.'
+        : 'Files named with @file, pages named with @url and task results share 128,000 bytes. If they do not fit together, select shorter passages before sending.'}</p>}
       {showComparison && <CompareAgentsDialog question={comparison.question} agent={agent} agents={choices}
         lang={lang} opener={comparison.opener} onClose={() => setComparison(null)}/>}
       {historyOpener?.scope === historyScope && <ChatHistorySearch lang={lang} opener={historyOpener.node} onClose={() => setHistoryOpener(null)}
@@ -1019,7 +1080,8 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
       {showPill && (
         <div style={{display:'flex',alignItems:'center',gap:8,padding:'5px 10px',marginBottom:6,borderRadius:8,fontSize:'var(--n-fs-meta)',background:'var(--void-2)',border:'1px solid var(--panel-line)',color:voice.error?'var(--amber)':'var(--accent-light)'}}>
           {!voice.error && <VoiceOrb status={voice.status} level={voice.level||0} motion={motion} density="compact" showLabel={false} className="vorb-inline" />}
-          <span style={{flex:'none'}}>{voice.error ? '⚠ ' : ''}{label}</span>
+          <span style={voice.error ? {flex:'0 1 auto',minWidth:0,overflowWrap:'anywhere'} : {flex:'none'}}>{voice.error ? '⚠ ' : ''}{label}
+            {voice.error && needsHttps && <>{' '}<a href={internalLink(HTTPS_STEPS)} target="_blank" rel="noopener noreferrer">{talkStrings(lang).voiceHttpsSteps}</a></>}</span>
           {/* H247: another surface on this machine holds the microphone — the owner may take it. */}
           {voice.error && voice.micHolder && typeof voice.takeOver === 'function' && (
             <button className="tool-btn" style={{padding:'0 6px',fontSize:'var(--n-fs-meta)'}} onClick={() => voice.takeOver()}
@@ -1050,12 +1112,22 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
           </p>}
         </div>
         {chatWindow?.notice && <div className="n-composer__reconnect-status" role="status">{chatWindow.notice}</div>}
-        {reconnectingChat && <div className="n-composer__reconnect-status" role="status">{s.reconnecting}</div>}
+        {chatWindow?.peer && <div className="n-composer__reconnect-status" role="status" id={peerId} data-chat-peer="">
+          <span>{s.peer}</span>{' '}
+          <button type="button" className="n-btn n-btn--sm n-btn--bare" onClick={chatWindow.peer.take}>{chatWindow.peer.poppedOut ? s.bringBack : s.continueHere}</button>
+        </div>}
+        {chatWindow?.elsewhere && <div className="n-composer__reconnect-status" role="status">
+          <span>{s.elsewhere}</span>{' '}
+          <button type="button" className="n-btn n-btn--sm n-btn--bare" onClick={chatWindow.elsewhere}>{s.continueHere}</button>
+        </div>}
+        {reconnectingChat && <div className="n-composer__reconnect-status" role="status"><span>{reconnectKept === null ? s.reconnectUnsure : s.reconnecting}{reconnectKept ? ` ${fmt(s.reconnectKept, { time: keptTime(reconnectKept) })}` : ''}</span>
+          {onReconnectNow && <>{' '}<button type="button" className="n-btn n-btn--sm n-btn--bare" onClick={onReconnectNow}>{s.reconnectNow}</button></>}
+        </div>}
         <div className="n-composer__field" style={{position:'relative'}}>
           <ContextRefHints items={refs} onPick={ref=>setVal(acceptRef(val,ref))}/>
           <label className="n-composer__label" htmlFor={inputId} data-visually-hidden="">{recipientName ? fmt(s.composerLabel, { agent: recipientName }) : s.toChoose}</label>
           <textarea id={inputId} ref={composerInput} data-composer="1" data-anchor="composer" className="n-composer__input" rows={1}
-            value={val} onChange={e=>{draftEdit.current++;setVal(e.target.value);}} placeholder={placeholder} onKeyDown={keyDown}
+            value={val} onChange={e=>{draftEdit.current++;setVal(e.target.value);}} placeholder={placeholder} onKeyDown={keyDown} onFocus={chatWindow?.peer?.focus}
             aria-describedby={typedLength > COUNT_FROM ? countId : undefined}/>
           {typedLength > COUNT_FROM && <span className="n-composer__count" id={countId} data-over={typedLength > limit ? '' : undefined}>
             {fmt(s.count, { n: typedLength.toLocaleString(locale), max: limit.toLocaleString(locale) })}</span>}
@@ -1075,6 +1147,10 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
               onClick={() => changeSkillStack(selectedSkills.filter(value => value !== command))}>×</button>
           </li>)}</ol>
         </div>}
+        {turnModel && <p className="n-composer__dropped" role="status" data-turn-model="">
+          <span>{modelWords.only}: {turnModel.provider} · {turnModel.model}</span>{' '}
+          <button type="button" className="n-btn n-btn--sm n-btn--bare" aria-label={modelWords.drop} onClick={() => setPickedModel(null)}>×</button>
+        </p>}
         <div className="n-composer__bar" data-composer-bar="">
           <TalkMenu hook="attach" menuLabel={s.attach} open={attachOpen} onOpenChange={setAttachOpen} buttonRef={attachButton}
             hold={office.expanded || boardResult.reviewing} buttonClassName="n-btn n-btn--bare n-composer__tool"
@@ -1103,16 +1179,16 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
               the button's name and never shown by fading alone. */}
           <button type="button" className={'n-btn n-btn--bare n-composer__tool n-composer__voice' + (mic ? ' is-on' : '')} aria-pressed={!!mic}
             data-muted={micMuted ? '' : undefined} onClick={()=>setMic && setMic()}
-            title={micMuted ? 'mic muted — unmute NERVA' : (voice && voice.supported===false ? 'voice not supported in this browser' : (cfg && cfg.mode==='ptt' ? 'push-to-talk' : 'hands-free voice'))}>
+            title={micMuted ? 'mic muted — unmute NERVA' : needsHttps ? s.voiceNeedsHttpsFull : (voice && voice.supported===false ? 'voice not supported in this browser' : (cfg && cfg.mode==='ptt' ? 'push-to-talk' : 'hands-free voice'))}>
             <svg className="n-composer__ico" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="6" y="1.8" width="4" height="7.6" rx="2" /><path d="M3.4 7.6a4.6 4.6 0 0 0 9.2 0M8 12.2v2.2" /></svg>
             {s.voice}
             {/* the separating space sits outside the <small>, so the button's name keeps it */}
             {micMuted ? <>{' '}<small className="n-composer__vstate">· {s.voiceMuted}</small></>
-              : voice && voice.supported === false ? <>{' '}<small className="n-composer__vstate">· {s.voiceUnsupported}</small></>
+              : voice && voice.supported === false ? <>{' '}<small className="n-composer__vstate">· {needsHttps ? s.voiceNeedsHttps : s.voiceUnsupported}</small></>
               : voice && voice.caps && voice.caps.stt === true && <>{' '}<small className="n-composer__stt">· {s.voiceLocalStt}</small></>}
           </button>
           <TalkMenu hook="options" menuLabel={s.options} ariaLabel={s.options} open={optionsOpen} onOpenChange={setOptionsOpen} buttonRef={optionsButton}
-            buttonClassName="n-btn n-btn--bare n-composer__tool" label={<>{s.options}{chevron}{reconnectChat && <small className="n-composer__reconnect-on">· {s.reconnectOn}</small>}</>}>
+            buttonClassName="n-btn n-btn--bare n-composer__tool" label={<>{s.options}{chevron}{selectedTurn && !demo && reconnectChat === false && <small className="n-composer__reconnect-on">· {s.reconnectOff}</small>}</>}>
             {selectedTurn && !demo && <div className="n-tmenu__choice">
               <button type="button" className="n-tmenu__item" aria-haspopup="dialog" disabled={!plainChat || !!val.trim()}
                 onClick={() => { closeOptions(); onSubmit('/open'); }}>
@@ -1124,7 +1200,7 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
             </div>}
             {chatWindow?.open && <button type="button" className="n-tmenu__item"
               onClick={() => { closeOptions(); chatWindow.open?.(); }}>
-              {lang === 'ro' ? 'Deschide conversația în altă fereastră' : 'Open chat in a new window'}
+              {chatWindow.floats ? s.openFloating : s.openWindow}
             </button>}
             {chatWindow && <button type="button" className="n-tmenu__item" disabled={turnActive}
               onClick={() => { closeOptions(); chatWindow.refresh(); }}>
@@ -1135,6 +1211,8 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
                 onClick={()=>setDirectReplyScope(directReply ? '' : `${agent}\u0000${sessionId}`)}>{t?.directReply || 'Direct reply'}</button>
               <span className="n-tmenu__help" id={directReplyHelpId}>{t?.directReplyHelp || 'Ask supported models to skip extended thinking for this message'}</span>
             </div>}
+            {selectedTurn && !demo && <ComposerModel lang={lang} open={optionsOpen} value={turnModel} disabled={modelSending}
+              onChange={model => setPickedModel(model && { model, scope: historyScope })}/>}
             {selectedTurn && !demo && (variant === 'chat' || variant === 'floating') && <button type="button" className="n-tmenu__item" aria-haspopup="dialog"
               onClick={() => { setOptionsOpen(false); setJobsOpen(true); }}>
               {lang === 'ro' ? 'Sarcini programate' : 'Scheduled jobs'}
@@ -1159,6 +1237,15 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
                 onClick={() => onReconnectChatChange(!reconnectChat)}>{s.reconnectLabel}</button>
               <span className="n-tmenu__help" id={reconnectHelpId}>{s.reconnectHelp}</span>
             </div>}
+            {selectedTurn && !demo && reconnectChat && onReconnectChatChange && <div className="n-tmenu__choice">
+              <button type="button" className="n-tmenu__item" aria-pressed={chatWire} aria-describedby={wireHelpId}
+                onClick={() => { saveChatWire(!chatWire); setChatWire(!chatWire); }}>{s.wireLabel}</button>
+              <span className="n-tmenu__help" id={wireHelpId}>{s.wireHelp}</span>
+            </div>}
+            {selectedTurn && !demo && variant !== 'floating' && <button type="button" className="n-tmenu__item"
+              onClick={() => { closeOptions(); openChatEditsForm(); }}>
+              {lang === 'ro' ? 'Permite modificări de fișiere fără întrebare, pentru un timp' : 'Allow file edits without asking, for a while'}
+            </button>}
             {selectedTurn && !demo && <button type="button" className="n-tmenu__item" aria-haspopup="dialog"
               onClick={() => { closeOptions(); setCopiesOpen(true); }}>{recoveryTitle(lang)}</button>}
             {selectedTurn && !demo && onSaveInterruptedTextChange && <div className="n-tmenu__choice">
@@ -1196,7 +1283,7 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
                 {cfg.wake==='on' && (voice && voice.wakeSupported===false
                   ? <div style={{marginTop:4,color:'var(--amber)',fontSize:'var(--n-fs-meta)'}}>browser SpeechRecognition not available in this browser</div>
                   : <div style={{marginTop:4,color:'var(--ink-2)',fontSize:'var(--n-fs-meta)'}}>opt-in standby for "hey jarvis" / "hey nerva" via browser SpeechRecognition</div>)}
-                {voice && voice.caps && voice.caps.stt===false && <div style={{marginTop:6,color:'var(--amber)',fontSize:'var(--n-fs-meta)'}}>local STT not installed — pip install faster-whisper</div>}
+                {voice && voice.caps && voice.caps.stt===false && <div style={{marginTop:6,color:'var(--amber)',fontSize:'var(--n-fs-meta)'}}>{voice.caps.stt_error || 'local STT not installed — pip install faster-whisper'}</div>}
                 <MicLeases />
               </div>}
             </div>}

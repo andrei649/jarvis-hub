@@ -59,6 +59,7 @@
 import React from 'react';
 import { useApi, mono, asLive, Card, State, Row, Tag } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { showDateTime } from '../clock';
 
 const PRESENCE_PATH = '/api/presence/owner';
 const INBOX_STATUS_PATH = '/api/channels/inbox/status';
@@ -76,7 +77,7 @@ const STATE_COLOR = {
 };
 
 /* since/updated_at are float UNIX SECONDS, not milliseconds. */
-const stamp = (v) => (typeof v === 'number' && isFinite(v) ? new Date(v * 1000).toLocaleString() : EM);
+const stamp = (v) => (typeof v === 'number' && isFinite(v) ? showDateTime(v * 1000) : EM);
 
 const ageOf = (v) => {
   if (typeof v !== 'number' || !isFinite(v)) return '';

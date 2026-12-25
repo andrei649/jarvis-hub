@@ -67,10 +67,10 @@ def _triage_sweep_args(verb: str, Verb: str, noun: str):
     """Shared ``specify`` / ``decompose`` arguments."""
     return (
         _arg("task_id", nargs="?", help=f"Task id to {verb} (required unless --all is given)"),
-        _arg("--all", dest="all_triage", action="store_true", help=f"{Verb} every task currently in the triage column"),
+        _arg("--all", dest="all_triage", action="store_true", help=f"{Verb} the cards in Triage, oldest first, at most 10 a command"),
         _arg("--tenant", help="When used with --all, restrict the sweep to this tenant"),
         _arg("--author",
-             help=f"Author name recorded on the audit comment (default: $HERMES_PROFILE or '{noun}')"),
+             help="Not here: the comment on the card always names who ran the command"),
         _json_flag(help="Emit one JSON object per task on stdout"),
     )
 
@@ -86,9 +86,10 @@ _TENANT = _arg("--tenant", help="Tenant namespace")
 _PRIORITY = _arg("--priority", type=int, default=0, help="Priority tiebreaker")
 _RECLAIM_REASON = _reason("Human-readable reason (recorded on the reclaimed event)")
 _NOTIFY_TARGET = (
-    _arg("--platform", required=True),
-    _arg("--chat-id", required=True),
-    _arg("--thread-id"),
+    _arg("--platform", default="telegram", help="telegram, the only channel that gets board updates (default)"),
+    _arg("--chat-id", help="'home' (default): your home channel, or your own chat with Nerva; or a name you gave a "
+                           "chat, like '#dev'. The id of a chat works when it is one of these."),
+    _arg("--thread-id", help="The topic, when --chat-id is an id"),
 )
 _STEP_HANDOFF = (
     _arg("--summary", help="Structured handoff summary. Falls back to --result if omitted."),
@@ -119,14 +120,18 @@ _BOARD_SPECS = [
     _cmd("show", [_json_flag()], aliases=["current"], help="Print the currently-active board slug"),
     _cmd("rename", [_SLUG, _arg("name", help="New display name")],
          help="Change a board's human-readable display name (slug is immutable)"),
+    _cmd("pause", [_arg("slug", nargs="?", help="Board slug (default: the one --board names, else the current board)")],
+         help="Propose and start nothing on a board until you resume it"),
+    _cmd("resume", [_arg("slug", nargs="?", help="Board slug (default: the one --board names, else the current board)")],
+         help="Let work start on a paused board again"),
     _cmd("set-default-workdir", [
         _SLUG,
         _arg("path", nargs="?", help="Absolute path to use as default workdir. Omit to clear."),
         _json_flag(),
     ], help="Set the default workspace path for tasks on a board"),
     _cmd("export", [
-        _arg("slug", nargs="?", help="Board to export (default: the current board)"),
-        _arg("-o", "--output", help="Archive path (default: ./<slug>.tar.gz)"),
+        _arg("slug", nargs="?", help="Board to export (default: the one --board names, else the current board)"),
+        _arg("-o", "--output", help="A new .tar.gz inside Nerva's kanban folder (default: kanban/exports/<slug>-<time>.tar.gz)"),
         _arg("--no-attachments", action="store_true", help="Skip attachment files, keeping the archive small"),
         _arg("--include-logs", action="store_true", help="Include per-task worker logs"),
         _json_flag(),
@@ -137,14 +142,15 @@ _BOARD_SPECS = [
         "rebuilt on demand."
     )),
     _cmd("import", [
-        _arg("archive", help="Path to the .tar.gz archive"),
+        _arg("archive", help="Path to the .tar.gz archive, inside Nerva's kanban folder"),
         _arg("--as", dest="as_slug", help="Slug for the imported board (default: from the archive)"),
         _arg("--switch", action="store_true", help="Switch to the imported board afterwards"),
         _json_flag(),
     ], help="Import a board archive as a new board", description=(
         "Import a .tar.gz produced by `nerva kanban boards export`. The board always lands as a "
         "NEW board — the slug gains a numeric suffix if it is already taken — so an import can "
-        "never overwrite or merge into a board you already have."
+        "never overwrite or merge into a board you already have. Nothing on it starts by itself: a "
+        "card that could run waits, blocked, until you unblock it."
     )),
 ]
 
@@ -196,7 +202,7 @@ _SPECS = [
              help="Per-task override for the consecutive-failure "
                   f"circuit breaker. Trip on the Nth failure — e.g. --max-retries 1 blocks on the "
                   f"first failure (no retries), --max-retries 3 allows two retries. Omit to use "
-                  f"the dispatcher's kanban.failure_limit config (default "
+                  f"the llm.kanban_failure_limit setting (default "
                   f"{kb.DEFAULT_FAILURE_LIMIT})."),
         _arg("--model", dest="model_override",
              help="Pin the worker to this model (passed as -m <model>) without "
@@ -208,13 +214,13 @@ _SPECS = [
         _arg("--completion-contract", metavar="CONTRACT",
              help="local-only (default), OWNER/REPO for publication, or exact GitHub PR URL; required CI gates done."),
         _arg("--goal", action="store_true", dest="goal_mode",
-             help="Run the worker in a goal loop: after each turn a judge checks the "
-                  "response against the card title/body and, if not done, the worker "
-                  "keeps going in the same session until the judge agrees it's "
-                  "complete (or the turn budget runs out, which blocks the card for "
-                  "review). Best for open-ended cards one shot rarely finishes."),
+             help="A judge (a local model that did not do the work) checks each hand-off "
+                  "against the card title/body. The worker keeps going in the same "
+                  "session until the judge agrees (or the turn budget runs out, which "
+                  "blocks the card for you). Best for open-ended cards one shot rarely "
+                  "finishes."),
         _arg("--goal-max-turns", type=int, metavar="N", dest="goal_max_turns",
-             help="Turn budget for --goal workers (default 20). Ignored without --goal."),
+             help="How many turns and refused hand-offs a --goal card may take, 1 to 50 (default 20). Ignored without --goal."),
         _arg("--initial-status", choices=sorted(kb.VALID_INITIAL_STATUSES), default="running",
              help="Initial card status. Use 'blocked' for cards "
                   "that require immediate human ops (R3 gate) "
@@ -223,14 +229,14 @@ _SPECS = [
     ], help="Create a new task"),
     _cmd("swarm", [
         _arg("goal", help="Swarm goal / final outcome"),
-        _arg("--worker", action="append", default=[], metavar="PROFILE:TITLE[:SKILL,SKILL]",
-             help="Parallel worker card (repeatable)"),
-        _arg("--verifier", required=True, help="Verifier profile"),
-        _arg("--synthesizer", required=True, help="Synthesizer/writer profile"),
+        _arg("--worker", action="append", default=[], metavar="PROFILE:TITLE",
+             help="A worker's card: the agent and what it does (repeat it, 1 to 8 times)"),
+        _arg("--verifier", required=True, help="The agent that checks every worker's result; not one of the workers"),
+        _arg("--synthesizer", required=True, help="The agent that writes the answer once the verifier confirmed the results"),
         _TENANT,
         _PRIORITY,
-        _arg("--created-by", help="Creator/anchor profile"),
-        _arg("--idempotency-key", help="Dedup key for the root card"),
+        _arg("--created-by", help="Not here: the cards always name who ran the command"),
+        _arg("--idempotency-key", help="The same swarm asked for again with this key is not made twice"),
         _json_flag(help="Emit JSON output"),
     ], help="Create a Kanban Swarm v1 graph (parallel workers → verifier → synthesizer)"),
     _cmd("list", [
@@ -259,12 +265,16 @@ _SPECS = [
              help="Provider the model belongs to (worker is spawned with "
                   "--provider <name>). Cleared together with the model."),
     ], help="Set or clear a task's model/provider override (takes effect on the next dispatch)"),
-    _cmd("reclaim", [_TASK_ID, _RECLAIM_REASON], help="Release an active worker claim on a running task"),
+    _cmd("reclaim", [
+        _TASK_ID,
+        _arg("--run-id", type=int, help="Only this run (default: the one working on the card now)"),
+        _RECLAIM_REASON,
+    ], help="Take a card back from its worker, lost or still running, and hold it until you unblock it"),
     _cmd("reassign", [
         _TASK_ID,
         _arg("profile", help="New profile name (or 'none' to unassign)"),
         _arg("--reclaim", action="store_true",
-             help="Release any active claim before reassigning (required if task is running)"),
+             help="Take the card back from its worker first (required if the task is running)"),
         _RECLAIM_REASON,
     ], help="Reassign a task to a different profile, optionally reclaiming first"),
     _cmd("diagnostics", [
@@ -305,6 +315,9 @@ _SPECS = [
         _arg("--force", action="store_true",
              help="Override the live-claim guard: complete a running, claimed task "
                   "even without owning its run (closes the worker's run)."),
+        _arg("--accept", action="store_true",
+             help="Goal card: accept it yourself, without its judge. Kept in the card's history. "
+                  "Without --summary, the last hand-off that was judged is recorded."),
     ], help="Mark one or more tasks done"),
     _cmd("edit", [
         _TASK_ID,
@@ -329,6 +342,10 @@ _SPECS = [
         _TASK_ID,
         _arg("reason", nargs="*", help="Reason/timing note (also appended as a comment)"),
         _bulk_ids("schedule"),
+        _arg("--at", metavar="WHEN",
+             help="When the task goes on by itself: a date ('2026-12-31 09:00', on your clock), a delay (+2h, "
+                  "'in 3 days') or 'tomorrow at 9'. Give a parked task a new date the same way. Without it, the task "
+                  "waits until you unblock it"),
     ], help="Park one or more tasks in Scheduled (waiting on time, not human input)"),
     _cmd("unblock", [
         _reason("Optional reason/note — recorded as a comment before unblocking. Quote multi-word reasons."),
@@ -340,11 +357,12 @@ _SPECS = [
         _arg("--reviewer", help="Optional reviewer profile; reassigns the task before review dispatch."),
         _arg("--metadata", help="JSON object with structured reviewer handoff facts."),
         _arg("--force", action="store_true",
-             help="Override the live-claim guard: move a running, claimed "
-                  "task to review even without owning its run (clears the worker's claim)."),
+             help="Move the task to review although a worker is on it: its run is ended and its turn stopped. "
+                  "Needs --reason."),
+        _arg("--reason", help="With --force: why you take the card from its worker; kept in the task's history."),
     ], help="Move a task to 'review' (implementation done, awaiting review) — NOT a block"),
     _cmd("request-changes", [_TASK_ID, _arg("reason", nargs="+", help="Concrete changes required before re-review")],
-         help="Reviewer verdict: return the active review run to its implementer"),
+         help="Your verdict on a task in review: it goes back to its implementer with what has to change"),
     _cmd("reopen-review", [
         _TASK_IDS,
         _reason("Optional reason/note — recorded as a comment before reopening. Quote multi-word reasons."),
@@ -365,9 +383,9 @@ _SPECS = [
     _cmd("dispatch", [
         _arg("--dry-run", action="store_true", help="Don't actually spawn processes; just print what would happen"),
         _arg("--max", type=int, help="Cap number of spawns this pass"),
-        _arg("--failure-limit", type=int, default=kbd.DEFAULT_FAILURE_LIMIT,
-             help=f"Auto-block a task after this many consecutive non-success attempts "
-                  f"(spawn_failed, timed_out, or crashed; default: {kbd.DEFAULT_FAILURE_LIMIT})"),
+        _arg("--failure-limit", type=int,
+             help="For what this pass queues: stop a card after this many failed attempts in a row "
+                  "(1-20; default: the llm.kanban_failure_limit setting)"),
         _json_flag(),
     ], help="One dispatcher pass: reclaim stale, promote ready, spawn workers"),
     _cmd("daemon", [
@@ -428,14 +446,12 @@ _SPECS = [
     _cmd("context", [_TASK_ID],
          help="Print the full context a worker sees for a task (title + body + parent results + comments)."),
     _cmd("specify", _triage_sweep_args("specify", "Specify", "specifier"),
-         help="Flesh out a triage-column task into a concrete spec (title + "
-              "body) and promote it to todo. Uses the auxiliary LLM "
-              "configured under auxiliary.triage_specifier."),
+         help="Rewrite a card in Triage into a clear task (title and body) with the local "
+              "model, and let it out of Triage. The words it had stay on it as a comment."),
     _cmd("decompose", _triage_sweep_args("decompose", "Decompose", "decomposer"),
-         help="Decompose a triage-column task into a graph of child tasks "
-              "routed to specialist profiles by description. Falls back "
-              "to specify-style single-task promotion when the task "
-              "doesn't benefit from fan-out. Uses auxiliary.kanban_decomposer."),
+         help="Split a card in Triage with the local model into linked cards, each for the "
+              "agent whose description fits. A card that is one piece of work is "
+              "written out as one clear task instead."),
     _cmd("gc", [
         _arg("--event-retention-days", type=_nonnegative_int, default=30,
              help="Delete task_events older than N days for terminal tasks (default: 30; 0 disables)"),

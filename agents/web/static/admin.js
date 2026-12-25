@@ -295,6 +295,40 @@ function ModelPickerRow({ label, value }) {
   );
 }
 
+/* ── Howard's own model (llm.howard_model) ──────────────────────
+ * Picks among the models Ollama has on this machine: no cloud and no embedding model.
+ * Saved with the rest of the page (the dirty/Save flow). A saved model that is not
+ * installed stays selected and is marked; without a list, the name can be typed. */
+function HowardModelRow({ label, value, onChange }) {
+  const [models, setModels] = useState(null);   // null = loading, false = Ollama gave no list
+  useEffect(() => {
+    afetch('/api/models/local')
+      .then(r => (r.ok ? r.json() : Promise.reject()))
+      .then(d => {
+        const known = (d.providers || []).some(p => p.name === 'ollama' && p.catalog_state === 'known');
+        setModels(known ? (d.models || [])
+          .filter(m => m.provider === 'ollama' && m.available === true && !m.cloud && !m.embedding)
+          .map(m => m.id) : false);
+      })
+      .catch(() => setModels(false));
+  }, []);
+  if (!models) {
+    return h('div', null,
+      h(InputRow, { label, value, onChange }),
+      models === false && h('div', { style: { padding: '4px 12px 0 12px', fontSize: 10, color: 'var(--text-dim)' } },
+        'Ollama nu răspunde: lista modelelor instalate nu e disponibilă'));
+  }
+  const tagged = (m) => (String(m).split('/').pop().includes(':') ? String(m) : `${m}:latest`).toLowerCase();
+  const saved = models.find(m => tagged(m) === tagged(value || ''));
+  return h('div', { className: 'admin-row' },
+    h('div', { className: 'admin-row-label' }, label),
+    h('div', { className: 'admin-row-control' },
+      h('select', { className: 'admin-select', 'aria-label': label, value: saved || value || '', onChange: e => onChange(e.target.value) },
+        !saved && h('option', { key: 'saved', value: value || '' }, `${value || '—'} · neinstalat`),
+        models.map(m => h('option', { key: m, value: m }, m)))),
+  );
+}
+
 /* ── Live LM Studio controller status card ───────────────────────
  * Fetches /api/llm/status on mount and shows the live controller state:
  * the kill-switch (enabled?), whether the server is online, and the active
@@ -340,6 +374,9 @@ function LMStudioStatusRow({ label }) {
 
 function renderRow(s, i, onUpdate, onAction) {
   const update = (val) => onUpdate(s.key, val);
+  if (s.key === 'llm.howard_model' || s.key === 'howard_model') {
+    return h(HowardModelRow,{key:i,label:s.label,value:s.value,onChange:update});
+  }
   switch (s.kind) {
     case 'toggle': return h(ToggleRow,{key:i,label:s.label,value:!!s.value,onChange:update});
     case 'select': return h(SelectRow,{key:i,label:s.label,value:s.value,onChange:update,opts:s.opts});
@@ -353,13 +390,44 @@ function renderRow(s, i, onUpdate, onAction) {
   }
 }
 
+/* What Howard's last import read and whose it was. Read-only: the names are the setting under it. */
+function ImportStatusRow({ label }) {
+  const [st, setSt] = useState(null);   // null = loading, false = unavailable, {} = answer
+  useEffect(() => {
+    afetch('/api/ingestion/provenance')
+      .then(r => (r.ok ? r.json() : Promise.reject()))
+      .then(d => setSt({ last: (d && d.last_import) || null }))
+      .catch(() => setSt(false));
+  }, []);
+  const dim = { color: 'var(--text-dim)' };
+  const last = st && st.last;
+  const warnings = (last && last.warnings) || [];
+  const senders = (last && last.senders) || [];
+  let body;
+  if (st === null) body = h('span', { style: dim }, 'Se citește ultimul import…');
+  else if (st === false) body = h('span', { style: dim }, 'Starea importului nu e disponibilă');
+  else if (!last) body = h('span', { style: dim }, 'Niciun import încă');
+  else body = h('div', null,
+    h('div', null, `${last.total_messages || 0} mesaje citite, ${last.my_messages || 0} ale tale`),
+    warnings.map((w, i) => h('div', { key: i, role: 'status', style: { color: 'var(--warn, #f5b942)', fontSize: 11 } }, w)),
+    warnings.length > 0 && senders.length > 0 && h('div', { style: { ...dim, fontSize: 11 } },
+      `Expeditori găsiți: ${senders.map(s => `${s.name} (${s.messages})`).join(' · ')}`),
+  );
+  return h('div', { className: 'admin-row' },
+    h('div', { className: 'admin-row-label' }, label),
+    h('div', { className: 'admin-row-control' }, body),
+  );
+}
+
 const FRIENDLY_NAMES = {
+  export_owner_names: "Numele tale în exporturile WhatsApp / Facebook",
   timezone: "Fus orar local",
   wake_words: "Cuvinte de trezire vocală",
   backend_type: "Tip motor inteligență artificială (LLM)",
   lm_studio_url: "Adresă URL server LM Studio",
   ollama_url: "Adresă URL server Ollama local",
   default_model: "Model lingvistic implicit",
+  howard_model: "Modelul lui Howard (Ollama, doar pe acest computer)",
   temperature: "Creativitate model (Temperatură)",
   max_tokens: "Lungime maximă răspuns (0 = automat: folosește tot contextul modelului)",
   cloud_fallback: "Regim backup în Cloud",
@@ -423,6 +491,7 @@ const FRIENDLY_NAMES = {
 };
 
 const FRIENDLY_DESCS = {
+  export_owner_names: "Exact cum apar în export, separate prin virgulă (sau prin punct și virgulă, dacă un nume conține o virgulă). Mesajele acestor expeditori sunt marcate ca ale tale, iar Howard își amintește doar din ele. După salvare, exporturile sunt recitite la următoarea trecere.",
   dashboard_weather: "Când este activată, deschiderea dashboardului cere automat vremea de la wttr.in. Serviciul vede adresa IP publică și poate deduce locația aproximativă. Întrebările explicite despre vreme rămân disponibile separat.",
   timezone: "Zona orară utilizată pentru planificarea alertelor și a sarcinilor în fundal.",
   wake_words: "Cuvintele la care asistentul vocal local va răspunde automat la rostire.",
@@ -462,7 +531,7 @@ function GlobalConfigPage({ settings, dirty, onUpdate, onSave }) {
     {
       title: "🤖 Modele Lingvistice & AI (LLM)",
       desc: "Configurarea motoarelor LLM locale (LM Studio / Ollama) și a fallback-urilor inteligente în Cloud.",
-      keys: ["llm.backend_type", "llm.lm_studio_url", "llm.ollama_url", "llm.default_model", "llm.temperature", "llm.max_tokens", "llm.cloud_fallback", "llm.gemini_model", "llm.hybrid_local_max", "llm.hybrid_flash_max", "llm.control_enabled", "llm.chat_control"]
+      keys: ["llm.backend_type", "llm.lm_studio_url", "llm.ollama_url", "llm.default_model", "llm.howard_model", "llm.temperature", "llm.max_tokens", "llm.cloud_fallback", "llm.gemini_model", "llm.hybrid_local_max", "llm.hybrid_flash_max", "llm.control_enabled", "llm.chat_control"]
     },
     {
       title: "🔒 Securitate & Sandbox Protejat",
@@ -473,6 +542,11 @@ function GlobalConfigPage({ settings, dirty, onUpdate, onSave }) {
       title: "🧠 Memorie & Context Conversațional",
       desc: "Administrarea istoricului de dialog stocat pe disc și a ferestrei de context a agenților.",
       keys: ["memory.max_turns", "memory.context_window", "memory.persist"]
+    },
+    {
+      title: "🗂️ Howard: exporturi de mesaje",
+      desc: "Ce expeditori din exporturile WhatsApp și Facebook ești tu.",
+      keys: ["memory.export_owner_names"]
     },
     {
       title: "🎯 Cortex Autonom & Buget Inteligent",
@@ -547,6 +621,8 @@ function GlobalConfigPage({ settings, dirty, onUpdate, onSave }) {
         section.desc && h('p', { style: { padding: '0 12px 10px 12px', fontSize: 11, color: 'var(--text-dim)', fontStyle: 'italic' } }, section.desc),
         showLmStatus && h('div', { className: 'flat-setting-wrapper', style: { borderBottom: '1px solid var(--border-glass)', paddingBottom: 8, marginBottom: 8 } },
           h(LMStudioStatusRow, { label: 'Stare LM Studio (live)' })),
+        !search && section.keys.includes('memory.export_owner_names') && h('div', { className: 'flat-setting-wrapper', style: { borderBottom: '1px solid var(--border-glass)', paddingBottom: 8, marginBottom: 8 } },
+          h(ImportStatusRow, { label: 'Ultimul import' })),
         sectionSettings.map((s, i) => {
           return h('div', { key: i, className: 'flat-setting-wrapper', style: { borderBottom: '1px solid var(--border-glass)', paddingBottom: 8, marginBottom: 8 } },
             renderRow(
@@ -871,6 +947,16 @@ function MCPPage({ onToast }) {
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ name:'', transport:'stdio', command:'', url:'' });
+  // H548: the hub starts the server and lists its tools; it is saved only with the ones ticked here.
+  const [review, setReview] = useState(null);
+  const [chosen, setChosen] = useState([]);
+  const [asking, setAsking] = useState(false);
+  // H549: a look nobody waits for any more is given up, and the hub forgets it.
+  const look = useRef(null);
+  const shown = useRef(null);              // the review to end when the page goes away
+  const left = useRef(false);
+  const stopLook = () => { if (look.current) look.current.abort(); look.current = null; };
+  useEffect(() => () => { left.current = true; stopLook(); if (shown.current) dropReview(shown.current); }, []);
 
   const fetchServers = () => {
     setLoading(true);
@@ -884,16 +970,37 @@ function MCPPage({ onToast }) {
     const body = { name:form.name, transport:form.transport };
     if (form.transport === 'stdio') body.command = form.command;
     else body.url = form.url;
-    afetch('/api/admin/mcp', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
-      .then(r=>{if (!r.ok) return r.json().then(d=>{throw new Error(d.error)}); return r.json()})
-      .then(()=>{ onToast(_t('mcp.add_success')); setShowForm(false); setForm({name:'',transport:'stdio',command:'',url:''}); fetchServers(); })
-      .catch(e=>onToast(_t('admin.error_prefix')+e.message));
+    const mine = look.current = new AbortController();
+    setAsking(true);
+    reviewCall('', body, mine.signal)
+      .then(d=>{
+        if (mine.signal.aborted) { dropReview(d.review.id); return; }
+        if (d.review.state === 'ready') { showReview(d.review); return; }
+        endReview(d.review);
+        onToast(_t('admin.error_prefix')+(d.review.failure ? d.review.failure.message+' '+d.review.failure.fix : ''));
+      })
+      .catch(e=>{ if (!mine.signal.aborted) onToast(_t('admin.error_prefix')+e.message); })
+      .finally(()=>{ if (look.current === mine || !look.current) setAsking(false); });
+  };
+
+  const dropReview = (id) => { afetch('/api/admin/mcp/reviews/'+encodeURIComponent(id), {method:'DELETE'}).catch(()=>{}); };
+  const reviewCall = (path, body, signal) => afetch('/api/admin/mcp/reviews'+path, {method:'POST', signal, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
+    .then(r=>r.json().then(d=>{ if (!r.ok) { const err = new Error(d.message||d.error); err.review = d.review; throw err; } return d; }));
+  const showReview = (r) => { shown.current = r.id; setReview(r); setChosen(r.tools.filter(t=>t.suggested).map(t=>t.name)); };
+  const endReview = (r) => { shown.current = null; setReview(null); dropReview(r.id); };
+  const installReview = () => {
+    setAsking(true);
+    shown.current = null;                    // the owner asked for the install: leaving does not undo it
+    reviewCall('/'+encodeURIComponent(review.id)+'/install', {listing:review.listing, tools:chosen, trust:review.trust})
+      .then(()=>{ onToast(_t('mcp.add_success')); setReview(null); setShowForm(false); setForm({name:'',transport:'stdio',command:'',url:''}); fetchServers(); })
+      .catch(e=>{ if (left.current) dropReview(review.id); else shown.current = review.id; if (e.review && e.review.state === 'ready') showReview(e.review); onToast(_t('admin.error_prefix')+e.message); })
+      .finally(()=>setAsking(false));
   };
 
   const removeServer = (name) => {
     if (!confirm(_t('mcp.remove_confirm')+name+'?')) return;
     afetch(`/api/admin/mcp/${encodeURIComponent(name)}`, {method:'DELETE'})
-      .then(r=>r.json()).then(()=>{ onToast(_t('mcp.remove_success')); fetchServers(); })
+      .then(r=>r.json()).then(d=>{ onToast(d.ok ? _t('mcp.remove_success') : _t('admin.error_prefix')+(d.message||d.error)); fetchServers(); })
       .catch(e=>onToast(_t('admin.error_prefix')+e.message));
   };
 
@@ -943,7 +1050,21 @@ function MCPPage({ onToast }) {
           )),
         ),
 
-    showForm
+    review
+      ? h('div',{style:{background:'var(--bg-glass)',borderRadius:8,border:'1px solid var(--border-glass)',padding:12}},
+          h('div',{style:{fontSize:12,fontWeight:600,marginBottom:8}}, review.server+': '+_t('mcp.choose_tools')),
+          review.tools.map(t => h('label',{key:t.name,style:{display:'block',fontSize:12,padding:'3px 0',overflowWrap:'anywhere'}},
+            h('input',{type:'checkbox', checked:chosen.includes(t.name), disabled:asking || t.findings.length > 0,
+              onChange:()=>setChosen(chosen.includes(t.name) ? chosen.filter(n=>n!==t.name) : [...chosen, t.name])}),
+            ' ', t.name, ' · ', t.read_only ? _t('mcp.read_only') : _t('mcp.may_change'), t.description ? ' · '+t.description : '',
+            t.findings.length > 0 && h('span',{style:{color:'var(--red-alert)'}}, ' · '+_t('mcp.refused')+t.findings.join(', ')),
+          )),
+          h('div',{style:{display:'flex',gap:8,marginTop:8}},
+            h('button',{type:'button',className:'admin-btn is-primary',disabled:asking,onClick:installReview}, _t('mcp.install')+' ('+chosen.length+')'),
+            h('button',{type:'button',className:'admin-btn',disabled:asking,onClick:()=>endReview(review)}, _t('mcp.cancel')),
+          ),
+        )
+      : showForm
       ? h('form',{onSubmit:addServer, style:{background:'var(--bg-glass)',borderRadius:8,border:'1px solid var(--border-glass)',padding:12}},
           h('div',{style:{fontSize:12,fontWeight:600,marginBottom:8}}, _t('mcp.add_title')),
           h(InputRow,{label:_t('mcp.name'), value:form.name, onChange:v=>setForm({...form,name:v})}),
@@ -952,8 +1073,8 @@ function MCPPage({ onToast }) {
             ? h(InputRow,{label:_t('mcp.command'), value:form.command, onChange:v=>setForm({...form,command:v})})
             : h(InputRow,{label:_t('mcp.url'), value:form.url, onChange:v=>setForm({...form,url:v})}),
           h('div',{style:{display:'flex',gap:8,marginTop:8}},
-            h('button',{type:'submit',className:'admin-btn is-primary'}, _t('mcp.add_submit')),
-            h('button',{type:'button',className:'admin-btn', onClick:()=>setShowForm(false)}, _t('oracle.sync_btn') ? 'Anulează' : 'Anulează'),
+            h('button',{type:'submit',className:'admin-btn is-primary',disabled:asking}, _t('mcp.add_submit')),
+            h('button',{type:'button',className:'admin-btn', onClick:()=>{ stopLook(); setShowForm(false); }}, _t('oracle.sync_btn') ? 'Anulează' : 'Anulează'),
           ),
         )
       : h('button',{className:'admin-btn is-primary', onClick:()=>setShowForm(true)}, _t('mcp.add_btn')),

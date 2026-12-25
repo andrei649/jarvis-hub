@@ -31,6 +31,8 @@ export interface SafeDesktopRanStep {
 export interface SafeDesktopResult {
   ok?: boolean;
   reason?: string;
+  /** What to do about the reason, when the hub says it (which setting to fill in). */
+  detail?: string;
   task_id?: string;
   approval_required?: boolean;
   ran: SafeDesktopRanStep[];
@@ -41,6 +43,7 @@ const MAX_ACTION = 64;
 const MAX_ARGUMENT = 512;
 const MAX_TYPE_TEXT = 4_000;
 const MAX_REASON = 240;
+const MAX_DETAIL = 300;
 const MAX_TASK_ID = 128;
 const MAX_SOURCE = 64;
 const MAX_READ_TEXT = 1_000;
@@ -51,6 +54,8 @@ const APP_KEY = /^[a-z][a-z0-9_]{0,31}$/;
 const GOVERNANCE_REASONS = new Set([
   'approval_required',
   'desktop_host_disabled',
+  'desktop_app_launchers_not_set',
+  'app_not_allowlisted',
   'desktop_proposal_unavailable',
   'kernel_required',
   'injection_detected',
@@ -240,6 +245,8 @@ export function sanitizeDesktopResult(result: unknown): SafeDesktopResult {
   if (typeof result.ok === 'boolean') safe.ok = result.ok;
   const reason = boundedString(result.reason, MAX_REASON);
   if (reason !== undefined) safe.reason = reason;
+  const detail = boundedString(result.detail, MAX_DETAIL);
+  if (detail) safe.detail = detail;
   const taskId = boundedTaskId(result.task_id);
   if (taskId !== undefined) safe.task_id = taskId;
   if (result.approval_required === true || result.reason === 'approval_required') {

@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import socket
+import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +18,7 @@ from fastapi.testclient import TestClient
 from agents.cli.nerva import Context, main
 from agents.core.rooms import RoomAuthorityError, RoomStore
 from agents.core.routers import rooms as rooms_router
+from tests.test_profile_lifecycle_cli import run_cli
 
 
 def test_h657_full_two_host_failover_promotion_and_old_owner_fencing(tmp_path):
@@ -239,3 +244,137 @@ def test_h657_http_router_and_cli_round_trip(tmp_path, monkeypatch):
         f"/api/rooms/{rid}/promote",
         f"/api/rooms/{rid}/demote",
     ]
+
+
+# ── two profiles on one computer ─────────────────────────────────────────────────
+
+#: One profile's rooms in a process of its own: the real routes over the store the hub builds
+#: (``RoomStore()``: its default file and its default owner name), one JSON request per line.
+_PROFILE_ROOMS = """
+import json, sys
+from types import SimpleNamespace
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from agents.core.rooms import RoomStore
+from agents.core.routers import rooms
+from agents.core.routers._deps import admin_guard, user_guard
+
+async def answer(prompt, channel="room", agent_override=None):
+    return "noted"
+
+sys.modules["agents.web"] = SimpleNamespace(orch=SimpleNamespace(
+    rooms=RoomStore(), agents={"jarvis": object()}, handle_input=answer))
+app = FastAPI()
+app.include_router(rooms.router)
+app.dependency_overrides[user_guard] = app.dependency_overrides[admin_guard] = lambda: None
+client = TestClient(app)
+for line in sys.stdin:
+    method, path, body = json.loads(line)
+    got = client.request(method, "/api/rooms" + path, json=body)
+    print("ANSWER" + json.dumps([got.status_code, got.json()]), flush=True)
+"""
+
+
+class _ProfileRooms:
+    def __init__(self, tmp_path, name):
+        env = {k: v for k, v in os.environ.items()
+               if k.split("_", 1)[-1] not in {"PROFILE", "HOST_ID", "DEVICE_ID", "ENV", "MEMORY_DIR"}}
+        home = str(tmp_path / "home")
+        env.update(HOME=home, USERPROFILE=home, JARVIS_USER_HOME=home, JARVIS_PROFILE=name,
+                   JARVIS_HOME=str(tmp_path / "install"), JARVIS_TESTING="1", PYTHONUTF8="1")
+        self.process = subprocess.Popen([sys.executable, "-c", _PROFILE_ROOMS], env=env, text=True,
+                                        encoding="utf-8", stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        cwd=Path(__file__).resolve().parent.parent)
+
+    def ask(self, method, path="", body=None):
+        self.process.stdin.write(json.dumps([method, path, body]) + "\n")
+        self.process.stdin.flush()
+        for line in self.process.stdout:
+            if line.startswith("ANSWER"):
+                return tuple(json.loads(line[len("ANSWER"):]))
+        raise AssertionError(f"the profile's process ended: {self.process.wait(10)}")
+
+    def names(self):
+        return sorted(room["name"] for room in self.ask("GET")[1]["rooms"])
+
+    def close(self):
+        self.process.stdin.close()
+        self.process.wait(20)
+        self.process.stdout.close()
+
+
+def test_two_local_profiles_own_their_rooms_by_name_and_never_list_each_others(tmp_path):
+    for name in ("alpha", "beta"):
+        made = run_cli(tmp_path, "profile", "create", name)
+        assert made.returncode == 0, made.stderr
+    alpha, beta = _ProfileRooms(tmp_path, "alpha"), _ProfileRooms(tmp_path, "beta")
+    try:
+        room = alpha.ask("POST", "", {"name": "planning"})[1]["room"]
+        alpha.ask("POST", "", {"name": "only-alpha"})
+        beta.ask("POST", "", {"name": "only-beta"})
+        rid = room["id"]
+        assert room["authority_host"] == f"{socket.gethostname().strip()}/alpha"
+        assert alpha.ask("POST", f"/{rid}/message", {"message": "book the hall"})[0] == 200
+
+        # Separate data folders: a profile lists its own rooms, and nothing of the other's.
+        assert alpha.names() == ["only-alpha", "planning"] and beta.names() == ["only-beta"]
+        assert beta.ask("GET", f"/{rid}")[0] == 404
+        for name in ("alpha", "beta"):
+            assert (tmp_path / "install-profiles" / name / "rooms.json").is_file()
+        assert not (tmp_path / "install" / "rooms.json").exists()
+
+        # A page the owner hands over makes a replica, still shown as the first profile's.
+        page = alpha.ask("GET", f"/{rid}/log-page")[1]
+        assert beta.ask("POST", f"/{rid}/replicate", {"page": page})[0] == 200
+        assert beta.names() == ["only-beta", "planning"]
+        assert beta.ask("GET", f"/{rid}/replica-state")[1]["authority_host"].endswith("/alpha")
+
+        promoted = beta.ask("POST", f"/{rid}/promote", {"confirm": True})[1]
+        assert promoted["authority_host"] == f"{socket.gethostname().strip()}/beta"
+        assert promoted["lineage_event"]["prev_host"].endswith("/alpha")
+
+        # The old owner is refused: its next page by the new owner, then its own writes.
+        alpha.ask("POST", f"/{rid}/message", {"message": "still mine?"})
+        stale = alpha.ask("GET", f"/{rid}/log-page")[1]
+        assert beta.ask("POST", f"/{rid}/replicate", {"page": stale}) == (409, {
+            "ok": False, "error": "epoch_regression",
+            "detail": "page epoch 1 regresses below local epoch 2"})
+        assert alpha.ask("POST", f"/{rid}/demote", {"proof": promoted["fencing_proof"]})[0] == 200
+        status, refused = alpha.ask("POST", f"/{rid}/message", {"message": "and now?"})
+        assert status == 409 and refused["error"] == "room_fenced" and "/beta" in refused["detail"]
+        assert beta.ask("POST", f"/{rid}/message", {"message": "carry on"})[0] == 200
+        assert alpha.names() == ["only-alpha", "planning"]
+    finally:
+        alpha.close()
+        beta.close()
+
+
+@pytest.mark.parametrize("env, owner", [
+    ({}, "box"),                                                        # the default profile
+    ({"JARVIS_PROFILE": "default"}, "box"),
+    ({"JARVIS_PROFILE": "alpha"}, "box/alpha"),
+    ({"NERVA_PROFILE": "alpha"}, "box/alpha"),
+    ({"JARVIS_PROFILE": "alpha", "JARVIS_DEVICE_ID": "node"}, "node/alpha"),
+    ({"JARVIS_PROFILE": "alpha", "JARVIS_HOST_ID": "named"}, "named"),  # the owner's own word wins
+])
+def test_the_default_room_owner_names_the_machine_and_the_selected_profile(tmp_path, monkeypatch, env, owner):
+    for name in ("HOST_ID", "DEVICE_ID", "PROFILE"):
+        for prefix in ("JARVIS_", "NERVA_"):
+            monkeypatch.setenv(prefix + name, "")
+            monkeypatch.delenv(prefix + name)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(socket, "gethostname", lambda: "box")
+    assert RoomStore(tmp_path / "r.json").create("a")["authority_host"] == owner
+
+
+def test_a_long_machine_name_never_cuts_the_profile_off_the_owner(tmp_path, monkeypatch):
+    for name in ("JARVIS_HOST_ID", "NERVA_HOST_ID", "JARVIS_DEVICE_ID", "NERVA_DEVICE_ID"):
+        monkeypatch.setenv(name, "")
+    monkeypatch.setattr(socket, "gethostname", lambda: "h" * 120)
+    owners = []
+    for profile in ("alpha", "beta"):
+        monkeypatch.setenv("JARVIS_PROFILE", profile)
+        owners.append(RoomStore(tmp_path / f"{profile}.json").host_id)
+    assert [len(owner) for owner in owners] == [80, 80]
+    assert [owner.rsplit("/", 1)[1] for owner in owners] == ["alpha", "beta"]

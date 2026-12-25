@@ -1,7 +1,12 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { configure, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { renderApp } from '../../test/render';
 import { ADMIN_DEPARTMENTS, apiError, json, makeAdminUser, makeUser, mockFetch, ORG, shellRoutes, signedIn, type RouteHandler } from '../../test/mockApi';
+
+// On a busy machine the first render, and the lazy admin chunk before it, outlast the default
+// one-second wait. Each test file has its own module graph, so this changes no other file.
+configure({ asyncUtilTimeout: 4000 });
+beforeAll(async () => { await import('./AdminArea'); });
 
 function boot(path: string, routes: Record<string, RouteHandler>) {
   const mock = mockFetch({

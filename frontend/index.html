@@ -12,6 +12,140 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>NERVA · HUD</title>
+  <script id="nerva-recovery">
+    /* H210 — says so when the page cannot start, and holds the one budget of automatic reloads.
+       It is plain script in the page because it must work when no bundle file loads. The bundle
+       (src/crash-recovery.tsx) uses the same budget through window.__nervaRecovery, so the two
+       together reload at most twice in five minutes; without session storage, never. */
+    (function () {
+      var KEY = 'nerva:auto-reloads', WHY = 'nerva:auto-reload-why', MOST = 2, WITHIN = 5 * 60 * 1000;
+      var store = null, mounted = false, failed = false, leaving = false, seen = '';
+      try { store = window.sessionStorage; } catch (e) { /* storage is off: no automatic reload */ }
+
+      function recent() {
+        try {
+          return JSON.parse(store.getItem(KEY) || '[]').filter(function (at) {
+            return typeof at === 'number' && Date.now() - at < WITHIN;
+          });
+        } catch (e) { return null; }
+      }
+      function spend(why) {
+        var used = recent();
+        if (!used || used.length >= MOST) return false;
+        var next = JSON.stringify(used.concat(Date.now()));
+        try {
+          store.setItem(KEY, next);
+          store.setItem(WHY, JSON.stringify({ why: String(why).slice(0, 300), at: Date.now() }));
+          return store.getItem(KEY) === next;
+        } catch (e) { return false; }
+      }
+      var api = {
+        reload: function () { window.location.reload(); },
+        /* Whether the hub that serves this page answers, within five seconds. A proxy in front of a
+           stopped hub answers too, with an error. */
+        answers: function () {
+          return new Promise(function (done) {
+            var late = setTimeout(function () { done(false); }, 5000);
+            function end(up) { clearTimeout(late); done(up); }
+            try {
+              window.fetch((window.__NERVA_BASE_PATH__ || '') + '/healthz', { cache: 'no-store', credentials: 'omit' })
+                .then(function (res) { end(res.ok); }, function () { end(false); });
+            } catch (e) { end(false); }
+          });
+        },
+        /* Reload on its own if there is budget left, `may` allows it and the hub answers: a reload
+           without the hub would swap this page for the browser's error page. Resolves with
+           'reloading', or with why not: 'spent', 'held' or 'offline'. */
+        recover: function (why, may) {
+          if (leaving) return Promise.resolve('reloading');
+          var used = recent();
+          if (!used || used.length >= MOST) return Promise.resolve('spent');
+          if (may && !may()) return Promise.resolve('held');
+          return api.answers().then(function (up) {
+            if (leaving) return 'reloading';
+            if (!up) return 'offline';
+            if (may && !may()) return 'held';
+            if (!spend(why)) return 'spent';
+            leaving = true;
+            api.reload();
+            return 'reloading';
+          });
+        },
+        mounted: function () { mounted = true; },
+        /* Why the page reloaded itself just now, once; null when it did not. */
+        takeNote: function () {
+          try {
+            var note = JSON.parse(store.getItem(WHY) || 'null');
+            store.removeItem(WHY);
+            return note && typeof note.why === 'string' && typeof note.at === 'number' ? note : null;
+          } catch (e) { return null; }
+        },
+      };
+      window.__nervaRecovery = api;
+
+      function add(parent, tag, text) {
+        var el = document.createElement(tag);
+        if (text) el.textContent = text;
+        parent.appendChild(el);
+        return el;
+      }
+      function show(why, end) {
+        var root = document.getElementById('root');
+        if (mounted || !root) return;
+        root.textContent = '';
+        var box = add(root, 'div');
+        box.id = 'nerva-boot-failure';
+        box.setAttribute('role', 'alert');
+        box.style.cssText = 'max-width:42rem;margin:10vh auto;padding:24px;font:16px/1.5 system-ui,sans-serif;overflow-wrap:anywhere';
+        var words = {
+          en: end === 'offline'
+            ? ['Nerva could not start', 'The hub does not answer. Start Nerva on its machine, then reload this page.']
+            : end === 'slow'
+              ? ['Nerva is still loading', 'The page is taking longer than usual. It opens by itself when it is ready. You can also reload it.']
+              : ['Nerva could not start', 'The page did not load completely. If Nerva was just updated, wait for the update to finish, then reload. If this comes back, restart Nerva on its machine.'],
+          ro: end === 'offline'
+            ? ['Nerva nu a putut porni', 'Hubul nu răspunde. Pornește Nerva pe calculatorul lui, apoi reîncarcă pagina.']
+            : end === 'slow'
+              ? ['Nerva încă se încarcă', 'Pagina durează mai mult decât de obicei. Se deschide singură când e gata. O poți și reîncărca.']
+              : ['Nerva nu a putut porni', 'Pagina nu s-a încărcat complet. Dacă Nerva tocmai a fost actualizată, așteaptă să se termine actualizarea, apoi reîncarcă. Dacă problema revine, repornește Nerva pe calculatorul ei.'],
+        };
+        ['en', 'ro'].forEach(function (lang) {
+          var part = add(box, 'section');
+          part.lang = lang;
+          add(part, 'h1', words[lang][0]).style.fontSize = '1.25rem';
+          add(part, 'p', words[lang][1]);
+        });
+        var button = add(box, 'button', 'Reload · Reîncarcă');
+        button.type = 'button';
+        button.onclick = function () { api.reload(); };
+        if (why) add(box, 'pre', why).style.cssText = 'white-space:pre-wrap;font-size:13px';
+      }
+      function fail(why) {
+        if (mounted || failed) return;
+        failed = true;
+        api.recover(why).then(function (end) { if (end !== 'reloading') show(why, end); });
+      }
+      function empty() {
+        var root = document.getElementById('root');
+        return !mounted && !!root && !root.firstChild;
+      }
+      function later(why) {
+        if (mounted || seen) return;
+        seen = String(why || 'Unknown error').slice(0, 300);
+        setTimeout(function () { if (empty()) fail(seen); }, 3000);   // an error that did not stop the start is not one
+      }
+      window.addEventListener('error', function (event) {
+        var from = event.target;
+        if (from && from.tagName === 'SCRIPT') {
+          if (from.type === 'module') fail('Did not load: ' + String(from.src).split('/').pop());
+        } else if (event.message) later(event.message);
+      }, true);
+      window.addEventListener('unhandledrejection', function (event) {
+        later(event.reason && event.reason.message);
+      });
+      setTimeout(function () { if (!failed && empty()) show(seen, 'slow'); }, 20000);
+    })();
+  </script>
 </head>
 <body>
   <div id="root"></div>

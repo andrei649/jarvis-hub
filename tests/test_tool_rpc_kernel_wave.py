@@ -106,3 +106,51 @@ def test_real_bound_kernel_halt_blocks_gated_tool(tmp_path, monkeypatch):
     kill.disengage("global")
     ok = asyncio.run(srv.handle({"tool": "danger", "args": {}}))
     assert ok["reason"] == "approval_required" and enq         # released → enqueued
+
+
+# ── the hub's composition: the kernel behind the worker's mediation bridge ───────────
+@pytest.mark.parametrize("before", [None, "desktop.step"])
+def test_a_gated_call_behind_the_worker_bridge_leaves_a_card_decided_on_its_own_bytes(
+        tmp_path, monkeypatch, before):
+    """The ``tool.rpc`` check is about the call. The card is a ``toolrpc.<name>`` task, and
+    the kernel decides again on exactly what is queued, whatever it was asked before."""
+    monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
+    from types import SimpleNamespace
+
+    from agents.core.autonomy.policy import AutonomyPolicy
+    from agents.core.autonomy.queue import TaskQueue
+    from agents.core.autonomy.worker import AutonomyWorker
+    from agents.core.autonomy_coordinator import AutonomyCoordinator
+
+    spy = _SpyKernel(verdict=Verdict.GRANT)
+    queue = TaskQueue(str(tmp_path / "autonomy.db")).initialize()
+    worker = AutonomyWorker(queue, policy=AutonomyPolicy())
+    worker.bind_mediation(spy, None)
+    orch = SimpleNamespace(agents={}, autonomy=worker, autonomy_queue=queue,
+                           secret_broker=None, intent_log=None)
+    AutonomyCoordinator(orch)._wire_agent_tool_runtime(action_kernel=worker.kernel_gate)
+
+    async def danger(args):
+        raise AssertionError("ran without approval")
+
+    orch.tool_rpc.register_tool("danger", danger, gated=True)
+
+    async def call(value):
+        if before:
+            worker.kernel_gate(Action(kind=before, title="an earlier step"))
+        return await orch.tool_rpc.handle({"tool": "danger", "args": {"k": value}})
+
+    try:
+        out = asyncio.run(call("v"))
+        assert out["reason"] == "approval_required", out
+        (card,) = queue.list(status="blocked")
+        assert card.id == out["task_id"] and card.payload["args"] == {"k": "v"}
+        check, decided = spy.calls[-2:]
+        assert (check.kind, check.payload["args_keys"]) == ("tool.rpc", ["k"])
+        assert (decided.kind, decided.title, decided.payload) == (card.kind, card.title, card.payload)
+
+        spy._v = Verdict.DENY
+        assert asyncio.run(call("w"))["reason"] == "kernel_denied"
+        assert len(queue.list()) == 1
+    finally:
+        queue.close()

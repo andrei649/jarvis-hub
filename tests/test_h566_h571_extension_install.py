@@ -113,7 +113,8 @@ class LocalRunner:
         if inner[:2] == ["python", "-I"] and inner[2].startswith("/workspace/contract/"):
             script = Path(mounts["/workspace/contract"]) / Path(inner[2]).name
             local = self.scratch / f"{container_name}.py"
-            local.write_text(script.read_text().replace("/workspace/source", Path(source).as_posix()))
+            text = script.read_text().replace("/workspace/source", Path(source).as_posix())
+            local.write_text(text.replace("/workspace/contract", script.parent.as_posix()))
             inner[2] = str(local)
         inner = [sys.executable if part == "python" else part.replace("/workspace/source", source)
                  for part in inner]
@@ -495,6 +496,110 @@ async def test_the_installed_package_still_needs_consent_then_activates_as_decla
     activation = await runtime.activate(authored.manifest)
     assert activation.as_dict()["callable_tools"] == ["boats.summarize"] and activation.version == "1.2.0"
     assert await runtime.dispatch("boats.summarize", {"text": "a blue boat"}) == {"summary": "a blue boat"}
+
+
+def _files(root: Path) -> dict:
+    return {path.relative_to(root).as_posix(): path.read_bytes()
+            for path in sorted(root.rglob("*")) if path.is_file()}
+
+
+@pytest.mark.asyncio
+async def test_an_extension_of_one_profile_is_absent_from_every_other_profile(tmp_path, monkeypatch):
+    """One installation, two named profiles, every store at its own default place."""
+    from agents.core.acquisition.runtime import AcquisitionRuntime
+    from agents.core.commands import build_default_registry
+    from agents.core.extensions.events import EXTENSION_EVENTS
+    from agents.core.paths import data_path
+
+    (tmp_path / "scratch").mkdir()
+    runner = LocalRunner(tmp_path / "scratch")
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "install"))
+    monkeypatch.setattr(web, "ADMIN_TOKEN", "a")
+    monkeypatch.setattr(web, "USER_TOKEN", "")
+    monkeypatch.setattr(EXTENSION_EVENTS, "bus", None)
+    monkeypatch.setattr(plugins, "_extension_sandbox_runner", lambda: runner)
+    monkeypatch.setattr("agents.core.acquisition.sandbox_profile.DockerSandboxRunner", lambda **_kw: runner)
+    app = FastAPI()
+    app.include_router(plugins.router)
+    http = httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test",
+                             headers={"X-Admin-Token": "a"})
+
+    def start(profile, *, enabled=True):
+        """A start of the hub on *profile*, composed as the hub composes it."""
+        monkeypatch.setenv("JARVIS_PROFILE", profile)
+        here = SimpleNamespace(on=enabled, tasks=[], tool_rpc=ToolRPCServer())
+        here.acquisition = AcquisitionRuntime(enabled=lambda: here.on, commands=build_default_registry())
+        here.acquisition.bind_promotion(
+            tool_rpc=here.tool_rpc, kernel_gate=lambda payload: "queue",
+            marketplace=SkillMarketplace(skills_dir=str(data_path("skills")), db_path=str(data_path("market.db"))),
+            profile=AcquisitionSandboxProfile(image=PINNED_IMAGE))
+        here.acquisition.ensure_promotion()
+        here.orch = SimpleNamespace(
+            acquisition=here.acquisition, commands=here.acquisition.commands, intent_log=None,
+            autonomy=SimpleNamespace(govern_enqueue=lambda **task: here.tasks.append(task) or len(here.tasks)))
+        monkeypatch.setattr(web, "orch", here.orch)
+        return here
+
+    async def post(what, **body):
+        return (await http.post(f"/api/plugins/extensions/{what}", json={"manifest": DESCRIPTOR, **body})).json()
+
+    async def listed():
+        return (await http.get("/api/plugins/extensions")).json()
+
+    async def summarize(here):
+        return await here.tool_rpc.handle({"tool": "boats.summarize", "args": {"text": "a blue boat"}})
+
+    profiles = tmp_path / "install-profiles"
+    provision = {"key_id": "owner", "version": 1, "key": b"k" * 32}
+
+    # The first profile: installed on its card, consented to, activated, and called.
+    one = start("one")
+    ManagedSigningKeyStore().provision(**provision)
+    assert (await post("install", source=SOURCE, test=TEST))["pending"] == 1
+    assert (await irreversible.execute(_task(one), orch=one.orch))["status"] == "installed"
+    assert (await post("consent"))["consent"] == "granted"
+    # Switched off, the same installed and consented package is neither listed nor activated.
+    one = start("one", enabled=False)
+    assert await listed() == {"mode": "inspection_only", "extensions": [], "reason": "acquisition_disabled"}
+    assert (await post("activate"))["ok"] is False and not one.tool_rpc.allows("boats.summarize")
+    one = start("one")
+    before = one.tool_rpc.tools()
+    assert (await post("activate"))["activation"]["callable_tools"] == ["boats.summarize"]
+    [row] = (await listed())["extensions"]
+    assert (row["id"], row["callable_tools"], row["reason"]) == ("boats", ["boats.summarize"], "activated")
+    added = [tool for tool in one.tool_rpc.tools() if tool not in before]
+    assert [tool["name"] for tool in added] == ["boats.summarize"]          # its declared tool and no other
+    answer = await summarize(one)
+    assert answer["ok"] is True and answer["result"] == {"summary": "a blue boat"}, answer
+    of_one = _files(profiles / "one")
+
+    # The second profile, on the same installation: none of it.
+    two = start("two")
+    ManagedSigningKeyStore().provision(**provision)       # the key alone brings no package with it
+    ran = len(runner.runs)
+    assert (await listed())["extensions"] == [] and AcquiredPackageStore(signing=ManagedSigningKeyStore()).get("boats") is None
+    assert (await post("consent", preview=True))["consent"] == "not_granted"
+    refused = await post("activate")
+    assert refused == {"ok": False, "reason": "consent_required"}
+    # Consenting there does not reach the package of the first profile either.
+    assert (await post("consent"))["consent"] == "granted"
+    assert await post("activate") == {"ok": False, "reason": "package_unavailable"}
+    assert not two.tool_rpc.allows("boats.summarize") and (await summarize(two))["ok"] is False
+    assert len(runner.runs) == ran and _files(profiles / "one") == of_one
+    of_two = _files(profiles / "two")
+
+    # Back in the first one: still there after the switch, and taking it back stays there.
+    one = start("one")
+    assert (await post("consent", preview=True))["consent"] == "granted"
+    assert (await post("activate"))["ok"] is True and one.tool_rpc.allows("boats.summarize")
+    assert (await post("consent", revoke=True))["revoked"] is True
+    assert not one.tool_rpc.allows("boats.summarize") and (await summarize(one))["ok"] is False
+    assert await post("activate") == {"ok": False, "reason": "consent_required"}
+    assert of_two and _files(profiles / "two") == of_two
+    start("two")
+    assert (await post("consent", preview=True))["consent"] == "granted"      # its own answer, not the first one's
+    assert not (tmp_path / "install").exists()                              # nor the default profile's folder
+    await http.aclose()
 
 
 # ── security review fixes (repros r1-r6 made permanent) ──────────────────────

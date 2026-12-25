@@ -34,6 +34,7 @@ function setup(status: { enabled: boolean; ready: boolean; reason?: string }) {
   fetchOnce.mockImplementation(async (path, opts) => {
     if (path === '/api/hermes/status') return response(status);
     if (path === '/api/hermes/catalog') return response(catalog);
+    if (path === '/api/hermes/ws/ticket') return response({ ticket: 'a'.repeat(64) });
     if (path === '/api/hermes/approvals') return response({ tasks: [], total: 0 });
     if (path === '/api/hermes/rpc' && opts?.body && typeof opts.body === 'object') {
       const body = opts.body as { method: string; params: unknown };
@@ -114,7 +115,7 @@ describe('HermesRuntimePanel', () => {
     await waitFor(() => expect(sockets).toHaveLength(1));
     expect(sockets[0].url).toMatch(/^ws:\/\/localhost:\d+\/api\/hermes\/ws$/);
     expect(sockets[0].url).not.toContain('owner-token');
-    expect(sockets[0].protocols).toEqual(['hermes-runtime-v1', 'nerva-admin.owner-token']);
+    expect(sockets[0].protocols).toEqual(['hermes-runtime-v1', 'nerva-ticket.' + 'a'.repeat(64)]);
     sockets[0].onmessage?.({ data: JSON.stringify({
       jsonrpc: '2.0', id: 'upstream-1', generation: 'abc123',
       method: 'approval.request', params: { tool: 'read' },

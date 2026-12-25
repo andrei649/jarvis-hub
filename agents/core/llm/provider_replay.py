@@ -102,6 +102,24 @@ def validate_history(messages, *, owner, provider, model):
         raise ReplayRefused()
 
 
+def has_tool_calls(messages):
+    return any(message.get('tool_calls') for message in messages)
+
+
+def drop_replay(messages):
+    """Leave the plain transcript when another provider continues the turn (H374).
+
+    The opaque output only means something to the provider that wrote it. The calls,
+    their arguments and their results stay in the ordinary fields.
+    """
+    for index, message in enumerate(messages):
+        if KEY in message:
+            messages[index] = {key: value for key, value in message.items() if key != KEY}
+    life = active_replay()
+    if life is not None:
+        life.expected.clear()
+
+
 def replay_size(messages):
     total = 0
     for message in messages:

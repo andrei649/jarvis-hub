@@ -89,3 +89,65 @@ it('renders full English copy when ?lang=en is passed without writing to localSt
     w.close();
   }
 });
+
+/** api.js as the hub serves it, over a hub that answers the map only to `accepts`, and other routes to anyone. */
+function hubApi(saved, accepts) {
+  const dom = new JSDOM('<head><meta name="jarvis-os-hub" content=""></head>', {
+    runScripts: 'outside-only', url: 'http://localhost/os/?view=local',
+  });
+  const w = dom.window;
+  for (const [key, value] of Object.entries(saved)) w.localStorage.setItem(key, value);
+  w.eval(fs.readFileSync(path.join(root, 'js/api.js'), 'utf8').replace(/^export /gm, '')
+    + '\nwindow.api = { apiGet, apiPost };');
+  const sent = [];
+  w.fetch = async (url, { method = 'GET', headers = {}, body } = {}) => {
+    if (url === '/api/auth/session') return { ok: true, status: 200, json: async () => ({ signed_in: false }) };
+    sent.push([method, url, headers['X-Admin-Token'], body]);
+    const ok = !url.startsWith('/api/os/local-map') || accepts(headers);
+    return { ok, status: ok ? 200 : 403, clone() { return this; }, json: async () => ({ ok, detail: '' }) };
+  };
+  return { api: w.api, sent, storage: w.localStorage, close: () => w.close() };
+}
+
+it('asks for the map with the owner token that the HUD keeps, and sends that token to no other route', async () => {
+  const { api, sent, close } = hubApi({ 'hud.admin_token': 'owner' }, headers => headers['X-Admin-Token'] === 'owner');
+  try {
+    const choice = { folder: '/vault', includePrivate: true };
+    expect((await api.apiPost('/local-map', choice)).ok).toBe(true);
+    expect((await api.apiGet('/local-map?since=first')).ok).toBe(true);
+    await api.apiGet('/status');
+    const body = JSON.stringify(choice);
+    expect(sent).toEqual([['POST', '/api/os/local-map', undefined, body], ['POST', '/api/os/local-map', 'owner', body],
+      ['GET', '/api/os/local-map?since=first', 'owner', undefined], ['GET', '/api/os/status', undefined, undefined]]);
+  } finally { close(); }
+});
+
+it('leaves an owner token at home where the map answers without one, and gives up where it is refused', async () => {
+  const signedIn = hubApi({ 'hud.admin_token': 'old' }, headers => !headers['X-Admin-Token']);
+  const refused = hubApi({ 'hud.admin_token': 'old' }, () => false);
+  const guest = hubApi({ 'hud.user_token': 'guest' }, () => false);
+  try {
+    expect((await signedIn.api.apiGet('/local-map')).ok).toBe(true);
+    expect(signedIn.sent).toEqual([['GET', '/api/os/local-map', undefined, undefined]]);
+    for (const { api, sent } of [refused, guest]) {
+      const before = sent.length;
+      expect((await api.apiGet('/local-map')).status).toBe(403);
+      expect((await api.apiGet('/local-map')).status).toBe(403);
+      // A refused token is offered once, not again with each automatic refresh.
+      expect(sent.slice(before).map(([, , token]) => token)).toEqual(sent === refused.sent ? [undefined, 'old', undefined] : [undefined, undefined]);
+    }
+  } finally { signedIn.close(); refused.close(); guest.close(); }
+});
+
+it('stops using an owner token that was taken out of this browser, and takes the one that replaced it', async () => {
+  let current = 'owner';
+  const { api, sent, storage, close } = hubApi({ 'hud.admin_token': current }, headers => headers['X-Admin-Token'] === current);
+  try {
+    expect((await api.apiGet('/local-map')).ok).toBe(true);
+    storage.setItem('hud.admin_token', '');
+    expect((await api.apiGet('/local-map')).status).toBe(403);
+    storage.setItem('hud.admin_token', current = 'next');
+    expect((await api.apiGet('/local-map')).ok).toBe(true);
+    expect(sent.map(([, , token]) => token)).toEqual([undefined, 'owner', undefined, undefined, 'next']);
+  } finally { close(); }
+});

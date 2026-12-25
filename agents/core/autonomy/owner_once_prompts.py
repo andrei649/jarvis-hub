@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from ..approval_outcomes import ApprovalTurnContext, current_approval_turn
+from ..first_action import note_decision
 from ..native_human_wait import native_human_wait_window
 from ..owner_once_context import OwnerReplySource, current_owner_reply_source
 from .decision_reasons import normalize_reason
@@ -549,6 +550,8 @@ class OwnerOncePrompts:
                 self.queue.revoke_owner_once(prompt.offer, reason='owner-waiter-unavailable')
                 self._wake(prompt, None)
                 return None
+            if choice == 'once':   # this yes does not pass through the worker's decision
+                note_decision(lambda: self.queue.get(prompt.offer.task_id))
             return 'accepted' if choice == 'once' else 'rejected'
         except BaseException:
             with self._lock:

@@ -24,6 +24,11 @@ the local application configuration for this installation and profile. Connect e
 installation separately. No vault or personal configuration is distributed with the app.
 The assistant view at `/os/?view=assistant` continues to use its own filtered index.
 Connecting the local map does not grant chat, Workshop, or cloud models additional note access.
+A note that the assistant leaves out, such as one with `privacy: private` in its header, is read for
+its links only. The map does not add its text to a chat, log, export or backup. Text that the assistant
+read before you marked the note private stays in the chats and backups made then. If the hub has an admin
+token, enter it once in the **Admin token** field of the `/admin` page: the map uses the token that this
+browser keeps, or your signed-in session.
 This viewer is desktop-only while mobile development is frozen.
 
 ## Quick Start
@@ -241,7 +246,7 @@ Omit `q` for the opening of the note.
 2. **Unified Multi-Platform AI Hub (`⚙️ Settings → AI Connections`)**
    - **Anthropic Subscription (Claude Code CLI `claude -p`)**: Optional cloud connector requiring explicit cloud chat consent. Click **Sign in with Claude Subscription** in Settings to authenticate via browser OAuth; sign-in alone does not enable chat dispatch.
    - **Local Ollama Runtime**: Auto-detects local models (`qwen3.5:4b`, `qwen3.5:0.8b`) at `http://127.0.0.1:11434` for immediate on-device private chat + RAG.
-   - **Cloud & Custom Connectors**: Ready for Anthropic Console API, OpenAI/ChatGPT, Google Gemini, OpenRouter / Bonobo RTX 5090 LM Studio, and ElevenLabs TTS.
+   - **Cloud & Custom Connectors**: Ready for Anthropic Console API, OpenAI/ChatGPT, Google Gemini, OpenRouter / Bonobo RTX 5090 LM Studio, and ElevenLabs TTS. Requests to `openrouter.ai` go only to providers that do not store or train on prompts; `"openrouterDataCollection": "allow"` in `config.json` lifts that.
 
 3. **Clean Homescreen + Dedicated `⚙️ Settings` Drawer**
    - Keeps the main galaxy homescreen focused on Search, Inspector, and Top Hubs while housing all **3D Galaxy Forces**, **Render Layers**, **Color Themes**, and **HUD Visibility Toggles** inside **⚙️ Settings → Visual Customizations**.

@@ -10,7 +10,6 @@ import asyncio
 import base64
 import json
 import math
-import os
 import secrets
 import time
 from collections.abc import Mapping
@@ -20,6 +19,9 @@ from typing import Any
 from urllib.parse import parse_qs, parse_qsl, unquote, urlsplit
 
 import httpx
+
+from agents.core import outbound
+from agents.core.env_config import process_env
 
 from .nous_credentials import NousAuthStore, usable_inference_token
 
@@ -199,9 +201,7 @@ def _nonempty(value: Any, *, limit: int = 4096) -> str | None:
 
 def _transport_factory() -> httpx.AsyncBaseTransport:
     """Native default; tests may replace this with a synthetic MockTransport."""
-    from agents.core.tls_trust import tls_verify
-
-    return httpx.AsyncHTTPTransport(verify=tls_verify(), trust_env=False, retries=0)
+    return outbound.transport(public=True)
 
 
 class _GuardedTransport(httpx.AsyncBaseTransport):
@@ -229,7 +229,7 @@ class NousAuthService:
         clock=None,
     ):
         self.store = store if store is not None else NousAuthStore()
-        self.env = os.environ if env is None else env
+        self.env = process_env if env is None else env
         self._default_client_factory = client_factory is None
         if client_factory is None:
             from .egress import llm_async_client

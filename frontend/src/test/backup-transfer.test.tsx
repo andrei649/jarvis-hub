@@ -1,13 +1,14 @@
 // @ts-nocheck
 /* H162 — the Backup panel restores (through a card), downloads, uploads and lists checkpoints.
    fetch is mocked per URL. */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { BackupPanel } from '../gap';
 import { restoreQueuedNote } from '../panels/backup-transfer';
 
 beforeEach(() => { try { localStorage.clear(); } catch { /* ignore */ } });
+afterEach(() => { vi.restoreAllMocks(); document.querySelectorAll('iframe').forEach((f) => f.remove()); });
 
 const NAME = 'jarvis-backup-20261111T000000_000000Z_abcdef.tar.gz';
 
@@ -84,13 +85,120 @@ describe('BackupPanel — H162 restore, download, upload, checkpoints', () => {
     } finally { HTMLAnchorElement.prototype.click = orig; }
   });
 
-  it('with a header token and no streaming API, refuses instead of buffering', async () => {
+  /* jsdom has no form navigation: `submit` stands in for the browser and sees what it would send. */
+  function browserForm(answer?: (frame: HTMLIFrameElement) => void) {
+    const sent: any[] = [];
+    vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(function (this: HTMLFormElement) {
+      const frame = document.querySelector(`iframe[name="${this.target}"]`) as HTMLIFrameElement;
+      sent.push({ action: this.getAttribute('action'), method: this.method, target: this.target,
+        fields: [...new FormData(this).entries()], framed: !!frame && frame.hidden });
+      answer?.(frame);
+    });
+    return sent;
+  }
+
+  it('with a header token and neither a picker nor a worker, the browser saves it with a one-use ticket', async () => {
     localStorage.setItem('hud.admin_token', 'adm');
-    const fn = route([]);
+    const fn = route([['/api/admin/backup/download-ticket', { method: 'POST', reply: { body: { ticket: 'one-use', expires_in: 60 } } }]]);
+    const sent = browserForm();
+    render(<BackupPanel />);
+    const button = await screen.findByLabelText(`download ${NAME}`);
+    vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 200 });
+    try {
+      fireEvent.click(button);
+      await waitFor(() => expect(sent).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(3000);
+      await waitFor(() => expect(screen.getByText(new RegExp(`download of ${NAME} requested`))).toBeTruthy());
+    } finally { vi.useRealTimers(); }
+    const asked = calls(fn, '/api/admin/backup/download-ticket', 'POST');
+    expect(asked).toHaveLength(1);
+    expect(asked[0][1].headers['X-Admin-Token']).toBe('adm');
+    expect(JSON.parse(asked[0][1].body)).toEqual({ name: NAME });
+    expect(sent[0]).toMatchObject({ action: '/api/backup/download', method: 'post', framed: true, fields: [['ticket', 'one-use']] });
+    expect(document.querySelector('form[action="/api/backup/download"]')).toBeNull();
+    expect(calls(fn, '/api/admin/backup/download?', 'GET')).toHaveLength(0);   // never fetched into the page
+  });
+
+  it('says why when the hub refuses the ticket form', async () => {
+    localStorage.setItem('hud.admin_token', 'adm');
+    route([['/api/admin/backup/download-ticket', { method: 'POST', reply: { body: { ticket: 'late' } } }]]);
+    browserForm((frame) => {
+      frame.dispatchEvent(new Event('load'));       // the empty frame's own load says nothing
+      Object.defineProperty(frame, 'contentDocument', { value: { URL: 'http://localhost/api/backup/download',
+        body: { textContent: '{"error":"this download link has expired or was already used"}' } } });
+      frame.dispatchEvent(new Event('load'));
+    });
     render(<BackupPanel />);
     fireEvent.click(await screen.findByLabelText(`download ${NAME}`));
-    await waitFor(() => expect(screen.getByText(/not downloaded · .*cannot stream/)).toBeTruthy());
-    expect(calls(fn, '/api/admin/backup/download', 'GET')).toHaveLength(0);
+    expect(await screen.findByText(/not downloaded · this download link has expired or was already used/)).toBeTruthy();
+    expect(document.querySelector('iframe')).toBeNull();
+  });
+
+  it('a refusal that comes after the wait still replaces the note', async () => {
+    localStorage.setItem('hud.admin_token', 'adm');
+    route([['/api/admin/backup/download-ticket', { method: 'POST', reply: { body: { ticket: 'late' } } }]]);
+    let frame: any;
+    const sent = browserForm((f) => { frame = f; });
+    render(<BackupPanel />);
+    const button = await screen.findByLabelText(`download ${NAME}`);
+    vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 200 });
+    try {
+      fireEvent.click(button);
+      await waitFor(() => expect(sent).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(3000);
+      await waitFor(() => expect(screen.getByText(new RegExp(`download of ${NAME} requested`))).toBeTruthy());
+      await vi.advanceTimersByTimeAsync(60000);            // a busy hub answers a minute later
+      expect(document.contains(frame)).toBe(true);         // taking the frame away would end the request
+      Object.defineProperty(frame, 'contentDocument', { value: { URL: 'http://localhost/api/backup/download',
+        body: { textContent: '{"detail":"too many requests"}' } } });
+      frame.dispatchEvent(new Event('load'));
+      await waitFor(() => expect(screen.getByText(/not downloaded · too many requests/)).toBeTruthy());
+    } finally { vi.useRealTimers(); }
+    expect(document.querySelector('iframe')).toBeNull();
+  });
+
+  it('a worker that cannot take the stream hands over to one ticket', async () => {
+    localStorage.setItem('hud.admin_token', 'adm');
+    const postMessage = vi.fn(() => { throw new DOMException('streams cannot be transferred', 'DataCloneError'); });
+    const had = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
+    Object.defineProperty(navigator, 'serviceWorker', { configurable: true,
+      value: { controller: { scriptURL: new URL('/sw-v2.js', location.origin).href, postMessage } } });
+    try {
+      const fn = route([['/api/admin/backup/download-ticket', { method: 'POST', reply: { body: { ticket: 'one-use' } } }]]);
+      const answer = fn.getMockImplementation();
+      fn.mockImplementation((url: any, init: any) => String(url).includes('/backup/download?')
+        ? Promise.resolve(new Response('x', { headers: { 'Content-Type': 'application/octet-stream',
+          'Content-Disposition': `attachment; filename="${NAME}"` } })) : answer(url, init));
+      const sent = browserForm();
+      render(<BackupPanel />);
+      fireEvent.click(await screen.findByLabelText(`download ${NAME}`));
+      await waitFor(() => expect(sent).toHaveLength(1));
+      expect(postMessage).toHaveBeenCalledOnce();
+      expect(calls(fn, '/api/admin/backup/download-ticket', 'POST')).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ action: '/api/backup/download', fields: [['ticket', 'one-use']] });
+    } finally {
+      if (had) Object.defineProperty(navigator, 'serviceWorker', had); else delete (navigator as any).serviceWorker;
+    }
+  });
+
+  it('says why when no ticket is given', async () => {
+    localStorage.setItem('hud.admin_token', 'adm');
+    route([['/api/admin/backup/download-ticket', { method: 'POST', reply: { status: 404, body: { error: 'backup not found' } } }]]);
+    const sent = browserForm();
+    render(<BackupPanel />);
+    fireEvent.click(await screen.findByLabelText(`download ${NAME}`));
+    expect(await screen.findByText(/not downloaded · backup not found/)).toBeTruthy();
+    expect(sent).toHaveLength(0);
+  });
+
+  it('a stored guest token does not stand in the way of the owner session', async () => {
+    localStorage.setItem('hud.user_token', 'guest');
+    const clicked = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    route([]);
+    render(<BackupPanel />);
+    fireEvent.click(await screen.findByLabelText(`download ${NAME}`));
+    expect(await screen.findByText(new RegExp(`download of ${NAME} started in your browser`))).toBeTruthy();
+    expect(clicked).toHaveBeenCalledOnce();
   });
 
   it('with a header token, streams the body into the file the owner picked', async () => {
@@ -140,6 +248,23 @@ describe('BackupPanel — H162 restore, download, upload, checkpoints', () => {
     fireEvent.click(screen.getByText('ask to restore'));
     await waitFor(() => expect(calls(fn, '/api/admin/backup/restore', 'POST')).toHaveLength(1));
     expect(JSON.parse(calls(fn, '/api/admin/backup/restore', 'POST')[0][1].body)).toEqual({ name: NAME, replace_credentials: true });
+  });
+
+  it('asks to remove what was made since the backup only when the owner ticks it, and never of a quick snapshot', async () => {
+    const quick = 'jarvis-backup-quick-20261111T000000_000000Z_abcdef.tar.gz';
+    const fn = route([
+      ['/api/admin/backup/restore', { method: 'POST', reply: { status: 202, body: { pending: 6, restart: 'self' } } }],
+      ['/api/admin/backup', { method: 'GET', reply: { body: { backups: [{ name: NAME, bytes: 2048 }, { name: quick, bytes: 9, quick: true }] } } }],
+    ]);
+    render(<BackupPanel />);
+    fireEvent.click(await screen.findByLabelText(`also remove files made since ${NAME}`));
+    expect(screen.queryByLabelText(`also remove files made since ${quick}`)).toBeNull();
+    fireEvent.click(screen.getByLabelText(`restore ${NAME}`));
+    expect(screen.getByText(/and remove every file made since it/)).toBeTruthy();
+    fireEvent.change(await screen.findByPlaceholderText('RESTORE'), { target: { value: 'RESTORE' } });
+    fireEvent.click(screen.getByText('ask to restore'));
+    await waitFor(() => expect(calls(fn, '/api/admin/backup/restore', 'POST')).toHaveLength(1));
+    expect(JSON.parse(calls(fn, '/api/admin/backup/restore', 'POST')[0][1].body)).toEqual({ name: NAME, replace_credentials: false, exact: true });
   });
 
   it('uploads a file as a raw PUT and reports the drilled, listed name', async () => {

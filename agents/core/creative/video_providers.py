@@ -24,6 +24,8 @@ provider resolver (``hermes_cli.runtime_provider``) and uses ``requests`` direct
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import importlib
 import logging
 import math
@@ -33,6 +35,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agents.core.env_config import env_str
+from agents.core.llm import key_pools
 
 logger = logging.getLogger("jarvis.creative.video_providers")
 
@@ -129,7 +132,24 @@ def chosen() -> str:
 
 def key_set(name: str) -> bool:
     row = PROVIDERS.get(name)
-    return bool(row and str(env_str(row.key, "") or "").strip())
+    return bool(row and key_of(name))
+
+
+#: The adopted video providers that are also model providers: their key is their pool's (H372).
+POOLED = frozenset({"xai", "deepinfra"})
+
+
+def key_of(name: str) -> str:
+    """The key a video request of this provider takes now, or ``""``: for a model provider the
+    first of its pool that does not rest (added keys count, removed ones do not)."""
+    if name in POOLED:
+        return key_pools.ready_key(name)
+    return str(env_str(PROVIDERS[name].key, "") or "").strip()
+
+
+def accounts_of(name: str) -> str:
+    """What an approval is bound to: the provider's key, or every key of its pool."""
+    return key_pools.PoolKey(name).accounts() if name in POOLED else key_of(name)
 
 
 class VideoRequestError(ValueError):
@@ -392,6 +412,47 @@ def normalize_request(args: dict) -> dict:
     return body
 
 
+@functools.cache
+def request_shape(name: str) -> dict[str, Any]:
+    """H296 — what :func:`normalize_request` takes for one provider, asked of it argument by
+    argument, so what a model is told and what is refused cannot drift apart: ``models``,
+    ``resolutions``, ``aspect_ratios``, ``operations``, ``seconds`` (the longest), ``required``
+    and ``unused`` (arguments it always refuses). Fixed for one release: nothing here is live."""
+    row = PROVIDERS[name]
+    models = sorted({"fal": FAL_PRICES, "xai": XAI_PRICES, "deepinfra": DEEPINFRA_PRICES}[name])
+    base = {"provider": name, "prompt": "x"}
+
+    def asked(**more: Any) -> list[dict]:
+        bodies = []
+        for model in models:
+            with contextlib.suppress(VideoRequestError):
+                bodies.append(normalize_request({**base, "model": model, "duration": 5, **more}))
+        return bodies
+
+    image = "0" * 32
+    samples = {"image": image, "reference_images": [image], "negative_prompt": "x", "seed": 1, "audio": True}
+    unused = [key for key, value in samples.items() if not asked(**{key: value})]
+    if row.operations == ("generate",):
+        unused += ["operation", "source_task_id"]
+    required = ["prompt"]
+    whole = {"model": models[0], "duration": 5}
+    for key in whole:
+        try:
+            normalize_request({**base, **{other: value for other, value in whole.items() if other != key}})
+        except VideoRequestError as exc:
+            if str(exc) == f"{key}_required":
+                required.append(key)
+    return {
+        "models": [m for m in models if any(b["model"] == m for more in ({}, {"image": image}, *(
+            {"resolution": r} for r in RESOLUTIONS)) for b in asked(**more))],
+        # A value the provider does not take falls back to its default: only one kept is offered.
+        "resolutions": [r for r in RESOLUTIONS if any(b["resolution"] == r for b in asked(resolution=r))],
+        "aspect_ratios": [a for a in ASPECT_RATIOS if any(b["aspect_ratio"] == a for b in asked(aspect_ratio=a))],
+        "operations": list(row.operations), "required": required, "unused": unused,
+        "seconds": max((b["billed_seconds"] for b in asked(duration=30)), default=30),
+    }
+
+
 __all__ = ["ADOPTED_VIDEO_PLUGINS", "ASPECT_RATIOS", "CHOICE_ENV", "DEEPINFRA_PRICES", "FAL_PRICES",
            "PRICE_SOURCE", "PROVIDERS", "RESOLUTIONS", "XAI_PRICES", "VideoProviderRow", "VideoRequestError", "chosen",
-           "estimate", "key_set", "normalize_request", "provider", "registry"]
+           "estimate", "key_set", "normalize_request", "provider", "registry", "request_shape"]

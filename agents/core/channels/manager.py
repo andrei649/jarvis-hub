@@ -11,6 +11,7 @@ import asyncio
 import logging
 import re
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -18,9 +19,12 @@ from typing import Any, Literal
 from ..automation_contracts import ContractTemplate, contract_denial, predicate
 from ..errors import E_CHANNEL_START_FAIL
 from ..log import log_error
-from . import delivery_ledger
+from . import delivery_ledger, redelivery, reply_stream, turn_answers, turn_key
 from . import escalation as escalation_policy
 from .base import ChannelAdapter
+from .catalog import SHIPPED, sending
+from .descriptor import REPLY_KIND, SEND_KIND, ChannelDescriptor
+from .send_result import SendResult, result_of
 
 logger = logging.getLogger("jarvis.channels.manager")
 
@@ -37,6 +41,8 @@ class CardAttempt:
     """
 
     disposition: Literal["not_attempted", "skipped", "sent", "failed", "partial", "unknown"] = "not_attempted"
+    #: H090: how the send ended, in the words every send answers with; None when none was tried.
+    result: SendResult | None = None
 
 
 def _safe_mode_active() -> bool:
@@ -48,21 +54,24 @@ def _safe_mode_active() -> bool:
     except Exception:
         return True
 
-CHANNEL_SEND_CONTRACT_KIND = "channel.send"
+#: The answers of :meth:`ChannelManager.change_credential` that need no second call: the channel
+#: took the change, or waits for something other than a retry.
+CREDENTIAL_CHANGE_SETTLED = frozenset(
+    {"resumed", "no_credential", "invalid_credential", "paused", "safe_mode", "shutdown", "unknown"})
+
+CHANNEL_SEND_CONTRACT_KIND = SEND_KIND
 CHANNEL_REPLY_TRANSPORT_CONTRACT_KIND = "channel.reply.transport"
 _SAFE_CONTRACT_TOKEN = re.compile(r"^[A-Za-z0-9_.:/@\-]{1,200}$")
-# Generic orchestrator responses are limited to the channels listed here; any other
-# channel name is refused by the contract, whatever adapter is registered under it.
-_SUPPORTED_SEND_CHANNELS = frozenset({"telegram", "web", "voice"})
-_SUPPORTED_REPLY_CHANNELS = frozenset({"telegram", "web"})
+# A message leaves only on a shipped channel, under a kind its own declaration names
+# (``catalog.SHIPPED``); any other channel name is refused by the contract, whatever adapter
+# is registered under it and whatever that adapter declares.
+_SUPPORTED_SEND_CHANNELS = frozenset(sending(SEND_KIND))
+_SUPPORTED_REPLY_CHANNELS = frozenset(sending(REPLY_KIND))
 
 
 #: H081 — which send kwarg names the chat a reply goes to, per channel (for the ledger
 #: row and the dead-target registry). A channel with no per-chat target is "default".
-_TARGET_KEYS = {
-    "telegram": ("chat_id",),
-    "web": ("client_id",),
-}
+_TARGET_KEYS = {name: shipped.target_keys for name, shipped in SHIPPED.items()}
 
 
 def _delivery_target(channel: str, adapter, kwargs: dict) -> str:
@@ -147,7 +156,26 @@ CHANNEL_SEND_CONTRACT = _channel_send_contract_template()
 CHANNEL_REPLY_TRANSPORT_CONTRACT = _channel_reply_transport_contract_template()
 
 
+def _require_contract(channel: ChannelAdapter) -> None:
+    """H090: raises TypeError for an adapter that does not keep the channel contract, so none is
+    ever reachable with a send that skips the common gate, resend rule and typed answer, or with
+    an outbound path nobody declared a governed kind for."""
+    name = type(channel).__name__
+    if not isinstance(channel, ChannelAdapter):
+        raise TypeError(f"{name} is not a ChannelAdapter")
+    if not getattr(type(channel).send, "__outbound_safe__", False):
+        raise TypeError(f"{name}.send must be a coroutine function: the channel contract wraps it")
+    if not isinstance(channel.descriptor, ChannelDescriptor):
+        raise TypeError(f"{name}.descriptor must be a ChannelDescriptor")
+    if not channel.descriptor.send_kinds:
+        raise TypeError(f"{name}.descriptor names no send kind (send_kinds)")
+
+
 class ChannelManager:
+    #: H068: whether replies to the chat of these send options are written in place (the owner's
+    #: ``streaming`` choice). The orchestrator sets it; without it an approved reply is sent whole.
+    streams: Callable[[str, dict], bool] | None = None
+
     def __init__(self):
         self.channels: dict[str, ChannelAdapter] = {}
         self._notices: set = set()
@@ -155,9 +183,13 @@ class ChannelManager:
         self._failure_escalation = escalation_policy.FailureEscalation()
         self._escalation_monitor: asyncio.Task | None = None
         self._escalation_loop: asyncio.AbstractEventLoop | None = None
+        self._redelivery: asyncio.Task | None = None
         # H083: track the current adapter while preserving platform pause intent
         # across replacement. These controls do not write profile/config state.
         self._platform_paused: dict[str, tuple[ChannelAdapter, str]] = {}
+        #: H254: a changed token its channel has not started with yet, and whether the owner
+        #: paused the channel (else a pause beside it is this module's own, and temporary).
+        self._next_credential: dict[str, tuple[ChannelAdapter, str, bool]] = {}
         self._platform_locks: dict[str, asyncio.Lock] = {}
         self._platform_revisions: dict[str, int] = {}
         self._platform_epoch = 0
@@ -170,6 +202,7 @@ class ChannelManager:
         self._platform_retire_tasks: dict[tuple[str, int], asyncio.Task] = {}
 
     def register(self, channel: ChannelAdapter) -> None:
+        _require_contract(channel)
         cid = channel.channel_id
         old = self.channels.get(cid)
         if old is not channel:
@@ -186,6 +219,9 @@ class ChannelManager:
                     self._platform_retire_tasks[(cid, id(old))] = task
                     self._track_platform_cleanup(cid, task)
             self._platform_revisions[cid] = self._platform_revisions.get(cid, 0) + 1
+            credential = self._next_credential.pop(cid, None)
+            if credential is not None and not credential[2]:
+                self._platform_paused.pop(cid, None)
             if cid in self._platform_paused:
                 # The owner's pause applies to the platform even if its adapter
                 # object is replaced. A stale operation still cannot start it.
@@ -328,6 +364,30 @@ class ChannelManager:
             self._escalation_monitor = asyncio.create_task(
                 self._monitor_escalation(epoch), name="channel-failure-monitor")
 
+    async def _replace_redelivery(self, epoch: int) -> None:
+        """H081: send again what a dead process or an outage cut off, once its channel works."""
+        await self._stop_redelivery()
+        if epoch != self._platform_epoch or self._platform_stopping:
+            return
+
+        def ready(cid: str) -> bool:
+            channel, revision = self.channels.get(cid), self._platform_revisions.get(cid)
+            return (channel is not None and revision is not None
+                    and self._ready_escalation_destination(cid, channel, revision, epoch)
+                    and channel.health.state == "healthy")
+
+        self._redelivery = asyncio.create_task(redelivery.run(
+            self, ready, lambda: epoch == self._platform_epoch and not self._platform_stopping),
+            name="channel-redelivery")
+
+    async def _stop_redelivery(self) -> None:
+        from agents.core.lifecycle_budget import TASK_CANCEL_BUDGET
+
+        task, self._redelivery = getattr(self, "_redelivery", None), None
+        if task is not None:
+            task.cancel()
+            await asyncio.wait({task}, timeout=TASK_CANCEL_BUDGET)
+
     def _cancel_notice_tasks(self, cid: str | None = None) -> None:
         for task, owner in tuple(self._notice_owners.items()):
             if cid is None or owner[0] == cid:
@@ -458,6 +518,11 @@ class ChannelManager:
             rows[cid] = row
         return rows
 
+    def _pause_is_the_owners(self, cid: str) -> None:
+        """A token change that is still being tried must not lift the pause (H254)."""
+        if (pending := self._next_credential.get(cid)) is not None:
+            self._next_credential[cid] = (pending[0], pending[1], True)
+
     async def pause_failed(self, cid: str) -> dict[str, str]:
         if self._platform_stopping:
             return {"status": "shutdown"}
@@ -467,6 +532,7 @@ class ChannelManager:
                 return {"status": "unknown"}
             paused = self._platform_paused.get(cid)
             if paused and paused[0] is ch:
+                self._pause_is_the_owners(cid)
                 return {"status": "already_paused"}
             if self._platform_stopping:
                 return {"status": "shutdown"}
@@ -482,6 +548,7 @@ class ChannelManager:
                 return {"status": "not_failed"}
             epoch = self._platform_epoch
             revision = self._platform_revisions.get(cid)
+            self._pause_is_the_owners(cid)
             self._platform_paused[cid] = (ch, "stop_unconfirmed")
             stopped = await self._bounded_platform_stop(cid, ch)
             if (epoch != self._platform_epoch or revision != self._platform_revisions.get(cid)
@@ -531,10 +598,145 @@ class ChannelManager:
                 if _safe_mode_active():
                     return {"status": "safe_mode"}
                 self._platform_paused[cid] = (ch, "paused")
+            pending = self._next_credential.get(cid)
+            if pending is not None and pending[0] is ch:
+                ch.set_token(pending[1])         # stopped, by the check above or by the pause
+                if not pending[1]:
+                    ch.health.failed_fatally("invalid_credential")
+                    return {"status": "no_credential"}
             result = await self._bounded_platform_start(cid, ch, owner_resume=True)
             if result == "resumed":
                 self._platform_paused.pop(cid, None)
+                self._next_credential.pop(cid, None)
             return {"status": result}
+
+    async def activate(self, cid: str, token: str, *, build: Callable[[str], ChannelAdapter],
+                       refresh: Callable[[ChannelAdapter], None]) -> dict[str, str]:
+        """H017 — the owner starts channel *cid* now, with *token* and the settings in effect.
+
+        A channel that was not wired at start is built (*build*), registered and started. One
+        that exists is closed and opened again in place (*refresh* gives it the settings it was
+        built with), so the hooks its owners put on it stay; an owner's pause is lifted, since
+        the owner asked for it to run. In safe mode nothing is closed and nothing starts."""
+        if self._platform_stopping:
+            return {"status": "shutdown"}
+        if _safe_mode_active():
+            return {"status": "safe_mode"}
+        async with self._platform_lock(cid):
+            if self.channels.get(cid) is None:
+                if not token:
+                    return {"status": "no_credential"}
+                ch = build(token)
+                self.register(ch)
+                return {"status": await self._start_with_new_credential(cid, ch, token, False)}
+        return await self.change_credential(cid, token, refresh=refresh)
+
+    async def open(self, cid: str, *, build: Callable[[], ChannelAdapter], anew: bool = False) -> dict[str, str]:
+        """H118 — the owner turns on channel *cid*, which has no token. One that runs is left as
+        it is, with the browsers and calls it holds, unless *anew*: then it is closed first and
+        the new one starts with the settings in effect."""
+        if self._platform_stopping:
+            return {"status": "shutdown"}
+        if _safe_mode_active():
+            return {"status": "safe_mode"}
+        async with self._platform_lock(cid):
+            ch = self.channels.get(cid)
+            if ch is not None:
+                if getattr(ch, "_running", False) and not anew:
+                    return {"status": "resumed"}
+                if (closed := await self._close_for_good(cid, ch)) != "stopped":
+                    return {"status": closed}
+            ch = build()
+            self.register(ch)
+            return {"status": await self._bounded_platform_start(cid, ch, owner_resume=True)}
+
+    async def deactivate(self, cid: str) -> dict[str, str]:
+        """H151 — the owner turned channel *cid* off: close it and forget it, as after a start
+        without it. Nothing comes in or goes out on it until :meth:`activate` or :meth:`open`."""
+        if self._platform_stopping:
+            return {"status": "shutdown"}
+        async with self._platform_lock(cid):
+            ch = self.channels.get(cid)
+            return {"status": "stopped" if ch is None else await self._close_for_good(cid, ch)}
+
+    async def _close_for_good(self, cid: str, ch: ChannelAdapter) -> str:
+        """Stop *ch* and take it off the registry. One that did not confirm its stop stays, so
+        nothing can open a second session beside it."""
+        stopped = await self._bounded_platform_stop(cid, ch)
+        if self.channels.get(cid) is not ch:
+            return "owner_changed"
+        if not stopped or self._platform_cleanup.get(cid):
+            self._pause_is_the_owners(cid)
+            self._platform_paused[cid] = (ch, "stop_unconfirmed")
+            return "stop_unconfirmed"
+        self._failure_escalation.retire(cid)
+        self._cancel_notice_tasks(cid)
+        self._platform_revisions[cid] = self._platform_revisions.get(cid, 0) + 1
+        self._platform_paused.pop(cid, None)
+        self._next_credential.pop(cid, None)
+        self.channels.pop(cid)
+        logger.info("Channel turned off: %s", cid)
+        return "stopped"
+
+    async def change_credential(self, cid: str, token: str, *,
+                                refresh: Callable[[ChannelAdapter], None] | None = None) -> dict[str, str]:
+        """H254 — the channel's token was rotated or ended at its external source: close the
+        old session, then open one with *token*. With no token it stays closed and says so.
+        A channel the owner paused keeps its pause and starts with the new token later.
+
+        Safe to repeat until it succeeds: the token is kept as the channel's next one from
+        the first call on, so neither a retry nor the owner's resume starts the old one.
+
+        *refresh* is :meth:`activate`'s: the channel is reopened although its token is the same."""
+        if self._platform_stopping:
+            return {"status": "shutdown"}
+        async with self._platform_lock(cid):
+            ch = self.channels.get(cid)
+            if ch is None or not callable(getattr(ch, "set_token", None)):
+                return {"status": "unknown"}
+            pending = self._next_credential.get(cid)
+            if refresh is not None:
+                refresh(ch)
+            if (refresh is None and token and pending is None and cid not in self._platform_paused
+                    and getattr(ch, "_running", False) and getattr(ch, "token", None) == token):
+                return {"status": "resumed"}         # it runs with this token already
+            by_owner = refresh is None and (
+                pending[2] if pending is not None else cid in self._platform_paused)
+            self._next_credential[cid] = (ch, token, by_owner)
+            stopped = await self._bounded_platform_stop(cid, ch)
+            if self.channels.get(cid) is not ch:
+                return {"status": "owner_changed"}
+            if not stopped:
+                # Never a second session beside one that may still be open. The ended token
+                # itself is refused by the channel's request hook.
+                self._platform_paused[cid] = (ch, "stop_unconfirmed")
+                return {"status": "stop_unconfirmed"}
+            ch.set_token(token)
+            if by_owner:
+                self._platform_paused[cid] = (ch, "paused")
+            elif self._platform_cleanup.get(cid):
+                return {"status": "stop_unconfirmed"}
+            else:
+                self._platform_paused.pop(cid, None)
+            status = await self._start_with_new_credential(cid, ch, token, by_owner)
+            if status not in ("start_failed", "start_unconfirmed"):
+                self._next_credential.pop(cid, None)
+            return {"status": status}
+
+    async def _start_with_new_credential(self, cid: str, ch: ChannelAdapter, token: str, by_owner: bool) -> str:
+        if not token:
+            ch.health.failed_fatally("invalid_credential")
+            return "no_credential"
+        if by_owner:
+            return "paused"
+        if self._platform_stopping:
+            return "shutdown"
+        if _safe_mode_active():
+            return "safe_mode"
+        status = await self._bounded_platform_start(cid, ch)
+        if status == "start_failed" and ch.health_snapshot().get("fatal") == "invalid_credential":
+            return "invalid_credential"              # an answer, not a failure: trying again changes nothing
+        return status
 
     async def start_all(self) -> None:
         if self._platform_stop_calls:
@@ -548,13 +750,16 @@ class ChannelManager:
         await self._replace_escalation_monitor(epoch)
         if self._platform_stopping or epoch != self._platform_epoch:
             return
-        # H081: close the ledger rows a previous process left open (never resent).
+        # H081: close the ledger rows a previous process left open.
         store = delivery_ledger.store()
         if store is not None:
             try:
                 store.recover()
             except Exception:
                 logger.warning("Delivery ledger recovery failed", exc_info=True)
+        await self._replace_redelivery(epoch)
+        if self._platform_stopping or epoch != self._platform_epoch:
+            return
         for cid, ch in list(self.channels.items()):
             async with self._platform_lock(cid):
                 if self._platform_stopping or epoch != self._platform_epoch:
@@ -601,6 +806,7 @@ class ChannelManager:
             task.cancel()
         try:
             await self._stop_escalation()
+            await self._stop_redelivery()
             for cid, ch in list(self.channels.items()):
                 # Do not wait for a start/resume lock: a shielded SDK worker may
                 # still own it. Stop gets its own short budget, then late-start
@@ -698,41 +904,59 @@ class ChannelManager:
             return
         await self.send(other, text, voice=False, plain=True, **kwargs)
 
-    async def send(self, channel: str, response, **kwargs) -> bool:
+    async def send(self, channel: str, response, **kwargs) -> SendResult:
         """Dispatch a generic response on a direct-send channel. A channel outside
         ``_SUPPORTED_SEND_CHANNELS`` is refused, never sent."""
         ch = self.channels.get(channel)
         if not ch:
-            return False
+            return SendResult.refused("no_channel")
         from .outbound_safety import is_silence
 
         # Even a no-op reply must not silently accept an invalid supplied key.
         if "delivery_key" in kwargs and not delivery_ledger.valid_delivery_key(kwargs["delivery_key"]):
-            return False
+            return SendResult.refused("bad_delivery_key")
         if is_silence(_delivery_text(response)):
             # H069: the agent's choice to send nothing — no message and no receipt.
-            return True
+            return SendResult.sent("silence")
         delivery_key = kwargs.pop("delivery_key", None)
         if self._contract_denial(channel, response, kwargs) is not None:
-            return False
+            return SendResult.refused("contract")
         if channel in ("telegram", "web"):
             return await self._ledgered(channel, ch, response, kwargs, delivery_key,
-                                        lambda: ch.send(response, **kwargs))
+                                        lambda: ch.send(response, **kwargs), reply=True)
         elif channel == "voice":
             return await self._ledgered(channel, ch, response, kwargs, delivery_key,
                                         lambda: ch.send(response))
-        return False
+        return SendResult.refused("no_channel")
 
-    async def _ledgered(self, channel: str, adapter, response, kwargs: dict,
+    async def send_again(self, channel: str, response, delivery: delivery_ledger.Delivery,
+                         **kwargs) -> SendResult:
+        """H081 — one more try of a kept reply, as its own receipt (:mod:`.redelivery`)."""
+        ch = self.channels.get(channel)
+        if ch is None or self._contract_denial(channel, response, kwargs) is not None:
+            delivery.give_up("not_sent")
+            return SendResult.refused("contract")
+        return await self._ledgered(channel, ch, response, kwargs, None,
+                                    lambda: ch.send(response, **kwargs), delivery=delivery)
+
+    @staticmethod
+    async def _ledgered(channel: str, adapter, response, kwargs: dict,
                         delivery_key, send, *, require_ack: bool = False,
-                        card_attempt: CardAttempt | None = None) -> bool:
+                        card_attempt: CardAttempt | None = None, answer: bool = True, reply: bool = False,
+                        delivery: delivery_ledger.Delivery | None = None) -> SendResult:
         """H081 — one send with its ledger row: pending, attempting, then sent / failed /
         partial / unknown. A dead target or a duplicate ``delivery_key`` is not sent (a
-        duplicate of a delivered send answers True). A keyed send needs a durable
-        claim before transport; unkeyed sends retain best-effort receipts."""
+        duplicate of a delivered send answers True). A caller's own key needs a durable
+        claim before transport; any other send gets a key here (:mod:`.turn_key`), goes out
+        even when no receipt can be written. *reply*: words, whose text is kept when they
+        belong to a chat's turn (a card is not: its buttons end with the process). *answer*
+        False: the caller records the message in its inbox thread itself. *delivery*: the open
+        row of an earlier try, instead of a new one. A resend of the common rule
+        (``ChannelAdapter.with_retry``) happens inside *send*: it is the same row and the same key."""
         keyed = delivery_key is not None
+        claimed = keyed or delivery is not None
         if not delivery_ledger.valid_delivery_key(delivery_key):
-            return False
+            return SendResult.refused("bad_delivery_key")
         try:
             store = delivery_ledger.store()
         except asyncio.CancelledError:
@@ -741,37 +965,41 @@ class ChannelManager:
             logger.warning("Delivery ledger unavailable", exc_info=True)
             store = None
         if keyed and store is None:
-            return False
+            return SendResult.refused("not_recorded")
         target = _delivery_target(channel, adapter, kwargs)
-        delivery = None
-        if store is not None:
+        if store is not None and delivery is None:
             try:
-                delivery = store.open_delivery(channel, target, _delivery_text(response),
-                                               key=delivery_key)
+                claim = {"key": delivery_key} if keyed else {
+                    "key": turn_key.next_key(channel, target), "auto": True,
+                    "keep": redelivery.kept(channel, target, response, kwargs) if reply else None}
+                delivery = store.open_delivery(channel, target, _delivery_text(response), **claim)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.warning("Delivery ledger claim unavailable", exc_info=True)
                 if keyed:
-                    return False
+                    return SendResult.refused("not_recorded")
         if keyed and delivery is None:
-            return False
+            return SendResult.refused("not_recorded")
         if delivery is not None and not delivery.send:
             if card_attempt is not None:
                 card_attempt.disposition = "skipped"
-            return delivery.already_sent
+            if delivery.already_sent:
+                return SendResult.sent("duplicate")
+            return (SendResult.failed("not_found", "dead_target") if delivery.dead
+                    else SendResult.refused("already_tried"))
         outcome, token = delivery_ledger.begin_outcome()
         try:
             if delivery is not None:
-                if keyed:
+                if claimed:
                     try:
                         if delivery.attempting_checked() is not True:
-                            return False
+                            return SendResult.refused("not_recorded")
                     except asyncio.CancelledError:
                         raise
                     except Exception:
                         logger.warning("Delivery ledger attempt claim unavailable", exc_info=True)
-                        return False
+                        return SendResult.refused("not_recorded")
                 else:
                     delivery.attempting()
             try:
@@ -779,18 +1007,23 @@ class ChannelManager:
                     # An exception inside the adapter may follow a completed POST.
                     # Keep the conservative state until the adapter returns.
                     card_attempt.disposition = "unknown"
-                ok = bool(await send())
+                with turn_answers.claimed():
+                    result = result_of(await send(), outcome)
+                ok = bool(result)
                 if (require_ack and not ok and outcome.kind is None and not outcome.partial
                         and not outcome.ambiguous and not outcome.dead and not outcome.fatal):
                     # A card transport returned no usable native receipt. It may have
                     # reached the platform; retain an adapter's definite failure note.
                     outcome.kind = "missing_ack"
                     outcome.ambiguous = True
+                    result = result_of(False, outcome)
             except BaseException as exc:
                 if card_attempt is not None:
                     card_attempt.disposition = "unknown"
                 if delivery is not None:
                     delivery.raised(exc)
+                if answer and isinstance(exc, asyncio.CancelledError):
+                    turn_answers.note(channel, target, response, confirmed=False)
                 raise
         finally:
             delivery_ledger.end_outcome(token)
@@ -799,22 +1032,19 @@ class ChannelManager:
                 "sent" if ok else "partial" if outcome.partial else
                 "unknown" if outcome.ambiguous else "failed"
             )
+            card_attempt.result = result
         if delivery is not None:
             delivery.finished(ok, outcome)
-        try:
-            if store is not None and ok:
-                store.clear_dead(channel, target)
-            elif store is not None and outcome.dead and target != "default":
-                store.mark_dead(channel, target, outcome.kind or "gone")
-        except Exception:
-            logger.warning("Dead-target registry unavailable", exc_info=True)
+        if answer and (ok or outcome.partial or outcome.ambiguous):
+            turn_answers.note(channel, target, response, confirmed=ok)
+        delivery_ledger.note_target(store, channel, target, ok, outcome)
         health = getattr(adapter, "health", None)
         if (outcome.fatal and health is not None and hasattr(health, "failed_fatally")
                 and getattr(health, "state", None) != "healthy"):
             # H100: the platform refused the credential on a send of a channel with no
             # healthy poll proving otherwise: show it, do not hide it.
             health.failed_fatally(outcome.fatal)
-        return ok
+        return result
 
     async def send_pending_card(self, channel: str, response, markup: dict, *,
                                 attempt: CardAttempt | None = None, **kwargs) -> int | None:
@@ -848,7 +1078,7 @@ class ChannelManager:
                                   require_ack=True, card_attempt=attempt)
         return receipt if ok else None
 
-    async def send_channel_reply(self, channel: str, response, **kwargs) -> bool:
+    async def send_channel_reply(self, channel: str, response, **kwargs) -> SendResult:
         """Dispatch an already-governed `channel.reply` task.
 
         This is the transport seam consumed by ChannelReplyBroker.execute after the
@@ -857,14 +1087,72 @@ class ChannelManager:
         """
         ch = self.channels.get(channel)
         if not ch:
-            return False
+            return SendResult.refused("no_channel")
         delivery_key = kwargs.pop("delivery_key", None)
         if self._reply_contract_denial(channel, response, kwargs) is not None:
-            return False
+            return SendResult.refused("contract")
         if channel in _SUPPORTED_REPLY_CHANNELS:
-            return await self._ledgered(channel, ch, response, kwargs, delivery_key,
-                                        lambda: ch.send(response, **kwargs))
-        return False
+            # H068: a long one is written in place, under this one contract and this one receipt.
+            in_place = reply_stream.written_in_place(ch, response, kwargs) and self._streams_to(channel, kwargs)
+            send = ((lambda: reply_stream.write(ch, response, kwargs)) if in_place
+                    else (lambda: ch.send(response, **kwargs)))
+            return await self._ledgered(channel, ch, response, kwargs, delivery_key, send, answer=False)
+        return SendResult.refused("no_channel")
+
+    def _streams_to(self, channel: str, options: dict) -> bool:
+        try:
+            return self.streams is not None and self.streams(channel, options) is True
+        except Exception:
+            logger.warning("whether to write in place on %s cannot be read; sending whole", channel, exc_info=True)
+            return False
+
+    async def send_channel_file(self, channel: str, item, *, chat_id, message_thread_id=None,
+                                delivery_key=None, **_reply) -> SendResult:
+        """H107: the file of an approved ``channel.reply`` task. The channel must carry files, and
+        the chat must still be the owner's: who that is can change while a request waits. A file
+        the platform does not take is answered there with the reason."""
+        sent, outcome = await self._owner_file(channel, item, chat_id, message_thread_id, delivery_key,
+                                               self._reply_contract_denial, answer=False)
+        if outcome is not None:
+            topic = {} if message_thread_id is None else {"message_thread_id": message_thread_id}
+            await self.send_channel_reply(channel, self.channels[channel].undelivered("The file you approved", outcome),
+                                          chat_id=chat_id, plain=True, voice=False, **topic)
+        return sent
+
+    async def send_file(self, channel: str, item, what: str, *, chat_id, message_thread_id=None,
+                        delivery_key: str) -> str:
+        """H480: a file a script sends to the owner's chat, with no turn and no request: "" when
+        Telegram took it, else the sentence that says what became of *what*."""
+        sent, outcome = await self._owner_file(channel, item, chat_id, message_thread_id, delivery_key,
+                                               self._contract_denial, answer=True)
+        if sent:
+            return ""
+        if outcome is not None:
+            return self.channels[channel].undelivered(what, outcome).rstrip(".")
+        return (f"{what} was not sent: its delivery could not be recorded, or this chat no longer "
+                "takes messages from the bot")
+
+    async def _owner_file(self, channel: str, item, chat_id, message_thread_id, delivery_key,
+                          denial, *, answer: bool) -> tuple[SendResult, delivery_ledger.SendOutcome | None]:
+        """One checked file to a chat that is the owner's now: whether it went, and what the
+        platform said of one it did not take (None when it was never handed over)."""
+        ch = self.channels.get(channel)
+        owners = getattr(ch, "is_owner_chat", None)
+        if ch is None or not ch.descriptor.supports_media or not callable(owners) or owners(chat_id) is not True:
+            return SendResult.refused("recipient_not_allowed"), None
+        label, where = f"[file: {item.name}]", {"chat_id": chat_id}
+        if denial(channel, label, where) is not None:
+            return SendResult.refused("contract"), None
+        failed: list = []
+
+        async def transport() -> SendResult:
+            ok = await ch.send_file(chat_id, item, message_thread_id=message_thread_id)
+            if not ok:
+                failed.append(delivery_ledger.current_outcome())
+            return ok
+
+        sent = await self._ledgered(channel, ch, label, where, delivery_key, transport, answer=answer)
+        return sent, failed[0] if failed else None
 
     @staticmethod
     def _contract_payload_for(kind: str, channel: str, response, kwargs: dict) -> dict:

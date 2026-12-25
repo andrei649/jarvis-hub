@@ -49,6 +49,10 @@ all*, and the answers to that are deliberate:
   orchestrator's own queue as its reader (H464b), a finished plan waits on its
   own approved tasks that are still running before it is graded — until exactly the
   room grading needs is left (H464d: the next sweep the run is due on, plus a minute).
+* **The default graders look for themselves, and may send the run back to work
+  (H462, H463, H593).** :class:`GoalLoop` probes the approved checks, asks for the
+  approved gates, and while the card allows another attempt it reopens approved rows
+  instead of writing a failing verdict.
 * **A spent run is settled.** The scheduler hands a run it skips as
   ``budget_spent`` to the supervisor's ``settle_spent`` (H464d).
 
@@ -66,8 +70,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from agents.core.autonomy import goal_programs
 from agents.core.autonomy.company_planner import ChecklistPlanner
 from agents.core.autonomy.company_supervisor import CompanySupervisor, Hold, SupervisorConfig
+from agents.core.autonomy.goal_loop import GoalLoop, planned_rows
 from agents.core.autonomy.pending_requests import PendingRequests
 from agents.core.autonomy.run_barriers import GRADE_MARGIN_SECONDS, RunBarriers
 from agents.core.autonomy.schedule_runtime import (
@@ -139,6 +145,12 @@ class CompanyRuntime:
         except Exception as exc:
             logger.warning("company sweep failed", exc_info=True)
             return {"ok": False, "swept": 0, "reason": exc.__class__.__name__}
+        if self.parts.reconciler is not None:
+            # After the sweep, so that a run it settled leaves no request behind (H073).
+            try:
+                self.parts.reconciler.close_ended()
+            except Exception:
+                logger.warning("could not look for the requests of finished runs", exc_info=True)
         return {
             "ok": True,
             "swept": len(result.ticked),
@@ -194,6 +206,36 @@ def _queue_reader(orch: Any, read_task: Any) -> Callable[[int], Any] | None:
         queue = getattr(orch, name, None)
         candidates.append(getattr(queue, "get", None) if queue is not None else None)
     return _first_callable(*candidates)
+
+
+def _request_withdrawer(orch: Any) -> Callable[[int], Any] | None:
+    """What rejects one request nobody answered, in the hub's own name (H073).
+
+    It only ever narrows: a request that was accepted, or whose status changed since it was
+    read, is left as it is."""
+    from .queue import TaskQueue, TaskStatus
+
+    queue = getattr(orch, "autonomy_queue", None)
+    if not isinstance(queue, TaskQueue):
+        return None
+
+    def withdraw(task_id: int) -> None:
+        task = queue.get(task_id)
+        status = TaskStatus(task.status) if task is not None else None
+        if status not in {TaskStatus.PROPOSED, TaskStatus.BLOCKED, TaskStatus.DEFERRED}:
+            return
+        reason = "the goal run that asked has ended"
+        queue.transition(task_id, TaskStatus.REJECTED, decided_by="scheduler", decision=f"withdrawn: {reason}",
+                         result={"status": "withdrawn", "reason": reason}, expected_status=status)
+        audit = getattr(getattr(orch, "autonomy", None), "audit", None)
+        if audit is not None:
+            try:
+                audit.log("autonomy.approval.withdrawn", {
+                    "task_id": task_id, "agent": task.agent, "kind": task.kind, "reason": reason})
+            except Exception:
+                logger.warning("could not audit the withdrawal of request %s", task_id, exc_info=True)
+
+    return withdraw
 
 
 def _governed_intake(orch: Any, enqueue: Any) -> Callable[..., Any] | None:
@@ -278,10 +320,13 @@ def _read_back(run: Any, read_task: Callable[[int], Any] | None) -> _ReadBack:
                        getattr(run, "id", "?"), exc.__class__.__name__)
         return _ReadBack(reason="approved_goal_invalid")
     try:
+        # A run of a repeating goal has its hours from its own start (H073).
+        deadline = run.started_at + goal.repeats["seconds"] if goal.repeats else goal.deadline_at
         bound = (
             goal.approved_by == run.approved_by
             and goal.title == run.title
-            and float(goal.deadline_at) == float(run.deadline_at)
+            and float(deadline) == float(run.deadline_at)
+            and bool(goal.repeats) == bool(run.occurrence)
             and goal.budget.as_dict() == run.budget.as_dict()
         )
     except Exception:
@@ -302,8 +347,9 @@ def _approved_goal_for(run: Any, read_task: Callable[[int], Any] | None) -> Any:
     return _read_back(run, read_task).goal
 
 
-def _checklist(ledger: Any, goal: Any) -> ChecklistPlanner:
-    """The planner for one goal: the checklist the owner approved, and no more.
+def _checklist(ledger: Any, goal: Any, unmet: Any = ()) -> ChecklistPlanner:
+    """The planner for one goal: the checklist the owner approved, and no more. ``unmet``
+    is the run's closed attempts, each of which sends approved rows back to work (H593).
 
     An unreadable plan yields an EMPTY checklist rather than an unrestricted one. A
     planner that proposes nothing wastes a night; a planner that proposes anything,
@@ -314,7 +360,7 @@ def _checklist(ledger: Any, goal: Any) -> ChecklistPlanner:
     scope: frozenset[str] = frozenset()
     if goal is not None:
         try:
-            steps = goal.plan_steps()
+            steps = planned_rows(goal, unmet) if unmet else goal.plan_steps()
             scope = goal.scope_kinds
         except Exception:
             logger.warning("approved goal is unreadable", exc_info=True)
@@ -358,73 +404,10 @@ async def _walk(checklist: ChecklistPlanner, context: Any) -> Any:
     return action
 
 
-def _plan_tasks_completed(ledger, run_id, goal, read_task) -> bool:
-    """Only certify the queued work named on the card, never its quality."""
-    from agents.core.autonomy.worker import AutonomyWorker
-
-    plan = goal.plan_steps()
-    # Read one extra row so omitted, repeated, refused or failed work cannot pass.
-    steps = ledger.steps(run_id, limit=len(plan) + 1)
-    if not plan or len(steps) != len(plan):
-        return False
-    seen = set()
-    for row, step in zip(plan, steps, strict=True):
-        if (step.kind, step.summary, step.outcome) != (row.kind, row.summary, "ok"):
-            return False
-        if not step.task_id or step.task_id in seen:
-            return False
-        seen.add(step.task_id)
-        task = read_task(step.task_id)
-        if task is None or task.id != step.task_id or not AutonomyWorker.task_succeeded(task):
-            return False
-        if any(getattr(task, key) != row.task.get(key) for key in ("agent", "kind", "title")):
-            return False
-        if any(key not in task.payload or task.payload[key] != value
-               for key, value in (row.task.get("payload") or {}).items()):
-            return False
-    return True
-
-
 def _default_graders(ledger: Any, read_task: Callable[[int], Any] | None):
     """Only the checks on the fingerprint-bound approval can certify the run."""
-    from agents.core.autonomy.goal_contract import PLAN_TASKS_COMPLETED
-    from agents.core.autonomy.work_judge import WorkJudge
-    from agents.core.autonomy.work_verifier import Check, WorkVerifier
-
-    async def _check(run_id, goal, *, record):
-        def completed():
-            return _plan_tasks_completed(ledger, run_id, goal, read_task)
-
-        checks = goal.verifier_checks({PLAN_TASKS_COMPLETED: completed})
-        # A custom card cannot relabel a probe or mask a later owner subgoal.
-        if any(c.id.startswith("subgoal:") or (c.probe and c.describe != PLAN_TASKS_COMPLETED)
-               for c in checks) or not any(c.required for c in checks):
-            checks.append(Check(id="approval", describe="A distinct required check is needed",
-                                probe=None, required=True))
-        return await WorkVerifier(ledger).verify(run_id, checks, record=record)
-
-    async def _verify_run(run_id: str):
-        # A restart can leave the single verifier verdict written before judgement.
-        for verdict in ledger.verdicts(run_id):
-            if verdict.role == "verifier":
-                return verdict
-        found = _read_back(ledger.get(run_id), read_task)
-        if found.goal is None:
-            return ledger.record_verdict(run_id, role="verifier", passed=False, reason=found.reason)
-        return await _check(run_id, found.goal, record=True)
-
-    async def _judge_run(run_id: str):
-        found = _read_back(ledger.get(run_id), read_task)
-        if found.goal is None:
-            return ledger.record_verdict(run_id, role="judge", passed=False, reason=found.reason)
-        # Recheck even after a restart. Older versions counted steps as evidence.
-        current = await _check(run_id, found.goal, record=False)
-        if not current.passed:
-            return ledger.record_verdict(run_id, role="judge", passed=False, reason=current.reason,
-                                         evidence=current.evidence)
-        return await WorkJudge(ledger).judge(run_id, found.goal.goal_terms())
-
-    return _verify_run, _judge_run
+    loop = GoalLoop(ledger, read_task, _read_back)
+    return loop.verify, loop.judge
 
 
 def build_company_runtime(
@@ -473,7 +456,7 @@ def build_company_runtime(
         reasons.append("no task queue bound — a blocked run can never be resumed")
         reconciler = None
     else:
-        reconciler = PendingRequests(ledger, read_task=reader)
+        reconciler = PendingRequests(ledger, read_task=reader, withdraw=_request_withdrawer(orch))
 
     intake = _governed_intake(orch, enqueue)
     if intake is None:
@@ -496,7 +479,12 @@ def build_company_runtime(
         found = _read_back(run, reader)
         if found.goal is None:
             return Hold(found.reason, stop=not found.transient)
-        return _walk(_checklist(ledger, found.goal), context)
+        try:
+            unmet = ledger.unmet_attempts(run.id)
+        except Exception:
+            logger.warning("could not read the attempts of run %s", run.id, exc_info=True)
+            return Hold("run_steps_unreadable")
+        return _walk(_checklist(ledger, found.goal, unmet), context)
 
     # Without a queue reader a task trigger is refused rather than guessed; the
     # webhook store is resolved only when a hook trigger is actually used. The
@@ -504,11 +492,17 @@ def build_company_runtime(
     grade_floor = next_due_after_tick(
         float(sweep_seconds or schedule.interval_seconds), schedule.interval_seconds,
     ) + GRADE_MARGIN_SECONDS
+    processes = getattr(orch, "processes", None)
     barriers = RunBarriers(
         ledger, read_task=reader, hooks=_webhook_store, grade_floor=grade_floor,
+        pid_probe=goal_programs.probe(processes),
     )
+    if processes is not None:
+        goal_programs.attach(processes, ledger, barriers)      # H464: a run owns the programs its steps start
+    advance = None
     if use_default_graders and verify is None and judge is None:
-        verify, judge = _default_graders(ledger, reader)
+        loop = GoalLoop(ledger, reader, _read_back, processes=processes)
+        verify, judge, advance = loop.verify, loop.judge, loop.advance
     supervisor = CompanySupervisor(
         ledger,
         enqueue=intake,
@@ -518,6 +512,7 @@ def build_company_runtime(
         config=supervisor_config or SupervisorConfig(enabled=True),
         barriers=barriers,
         judge_wait=judge_wait,
+        advance=advance,
     )
     scheduler = ScheduleRuntime(
         ledger,

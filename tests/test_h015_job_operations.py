@@ -620,7 +620,7 @@ async def test_deleting_job_while_model_waits_suppresses_owner_delivery(store, m
         return True
 
     orch = SimpleNamespace(process=process, channels={"telegram": SimpleNamespace(send=send)},
-                           get_setting=lambda key, default=None: 777)
+                           get_setting=lambda key, default=None: default if key == "channels.directory" else 777)
     runner = JobRunner(store, orch=orch, scheduler=lambda: None, quiet=lambda: False)
     job = _job(store, {"type": "ask", "prompt": "report"})
     running = asyncio.create_task(runner.fire(job.id))

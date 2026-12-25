@@ -96,6 +96,40 @@ describe('Login', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Asistent' })).toBeTruthy();
   });
 
+  it.each(['/workspace/', '/workspace/invite#t=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'])(
+    'asks for no password over plain HTTP from another device (%s)', async (path) => {
+      const mock = mockFetch({
+        'GET /api/workspace/session': { ...SIGNED_OUT, sign_in_available: false, reason: 'https_required' },
+      });
+      renderApp(path);
+      expect(await screen.findByRole('heading', { name: 'Conexiunea nu este securizată' })).toBeTruthy();
+      expect(screen.getByText(/doar prin HTTPS/)).toBeTruthy();
+      expect(document.querySelector('input')).toBeNull();
+      expect(mock.find('POST', '/api/workspace/invites/lookup')).toHaveLength(0);
+    });
+
+  it.each([['https_required', /prin HTTPS, dar serverul nu primește/], ['origin_mismatch', /schimbă adresa/]])(
+    'on an https page blames the proxy, not the connection (%s)', async (reason, text) => {
+      const real = window.location;
+      const page = { protocol: 'https:', hostname: 'nerva.example', origin: 'https://nerva.example' };
+      Object.defineProperty(window, 'location', { configurable: true,
+        value: new Proxy(real, { get: (t, k) => { const v = k in page ? page[k as keyof typeof page] : Reflect.get(t, k, t);
+          return typeof v === 'function' ? v.bind(t) : v; } }) });
+      try {
+        const mock = mockFetch({ 'GET /api/workspace/session': { ...SIGNED_OUT, sign_in_available: false, reason } });
+        renderApp('/workspace/');
+        expect(await screen.findByRole('heading', { name: 'Conectarea nu este posibilă de la această adresă' })).toBeTruthy();
+        expect(screen.getByText(text)).toBeTruthy();
+        const steps = screen.getByText(/X-Forwarded-Proto/).textContent;
+        expect(steps).toContain('JARVIS_TRUSTED_PROXIES');
+        expect(steps).toContain('JARVIS_ALLOWED_HOSTS');
+        expect(document.querySelector('input')).toBeNull();
+        expect(mock.find('GET', '/api/workspace/session')[0].headers['X-Nerva-Page-Origin']).toBe('https://nerva.example');
+      } finally {
+        Object.defineProperty(window, 'location', { configurable: true, value: real });
+      }
+    });
+
   it('shows the disabled screen when the workspace flag is off', async () => {
     mockFetch({ 'GET /api/workspace/session': apiError(404, 'workspace_disabled') });
     renderApp('/workspace/');

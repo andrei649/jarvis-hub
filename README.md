@@ -5,15 +5,17 @@
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue?logo=python&logoColor=white)
 ![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue)
 <!-- project-status:badges:start -->
-![Backend tests](https://img.shields.io/badge/backend_tests-40569-brightgreen?logo=pytest)
+![Backend tests](https://img.shields.io/badge/backend_tests-54781-brightgreen?logo=pytest)
 ![Version](https://img.shields.io/badge/version-1.0.0-orange)
 <!-- project-status:badges:end -->
 
 > 16 specialized AI agents orchestrated through Jarvis, running on **your own hardware**, controlled by voice and web.
 
-**A private AI OS that cannot silently act beyond the authority you grant it.** Local-first and governed: every autonomous action is risk-gated — a reversible/irreversible **approval queue** for anything consequential, a tamper-evident **audit log**, budgets and a kill-switch, converging on one **Action Kernel** mediation point (opt-in via `JARVIS_ACTION_KERNEL` while it hardens) — and it runs entirely on your own hardware (LM Studio / Ollama on your GPU), **$0/month, no cloud by default**, with a **family agent that never touches the internet**. Where other local agent systems prioritize extensibility and raw autonomy, this system prioritizes governed execution, local ownership, and inspectability. The product it is becoming is **Nerva** (published by Digitaholic; `jarvis-hub` remains the repo codename until the deliberate rename) — the long-term product & capability vision (house brain, media director, cameras, computer operator, self-extension) is in [`NERVA_VISION.md`](NERVA_VISION.md).
+![Nerva's Today page in the dark Ledger theme, showing demo data: the conversation with Jarvis, and beside it six requests that await your signature. A line at the top of the page says that a demo sample is on screen.](docs/brand/readme-hero.png)
 
-**Get running in minutes →** [Quickstart](#run) · one-click `INSTALL.bat` on Windows.
+**A private AI OS that cannot silently act beyond the authority you grant it.** Local-first and governed: every autonomous action is risk-gated — a reversible/irreversible **approval queue** for anything consequential, a hash-chained **audit log** (tamper-evident once you set `NERVA_AUDIT_KEY`), budgets and a kill-switch, converging on one **Action Kernel** mediation point (opt-in via `JARVIS_ACTION_KERNEL` while it hardens) — and it runs entirely on your own hardware (LM Studio / Ollama on your GPU), **$0/month, no cloud by default**, with a **family agent that never uses a cloud model**. Where other local agent systems prioritize extensibility and raw autonomy, this system prioritizes governed execution, local ownership, and inspectability. The product it is becoming is **Nerva** (published by Digitaholic; `jarvis-hub` remains the repo codename until the deliberate rename) — the long-term product & capability vision (media director, computer operator, self-extension) is in [`NERVA_VISION.md`](NERVA_VISION.md).
+
+**Get running in minutes →** [Quickstart](#run) · one-click `INSTALL.bat` on Windows. Where to download, verify and get help: [official sources](docs/OFFICIAL_SOURCES.md).
 
 <!-- TODO(launch): demo GIF above the fold — 30–60s of a real task incl. one approved irreversible step -->
 
@@ -66,15 +68,16 @@ A personal AI mesh that handles the cross-section of *your* life: the day job an
 | 24 GB+ (3090/4090/5090) | `gemma-4-31b-a4b` (MoE) + a deep slot | the full reference experience |
 | CPU-only | `qwen2.5:3b` | it works; expect slow replies |
 
-No GPU rule is enforced — the model picker (`/api/onboarding/command-center`, HUD → Start) tells you honestly whether a model is reachable. The measurement protocol and the per-tier table live in [`docs/HARDWARE_BENCHMARKS.md`](docs/HARDWARE_BENCHMARKS.md) — the numbers themselves are not measured yet (owner hardware), and that page stays blank rather than guessing. The reference rig below is what the project is developed on, **not a requirement**:
+No GPU rule is enforced — the model picker (`/api/onboarding/command-center`, HUD → Start) tells you honestly whether a model is reachable. The measurement protocol and the per-tier table live in [`docs/HARDWARE_BENCHMARKS.md`](docs/HARDWARE_BENCHMARKS.md). The 24 GB and CPU-only rows are measured; the 8, 12 and 16 GB rows are not; they wait for a run on such a card. The reference rig below is what the project is developed on, **not a requirement**:
 
 - **Bonobo WS** (Pop!_OS) — Intel Core Ultra 9, 192GB DDR5, RTX 5090 24GB, 4× NVMe + 18TB HDD
 - **Pi 5** — always-on services (Qdrant, Neo4j, n8n, Homebridge)
 
 **Providers & platforms.** Any OpenAI-compatible endpoint works, not just LM Studio/Ollama:
 **OpenRouter** and other OpenAI-compatible backends ship today (`agents/core/llm/openrouter.py`,
-switch with `/model`). **Apple Silicon (M1–M4)** is covered — `install.sh` handles macOS; run
-local models via LM Studio/Ollama on unified memory (owner smoke-tests tracked as FB1). Running
+switch with `/model`). **Apple Silicon (M-series)** is supported. macOS is checked by the
+community, not by CI, and a report from a real run on an M-series Mac is still wanted.
+`install.sh` handles macOS; run local models via LM Studio/Ollama on unified memory. Running
 on a lean box or a server/TUI? Use the **`headless`** usage profile (`JARVIS_SYSTEM_PROFILE=headless`)
 — heavy media features off, background autonomy on, local-light models. Full platform/provider
 support: [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md); tester-level answers: [alpha FAQ](marketing/alpha-testing/FAQ.md).
@@ -92,7 +95,7 @@ support: [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md); tester-level answers:
 ## Run
 
 <!-- project-status:run:start -->
-Generated test matrix: backend **40,569** · frontend **5,552** · mobile **534**. Route surface: **1026**.
+Generated test matrix: backend **54,781** · frontend **6,616** · mobile **534**. Route surface: **1260**.
 <!-- project-status:run:end -->
 
 **One step per OS.** Every path ends the same way: a `.venv` with the **hash-pinned**
@@ -134,7 +137,7 @@ python serve.py              # → http://127.0.0.1:8080
 python -m pytest             # full offline suite — current count auto-synced in STATUS.md
 ```
 
-_Also on Windows:_ **`UPDATE.bat`** pulls the latest and reinstalls. If something you added breaks the hub (a persona
+_Also on Windows:_ **`UPDATE.bat`** repairs an update that was cut off and moves to the newest version. If something you added breaks the hub (a persona
 overlay, a skill, a scheduled job, an MCP server), **`python serve.py --safe-mode`** starts it with
 only what ships: nothing of yours is deleted, the HUD says SAFE MODE, and a normal restart brings it all back.
 
@@ -196,7 +199,7 @@ to attach the passage to your current draft.
 ### Move one conversation between Nerva profiles
 
 Open **Console → Sessions**, preview the conversation and choose **download portable JSON**.
-In the destination profile, select the file in **Restore one portable chat**. Review the title,
+In the destination profile, select the file in **Restore portable chats**. Review the title,
 archive and pin before confirming. Keep the file private because it contains readable text.
 The [transfer guide](docs/foreign-session-resume.md#move-one-nerva-conversation) covers older
 exports, what stays behind and the equivalent CLI commands.
@@ -458,7 +461,7 @@ Details: [`apps/jarvis-os/README.md`](apps/jarvis-os/README.md).
 ## Status
 
 <!-- project-status:readme-status:start -->
-Generated status: **v1.0.0** · backend **40,569** · frontend **5,552** · mobile **534** · **1026** routes · **16** active agents · open release gates: **A1, A3, A4, A6** · backlog: **308 done · 6 open or blocked of 314 horizon rows** (proof status: [`docs/OWNER_TASKS.md`](docs/OWNER_TASKS.md) → Production-verification checklist) · source commit `bb4291713f4d`. Full data: [`project-status.json`](project-status.json).
+Generated status: **v1.0.0** · backend **54,781** · frontend **6,616** · mobile **534** · **1260** routes · **16** active agents · open release gates: **A1, A3, A4, A6** · backlog: **308 done · 6 open or blocked of 314 horizon rows** (proof status: [`docs/OWNER_TASKS.md`](docs/OWNER_TASKS.md) → Production-verification checklist) · source commit `bb4291713f4d`. Full data: [`project-status.json`](project-status.json).
 <!-- project-status:readme-status:end -->
 
 The generated totals above count tests and historical horizon rows. For the December candidate, use the [Workshop roadmap](docs/WORKSHOP_ROADMAP.md) to see what passed locally and what remains open. The [finish-line report](docs/FINISH_LINE_STATUS.md) records release checks and the [owner tasks](docs/OWNER_TASKS.md) describe the live walkthroughs.

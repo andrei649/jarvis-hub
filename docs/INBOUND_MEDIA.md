@@ -1,4 +1,6 @@
-# Incoming attachment size
+# Files and voice notes in Telegram
+
+## Incoming attachment size
 
 The existing admin settings surface exposes
 `channels.max_inbound_media_bytes`: a whole number from 1 through 20,971,520
@@ -6,15 +8,18 @@ bytes, default 8,388,608 (8 MiB). Changes apply to subsequent reads without
 restarting the adapters. Zero does not disable the bound; invalid writes are
 rejected. An unreadable or malformed stored value uses the 8 MiB default.
 
-Telegram image, voice, and supported document downloads stop when their actual received bytes cross
-the limit, regardless of the sender's declared size. The local vision and speech
-readers check again before inference or extraction. Telegram documents use the
+A Telegram file whose message, or Telegram itself, already says it is over the limit is not
+downloaded. Every other download stops when its actual received bytes cross the limit, regardless of
+the sender's declared size. Either way the sender is told the limit, and nothing is read. The local
+vision and speech readers check again before inference or extraction. Telegram documents use the
 Workspace's bounded parser for PDF, DOCX, XLSX, CSV, plain text, and Markdown;
 the file extension selects a parser only after the file's bytes match that type.
-Extracted text is capped at 8,000 characters and fenced as untrusted sender data.
+Extracted text is capped at 8,000 characters and fenced as untrusted sender data. For a longer
+document the chat is told that only the beginning is being answered.
 Unsupported or unreadable documents receive a plain refusal, without pretending
 the file was read. The adapter checks sender pairing before fetching any readable
-photo, voice note, or document. Existing local-provider requirements remain in
+photo, voice note, or document. An unpaired sender's file is held exactly like a text
+message: in a direct chat it opens a pairing request, in a group it gets no reply. Existing local-provider requirements remain in
 force. Email attachment extraction applies the same per-file limit; oversized
 attachments retain descriptive metadata but supply no bytes to the reader. The
 independent limit on downloading an entire email still applies.
@@ -27,5 +32,135 @@ only in a bounded in-memory cache keyed by Telegram's stable file identity and
 the current local reader configuration. Each reuse rechecks sender admission,
 vision policy, and the current byte limit; failed captions are never cached.
 
-This setting does not enable remote inference or outbound file delivery. No live Telegram or email provider acceptance was performed for this
+## What is read, and how
+
+| Sent on Telegram | Read by | What the model gets |
+|---|---|---|
+| Photo, static sticker | the local vision model | a fenced description |
+| Video, video note, GIF | the local vision model on up to three still frames taken across its length (from its first seconds when the file does not state one), and the local speech engine on the first three minutes of its sound; needs ffmpeg | a fenced description, with how many frames it rests on and whether the sound was heard |
+| Voice note | the local speech engine | the sender's words, as if typed |
+| Audio file | the local speech engine, within the length limit below | a fenced transcript, because a file is not the sender speaking |
+| PDF, DOCX, XLSX, PPTX, CSV, text, Markdown | the document parser | fenced text |
+| Location or venue, only from the owner in the private chat | nothing to download | the position rounded to three decimals (about 100 m), with the venue's name and address, fenced |
+
+A command written under a document, sticker, audio file or GIF runs on its own, and the file is not
+fetched.
+
+The files are read on this machine, and only by a vision model on a loopback address. What is read
+from them is part of the message, so it goes to the model that answers the chat, a cloud one
+included, exactly like typed words, and it stays in the conversation. That holds for the rounded
+position too. A live location is one message: Nerva reads where it started and does not follow it.
+Contacts are acknowledged, not read.
+
+## Incoming voice notes
+
+A voice note from a paired sender is transcribed on this machine and answered like a typed
+message. `channels.max_inbound_voice_seconds` (1 through 14,400, default 1,800) limits how long
+one, or an audio file, may play. A note whose message already states a longer time is refused before it is
+downloaded. The length in the file itself is checked too, before the speech engine runs, so a
+wrong statement does not help. The refusal names both lengths. Some files do not state their
+length; those are transcribed, and only the byte limit applies. With `voice.stt_echo_transcripts`
+on, the echo line shows the length: `I heard (0:04): …`. A transcript is cut at 4,000 characters,
+and the chat is then told that only the beginning is being answered.
+
+## Voice replies
+
+`/voice voice` answers a voice note with a voice note after the text, `/voice always` speaks every
+reply, `/voice off` stops it. The clip carries its length, read from the file that is sent. If it
+cannot go as a voice note, these are tried in order:
+
+1. Without ffmpeg, or when the conversion fails, a WAV, FLAC or Ogg/Vorbis clip goes as an audio
+   file with a line that says why.
+2. When Telegram refuses the voice note (the recipient can forbid them), the clip goes as an audio
+   file, and as a plain file if that is refused too.
+3. Without a speech engine, only the text is sent.
+
+## Files Nerva sends
+
+In your own private chat a reply can carry up to four files. Nerva is told how in that turn, and
+writes a line such as `MEDIA: outputs/chart.png`; the line is removed and the file follows the text.
+PNG, JPEG and other pictures arrive as photos, GIFs as animations, videos as videos, sound as a
+voice note and the rest as documents. A file Telegram refuses in one form is sent as a document.
+
+- A file must be in `outputs`, `workspace/outputs`, `reports` or `media/generated` in the data
+  folder, or in a folder listed in `NERVA_MEDIA_DELIVERY_DIRS`. In a `MEDIA:` line, `outputs/` means
+  `workspace/outputs` first, because the file tools write there. The checks on links, hidden and
+  secret-like names and size stay the same for all of them.
+- A guest, a group and a turn the hub started by itself (`/bg`, `/loop`) get no files. A scheduled
+  question does: see below.
+- When a file is not sent, the chat gets the reason: it does not exist, it is too large, its folder
+  is not allowed, or Telegram asked to wait. Nerva waits once per file, for up to 10 seconds; a longer wait
+  is reported.
+- With the Action Kernel on, a file the kernel does not grant waits as a request in the approvals.
+  The request states the folder, type, size and digest. After you approve it, the file is sent only
+  if it is still the same file; otherwise the chat is told it was not sent.
+- A scheduled reminder with attachments sends them as the same kinds.
+- The voice channel carries no files. In a message sent there, or in a notice sent to the browser, a
+  `MEDIA:` line is replaced by a note with the file's name.
+
+### In the browser and the terminal
+
+The answer to your own question carries files the same way, under the same folders, checks and limit
+of four. The line is taken out of the answer, also while it is being written. A `/btw` side question
+carries no files.
+
+- In the console's chat the files stand under the answer. A picture is shown, a sound or a video opens
+  with its player when you click **Show**, and every file has **Save**. Other types, a web page or a drawing in SVG
+  among them, are never opened there.
+- `nerva chat -i` lists each file with a number; `/attached 2` saves the second in the current folder and
+  `/attached 2 report.pdf` elsewhere. `nerva chat MESSAGE` names the files on standard error, and
+  `--save-files DIR` saves them; when one cannot be saved the command ends with 1. A file that exists
+  is never written over.
+- An editor connected over ACP and the galaxy window at `/os/` show the names only, with the reason for a file that was refused.
+- When a file is not attached, the reason stands beside the answer.
+- The hub keeps a copy of each file as it was when the answer was given, in `reply-attachments` in the
+  data folder. Copies go after 30 days, or earlier when they pass 256 MB or 1000 files together, the
+  oldest first. Deleting a conversation or a job deletes its copies, and a deleted conversation that
+  you restore comes back without them. The original stays where it was saved. A backup of the data
+  folder holds the copies too.
+- Only the owner gets files, and only the owner can open them (`GET /api/chat/attachments/{id}`). A
+  guest's answer loses the line and says so.
+- The Action Kernel is not asked here, because the file goes to the owner's own page and not to an
+  outside service.
+
+### From a scheduled question
+
+A job that asks Nerva something can attach files too. They stay with the run (Jobs, **runs** and the
+unread results), and the message names them. When the job delivers to your own private Telegram chat
+the files follow the message, once, also after quiet hours; with the Action Kernel on it decides each
+one as for a script's file. In any other chat or channel you get the names, and in another Telegram
+chat a line that says why the files did not come. A file that Telegram does not take is reported there
+and stays with the run.
+
+### From a script
+
+`nerva send --channel telegram -a outputs/report.pdf "the report"` sends the words and then the file,
+with no model call. Repeat `-a` for up to four files; the words may be left out. A `MEDIA: PATH` line
+in the message argument does the same. In a body from `--file` or a pipe such a line stays text,
+because a program's output must not pick a file.
+
+- The hub reads the file, so the path is one on the hub's machine, under the same folders and checks
+  as above. A relative path starts at the shell's folder; `outputs/`, `reports/` and
+  `media/generated/` mean the hub's own folders when no such file is there.
+- Files go only to your own private chat with the bot, also when the message is addressed by a
+  `#name`. If a group is your home channel, send `/channels name me` to the bot in the private chat
+  and use `--channel '#me'`. `nerva send --list` shows which destinations take files.
+- When one file may not leave, nothing is sent, the words included, and the command ends with 1 and
+  the reason. When Telegram itself refuses a file, the command ends with 1 and says what did arrive.
+- With the Action Kernel on, a file it refuses holds everything back, and one it leaves to you waits
+  as a request: the words are sent, the output names the request, the command ends with 0, and the
+  file follows after you approve it. The request is made in your conversation with the bot, so before
+  you first write to the bot such a file is refused and nothing is sent.
+- Each send leaves one `channel.send` record in the signed action log, also when it fails or a file is
+  refused, with the type, size and digest of each file that arrived and neither its name nor its path.
+  A message turned down before its files are looked at (safe mode, an unknown destination, too long)
+  or by the channel's send rate leaves none.
+
+`--key`, which keeps a repeated script from sending the same words twice, does not go with files:
+the command refuses the two together and sends nothing.
+
+Over HTTP it is `POST /api/channels/send` (admin) with `attachments`, a list of paths; a `MEDIA:` line
+in its `text` is text.
+
+Albums are not sent: each file is its own message. No live Telegram or email provider acceptance was performed for this
 local implementation.

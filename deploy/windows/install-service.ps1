@@ -10,6 +10,11 @@
     Python as SIGINT -> uvicorn drains in-flight requests within
     JARVIS_SHUTDOWN_TIMEOUT, then exits (graceful shutdown, H23.11).
 
+.PARAMETER ServiceName
+    The service's name. The hub's service is known as JarvisHub (the default) or Nerva.
+    An install is refused while the hub is a service under another known name: both would
+    start a hub, on one data folder. -Uninstall without it removes the one that is installed.
+
 .PARAMETER InstallRoot
     The Jarvis checkout (contains serve.py and .venv\). Default: this repo root.
 
@@ -51,11 +56,33 @@ Then re-run this script from an elevated PowerShell.
     exit 1
 }
 
+# The names agents/core/service_status.py knows (WINDOWS_SERVICES). The registry key is there
+# as long as the service is, also while Windows still waits to delete it.
+$KnownNames = @("JarvisHub", "Nerva")
+$installed = @($KnownNames | Where-Object { Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\$_" })
+
 if ($Uninstall) {
+    if (-not $PSBoundParameters.ContainsKey("ServiceName")) {
+        if ($installed.Count -gt 1) {
+            Write-Error "Both 'JarvisHub' and 'Nerva' are installed, and two hub services can start two hubs on one data folder. Say which one to remove: -Uninstall -ServiceName JarvisHub, or -Uninstall -ServiceName Nerva"
+            exit 1
+        }
+        if ($installed.Count -eq 0) {
+            Write-Host "Nothing to remove: no service named $($KnownNames -join ' or ') is installed. For another name, pass -ServiceName."
+            exit 0
+        }
+        $ServiceName = $installed[0]
+    }
     & $nssm stop   $ServiceName
     & $nssm remove $ServiceName confirm
     Write-Host "Removed service '$ServiceName'."
     exit 0
+}
+
+$other = @($installed | Where-Object { $_ -ne $ServiceName })
+if ($other.Count -gt 0) {
+    Write-Error "The hub's service '$($other[0])' is installed, and two hub services can start two hubs on one data folder. Nothing was changed. To go on as '$ServiceName', first run this script with -Uninstall -ServiceName $($other[0]); to keep it, pass -ServiceName $($other[0])."
+    exit 1
 }
 
 $python = Join-Path $InstallRoot ".venv\Scripts\python.exe"
@@ -93,6 +120,7 @@ Write-Host "Installing service '$ServiceName' -> $python $serve"
 & $nssm set $ServiceName AppExit 0 Exit
 # RB-2/H089: 78 = the configuration is refused (a boot guard, one variable under both the
 # NERVA_ and the JARVIS_ spelling, a .env refusal that persists 60 s or 3 starts): restarting cannot help.
+# H082: or five crashes in a row; starting the service again tries once more.
 & $nssm set $ServiceName AppExit 78 Exit
 & $nssm set $ServiceName AppRestartDelay 5000
 

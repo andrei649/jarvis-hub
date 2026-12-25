@@ -119,13 +119,13 @@ const COGNITION_SCORING = [
 /* seed conversation */
 const SEED_MESSAGES = [
   { role:'user', text:'Morning Jarvis — what does my day look like?', ts:'08:02' },
-  { role:'agent', who:'jarvis', role_label:'Prime Orchestrator', text:'Good morning, Andrei. Three meetings today, the Raiffeisen review at 14:00 is the one that matters. Pepper holds your calendar, Stark prepped the KPI deltas. Weather is clear — good day to cycle in.', ts:'08:02',
+  { role:'agent', who:'jarvis', role_label:'Prime Orchestrator', text:'Good morning. Three meetings today, the Northwind review at 14:00 is the one that matters. Pepper holds your calendar, Stark prepped the KPI deltas. Weather is clear — good day to cycle in.', ts:'08:02',
     prov:{ agents:['pepper','stark','friday'], plugins:['google-calendar','gmail'], local:true, conf:0.84 } },
 ];
 
 /* mock streams */
 const TICKER = [
-  { agent:'PEPPER', verb:'reconciled', text:'14:00 Raiffeisen review — moved prep to 13:15', cls:'', bar:72 },
+  { agent:'PEPPER', verb:'reconciled', text:'14:00 Northwind review — moved prep to 13:15', cls:'', bar:72 },
   { agent:'ULTRON', verb:'flagged', text:'2 PII matches redacted in outbound draft', cls:'warn', bar:40 },
   { agent:'STARK', verb:'computed', text:'Digitaholic MRR +6.2% WoW', cls:'ok', bar:88 },
   { agent:'VISION', verb:'indexed', text:'17 sources on competitor pricing', cls:'', bar:55 },
@@ -140,15 +140,15 @@ const WEATHER = { city:'Bucharest', temp:'19', desc:'Clear', wind:'8 km/h', humi
 
 const CALENDAR = [
   { tm:'09:30', ti:'Standup — Digitaholic', vw:'Google Meet', state:'past' },
-  { tm:'11:00', ti:'1:1 with Cosmina', vw:'Office', state:'past' },
-  { tm:'14:00', ti:'Raiffeisen quarterly review', vw:'Conf Room A · prep 13:15', state:'next' },
+  { tm:'11:00', ti:'1:1 with the design lead', vw:'Office', state:'past' },
+  { tm:'14:00', ti:'Northwind quarterly review', vw:'Conf Room A · prep 13:15', state:'next' },
   { tm:'16:30', ti:'Vision research sync', vw:'Async', state:'' },
   { tm:'19:00', ti:'Gym — Hercules plan', vw:'Personal', state:'' },
 ];
 
 const DECISIONS = [
   { who:'PEPPER', kind:'anticip', kindLabel:'Anticipating', body:'Your 14:00 and 16:30 leave no lunch gap. I can push the research sync to **17:15** — Vision is async anyway.', actions:[{l:'Reschedule',primary:true},{l:'Leave it'}] },
-  { who:'STARK', kind:'signal', kindLabel:'Signal', body:'Raiffeisen prep deck is missing the **churn cohort** slide you asked for last quarter. Want me to draft it from the current numbers?', actions:[{l:'Draft it',primary:true},{l:'Skip'}] },
+  { who:'STARK', kind:'signal', kindLabel:'Signal', body:'Northwind prep deck is missing the **churn cohort** slide you asked for last quarter. Want me to draft it from the current numbers?', actions:[{l:'Draft it',primary:true},{l:'Skip'}] },
   { who:'ULTRON', kind:'alert', kindLabel:'Needs approval', body:'Veronica\'s LinkedIn draft contains a **client name** flagged as sensitive. Holding outbound until you clear it.', actions:[{l:'Review',primary:true},{l:'Redact & send'}] },
   { who:'GECKO', kind:'nudge', kindLabel:'Nudge', body:'Idle cash in current account is up **€4.2k** vs your target buffer. Sweep to the savings ladder?', actions:[{l:'Sweep',primary:true},{l:'Not now'}] },
 ];
@@ -157,7 +157,7 @@ const HEARTBEAT = [
   { sev:'info', ag:'FRIDAY', t:'06:00', x:'Morning brief generated — 6 items ranked' },
   { sev:'ok', ag:'PEPPER', t:'07:14', x:'Calendar synced · 1 conflict auto-resolved' },
   { sev:'warn', ag:'ULTRON', t:'07:48', x:'2 PII findings redacted, outbound held' },
-  { sev:'info', ag:'STARK', t:'08:00', x:'KPI snapshot cached for Raiffeisen review' },
+  { sev:'info', ag:'STARK', t:'08:00', x:'KPI snapshot cached for Northwind review' },
   { sev:'alert', ag:'ULTRON', t:'08:01', x:'SSRF attempt blocked · 1 request denied' },
 ];
 
@@ -188,14 +188,14 @@ const PAYMENTS = [
 /* Memory */
 const MEMORY_STATS = { sessions:47, vectors:1284, entities:89, relations:156 };
 const RECALLS = [
-  { rx:'Raiffeisen prefers churn-cohort framing in QBRs', rsrc:'KG · stark · 0.92', score:'0.92' },
+  { rx:'Northwind prefers churn-cohort framing in QBRs', rsrc:'KG · stark · 0.92', score:'0.92' },
   { rx:'Cosmina OOO next Mon–Tue (family)', rsrc:'gcal · pepper · 0.88', score:'0.88' },
   { rx:'BMW project: waiting on part #4471', rsrc:'KG · hephaestus · 0.85', score:'0.85' },
   { rx:'Andrei cycles when weather is clear & <22°', rsrc:'pattern · friday · 0.79', score:'0.79' },
   { rx:'Avoid scheduling before 09:00 — deep work', rsrc:'pref · pepper · 0.91', score:'0.91' },
 ];
 const TOPICS = [
-  {t:'Digitaholic', d:18}, {t:'Raiffeisen', d:30}, {t:'BMW build', d:55}, {t:'Family', d:8},
+  {t:'Digitaholic', d:18}, {t:'Northwind', d:30}, {t:'BMW build', d:55}, {t:'Family', d:8},
   {t:'Fitness', d:42}, {t:'Markets', d:65}, {t:'Content', d:48}, {t:'Infra', d:25},
 ];
 
@@ -204,7 +204,7 @@ const KG = {
   nodes:[
     { id:'andrei', label:'Andrei', x:300, y:175, born:0 },
     { id:'digitaholic', label:'Digitaholic', x:150, y:90, born:0 },
-    { id:'raiffeisen', label:'Raiffeisen', x:470, y:95, born:1 },
+    { id:'northwind', label:'Northwind', x:470, y:95, born:1 },
     { id:'cosmina', label:'Cosmina', x:120, y:255, born:0 },
     { id:'bmw', label:'BMW build', x:300, y:300, born:2 },
     { id:'max', label:'Max', x:470, y:265, born:0 },
@@ -215,7 +215,7 @@ const KG = {
     { a:'andrei', b:'digitaholic', label:'founder', born:0 },
     { a:'andrei', b:'cosmina', label:'works with', born:0 },
     { a:'andrei', b:'max', label:'family', born:0 },
-    { a:'digitaholic', b:'raiffeisen', label:'client', born:1 },
+    { a:'digitaholic', b:'northwind', label:'client', born:1 },
     { a:'andrei', b:'bmw', label:'project', born:2 },
     { a:'andrei', b:'gym', label:'routine', born:2 },
     { a:'andrei', b:'savings', label:'allocates', born:3 },
@@ -282,7 +282,7 @@ export const LANGUAGES = [
 /* ============ AUTONOMY ============ */
 const AUTONOMY = {
   brief:[
-    { rank:1, agent:'STARK', title:'Raiffeisen review is today at 14:00', detail:'Prep deck cached; churn-cohort slide still missing your call.' },
+    { rank:1, agent:'STARK', title:'Northwind review is today at 14:00', detail:'Prep deck cached; churn-cohort slide still missing your call.' },
     { rank:2, agent:'PEPPER', title:'No lunch gap between 14:00 and 16:30', detail:'Proposed pushing the research sync to 17:15.' },
     { rank:3, agent:'GECKO', title:'€4.2k idle over buffer', detail:'Sweep to savings ladder awaiting approval.' },
     { rank:4, agent:'ULTRON', title:'Veronica draft held', detail:'Client name flagged sensitive — needs clearance.' },
@@ -388,7 +388,7 @@ const INTEROP = {
 const COMMS = {
   threads:[
     { id:'c1', channel:'telegram', from:'Andrei', agent:'pepper', subj:'Move the 16:30?', preview:'Pepper: Pushed the research sync to 17:15 — Vision is async, so no conflict. Confirmed.', ts:'09:12', unread:false, dir:'in' },
-    { id:'c4', channel:'voice', from:'Andrei', agent:'jarvis', subj:'Morning, what\'s my day?', preview:'Jarvis: Three meetings, Raiffeisen 14:00 matters most. Clear weather — good day to cycle.', ts:'08:02', unread:false, dir:'in' },
+    { id:'c4', channel:'voice', from:'Andrei', agent:'jarvis', subj:'Morning, what\'s my day?', preview:'Jarvis: Three meetings, Northwind 14:00 matters most. Clear weather — good day to cycle.', ts:'08:02', unread:false, dir:'in' },
     { id:'c5', channel:'telegram', from:'Veronica', agent:'veronica', subj:'LinkedIn draft', preview:'Held — Ultron flagged a client name as sensitive. Awaiting your clearance to send.', ts:'07:50', unread:true, dir:'out' },
     { id:'c7', channel:'telegram', from:'Gecko', agent:'gecko', subj:'Cash buffer', preview:'€4.2k over target buffer — sweep to savings ladder? Awaiting approval.', ts:'06:55', unread:true, dir:'out' },
   ],
@@ -480,7 +480,7 @@ const HEALTH = {
 const KNOWLEDGE = {
   queue:[
     { title:'Competitor pricing — agentic CRM space', sources:17, status:'indexing', agent:'vision' },
-    { title:'Raiffeisen sector outlook Q3', sources:9, status:'ready', agent:'vision' },
+    { title:'Northwind sector outlook Q3', sources:9, status:'ready', agent:'vision' },
     { title:'Local-LLM inference benchmarks', sources:23, status:'ready', agent:'steve' },
   ],
   saved:[
@@ -519,7 +519,9 @@ export const V2 = { GLYPHS, FALLBACK_GLYPH, glyphFor, TIERS, AGENTS, COLLAB, DOS
     CALENDAR, DECISIONS, HEARTBEAT, AUDIT_CHAIN, CAPABILITIES, PAYMENTS, MEMORY_STATS, RECALLS,
     TOPICS, KG, I18N, LANGUAGES,
     AUTONOMY, BUILD, OBSERVE, INTEROP, COMMS, ADMIN,
-    FINANCE, HEALTH, KNOWLEDGE, FAMILY };
+    FINANCE, HEALTH, KNOWLEDGE, FAMILY,
+    /** Why a page's source is not live, by mode, as the hub said it (api/live.ts). */
+    MODE_NOTES: {} as Record<string, string> };
 
 /* Pristine copies of the two demo corpora that live hydration mutates in place.
  * useLiveModes strips ADMIN keys/backups/channels/system and OBSERVE

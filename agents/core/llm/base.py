@@ -4,6 +4,7 @@ Supports LM Studio (OpenAI-compatible API) and Ollama.
 """
 
 import asyncio
+import copy
 import inspect
 import json
 import logging
@@ -14,6 +15,7 @@ from typing import Any, Callable
 
 import httpx
 
+from ..failure_surface import IDLE_STEPS, OVERFLOW_STEPS, steps
 from .auxiliary_recovery import (
     may_repair_output_cap,
     may_repair_temperature,
@@ -23,11 +25,24 @@ from .auxiliary_recovery import (
     remember_temperature_rejection,
 )
 from .egress import llm_async_client
+from .empty_replies import note_finish
 from .host_protocol import HostProtocolRefused
 from .physical_local import ollama_wire_model, physical_local_ollama
-from .reasoning_effort import ReasoningEffortRefused
+from .provider_errors import (
+    ProviderSaidNo,
+    classify_failure,
+    first_choice,
+    note_provider_failure,
+    raise_if_reported,
+)
+from .reasoning_effort import (
+    LMSTUDIO_EFFORT_FIELD,
+    ReasoningEffortRefused,
+    forget_lmstudio_options,
+    lmstudio_effort,
+)
 from .repetition_guard import RepetitionStreamGuard, is_repetition_dominated, is_truncated_finish
-from .request_context import required_job_reasoning
+from .request_context import required_job_reasoning, selected_reasoning
 from .tool_dialects import lmstudio_usage, ollama_messages, ollama_tool_calls, ollama_usage
 from .tool_protocol import ToolSpec, ToolTurn, parse_openai_tool_calls
 from .usage_context import report_text_usage
@@ -56,6 +71,18 @@ LOCAL_SELECTION_UNAVAILABLE_REPLY = (
     "⚠️ No local language model is available. "
     "Start LM Studio or Ollama and try again."
 )
+BANK_FIGURES_LOCAL_REPLY = (
+    "⚠️ Bank figures are answered by a model on this computer only, and none can take this turn. "
+    "Start LM Studio or Ollama and ask Gecko, or turn on "
+    "\"Let a cloud model read bank balances and spending\" in Settings, LLM."
+)
+BANK_FIGURES_ELSEWHERE_REPLY = (
+    "⚠️ Bank figures are answered by a model on this computer only, and your model server is on another "
+    "computer or behind a proxy. Start LM Studio or Ollama here, set its address in Settings, LLM, and restart "
+    "Nerva, or turn on \"Let a cloud model read bank balances and spending\" there, which also lets the other "
+    "computer answer."
+)
+BANK_FIGURES_REPLIES = (BANK_FIGURES_LOCAL_REPLY, BANK_FIGURES_ELSEWHERE_REPLY)
 CLOUD_SELECTION_UNAVAILABLE_REPLY = (
     "⚠️ Athena requires a cloud route. "
     "Choose an available cloud provider or switch to Frigga for a local answer."
@@ -85,15 +112,26 @@ def local_read_timeout(read: float) -> httpx.Timeout:
     return httpx.Timeout(connect=LOCAL_CONNECT_TIMEOUT, read=read, write=read, pool=10.0)
 
 
-# Failures meaning "the local server isn't answering" (down / unreachable / stuck),
-# as opposed to a genuine application error from a server that *is* running.
-_LOCAL_UNREACHABLE = (
-    httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout,
-    httpx.PoolTimeout, httpx.TimeoutException, ConnectionError,
-)
+def turn_wait(client: httpx.AsyncClient) -> dict:
+    """The ``timeout`` for one request of a turn that may last longer than *client* waits.
+
+    H415 — a thinking model can be silent for minutes, and the turn's own limit
+    (``agents.reasoning_timeout_seconds``) allows for that. A client that stops waiting sooner
+    would end the answer before that limit, so the longer of the two applies. Empty when the
+    client already waits long enough, and outside a turn."""
+    from .turn_retry import turn_seconds_left
+
+    remaining = turn_seconds_left()
+    if remaining is None:
+        return {}
+    timeout = httpx.Timeout(client.timeout)
+    if timeout.read is None or remaining <= timeout.read:
+        return {}
+    timeout.read = remaining       # this request only: the client serves other turns as well
+    return {"timeout": timeout}
 
 
-#: The provider ids a local backend's failure is noted under (job_selection.PROVIDERS).
+#: The provider ids a local backend's failure is noted under (the ids of their declarations).
 _LOCAL_PROVIDER_IDS = {"LM Studio": "lm-studio", "Ollama": "ollama"}
 
 
@@ -106,15 +144,17 @@ def local_backend_degraded_reply(backend_name: str, server_hint: str, exc: Excep
     memory. The detail is logged for operators instead, and noted for the request
     (H681: provider, the model asked for, status and kind — never the server's text).
     """
-    from .provider_errors import note_provider_failure
-
+    kind = classify_failure(exc)[1]
     retryable = not response_started and (
         isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
         or (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (429, 500, 502, 503, 504))
     )
     note_provider_failure(_LOCAL_PROVIDER_IDS.get(backend_name, backend_name.lower()), model, exc,
                           retryable_local=retryable)
-    if isinstance(exc, _LOCAL_UNREACHABLE):
+    if kind == "idle_timeout":
+        logger.warning("%s stopped answering before it finished (%s)", backend_name, type(exc).__name__)
+        return local_idle_reply(backend_name)
+    if kind == "unreachable":
         logger.warning("%s unreachable — serving a degraded reply: %s", backend_name, exc)
         return (
             f"⚠️ I can't reach the local {backend_name} model right now. "
@@ -126,12 +166,26 @@ def local_backend_degraded_reply(backend_name: str, server_hint: str, exc: Excep
         "%s request failed — serving a degraded reply: %s%s",
         backend_name, exc, f" | server said: {detail}" if detail else "",
     )
+    if kind == "context_overflow":
+        return (f"⚠️ The local {backend_name} model cannot read this much: the conversation is longer than its "
+                f"context window. Try, in this order: {steps(LOCAL_OVERFLOW_STEPS)}")
     if backend_name == "Ollama" and is_tools_unsupported_error(exc):
         return OLLAMA_TOOLS_UNSUPPORTED_REPLY
     return (
         f"⚠️ The local {backend_name} model hit an error and couldn't answer. "
         f"Check the {backend_name} server and try again."
     )
+
+
+#: H415 — a full context window, and what helps, the best first.
+LOCAL_OVERFLOW_STEPS = (*OVERFLOW_STEPS[:2], "load the model with a larger context length")
+
+
+def local_idle_reply(backend_name: str) -> str:
+    """H415 — the server was reached and then went silent, or the connection ended, before the
+    answer did. It is not a server that is down, and not a full context window."""
+    return (f"⚠️ The local {backend_name} model stopped answering before it finished. The server was reached and "
+            f"the wait for it ended; its context window is not the problem. Try, in this order: {steps(IDLE_STEPS)}")
 
 
 # H631: Ollama refuses a /api/chat request carrying ``tools`` for a model whose template
@@ -213,10 +267,33 @@ THINKING_EXHAUSTED_REPLY = (
     "answer. Ask again more narrowly, or raise llm.max_tokens (or load a "
     "larger-context model)."
 )
+#: H394 — the answer to a message a cloud provider refused for what it says, when it wrote
+#: nothing itself. The provider's reason is not repeated: it can quote the message.
+CONTENT_REFUSED_REPLY = (
+    "⚠️ The model's provider declined to answer this message because of its content rules. "
+    "Say it another way, or choose another model."
+)
+#: How the dialects spell a reply that ended because of its content.
+REFUSED_FINISHES = frozenset({"content_filter", "refusal", "SAFETY", "RECITATION", "BLOCKLIST",
+                              "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY"})
 NO_VISIBLE_ANSWER_REPLY = (
     "⚠️ The model finished without a visible answer. Ask again more narrowly."
 )
+#: H392 — the output limit was reached and there is nothing to show: no words, no sign of
+#: thinking either, or only a text that repeated itself. Sending the same message again would
+#: spend the same budget on the same nothing.
+OUTPUT_LIMIT_REPLY = (
+    "⚠️ The model reached its output limit without an answer to show. Ask again more narrowly, "
+    "or raise llm.max_tokens (or load a larger-context model)."
+)
 
+
+#: A compatible backend's failure marker: this, the profile id that was called, then ``]``.
+ENDPOINT_FAILURE_PREFIX = "[Endpoint error: "
+
+#: H076, H260 — how every refusal opens that is given instead of asking a model: the model set
+#: for the turn cannot answer, or the agent it names is turned off.
+NOTHING_SENT_PREFIX = "⚠️ Nothing was sent:"
 
 #: H681 — the exact replies a backend answers a failed call with. ``is_degraded_reply``
 #: reads any text opening with "[" or "⚠️" as degraded, which is right for scoring a
@@ -224,13 +301,16 @@ NO_VISIBLE_ANSWER_REPLY = (
 #: happens to be a JSON array or a "[1]" list: that caller asks here.
 BACKEND_FAILURE_PREFIXES = (
     CLOUD_SELECTION_UNAVAILABLE_REPLY,
+    NOTHING_SENT_PREFIX,
+    *BANK_FIGURES_REPLIES,
     "⚠️ No local language model is available.",
     "⚠️ I can't reach the local ",
     "⚠️ The local ",
     "⚠️ The model spent its whole answer budget thinking",
-    "⚠️ The model finished without a visible answer",
+    "⚠️ The model finished without a visible answer", CONTENT_REFUSED_REPLY, OUTPUT_LIMIT_REPLY,
+    "⚠️ The committee moa:",                          # moa.UNANSWERED_PREFIX (H375)
     "[Claude API error", "[Claude API stream error", "[OpenRouter error]", "[Gemini error",
-    "[OpenAI Responses error", "[xAI Responses error", "[VLM error]",
+    "[OpenAI Responses error", "[xAI Responses error", "[VLM error]", ENDPOINT_FAILURE_PREFIX,
 )
 _NO_BACKEND_MARKER = re.compile(r"\[[^\]\n]{1,80} no LLM backend\]")
 
@@ -239,6 +319,19 @@ def is_backend_failure_reply(text: object) -> bool:
     """True only for the fixed replies a backend gives for a failed call (H681)."""
     return isinstance(text, str) and (text.startswith(BACKEND_FAILURE_PREFIXES)
                                       or _NO_BACKEND_MARKER.fullmatch(text.strip()) is not None)
+
+
+def is_unreached_reply(text: str) -> bool:
+    """Of the failure replies above, one that says that no model server was reached."""
+    return (text.startswith((NOTHING_SENT_PREFIX, "⚠️ No local language model is available.", "⚠️ I can't reach the local "))
+            or _NO_BACKEND_MARKER.fullmatch(text.strip()) is not None)
+
+
+def is_worked_out_reply(text: str) -> bool:
+    """Of the failure replies above, one that the same request would very likely get again: the model
+    used its answer up, went silent, or cannot read this much. A server's error is not one."""
+    return text in (THINKING_EXHAUSTED_REPLY, NO_VISIBLE_ANSWER_REPLY, OUTPUT_LIMIT_REPLY) or (
+        text.startswith("⚠️ The local ") and ("stopped answering before it finished" in text or "cannot read this much" in text))
 
 
 def is_degraded_reply(text: object) -> bool:
@@ -427,6 +520,10 @@ class ThinkingStreamFilter:
 
         return self._prose.feed("".join(out_parts))
 
+    def waiting(self) -> str:
+        """What :meth:`flush` would return, left where it is: the end of a text that may still become a tag."""
+        return copy.deepcopy(self).flush()
+
     def flush(self) -> str:
         """Return any remaining buffer after stream ends (skip if in think block)."""
         if self._in_think:
@@ -512,6 +609,9 @@ def _schema_refused(backend, model, json_schema, exc: Exception) -> bool:
 
 class LLMBackend(ABC):
     supports_tools = False
+    #: H362 — whether ``generate_tool_turn`` takes ``on_token`` and hands it the visible words
+    #: of the turn as the model writes them. The returned turn is the same either way.
+    streams_tool_turns = False
     #: H297 — whether a tool message's ``images`` reach the model as images. Off by
     #: default: the tool loop strips them and the model reads their descriptors.
     #: Only the Anthropic backend declares it today; the OpenAI-compatible routes
@@ -626,6 +726,7 @@ class LLMBackend(ABC):
         itself still never leaves this function. A length finish with no
         reasoning at all still returns "" (nothing happened worth naming).
         """
+        note_finish(finish)
         answer = strip_thinking(emitted)
         if answer:
             if finish == "length" and is_repetition_dominated(answer):
@@ -654,7 +755,7 @@ class LLMBackend(ABC):
         return strip_thinking(reasoning_full)
 
     @staticmethod
-    def _finalize_cloud(text: str, finish: object = None, model: str = "") -> str:
+    def _finalize_cloud(text: str, finish: object = None, model: str = "", *, calls: bool = False) -> str:
         """Strip chain-of-thought from a cloud backend's final answer.
 
         Cloud APIs surface reasoning as structured fields this client never
@@ -667,8 +768,33 @@ class LLMBackend(ABC):
         spelling — ``length`` / ``max_tokens`` / ``MAX_TOKENS``) and the text is
         repetition-dominated, the model spent its budget in a loop; drop the
         fragment like ``_finalize_stream`` does instead of delivering the flood.
+
+        H392: when the cap was hit and no word was written, the budget went to reasoning the
+        provider keeps to itself (or to an inline ``<think>`` block), and the reply says so as on
+        the local wires. Not with ``calls``: a turn that asks for a tool needs no words. Text that
+        is only white space is not reasoning; it stays blank and the turn names the limit.
         """
-        return LLMBackend._drop_truncated_loop(strip_thinking(text or ""), finish, model)
+        note_finish(finish)
+        answer = strip_thinking(text or "")
+        if not answer and not calls and is_truncated_finish(finish) and (not text or text.strip()):
+            logger.warning("Reply cut at the output limit before a visible answer (model=%s)", model)
+            return THINKING_EXHAUSTED_REPLY
+        return LLMBackend._drop_truncated_loop(answer, finish, model)
+
+    @staticmethod
+    def _shown(answer: str) -> str:
+        """*answer* as the stream guard is told of it: with a fixed reply in its place, none of
+        what the model wrote was kept."""
+        return "" if answer in (THINKING_EXHAUSTED_REPLY, NO_VISIBLE_ANSWER_REPLY) else answer
+
+    @staticmethod
+    def _or_refused(answer: str, finish: object, provider: str, model: str, *, refused: object = None) -> str:
+        """H394: *answer*, or the fixed reply when the provider declined the message for its
+        content and wrote nothing. ``refused``: a dialect's own sign of it, next to *finish*."""
+        if answer.strip() or not (refused or finish in REFUSED_FINISHES):
+            return answer
+        note_provider_failure(provider, model, kind="content_policy")
+        return CONTENT_REFUSED_REPLY
 
     @staticmethod
     def _drop_truncated_loop(answer: str, finish: object = None, model: str = "") -> str:
@@ -703,6 +829,18 @@ class LLMBackend(ABC):
         return full
 
 
+_INLINE_THINKING = re.compile(r"<think(?:ing)?>(.*?)(?:</think(?:ing)?>|\Z)", re.DOTALL | re.IGNORECASE)
+
+
+def _note_thinking(reasoning: Any, content: Any = "") -> None:
+    """H076: hand the model's reasoning to a turn whose owner asked to see it. It still
+    never joins the reply, and any other turn drops it here."""
+    from ..session_runtime import note_thinking
+
+    inline = _INLINE_THINKING.findall(content) if isinstance(content, str) and "<think" in content.lower() else []
+    note_thinking(reasoning if isinstance(reasoning, str) and reasoning.strip() else "\n".join(inline))
+
+
 # ── LM Studio ─────────────────────────────────────────────────────────────────
 
 def _finalize_lmstudio_message(
@@ -719,6 +857,7 @@ def _finalize_lmstudio_message(
     rather than read back as an answer the model gave.
     The reasoning text itself is still never returned on a length finish.
     """
+    note_finish(finish_reason)
     answer = strip_thinking(message.get("content", "") or "")
     if answer:
         if finish_reason == "length" and is_repetition_dominated(answer):
@@ -749,9 +888,12 @@ class LMStudioBackend(LLMBackend):
     """LM Studio local server (GPU-accelerated on Windows)."""
 
     supports_tools = True
+    reasoning_effort = ""
 
-    def __init__(self, base_url: str = "http://localhost:1234", *, trust_env: bool = True):
+    def __init__(self, base_url: str = "http://localhost:1234", *, trust_env: bool = True,
+                 reasoning_effort: str = ""):
         self.base_url = base_url
+        self.reasoning_effort = str(reasoning_effort or "")   # the owner's setting, for every request
         # H23.12: short connect / long read so a down server fails fast (no hang).
         self.client = llm_async_client("lm-studio", base_url=base_url, timeout=local_read_timeout(300.0),
                                        trust_env=trust_env)
@@ -759,6 +901,31 @@ class LMStudioBackend(LLMBackend):
     async def aclose(self):
         """Close the HTTP client's connection pool (BUG-7)."""
         await self.client.aclose()
+
+    def _effort(self, model: str) -> dict:
+        """H415 — the request's reasoning field, in the model's own words, or nothing.
+
+        A scheduled job's pin is kept to or refused. So is an effort chosen for the message or
+        the conversation, once the server has said what the model accepts. The owner's general
+        setting is a wish: a model that cannot follow it is asked as before."""
+        pinned = required_job_reasoning()
+        chosen = selected_reasoning(None)
+        value, reason = lmstudio_effort(self.base_url, model, pinned or chosen or self.reasoning_effort)
+        if value is None and (pinned is not None or (chosen is not None and reason in ("below-minimum", "unsupported"))):
+            raise ReasoningEffortRefused()
+        return {LMSTUDIO_EFFORT_FIELD: value} if value is not None else {}
+
+    def _without_refused_effort(self, payload: dict, exc: BaseException) -> dict | None:
+        """The request without its effort when the server refused exactly that, else None. An
+        effort that somebody chose is not dropped in silence."""
+        if (LMSTUDIO_EFFORT_FIELD not in payload or not isinstance(exc, httpx.HTTPStatusError)
+                or exc.response.status_code not in (400, 422)
+                or LMSTUDIO_EFFORT_FIELD not in _server_error_detail(exc, 4096)):
+            return None
+        forget_lmstudio_options(self.base_url, payload.get("model"))   # until the list is read again
+        if required_job_reasoning() is not None or selected_reasoning(None) is not None:
+            raise ReasoningEffortRefused() from None
+        return {key: value for key, value in payload.items() if key != LMSTUDIO_EFFORT_FIELD}
 
     async def _post_chat(self, payload: dict) -> httpx.Response:
         """POST with one unload and independent scoped temperature/cap rungs."""
@@ -773,9 +940,10 @@ class LMStudioBackend(LLMBackend):
         unloaded_retried = False
         temperature_retried = False
         output_cap_retried = False
-        for _ in range(2 + int(auxiliary_recovery) + int(cap_recovery and "max_tokens" in current)):
-            _require_no_job_reasoning()
-            resp = await self.client.post("/v1/chat/completions", json=current)
+        for _ in range(2 + int(auxiliary_recovery) + int(cap_recovery and "max_tokens" in current)
+                       + int(LMSTUDIO_EFFORT_FIELD in current)):
+            required_job_reasoning()      # refuses once the job's scope has ended
+            resp = await self.client.post("/v1/chat/completions", json=current, **turn_wait(self.client))
             try:
                 resp.raise_for_status()
                 if temperature_retried:
@@ -804,6 +972,9 @@ class LMStudioBackend(LLMBackend):
                     output_cap_retried = True
                     current = {key: value for key, value in current.items() if key != "max_tokens"}
                     continue
+                if (plainer := self._without_refused_effort(current, exc)) is not None:
+                    current = plainer
+                    continue
                 raise
         raise RuntimeError("local completion retry limit exceeded")
 
@@ -814,12 +985,12 @@ class LMStudioBackend(LLMBackend):
         max_tokens: int = 1024, temperature: float = 0.7,
         json_schema: dict | None = None,
     ) -> str:
-        _require_no_job_reasoning()
         payload = {
             "model": model,
             "messages": _chat_messages(system, prompt),
             "temperature": temperature,
             "stream": False,
+            **self._effort(model),
         }
         if json_schema is not None:     # H440: the answer is this JSON object, nothing else
             payload["response_format"] = {
@@ -832,10 +1003,12 @@ class LMStudioBackend(LLMBackend):
         try:
             resp = await self._post_chat(payload)
             data = resp.json()
-            choice = data["choices"][0]
+            choice = first_choice(data)
             msg = choice.get("message", {})
             finish = choice.get("finish_reason")
             answer = _finalize_lmstudio_message(msg, finish, model)
+            if answer != strip_thinking(msg.get("reasoning_content") or ""):   # not already the answer
+                _note_thinking(msg.get("reasoning_content"), msg.get("content"))
             report_text_usage(lmstudio_usage(data))
             return answer
         except ReasoningEffortRefused:
@@ -853,12 +1026,12 @@ class LMStudioBackend(LLMBackend):
         max_tokens: int = 1024,
         temperature: float = 0.7,
     ) -> ToolTurn:
-        _require_no_job_reasoning()
         payload = {
             "model": model,
             "messages": messages,
             "temperature": temperature,
             "stream": False,
+            **self._effort(model),
             "tools": [tool.as_openai() for tool in tools],
             "tool_choice": "auto",
         }
@@ -867,10 +1040,12 @@ class LMStudioBackend(LLMBackend):
         try:
             resp = await self._post_chat(payload)
             data = resp.json()
-            choice = data["choices"][0]
+            choice = first_choice(data)
             message = choice.get("message", {})
             finish = choice.get("finish_reason")
             tool_calls = parse_openai_tool_calls(message.get("tool_calls", []) or [])
+            _note_thinking(message.get("reasoning_content") if tool_calls or message.get("content") else "",
+                           message.get("content"))
             content = (
                 self._drop_truncated_loop(
                     strip_thinking(message.get("content", "") or ""), finish, model
@@ -905,6 +1080,7 @@ class LMStudioBackend(LLMBackend):
             "temperature": temperature,
             "stream": True,
             "stream_options": {"include_usage": True},
+            **self._effort(model),
         }
         # Auto (max_tokens <= 0): omit the cap so LM Studio answers up to the
         # loaded model's full context — the single dial sized in LM Studio.
@@ -919,11 +1095,13 @@ class LMStudioBackend(LLMBackend):
         unloaded_retried = False
         temperature_retried = False
         output_cap_retried = False
-        for _ in range(3 + int(auxiliary_recovery) + int(cap_recovery and "max_tokens" in payload)):
-            _require_no_job_reasoning()
+        for _ in range(3 + int(auxiliary_recovery) + int(cap_recovery and "max_tokens" in payload)
+                       + int(LMSTUDIO_EFFORT_FIELD in payload)):
+            required_job_reasoning()      # refuses once the job's scope has ended
             emitted = ""          # filtered text actually streamed to the user
             response_started = False
             reasoning_full = ""   # accumulated reasoning_content (never emitted live)
+            content_full = ""     # unfiltered content, for the thinking inside it (H076)
             finish = None
             usage = None
             completed = False
@@ -937,7 +1115,7 @@ class LMStudioBackend(LLMBackend):
             rg = RepetitionStreamGuard()   # H393: never paint a loop live
             try:
                 async with self.client.stream(
-                    "POST", "/v1/chat/completions", json=payload
+                    "POST", "/v1/chat/completions", json=payload, **turn_wait(self.client)
                 ) as resp:
                     if resp.status_code >= 400:
                         # A streaming response arrives with its body unread, so the
@@ -978,6 +1156,8 @@ class LMStudioBackend(LLMBackend):
                                     data = json.loads(chunk)
                                     if "error" in data or data.get("type") == "error":
                                         usage_failed = True
+                                        if not emitted:
+                                            raise_if_reported(data)
                                     if data.get("refusal"):
                                         refused = True
                                     if "usage" in data:
@@ -994,6 +1174,7 @@ class LMStudioBackend(LLMBackend):
                                     content = delta.get("content", "")
                                     reasoning = delta.get("reasoning_content", "")
                                     if content:
+                                        content_full += content
                                         safe = sf.feed(content)
                                         if safe:
                                             emitted += safe
@@ -1007,6 +1188,11 @@ class LMStudioBackend(LLMBackend):
                 response_cleanup_ok = True
                 if pending_status_error is not None:
                     raise pending_status_error
+                if (not (completed or finish) and not (emitted + sf.waiting()).strip()
+                        and (reasoning_full + content_full).strip()):
+                    # H415: the stream ended while the model was still thinking (a proxy closes
+                    # a quiet connection this way), in a field of its own or inside its text.
+                    raise ProviderSaidNo(kind="idle_timeout")
             except Exception as e:
                 # Scoped auxiliary streams cannot replay any received frame,
                 # including reasoning and malformed frames with no visible text.
@@ -1037,6 +1223,9 @@ class LMStudioBackend(LLMBackend):
                     payload = {key: value for key, value in payload.items()
                                if key != "temperature"}
                     continue
+                if can_retry and (plainer := self._without_refused_effort(payload, e)) is not None:
+                    payload = plainer
+                    continue
                 if (cap_recovery and can_retry and not output_cap_retried
                         and "max_tokens" in payload
                         and note_output_cap_rejection(self, model, e)):
@@ -1064,8 +1253,9 @@ class LMStudioBackend(LLMBackend):
         # truncated <think> / reasoning_content trace would overwrite the clean
         # bubble and poison conversation memory.
         answer = self._finalize_stream(emitted, reasoning_full, finish, model)
+        _note_thinking(reasoning_full if emitted.strip() or finish == "length" else "", content_full)
         if on_token:   # H393: withheld text reaches the bubble iff the answer is kept
-            await _emit(on_token, rg.release(answer))
+            await _emit(on_token, rg.release(self._shown(answer)))
         if (temperature_retried and completed and not usage_failed and not refused
                 and finish == "stop" and answer.strip() and not is_degraded_reply(answer)):
             remember_temperature_rejection(self, model)
@@ -1106,7 +1296,7 @@ class OllamaBackend(LLMBackend):
 
         deadline = primary_ollama_deadline(self, model)
         if deadline is None:
-            return {}
+            return turn_wait(self.client)
         remaining = deadline - asyncio.get_running_loop().time()
         wall_cap = primary_ollama_wall_seconds(self, model)
         if wall_cap is not None:
@@ -1254,6 +1444,8 @@ class OllamaBackend(LLMBackend):
             resp.raise_for_status()
             data = resp.json()
             raw_answer = strip_thinking(data.get("response", "") or "")
+            note_finish(data.get("done_reason"))
+            _note_thinking(data.get("thinking"), data.get("response"))
             # H393: a truncated repetition loop degrades to no answer (like the
             # stream finalizer), not to the "context exhausted" reply below.
             answer = self._drop_truncated_loop(raw_answer, data.get("done_reason"), model)
@@ -1312,7 +1504,7 @@ class OllamaBackend(LLMBackend):
             payload["tools"] = [tool.as_openai() for tool in tools]
         self._apply_no_think(payload, model)
         try:
-            resp = await self.client.post("/api/chat", json=payload)
+            resp = await self.client.post("/api/chat", json=payload, **turn_wait(self.client))
             resp.raise_for_status()
             data = resp.json()
             message = data.get("message") or {}
@@ -1322,6 +1514,7 @@ class OllamaBackend(LLMBackend):
             )
             finish = data.get("done_reason")
             raw_content = strip_thinking(message.get("content", "") or "")
+            _note_thinking(message.get("thinking"), message.get("content"))
             content = self._drop_truncated_loop(raw_content, finish, model)   # H393
             if not raw_content and not tool_calls and finish == "length":
                 logger.warning(
@@ -1365,6 +1558,7 @@ class OllamaBackend(LLMBackend):
         self._apply_no_think(payload, model)
         emitted = ""
         reasoning_full = ""
+        thinking_full = content_full = ""   # for a turn whose owner asked to see it (H076)
         finish = None
         usage = None
         usage_failed = False
@@ -1386,6 +1580,8 @@ class OllamaBackend(LLMBackend):
                             data = json.loads(line)
                             if "error" in data or data.get("type") == "error":
                                 usage_failed = True
+                                if not emitted:
+                                    raise_if_reported(data)
                             content = data.get("response", "")
                             # Ollama's native field for chain-of-thought is "thinking";
                             # reasoning_content is the OpenAI-style spelling some
@@ -1394,9 +1590,11 @@ class OllamaBackend(LLMBackend):
                             native_thinking = data.get("thinking")
                             if isinstance(native_thinking, str) and native_thinking.strip():
                                 saw_native_thinking = True
+                                thinking_full += native_thinking
                             elif not saw_native_thinking:
                                 reasoning_full += data.get("reasoning_content") or ""
                             if content:
+                                content_full += content
                                 safe = sf.feed(content)
                                 if safe:
                                     emitted += safe
@@ -1409,6 +1607,9 @@ class OllamaBackend(LLMBackend):
                         except json.JSONDecodeError:
                             usage_failed = True
                             continue
+            if (usage is None and not (emitted + sf.waiting()).strip()
+                    and (thinking_full + reasoning_full + content_full).strip()):
+                raise ProviderSaidNo(kind="idle_timeout")      # H415, as for LM Studio
         except Exception as e:
             err = local_backend_degraded_reply("Ollama", f"Ollama ({self.base_url})", e, model=model,
                                                response_started=response_started)
@@ -1424,7 +1625,9 @@ class OllamaBackend(LLMBackend):
 
         # Ollama's native thinking is private. Some compatible proxies put
         # their completed answer in reasoning_content, which has a separate contract.
+        _note_thinking(thinking_full, content_full)
         exhausted = finish == "length" and not emitted.strip() and (saw_native_thinking or bool(reasoning_full.strip()))
+        note_finish(finish)
         no_visible = finish == "stop" and not emitted.strip() and saw_native_thinking and not usage_failed
         proxy_fallback = (not saw_native_thinking and finish == "stop" and not usage_failed
                           and payload.get("think") is not False)
@@ -1432,7 +1635,7 @@ class OllamaBackend(LLMBackend):
                   NO_VISIBLE_ANSWER_REPLY if no_visible else
                   self._finalize_stream(emitted, reasoning_full if proxy_fallback else "", finish, model))
         if on_token:   # H393: withheld text reaches the bubble iff the answer is kept
-            await _emit(on_token, rg.release(answer))
+            await _emit(on_token, rg.release(self._shown(answer)))
         if usage is not None and not usage_failed:
             report_text_usage(usage)
         from .request_context import primary_ollama_bound

@@ -27,6 +27,7 @@ pin, because the served model name is the host's fact, not ours.
 from __future__ import annotations
 
 import base64
+import contextlib
 import asyncio
 import json
 import logging
@@ -39,11 +40,13 @@ from ..screen_grounding import (
     CONVENTION_RELATIVE_1000,
     CONVENTIONS,
 )
-from . import model_roles
+from . import cloud_ledger, model_roles
 from .base import LLMBackend
 from .egress import llm_async_client
+from .local_keys import authorization as server_key
 from .model_roles import LMSTUDIO_VLM_BASE, _is_loopback_base  # noqa: F401 — re-exported by name
 from .native_response import compatible_empty_success, compatible_vision_answer
+from .provider_routing import at_openrouter
 from .vision_retry import current_vision_retry
 
 logger = logging.getLogger("jarvis.llm.vlm")
@@ -435,10 +438,8 @@ class VLMBackend(LLMBackend):
         return backend
 
     async def aclose(self):
-        try:
+        with contextlib.suppress(Exception):  # best-effort
             await self.client.aclose()
-        except Exception:  # pragma: no cover - best-effort
-            pass
 
     def _headers(self) -> dict:
         h = {"Content-Type": "application/json"}
@@ -455,11 +456,51 @@ class VLMBackend(LLMBackend):
             auth = authorization(self.base_url, self.api_key)
             if auth:
                 h["Authorization"] = auth
+        elif auth := server_key(self.base_url):         # H382: the hub's own model server
+            h["Authorization"] = auth
         return h
 
     async def generate_vision_checked(self, model: str, prompt: str, images=None, system: str = "",
                               max_tokens: int = 1024, temperature: float = 0.2, *,
                               history=None) -> str:
+        """H379: every image request is charged to the vision row of the cost ledger."""
+        from .auxiliary_routes import ROUTE_PREFIX, VISION, metered
+
+        route = "local" if self.is_local else ROUTE_PREFIX + (self._provider_id or "vlm")
+        with metered(VISION, model, route, provider="" if self.is_local else self._provider_id or "") as meter:
+            try:
+                return await self._answer_vision(meter, model, prompt, images, system,
+                                                 max_tokens, temperature, history)
+            except (Exception, asyncio.CancelledError) as exc:
+                if meter.dispatched:        # what was never sent failed at no server
+                    self._note_failed(model, exc)
+                raise
+
+    def _note_failed(self, model, exc) -> None:
+        """H261: the owner sees which server failed to read an image, as for the text tasks."""
+        from .auxiliary_chain import failure_words
+        from .auxiliary_routes import VISION, note_failed, public_origin
+        from .provider_errors import ProviderFailure, classify_failure
+
+        provider = self._provider_id or ("" if self.is_local else "vlm")
+        status, kind = classify_failure(exc)
+        seen = [ProviderFailure(provider, model, status, kind)] if status or kind == "unreachable" else []
+        note_failed(VISION, provider, str(model or ""), public_origin(self.base_url), failure_words(seen, exc))
+
+    def _vision_usage(self, data):
+        """What the server reported for one answer, in the shape of its own protocol."""
+        from . import tool_dialects
+
+        if self._wire_mode in ("responses", "xai_responses"):
+            from .responses_dialect import usage
+            return usage(data.get("usage") if isinstance(data, dict) else None)
+        return {"anthropic_messages": tool_dialects.anthropic_usage,
+                "ollama_chat": tool_dialects.ollama_usage,
+                "gemini_generate_content": tool_dialects.gemini_usage,
+                }.get(self._wire_mode, tool_dialects.compatible_usage)(data)
+
+    async def _answer_vision(self, meter, model, prompt, images, system, max_tokens, temperature,
+                             history) -> str:
         messages = (build_vision_history_messages(prompt, images or [], history, system,
                                                   self.max_image_dim)
                     if history is not None else
@@ -500,7 +541,7 @@ class VLMBackend(LLMBackend):
             from .vision_xai_wire import xai_answer, xai_empty, xai_payload
             payload = xai_payload(payload, reasoning_effort=self._reasoning_effort)
             answer, empty = xai_answer, xai_empty
-        if self._provider_id == "openrouter":
+        if self._provider_id == "openrouter" or (not self._provider_id and at_openrouter(self.base_url)):
             from .vision_openrouter import current_provider_block
             payload["provider"] = current_provider_block()
         if history is not None and len(json.dumps(
@@ -518,6 +559,7 @@ class VLMBackend(LLMBackend):
                 attempts = recovery.max_attempts if recovery is not None else 1
                 for attempt in range(attempts):
                     attempt_body = recovery.next_attempt() if recovery is not None else payload
+                    meter.dispatched += 1
                     async with self.client.stream(
                             "POST", endpoint, json=attempt_body,
                             headers=self._headers()) as response:
@@ -534,12 +576,17 @@ class VLMBackend(LLMBackend):
                     if recovery is not None:
                         recovery.check()
                     data = json.loads(result)
+                    meter.usages.append(self._vision_usage(data))
+                    cloud_ledger.settle(meter.usages[-1], data)
                     if recovery is not None and attempt + 1 < attempts and empty(data):
                         continue
                     return answer(data)
+        meter.dispatched += 1
         resp = await self.client.post(endpoint, json=payload, headers=self._headers())
         resp.raise_for_status()
         data = resp.json()
+        meter.usages.append(self._vision_usage(data))
+        cloud_ledger.settle(meter.usages[-1], data)
         return answer(data)
 
     async def generate_vision(self, model: str, prompt: str, images=None, system: str = "",

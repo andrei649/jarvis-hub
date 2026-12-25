@@ -668,7 +668,7 @@ def _dir_empty_win(dfd: int, name: str) -> bool:
 
 
 def target_identity_win(root_path: Path, parts: tuple[str, ...], *, check_empty_dir: bool = False) -> dict[str, Any]:
-    from agents.core.file_browser import FileBrowserError
+    from agents.core.file_browser import FileBrowserError, card_id
 
     if not parts:
         raise FileBrowserError("bad_path")
@@ -693,7 +693,7 @@ def target_identity_win(root_path: Path, parts: tuple[str, ...], *, check_empty_
             raise FileBrowserError("not_empty")
         return {
             "ino": st["ino"],
-            "dev": st["dev"],
+            "dev": card_id(st["dev"]),
             "size": st["size"],
             "mtime_ns": st["mtime_ns"],
             "kind": st["kind"],
@@ -708,7 +708,7 @@ def target_identity_win(root_path: Path, parts: tuple[str, ...], *, check_empty_
 
 def check_not_exists_in_parent_win(root_path: Path, parts: tuple[str, ...], new_name: str) -> dict[str, Any]:
     """Verify target metadata and ensure *new_name* does not exist in the same parent folder."""
-    from agents.core.file_browser import FileBrowserError
+    from agents.core.file_browser import FileBrowserError, card_id
 
     if not parts:
         raise FileBrowserError("bad_path")
@@ -733,7 +733,7 @@ def check_not_exists_in_parent_win(root_path: Path, parts: tuple[str, ...], new_
             raise FileBrowserError("exists")
         return {
             "ino": st["ino"],
-            "dev": st["dev"],
+            "dev": card_id(st["dev"]),
             "size": st["size"],
             "mtime_ns": st["mtime_ns"],
             "kind": st["kind"],
@@ -751,7 +751,7 @@ def apply_payload_win(
     expected_target: dict[str, Any],
     new_name: str | None,
 ) -> dict[str, Any]:
-    from agents.core.file_browser import FileBrowserError, _refused
+    from agents.core.file_browser import FileBrowserError, _refused, card_id
 
     api = _api()
     try:
@@ -775,7 +775,7 @@ def apply_payload_win(
         try:
             st = api.stamp(h)
             keys = ("ino", "dev", "kind", "mtime_ns") + (("size",) if st["kind"] == "file" else ())
-            if not all(st[k] == expected_target.get(k) for k in keys):
+            if not all(card_id(st[k]) == card_id(expected_target.get(k)) for k in keys):
                 return _refused("changed_since_request")
             if op == "delete":
                 if st["kind"] == "dir" and not _dir_empty_win(dfd, parts[-1]):

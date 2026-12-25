@@ -6,6 +6,8 @@ Most of the threat surface is therefore local — but the project still ships re
 defenses (PII/secret scanning, SSRF-safe fetch, a containerized sandbox, an
 HMAC-able audit chain, encrypted secrets at rest) and takes vulnerabilities seriously.
 
+Official download and support addresses: [`docs/OFFICIAL_SOURCES.md`](docs/OFFICIAL_SOURCES.md).
+
 See also: [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) — what Jarvis defends against and
 the concrete mechanism for each threat — and [`docs/PRIVACY.md`](docs/PRIVACY.md) — the
 local-first data-handling and (no-)telemetry stance.

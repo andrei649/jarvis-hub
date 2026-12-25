@@ -279,6 +279,12 @@
 .n-profile-picker__row code { display: block; overflow-wrap: anywhere; user-select: text; }
 .n-profile-picker__row details { margin-top: var(--n-s-2); }
 @media (max-width: 759px) { .n-profile-picker__panel { position: fixed; top: 64px; right: 12px; } }
+
+/* "Applies to" (H203): the profile this page's edits change */
+.n-scope { display: flex; flex-wrap: wrap; align-items: center; flex: none; gap: var(--n-s-2); margin: 0; padding: var(--n-s-1) var(--n-page-x); border-bottom: var(--n-hair) solid var(--n-rule); }
+.n-scope__chip { display: inline-flex; align-items: center; min-height: 28px; padding: 0 var(--n-s-2); border: var(--n-hair) solid var(--n-rule-field); border-radius: var(--n-r-1); overflow-wrap: anywhere; }
+.n-scope__chip--current { border-width: 2px; font-weight: var(--n-w-semi); }
+.n-scope__others { margin-left: var(--n-s-3); }
 .n-masthead__stop { margin-left: calc(var(--n-s-2) + 2px); }
 .n-masthead__stop-icon { flex: none; width: 10px; height: 10px; }
 .n-masthead__halted {
@@ -813,9 +819,20 @@
 .n-notice__list { margin: 2px 0 0; padding: 0; list-style: none; color: var(--n-text-2); font-weight: var(--n-w-reg); font-size: var(--n-fs-meta); line-height: var(--n-lh-meta); }
 .n-notice__list code { font-family: var(--n-font-mono); }
 .n-notice__why { margin-left: calc(var(--n-s-1) * 1.5); color: var(--n-text-3); }
+.n-notice__more { font-weight: var(--n-w-reg); font-size: var(--n-fs-meta); }
+.n-notice__more pre { margin: 2px 0; max-height: 12em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--n-font-mono); }
 .n-notice__addr { font-family: var(--n-font-mono); }
 .n-notice__pieces { display: flex; flex-wrap: wrap; column-gap: var(--n-s-3); }
 .n-notice__acts { flex: none; align-self: center; display: inline-flex; gap: calc(var(--n-s-1) * 1.5); }
+/* file edits without asking (ChatEdits.tsx): the path may be long, so it breaks rather than spills */
+[data-frame="chat-edits"] .n-notice { flex-wrap: wrap; overflow-wrap: anywhere; }
+[data-frame="chat-edits"] .n-notice__text { flex-basis: 16rem; }
+/* the floating window is small: several permissions scroll instead of pushing the conversation out */
+.n-chatpage--floating [data-frame="chat-edits"] { flex: none; max-height: 40vh; overflow-y: auto; }
+.n-chatedits__form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--n-s-2); }
+.n-chatedits__form p { flex: 1 0 100%; }
+.n-chatedits__form label { min-width: 0; max-width: 100%; }
+.n-chatedits__folder { width: min(28rem, 100%); }
 
 /* ---- running foot: agents, the machine, channels, the key hint, the version ------------- */
 .n-runfoot {

@@ -9,17 +9,17 @@
 
 ## r/LocalLLaMA
 
-**Title:** `I built a governed, multi-agent assistant on top of local models — every autonomous action is approved + audit-logged`
+**Title:** `I built a governed, multi-agent assistant on top of local models — every autonomous action is risk-checked + audit-logged`
 
 **Body:**
 
 I've been running everything through LM Studio/Ollama and kept hitting the same wall: the chat UIs are great, but the moment you want agents that *act* (not just answer), you're either gluing scripts together or reaching for an ungoverned agent runner that'll happily run wild.
 
-So I built Nerva: 16 specialized agents with a planner, persistent memory (vector ⊕ knowledge-graph fused recall), and — the part I think this sub will care about — **governed autonomy**. Reversible actions run on their own; irreversible/costly ones block on an approval queue. Every tool call is hash-chained into a tamper-evident audit log. There's a kill-switch and a model badge that reports the *actual* loaded model (it can even start LM Studio / load/unload models from chat, behind a kill-switch).
+So I built Nerva: 16 specialized agents with a planner, persistent memory (vector ⊕ knowledge-graph fused recall), and — the part I think this sub will care about — **governed autonomy**. Reversible actions run on their own; irreversible/costly ones block on an approval queue. Every autonomous action goes into a hash-chained audit log. There's a kill-switch and a model badge that reports the *actual* loaded model (it can even start LM Studio / load/unload models from chat, behind a kill-switch).
 
-- Local-first, hybrid optional (local for the 80%, opt-in cloud for the hard 20%)
+- Local-first, hybrid optional (no cloud model until you connect one; one agent, Athena, is cloud-only)
 - Auto-detects your loaded model; fast/deep routing with separate token budgets so reasoning models don't truncate mid-thought
-- Pure Python, MIT, self-host; 1,623 tests passing offline
+- Pure-Python hub, Apache-2.0, self-host; 40,000+ automated tests, run offline
 - Stack: Python 3.12 + FastAPI, LM Studio/Ollama, optional Qdrant/Neo4j
 
 Repo (self-host, `docker-compose` + one-click Windows installer): <GITHUB_URL>
@@ -34,14 +34,14 @@ Genuinely after feedback: for those of you running agents locally — how much a
 
 **Body:**
 
-Sharing a thing I self-host: a personal AI assistant that runs entirely on my own hardware — no cloud dependency by default, ~$0/month in API cost. It's 16 agents coordinated by a planner, with persistent memory and **governed autonomy**: anything irreversible waits for my approval (Telegram one-tap or the web HUD), and every action is written to a tamper-evident audit log. A family-memory agent is hard-wired to never touch the internet.
+Sharing a thing I self-host: a personal AI assistant that runs entirely on my own hardware — no cloud dependency by default, ~$0/month in API cost. It's 16 agents coordinated by a planner, with persistent memory and **governed autonomy**: anything irreversible waits for my approval (on Telegram or in the web interface), and every autonomous action is written to a hash-chained audit log. A family-memory agent is hard-wired to never use a cloud model.
 
 Why I think it fits here: it's the opposite of the "point an ungoverned agent at your machine" approach. Local execution, encrypted secrets, no exposed gateway port by default, SSRF/PII/secret scanning, and a global kill-switch.
 
 - Runs on LM Studio/Ollama (your GPU); CPU works for smaller models
 - Self-host: `docker-compose` for Qdrant/Neo4j; one-click `INSTALL.bat` on Windows; `pip install -r requirements-beta.txt && python serve.py` elsewhere
-- Pure Python, MIT, 1,623 offline tests; pre-1.0 (audit gate)
-- Channels: web (SSE), voice, Telegram, Discord, email, Slack
+- Pure-Python hub, Apache-2.0, 40,000+ automated tests, run offline; 1.0 released
+- Channels: web, voice, Telegram
 
 Repo: <GITHUB_URL> · Hardware I run it on: <CPU/GPU/RAM>.
 

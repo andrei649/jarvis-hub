@@ -13,29 +13,56 @@ class BackendUnavailable(ValueError):
     """The declared route cannot be constructed under its native wire contract."""
 
 
+class NotConfigured(BackendUnavailable):
+    """The declaration is fine; its key, or its sign-in, is not here."""
+
+
 def _setting(settings, name, default=None):
     if settings is None:
         return default
     return settings(name, default) if callable(settings) else settings.get(name, default)
 
 
+def _at_home(name, base):
+    """A dialect whose adapter dials one address refuses a declaration of another one: its key
+    would go to a vendor it does not belong to."""
+    from .provider_request import ProfileRequestRefused, require_profile_base
+    from .providers import get_profile
+    from .providers.selected_runtime import current_construction
+
+    if current_construction() is None:
+        try:
+            require_profile_base(get_profile(name), base)
+        except ProfileRequestRefused as exc:
+            raise BackendUnavailable(f"{name} requires its fixed authority") from exc
+
+
 def _compatible(profile, key, base, model, settings, pool):
+    from .hermes_profiles import build_backend, is_adopted_profile
     from .openrouter import OpenRouterBackend
-    from .provider_routing import provider_routing_from_settings
+    from .provider_routing import provider_routing_from_settings, stored_provider_routing
     caps = set(profile.capabilities)
     if _setting(settings, "compatible_reasoning_enabled", False):
         caps.add("reasoning-effort")
     if _setting(settings, "compatible_prompt_cache_key", False):
         caps.add("prompt-cache-key")
     from .providers.admitted_profiles import AdmittedProviderProfile
+    if is_adopted_profile(profile):         # its own client, pinned to the declared host
+        if base != str(profile.default_base_url or "").rstrip("/"):
+            raise BackendUnavailable("adopted provider requires its fixed authority")
+        return build_backend(profile.id, settings=lambda name, default: _setting(settings, name, default),
+                             auth_pool=pool, api_key=key)
     if not isinstance(profile, AdmittedProviderProfile):
         profile = replace(profile, capabilities=frozenset(caps))
+    # Read again before every request, so a changed ``llm.openrouter_*`` row governs the next one.
+    live = getattr(settings, "live", settings)
     return OpenRouterBackend(
-        key, base_url=base, profile=profile,
+        key, base_url=base, profile=profile, auth_pool=pool,
         reasoning_effort=_setting(settings, "reasoning_effort", ""),
         effort_declarations=_setting(settings, "compatible_effort_declarations", ""),
-        provider_routing=lambda: provider_routing_from_settings(
-            lambda name, default: _setting(settings, name, default)),
+        # H583: without a settings source the owner's stored rows still govern.
+        provider_routing=stored_provider_routing if live is None else lambda: provider_routing_from_settings(
+            lambda name, default: _setting(live, name, default)),
         **({'model': model} if isinstance(profile, AdmittedProviderProfile) else {}),
     )
 
@@ -45,6 +72,7 @@ def _deepinfra(profile, key, base, model, settings, pool):
     from .providers.admitted_profiles import AdmittedProviderProfile
     from .providers.selected_runtime import current_construction
     return DeepInfraBackend(key, base_url=base if current_construction() is not None else validated_main_base(base),
+                           auth_pool=pool,
                            reasoning_effort=_setting(settings, "reasoning_effort", ""),
                            effort_declarations=_setting(settings, "compatible_effort_declarations", ""),
                            **({'profile': profile, 'model': model}
@@ -53,11 +81,9 @@ def _deepinfra(profile, key, base, model, settings, pool):
 
 def _responses(profile, key, base, model, settings, pool):
     from .providers.admitted_profiles import AdmittedProviderProfile
-    from .providers.selected_runtime import current_construction
     from .responses import ResponsesBackend
-    if current_construction() is None and base.rstrip("/") != "https://api.openai.com/v1":
-        raise BackendUnavailable("Responses requires its fixed OpenAI authority")
-    return ResponsesBackend(key,
+    _at_home("openai-responses", base)
+    return ResponsesBackend(key, auth_pool=pool,
                             retention=_setting(settings, "responses_cache_retention", "in_memory"),
                             **({'profile': profile, 'model': model}
                                if isinstance(profile, AdmittedProviderProfile) else {}))
@@ -65,19 +91,34 @@ def _responses(profile, key, base, model, settings, pool):
 
 def _xai(profile, key, base, model, settings, pool):
     from .providers.admitted_profiles import AdmittedProviderProfile
-    from .providers.selected_runtime import current_construction
     from .xai import XAIBackend
-    if current_construction() is None and base.rstrip("/") != "https://api.x.ai/v1":
-        raise BackendUnavailable("xAI requires its fixed authority")
-    return XAIBackend(key, reasoning_effort=_setting(settings, "reasoning_effort", ""),
+    _at_home("xai", base)
+    return XAIBackend(key, auth_pool=pool, reasoning_effort=_setting(settings, "reasoning_effort", ""),
                       effort_declarations=_setting(settings, "compatible_effort_declarations", ""),
                       **({'profile': profile, 'model': model}
                          if isinstance(profile, AdmittedProviderProfile) else {}))
 
 
+def _ramp_router(profile, key, base, model, settings, pool):
+    from .ramp_router import RampRouterBackend
+    _at_home("router", base)
+    return RampRouterBackend(key, auth_pool=pool, profile=profile,
+                             reasoning_effort=_setting(settings, "reasoning_effort", ""),
+                             effort_declarations=_setting(settings, "compatible_effort_declarations", ""))
+
+
+def _anthropic_compatible(profile, key, base, model, settings, pool):
+    from .anthropic_compatible import AnthropicCompatibleBackend
+    _at_home(profile.id, base)
+    return AnthropicCompatibleBackend(key, profile=profile, model=model, auth_pool=pool,
+                                      reasoning_effort=_setting(settings, "reasoning_effort", ""),
+                                      effort_overrides=_setting(settings, "reasoning_effort_overrides", ""))
+
+
 def _gemini(profile, key, base, model, settings, pool):
     from .gemini import GeminiBackend
     from .providers.admitted_profiles import AdmittedProviderProfile
+    _at_home("gemini", base)
     return GeminiBackend(key, model=model or profile.fallback_models[0], auth_pool=pool,
                          reasoning_effort=_setting(settings, "reasoning_effort", ""),
                          effort_declarations=_setting(settings, "gemini_effort_declarations", ""),
@@ -87,6 +128,7 @@ def _gemini(profile, key, base, model, settings, pool):
 def _anthropic(profile, key, base, model, settings, pool):
     from .anthropic import ClaudeBackend
     from .providers.admitted_profiles import AdmittedProviderProfile
+    _at_home("anthropic", base)
     return ClaudeBackend(key, model=model or profile.fallback_models[0], auth_pool=pool,
                          reasoning_effort=_setting(settings, "reasoning_effort", ""),
                          effort_overrides=_setting(settings, "reasoning_effort_overrides", ""),
@@ -95,7 +137,7 @@ def _anthropic(profile, key, base, model, settings, pool):
 
 def _local_chat(profile, key, base, model, settings, pool):
     from .base import LMStudioBackend
-    return LMStudioBackend(base_url=base)
+    return LMStudioBackend(base_url=base, reasoning_effort=_setting(settings, "reasoning_effort", ""))
 
 
 def _ollama(profile, key, base, model, settings, pool):
@@ -103,15 +145,29 @@ def _ollama(profile, key, base, model, settings, pool):
     return OllamaBackend(base_url=base, num_ctx=_setting(settings, "ollama_num_ctx", 0))
 
 
+def _chatgpt_plan(profile, key, base, model, settings, pool):
+    from agents.core import chatgpt_connection
+
+    from .chatgpt_plan import ChatGPTPlanBackend
+
+    generation = chatgpt_connection.selected_chat_generation(model)
+    if not generation:
+        raise NotConfigured("the ChatGPT sign-in does not cover this model")
+    return ChatGPTPlanBackend(model, generation)
+
+
 _KINDS = {
     "openai-compatible": ("chat_completions", _compatible),
     "deepinfra-chat": ("chat_completions", _deepinfra),
     "openai-responses": ("responses", _responses),
     "xai-responses": ("responses", _xai),
+    "ramp-router": ("responses", _ramp_router),
+    "anthropic-compatible": ("anthropic_messages", _anthropic_compatible),
     "gemini": ("gemini_generate_content", _gemini),
     "anthropic": ("anthropic_messages", _anthropic),
     "openai-compatible-local": ("chat_completions", _local_chat),
     "ollama": ("chat_completions", _ollama),
+    "chatgpt-plan": ("responses", _chatgpt_plan),
 }
 ADMITTED_BACKEND_KINDS = frozenset({
     "openai-compatible", "deepinfra-chat", "openai-responses", "xai-responses",
@@ -125,11 +181,22 @@ def supports_chat_profile(profile):
             and not ({"local", "cloud"} <= profile.capabilities))
 
 
+def package_problem(profile) -> str:
+    """Why ``construct_backend`` could never build a client for a packaged provider that declares
+    this, or an empty string. Kinds no package can be chosen with are not judged here."""
+    if profile.backend_kind not in ADMITTED_BACKEND_KINDS or (
+            supports_chat_profile(profile) and "cloud" in profile.capabilities):
+        return ""
+    return (f"a provider that speaks {profile.backend_kind} answers only with api_mode "
+            f"{_KINDS[profile.backend_kind][0]} and the capabilities chat and cloud, without local")
+
+
 def construct_backend(provider_id, *, model="", api_key=None, base_url=None, settings=None,
                       auth_pool=None, registry=None):
     """Construct one registered declaration. No auth or HTTP request is made."""
     from . import providers
     from .host_protocol import protocol_refusal
+    from .provider_routing import at_openrouter
 
     if str(provider_id).startswith('custom:'):
         raise BackendUnavailable('custom endpoint requires current owner runtime')
@@ -185,6 +252,9 @@ def construct_backend(provider_id, *, model="", api_key=None, base_url=None, set
     refusal = protocol_refusal(protocol_backend, base) if base else ""
     if refusal:
         raise BackendUnavailable(refusal)
+    if kind[1] is not _compatible and at_openrouter(base):
+        # H583: only this adapter carries the owner's routing constraints to OpenRouter.
+        raise BackendUnavailable("OpenRouter is reached through its chat completions only")
     if isinstance(profile, AdmittedProviderProfile):
         # Signed metadata may name arbitrary environment variables. Admission
         # never grants a package the right to select a host credential.
@@ -202,11 +272,17 @@ def construct_backend(provider_id, *, model="", api_key=None, base_url=None, set
         else:
             raise BackendUnavailable("admitted provider requires an explicit host credential")
     else:
-        key = profile.auth_key() if api_key is None else api_key
-    if profile.auth_type not in {"none", "subscription"} and not key and not getattr(auth_pool, "size", 0):
-        raise BackendUnavailable("provider credential is not configured")
+        # H372 — a pool decides which keys there are: one the owner removed is not read again.
+        key = (api_key if api_key is not None else
+               auth_pool.current_key() if auth_pool is not None else profile.auth_key())
+        if not getattr(auth_pool, "size", 0):
+            auth_pool = None          # nothing to rotate: a caller's own key is sent as it is
+    if profile.auth_type not in {"none", "subscription", "oauth"} and not key and not getattr(auth_pool, "size", 0):
+        raise NotConfigured("provider credential is not configured")
     try:
         return kind[1](profile, key or "", base, model, settings, auth_pool)
+    except BackendUnavailable:
+        raise                               # it already says what is wrong
     except (ValueError, IndexError) as exc:
         from .provider_routing import ProviderRoutingInvalid
         if isinstance(exc, ProviderRoutingInvalid):
@@ -233,6 +309,7 @@ def construct_selected_backend(runtime, *, settings=None):
 def construct_custom_backend(runtime):
     """Build a keyless compatible adapter around the current custom wire gate."""
     from .openrouter import OpenRouterBackend
+    from .provider_routing import stored_provider_routing
     from .providers.custom_runtime import CustomEndpointRuntime, custom_client
 
     if type(runtime) is not CustomEndpointRuntime:
@@ -240,6 +317,7 @@ def construct_custom_backend(runtime):
     runtime.check()
     client = custom_client(runtime)
     backend = OpenRouterBackend('', base_url=runtime.endpoint.base_url,
-                                client=client, profile=runtime.profile)
+                                client=client, profile=runtime.profile,
+                                provider_routing=stored_provider_routing)
     backend._custom_endpoint_runtime = runtime
     return backend

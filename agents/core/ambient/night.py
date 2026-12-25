@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ..security.store_seal import SealedConnection
 from .policy import DecisionRung
 
 
@@ -105,7 +106,8 @@ class AmbientNightLedger:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         db: sqlite3.Connection | None = None
         try:
-            db = sqlite3.connect(str(self.path), timeout=5.0, check_same_thread=False)
+            db = sqlite3.connect(str(self.path), timeout=5.0, check_same_thread=False,
+                                 factory=SealedConnection)
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA synchronous=NORMAL")

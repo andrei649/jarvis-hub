@@ -13,6 +13,7 @@ import time
 from datetime import UTC, datetime
 from typing import List
 
+from ..security.store_scrub import scrub_stored_text
 from .followups import build_caring_followups
 from .queue import Task, TaskQueue
 
@@ -107,7 +108,7 @@ def build_morning_brief(
     runtime_line = _runtime_health(runtime_health)
     if runtime_line:
         parts += ["", "🫀 *Runtime*:", runtime_line]
-    return "\n".join(parts)
+    return scrub_stored_text("\n".join(parts))
 
 
 def build_evening_retro(queue: TaskQueue, *, now=None) -> str:
@@ -134,7 +135,7 @@ def build_evening_retro(queue: TaskQueue, *, now=None) -> str:
         ]
     else:
         parts += ["", "_Nicio decizie în așteptare. 🎉_"]
-    return "\n".join(parts)
+    return scrub_stored_text("\n".join(parts))
 
 
 def _decisions(tasks: List[Task], limit: int = 12) -> str:

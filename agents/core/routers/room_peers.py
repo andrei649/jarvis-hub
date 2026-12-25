@@ -23,7 +23,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from agents.core.app_state import get_orch
-from agents.core.routers._deps import admin_guard
+from agents.core.routers._deps import admin_guard, audit_door
 from agents.core.web_helpers import nocache_json
 
 router = APIRouter(tags=["room-peers"])
@@ -52,15 +52,15 @@ def _disabled():
 class InviteBody(BaseModel):
     room_id: str = Field(..., max_length=64)
     member_id: str = Field(..., max_length=40)
-    tools: list[str] = Field(..., max_length=32)
-    permissions: list[str] = Field(default_factory=lambda: ["dispatch", "status"], max_length=4)
+    tools: list[str] = Field(default_factory=list, max_length=32)
+    permissions: list[str] = Field(default_factory=lambda: ["dispatch", "status"], max_length=8)
     max_calls_per_hour: int = Field(60, ge=1, le=10_000)
     target_url: str = Field(..., max_length=2048)
 
 
 class PolicyBody(BaseModel):
     tools: list[str] = Field(..., max_length=32)
-    permissions: list[str] = Field(default_factory=lambda: ["dispatch", "status"], max_length=4)
+    permissions: list[str] = Field(default_factory=lambda: ["dispatch", "status"], max_length=8)
     max_calls_per_hour: int = Field(60, ge=1, le=10_000)
 
 
@@ -74,6 +74,19 @@ class LinkCallBody(BaseModel):
     tool: str = Field("", max_length=80)
     args: dict = Field(default_factory=dict)
     task_id: int | None = None
+
+
+class FollowBody(BaseModel):
+    on: bool
+
+
+class ChatBody(BaseModel):
+    channel: str = Field(..., max_length=20)
+    chat: str = Field(..., max_length=80)
+
+
+class ChatsBody(BaseModel):
+    chats: list[ChatBody] = Field(..., max_length=50)
 
 
 @router.get("/api/room-peers", dependencies=[Depends(admin_guard)])
@@ -193,6 +206,103 @@ async def room_peers_renew(request: Request, link_id: str):
         return _refusal(exc)
 
 
+def _follow():
+    orch = get_orch()
+    return getattr(orch, "room_follow", None) if orch else None
+
+
+@router.put("/api/room-peers/links/{link_id}/follow", dependencies=[Depends(admin_guard)])
+async def room_peers_follow(link_id: str, body: FollowBody):
+    """H245 — keep a copy of the link's room on this hub from now on, or stop keeping it."""
+    from agents.core.room_peers import RoomPeerError
+
+    follow = _follow()
+    if follow is None:
+        return _unavailable()
+    try:
+        return nocache_json({"ok": True, "link": await follow.follow(link_id, body.on)})
+    except RoomPeerError as exc:
+        return _refusal(exc)
+
+
+@router.put("/api/room-peers/links/{link_id}/chats", dependencies=[Depends(admin_guard)])
+async def room_peers_chats(link_id: str, body: ChatsBody):
+    """H085 — the chats of this hub that the hub behind this link answers, all of them (an empty list: none)."""
+    from agents.core.room_peers import RoomPeerError
+
+    orch = get_orch()
+    relay = getattr(orch, "room_relay", None) if orch else None
+    if relay is None:
+        return _unavailable()
+    try:
+        return nocache_json({"ok": True, "link": relay.give(link_id, [chat.model_dump() for chat in body.chats])})
+    except RoomPeerError as exc:
+        return _refusal(exc)
+
+
+class HandOverBody(BaseModel):
+    session_id: str = Field(..., max_length=128)
+    link_id: str = Field(..., max_length=32)
+
+
+class TakeBackBody(BaseModel):
+    alone: bool = False      # that hub does not answer: go on from what is here
+
+
+def _moves():
+    orch = get_orch()
+    return getattr(orch, "session_moves", None) if orch else None
+
+
+@router.get("/api/room-peers/conversations", dependencies=[Depends(admin_guard)])
+async def room_peers_conversations():
+    """H085 — the conversations that went to another hub or came from one, and where each is now."""
+    moves = _moves()
+    return _unavailable() if moves is None else nocache_json({"conversations": moves.status()})
+
+
+@router.post("/api/room-peers/conversations", dependencies=[Depends(admin_guard)])
+async def room_peers_hand_over(body: HandOverBody):
+    """H085 — let a conversation go on at the hub behind a link; nothing can be written in it here meanwhile."""
+    from agents.core.room_peers import RoomPeerError
+
+    moves = _moves()
+    if moves is None:
+        return _unavailable()
+    try:
+        return nocache_json({"ok": True, "conversation": await moves.hand_over(body.session_id, body.link_id)})
+    except RoomPeerError as exc:
+        return _refusal(exc)
+
+
+@router.post("/api/room-peers/conversations/{session_id}/back", dependencies=[Depends(admin_guard)])
+async def room_peers_take_back(session_id: str, body: TakeBackBody):
+    """H085 — end the conversation at the other hub and go on here with what was said there."""
+    from agents.core.room_peers import RoomPeerError
+
+    moves = _moves()
+    if moves is None:
+        return _unavailable()
+    try:
+        return nocache_json({"ok": True, "conversation": await moves.take_back(session_id, alone=body.alone)})
+    except RoomPeerError as exc:
+        return _refusal(exc)
+
+
+@router.post("/api/room-peers/links/{link_id}/sync", dependencies=[Depends(admin_guard)])
+async def room_peers_sync(link_id: str):
+    """H245 — bring the copy up to date now; ``link.copy.problem`` says why it could not be."""
+    from agents.core.room_peers import RoomPeerError
+
+    follow = _follow()
+    if follow is None:
+        return _unavailable()
+    try:
+        return nocache_json({"ok": True, "link": await follow.sync(link_id)})
+    except RoomPeerError as exc:
+        return _refusal(exc)
+
+
 @router.delete("/api/room-peers/links/{link_id}", dependencies=[Depends(admin_guard)])
 async def room_peers_leave(request: Request, link_id: str):
     """H658 — forget a link and its grant on this (member) hub."""
@@ -211,7 +321,7 @@ async def _peer(request: Request, path: str) -> Response:
     svc = _service(request)
     if svc is None or not svc.enabled():
         return nocache_json({"error": "room peers disabled"}, status_code=404)
-    from agents.core.room_peers import H_NONCE, H_SIG
+    from agents.core.room_peers import H_NONCE, H_PROOF, H_SIG
 
     raw = await _bounded_body(request)
     client = request.client.host if request.client else ""
@@ -219,6 +329,9 @@ async def _peer(request: Request, path: str) -> Response:
         status, body, sign = 413, {"error": "too_large"}, False
     else:
         status, body, sign = await svc.handle_peer(path, dict(request.headers), raw, client=client)
+    if status == 401:   # H512: a wrong grant, code proof or signature
+        audit_door(request, "room_peer", ok=False, supplied=any(
+            request.headers.get(name) for name in ("authorization", H_PROOF, H_SIG)))
     content = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     headers = {"Cache-Control": "no-cache, no-store, must-revalidate"}
     if sign:

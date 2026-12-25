@@ -39,9 +39,18 @@ the thing that turns "prove value to a user" from a slogan into a number.
   "proposal_funnel": {                  // P1 diagnostic — cohort over proposals CREATED in the window
     "proposed": 4, "surfaced": 2,       // surfaced = a decision card reached the inbox (pushed)
     "accepted": 2, "rejected": 1, "pending": 1,
+    "guardian_denied": 0,               // refused by the opt-in model reviewer, not by the owner
     "surface_rate": 0.5,                // surfaced / proposed  (null if none proposed)
     "accept_rate": 0.6667               // accepted / (accepted + rejected)  (null if none resolved)
   },                                     // null if no queue
+  "guardian": { "approved": 1, "denied": 0 }, // decided by the opt-in model reviewer (H485) in the window
+  "activation": {                       // a property of the install, not of the window
+    "installed": true,                  // there is a clock
+    "inferred_start": false,            // true: it started later than the installation could have
+    "activated": false,
+    "seconds": null,                    // installation → first action a person accepted
+    "waiting_seconds": 259200.0         // how long an install without one has waited
+  },
   "raw": { "accepted": 4, "rejected": 1, "decisions": 5, "interrupts": 2, "latency_samples": 5 }
 }
 ```
@@ -52,12 +61,51 @@ the thing that turns "prove value to a user" from a slogan into a number.
 > a *created-in-window cohort* (so `proposed` uses `created_at`, unlike `raw.accepted` which is
 > resolved-in-window by `updated_at`).
 
+> **`guardian` keeps the model reviewer's decisions apart from yours.** With `JARVIS_SMART_APPROVALS`
+> on, a second model can approve or deny some requests before they reach you. What it approved and
+> ran is part of `total_accepted`, like what a policy let through, and is counted again here. What it
+> denied is in no `rejected`, `reject_rate`, `decisions` or `accept_rate`: you never refused it.
+> The same goes for a request the hub took back before you answered, such as one whose goal run ended.
+
 > **`night_shift` makes "works while you sleep" a reported number.** Of the accepted actions, how many
 > *completed* during the local night window — the headline P1 claim, now backed by a count and a share
 > instead of a slogan. It buckets each `done` task by the **local** hour of its `updated_at` (the
 > stored UTC stamp converted to the server's zone — the user's clock on a single-user box), reusing the
 > worker's `is_night_window()` so the split matches the same window that gated the overnight tier caps.
 > `window` echoes the `[start, end]` applied (from `autonomy.night_start`/`night_end`, default 23→6).
+
+## Activation rate over several installs (GAP-0)
+
+**Measure:** the share of installs with a first action accepted by a person within 30 minutes
+and within 7 days of installation.
+
+- **Start.** `scripts/bootstrap.py` starts the clock once the packages are installed, before its
+  check. An install made another way (Docker, the packaged app) or from before this step gets its
+  clock at the next start of the hub, with `inferred_start: true`. An update, a restart or a second
+  run of the installer never resets a clock. Erasing the data does: that install then has an
+  inferred clock.
+- **Stop.** The first yes a person gives in the approval queue, on a card with session or always
+  choices, on Telegram, or to a tool-call card. What a policy, a standing permission or the
+  guardian model lets through does not count.
+- **One install.** The Observe page and `GET /api/metrics/north-star` say how long the first
+  accepted action took, or how long the install has waited for it.
+- **Several installs.** Each partner runs `scripts/export_partner_feedback.py ./partner-packet`
+  and sends the JSON file if they agree. Its `activation` block holds `activated`, `seconds`,
+  `waiting_seconds` and `inferred_start`, and no install ID or task ID. Its `onboarding` block
+  lists all five first-run steps as `done`, `started` or `not_started`. Put the files in one folder:
+
+  ```bash
+  .venv/bin/python scripts/partner_activation.py ./partner-files     # --json for a script
+  ```
+
+  It prints both shares and the last first-run step of the installs without an accepted action in
+  7 days. Inferred starts are a group of their own. A file without a usable clock is counted apart,
+  and an install exported before 30 minutes or 7 days had passed is named as too early to tell. A
+  file it cannot read is listed and makes the exit status 1. The files carry no ID, so keep one
+  file per install.
+
+The step data starts with this version: an older one recorded only finished steps, and its export
+called onboarding complete after one of them.
 
 ## Sources (reused, not duplicated)
 
@@ -82,3 +130,29 @@ the thing that turns "prove value to a user" from a slogan into a number.
 - **Window proxy.** Decisions are windowed by each task's `updated_at` (its
   terminal/decision time) — the best available proxy; no decision-time column was
   added.
+
+## Evidence for making the Action Kernel the default
+
+`GET /api/metrics/kernel` counts what the kernel decided since the hub started. The
+[decision](decisions/2026-09-01-action-kernel-default-rail.md) needs four weeks in a row, so the hub
+also keeps the counts per day in `security/kernel_evidence.db`. The file begins with the first time both
+`JARVIS_ACTION_KERNEL` and `JARVIS_UNIFIED_ACTION_API` are on, and it holds action kinds, reasons and
+counts, never a title or a payload. "Forget me" leaves it alone, as it does the rest of `security/`.
+
+```
+nerva kernel evidence              # every day, every denial with its reason, and how many days in a row count
+nerva kernel mark expected 3       # denial 3 was right
+nerva kernel mark wrong 4          # denial 4 stopped something that should have run
+```
+
+Both commands read the data folder and need no running hub. A day counts when the hub ran, both switches
+were on every time it was seen that day, no action went around the kernel, and none of its denials is
+marked wrong. A day on which the hub did not run is shown as `no data` and starts the four weeks again;
+today does not until it is over. The hub is seen every ten minutes, so `hub ran` is a sum of such steps.
+`--json` adds `ready`, which is true when 28 days in a row count and each of their denials is reviewed.
+The 72 hour soak is a separate condition. One command runs it on a private hub with both switches on:
+`python scripts/soak_report.py --start`. The soak workflow does the same with its `kernel` input.
+The release check reads the verdict that this command leaves in `soak-out/`, or beside a report in
+`docs/research/`. Its `72h-soak` row says PASS only when the newest soak that was asked for 72 hours or
+more ran that long with the verdict PASS, every report there has a readable verdict file beside it, and the
+A2 row of `BACKLOG.md` is ticked.

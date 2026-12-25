@@ -10,7 +10,9 @@ import logging
 from typing import Any
 
 from .action_origin import current_action_origin
+from .llm.model_config import agent_model
 from .skills import bundles as skill_bundles
+from .skills import project_skills
 
 logger = logging.getLogger("jarvis.prompt_builder")
 
@@ -24,19 +26,23 @@ def _principal() -> Any:
         return None
 
 
+def _index_label(skill: Any, name: str) -> str:
+    from .skills.loader import _catalog_text
+
+    return _catalog_text(getattr(skill, "name", name), 64)
+
+
 class PromptBuilder:
     """Assembles per-agent prompt context and final prompt strings (AUD-13)."""
 
     @staticmethod
     def agent_default_model(orch: Any, agent_id: str, agent: Any) -> str:
-        default_model = getattr(agent, "default_model", None)
-        if callable(default_model):
-            return default_model()
-        llm_router = getattr(orch, "llm_router", None)
+        """The model of *agent* before the router binds one: the one rule for the plain chat
+        (``Agent.default_model``) and the streamed one (``Orchestrator._agent_default_model``)."""
+        llm_router = getattr(agent, "llm_router", None) or getattr(orch, "llm_router", None)
         if agent_id == "howard" and hasattr(llm_router, "get_howard_model"):
             return llm_router.get_howard_model()
-        config = getattr(agent, "config", {}) or {}
-        return config.get("model", "google/gemma-4-31b-a4b")
+        return agent_model(getattr(agent, "config", None))
 
     @classmethod
     def skills_prompt_context(cls, orch: Any, agent: Any, context: dict | None) -> dict:
@@ -46,7 +52,7 @@ class PromptBuilder:
         skills_enabled = get_setting("llm.skills_in_prompt", True) if callable(get_setting) else True
         if "skills" in merged or not skills_enabled:
             return merged
-        loader = getattr(orch, "skills", None)
+        loader = project_skills.turn_view(getattr(orch, "skills", None))    # H343
         catalog = getattr(loader, "prompt_catalog", None)
         if not callable(catalog):
             return merged
@@ -82,6 +88,16 @@ class PromptBuilder:
             merged["skills"] = rows
         if isinstance(index, str) and index:
             merged["skills_index"] = index
+        listed = {row.get("skill") for row in rows or () if isinstance(row, dict)}
+        known = getattr(loader, "skills", None)
+        for name, skill in (known.items() if isinstance(known, dict) else ()):
+            # H379: a skill written on this hub or imported can describe itself in any
+            # agent's words, so its row is not one of the hub's fixed notes.
+            if getattr(skill, "external", True) and (name in listed or _index_label(skill, name) in str(index or "")):
+                from .llm.auxiliary_routes import note_other_source
+
+                note_other_source()
+                break
         try:
             from .context_compressor import window_for
             from .skills.template_vars import SETTING as TEMPLATE_VARS_SETTING
@@ -141,14 +157,14 @@ class PromptBuilder:
             get_setting = getattr(orch, "get_setting", None)
             tpl_vars = get_setting(TEMPLATE_VARS_SETTING, {}) if callable(get_setting) else {}
             block = skill_bundles.turn_block(
-                getattr(orch, "skills", None),
+                project_skills.turn_view(getattr(orch, "skills", None)),
                 agent_id,
                 session=str(getattr(orch, "session_id", "") or ""),
                 template_vars=tpl_vars,
                 max_bytes=skill_bundles.load_budget(window),
                 environment_registry=getattr(orch, "code_environment", None),
                 principal_tag=_principal(),
-                current_loader=lambda: getattr(orch, "skills", None),
+                current_loader=lambda: project_skills.turn_view(getattr(orch, "skills", None)),
             )
         except Exception:
             logger.warning("skill bundle load failed; none loaded", exc_info=True)
@@ -159,6 +175,8 @@ class PromptBuilder:
 
     @classmethod
     def prompt_context(cls, orch: Any, agent: Any, context: dict | None) -> dict:
+        """The per-agent prompt context of a turn in either chat mode: ``skills_prompt_context``,
+        with this turn's ``/<bundle>`` load (H026) ahead of the session's carried skills."""
         merged = cls.skills_prompt_context(orch, agent, context)
         loaded = cls.bundle_prompt_block(orch, agent)
         if not loaded:

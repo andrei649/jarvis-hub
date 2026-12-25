@@ -251,7 +251,9 @@ describe('CommandCenterPanel — one screen: install health + model + first acti
     await waitFor(() => expect(screen.getByText(/hit an error/)).toBeTruthy());  // shows the failure
     const posts = fn.mock.calls.filter((c) => c[1] && c[1].method === 'POST').map((c) => String(c[0]));
     expect(posts.some((u) => u.includes('/chat'))).toBe(true);                    // the hello was attempted
-    expect(posts.some((u) => u.includes('/api/onboarding/funnel'))).toBe(false);  // but NOT recorded complete
+    const events = fn.mock.calls.filter((c) => String(c[0]).includes('/api/onboarding/funnel'))
+      .map((c) => JSON.parse(c[1].body).event);
+    expect(events).toEqual(['start']);                                            // but NOT recorded complete
   });
 
   it('cold start renders honestly (starting, no model, actions held)', async () => {
@@ -271,5 +273,20 @@ describe('CommandCenterPanel — one screen: install health + model + first acti
     await waitFor(() => expect(screen.getByText(/○ starting/)).toBeTruthy());
     expect(screen.queryByText('run')).toBeNull();
     expect(screen.getAllByText(/still starting/).length).toBeGreaterThan(0);
+  });
+
+  it('leads to the Channels page, where the bot is set up (H118)', async () => {
+    const bot = { key: 'connect_telegram', title: 'Talk to Nerva from your phone (Telegram)', kind: 'page', path: '/v2/console/channels-config',
+      ready: false, reason: 'no bot yet: set one up in Channels' };
+    mockFetch({ '/api/onboarding/command-center': { ...WARM, first_actions: [...WARM.first_actions, bot] } });
+    const aside = vi.fn();
+    render(<CommandCenterPanel onOpenStep={aside} />);
+    const link = await screen.findByRole('link', { name: 'open Channels' });
+    expect(screen.getByText('no bot yet: set one up in Channels')).toBeTruthy();
+    expect(link.getAttribute('href')).toMatch(/\/v2\/console\/channels-config$/);
+    fireEvent.click(link);
+    expect(aside).toHaveBeenCalled();
+    expect(window.location.pathname).toMatch(/\/v2\/console\/channels-config$/);
+    window.history.replaceState(null, '', '/');
   });
 });

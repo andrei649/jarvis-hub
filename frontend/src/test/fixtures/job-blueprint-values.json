@@ -1,0 +1,611 @@
+[
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "time": "7:00"
+  },
+  "values": {
+   "time": "07:00"
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "time": "07:05"
+  },
+  "values": {
+   "time": "07:05"
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "time": " 23:59 "
+  },
+  "values": {
+   "time": "23:59"
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "time": "5pm"
+  },
+  "error": "time must be HH:MM on the 24-hour clock, such as 07:30"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "time": "24:00"
+  },
+  "error": "time must be HH:MM on the 24-hour clock, such as 07:30"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "time": "7:60"
+  },
+  "error": "time must be HH:MM on the 24-hour clock, such as 07:30"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "time": "7:5"
+  },
+  "error": "time must be HH:MM on the 24-hour clock, such as 07:30"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "time": "07:00:00"
+  },
+  "error": "time must be HH:MM on the 24-hour clock, such as 07:30"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "time": "0730"
+  },
+  "error": "time must be HH:MM on the 24-hour clock, such as 07:30"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "time": "٠٩:٠٠"
+  },
+  "error": "time must be HH:MM on the 24-hour clock, such as 07:30"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "time": ""
+  },
+  "error": "time must be HH:MM on the 24-hour clock, such as 07:30"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "time": " "
+  },
+  "error": "time must be HH:MM on the 24-hour clock, such as 07:30"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "days": "mon,tue"
+  },
+  "values": {
+   "days": "mon,tue"
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "days": "monday,tue"
+  },
+  "values": {
+   "days": "mon,tue"
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "days": "wednesday,fri"
+  },
+  "values": {
+   "days": "wed,fri"
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "days": "Monday"
+  },
+  "values": {
+   "days": "mon"
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "days": "Sun, wednesday mon"
+  },
+  "values": {
+   "days": "mon,wed,sun"
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "days": "sun,mon,mon"
+  },
+  "values": {
+   "days": "mon,sun"
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "days": "daily"
+  },
+  "values": {
+   "days": "mon,tue,wed,thu,fri,sat,sun"
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "days": "WEEKDAYS"
+  },
+  "values": {
+   "days": "mon,tue,wed,thu,fri"
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "days": "weekends"
+  },
+  "values": {
+   "days": "sat,sun"
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "days": "weekends,monday"
+  },
+  "values": {
+   "days": "mon,sat,sun"
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "days": "mon\ttue\nwed"
+  },
+  "values": {
+   "days": "mon,tue,wed"
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "days": "fri,someday"
+  },
+  "error": "days: 'someday' is not a day; use mon, tue, wed, thu, fri, sat, sun, daily, weekdays or weekends"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "days": "mon;tue"
+  },
+  "error": "days: 'mon;tue' is not a day; use mon, tue, wed, thu, fri, sat, sun, daily, weekdays or weekends"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "days": "mon tue"
+  },
+  "values": {
+   "days": "mon,tue"
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "days": "0"
+  },
+  "error": "days: '0' is not a day; use mon, tue, wed, thu, fri, sat, sun, daily, weekdays or weekends"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "days": ","
+  },
+  "error": "days needs at least one day"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "days": ""
+  },
+  "error": "days needs at least one day"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "days": " "
+  },
+  "error": "days needs at least one day"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "time": "3:33",
+   "days": "monday,tue"
+  },
+  "values": {
+   "time": "03:33",
+   "days": "mon,tue"
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "focus": "  open work\n and \"plans\"  "
+  },
+  "values": {
+   "focus": "open work\n and \"plans\""
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "focus": "one\r\ntwo\rthree"
+  },
+  "values": {
+   "focus": "one\ntwo\nthree"
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "schedule_text": "  every   friday at\n9:00 "
+  },
+  "values": {
+   "schedule_text": "every friday at 9:00"
+  }
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "schedule_text": ""
+  },
+  "error": "blueprint needs a schedule_text"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "schedule_text": " "
+  },
+  "error": "blueprint needs a schedule_text"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "schedule_text": "every 2 hours",
+   "time": "7:00"
+  },
+  "error": "give schedule_text or time, not both"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "schedule_text": "every 2 hours",
+   "days": "mon"
+  },
+  "error": "give schedule_text or days, not both"
+ },
+ {
+  "blueprint": "weekly_review",
+  "params": {
+   "schedule_text": "every 2 hours",
+   "time": "07:00",
+   "days": "mon"
+  },
+  "error": "give schedule_text or time and days, not both"
+ },
+ {
+  "blueprint": "learning_review",
+  "params": {
+   "subject": "Go",
+   "level": "beginner"
+  },
+  "values": {
+   "subject": "Go",
+   "level": "beginner"
+  }
+ },
+ {
+  "blueprint": "learning_review",
+  "params": {
+   "subject": "Go",
+   "level": "ADVANCED"
+  },
+  "values": {
+   "subject": "Go",
+   "level": "advanced"
+  }
+ },
+ {
+  "blueprint": "learning_review",
+  "params": {
+   "subject": "Go",
+   "level": " beginner "
+  },
+  "values": {
+   "subject": "Go",
+   "level": "beginner"
+  }
+ },
+ {
+  "blueprint": "learning_review",
+  "params": {
+   "subject": "Go",
+   "level": "wizard"
+  },
+  "error": "level must be beginner, intermediate or advanced"
+ },
+ {
+  "blueprint": "learning_review",
+  "params": {
+   "subject": "Go",
+   "level": "beginner,advanced"
+  },
+  "error": "level must be beginner, intermediate or advanced"
+ },
+ {
+  "blueprint": "learning_review",
+  "params": {
+   "subject": "Go",
+   "level": ""
+  },
+  "error": "level must be beginner, intermediate or advanced"
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": "100"
+  },
+  "values": {
+   "product": "desk",
+   "threshold": 100
+  }
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": "99.50"
+  },
+  "values": {
+   "product": "desk",
+   "threshold": 99.5
+  }
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": " 1e3 "
+  },
+  "values": {
+   "product": "desk",
+   "threshold": 1000
+  }
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": ".5"
+  },
+  "values": {
+   "product": "desk",
+   "threshold": 0.5
+  }
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": "5."
+  },
+  "values": {
+   "product": "desk",
+   "threshold": 5
+  }
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": "+5"
+  },
+  "values": {
+   "product": "desk",
+   "threshold": 5
+  }
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": "-0"
+  },
+  "values": {
+   "product": "desk",
+   "threshold": 0
+  }
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": "0"
+  },
+  "values": {
+   "product": "desk",
+   "threshold": 0
+  }
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": "-5"
+  },
+  "error": "threshold must be a finite number between 0 and 1000000000000"
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": "1e12"
+  },
+  "values": {
+   "product": "desk",
+   "threshold": 1000000000000
+  }
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": "1e13"
+  },
+  "error": "threshold must be a finite number between 0 and 1000000000000"
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": "1e400"
+  },
+  "error": "threshold must be a finite number between 0 and 1000000000000"
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": "abc"
+  },
+  "error": "threshold must be a number"
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": "0x10"
+  },
+  "error": "threshold must be a number"
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": "1_000"
+  },
+  "error": "threshold must be a number"
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": "1,000"
+  },
+  "error": "threshold must be a number"
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": "٣"
+  },
+  "error": "threshold must be a number"
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": "nan"
+  },
+  "error": "threshold must be a number"
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": "inf"
+  },
+  "error": "threshold must be a number"
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": "Infinity"
+  },
+  "error": "threshold must be a number"
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": ""
+  },
+  "error": "threshold must be a number"
+ },
+ {
+  "blueprint": "price_watch",
+  "params": {
+   "product": "desk",
+   "threshold": " "
+  },
+  "error": "threshold must be a number"
+ },
+ {
+  "blueprint": "reminder",
+  "params": {
+   "message": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  "values": {
+   "message": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+ },
+ {
+  "blueprint": "reminder",
+  "params": {
+   "message": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  "error": "message must be text of at most 500 characters"
+ },
+ {
+  "blueprint": "reminder",
+  "params": {
+   "message": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+  },
+  "values": {
+   "message": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+  }
+ },
+ {
+  "blueprint": "reminder",
+  "params": {
+   "message": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+  },
+  "error": "message must be text of at most 500 characters"
+ }
+]

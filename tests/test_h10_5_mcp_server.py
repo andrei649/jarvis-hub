@@ -366,6 +366,14 @@ def test_production_agent_guard_requires_owner_identity_for_model_lifecycle(monk
         assert web._mcp_agent_request_guard(
             "jarvis", "start Ollama", VerifiedMCPIdentity("oauth-owner")
         ) is None
+        # H651: with the transport's word on who asks, only the owner; a program's own token is not one.
+        from agents.core.mcp.inbox_tools import transport_owner
+
+        for owner in (True, False):
+            for identity in (VerifiedMCPIdentity("my-editor"), "owner-token"):
+                with transport_owner(owner):
+                    refused = web._mcp_agent_request_guard("jarvis", "unload the model", identity)
+                assert (refused is None) is owner, (owner, identity)
         assert "ask_jarvis" in web._mcp_agent_request_guard(
             "frigga", "start Ollama", "owner-token"
         )

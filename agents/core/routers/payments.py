@@ -20,9 +20,9 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from agents.core.routers._deps import admin_guard
-from agents.core.web_helpers import nocache_json
+from agents.core.web_helpers import MaskedRoute, nocache_json
 
-router = APIRouter(tags=["payments"])
+router = APIRouter(tags=["payments"], route_class=MaskedRoute)      # H495
 
 
 def _broker():

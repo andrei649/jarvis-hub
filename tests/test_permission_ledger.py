@@ -686,6 +686,8 @@ def test_contract_shape_for_the_manifest():
         "terminal_target",
         "session_command",
         "skill_switch",
+        "chat_file_edits",
+        "command_rule",
     )
 
 
@@ -741,6 +743,10 @@ def test_routes_are_user_guarded():
         guarded[route.path] = names
     assert guarded == {
         "/api/permissions": {"user_guard"},
+        # GET is user_guard; the POST on the same path is walked last and needs the owner (H066).
+        "/api/permissions/chat-edits": {"owner_web_principal", "admin_guard"},
+        "/api/permissions/chat-edits/{task_id}/decision": {"owner_web_principal", "admin_guard"},
+        "/api/permissions/command-rules": {"owner_web_principal", "admin_guard"},   # GET: admin_guard (H482)
         "/api/permissions/{grant_id}/revoke": {"user_guard"},
     }
 

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type DragEvent, type FormEvent } from 'react';
+import { showDateTime } from '../../clock';
 import * as api from './api';
 import { columnHelp, columnLabel, useKanban } from './i18n';
 import {
@@ -63,6 +64,7 @@ function Card({ task, selected, onOpen, onSelect, onDelete, onMove, columns, fal
     <div className="kb-card-title">{task.title || task.id}</div>
     {task.status === 'done' && <div className="kb-card-source">{result ? k.result : latestSummary ? k.latestSummary : k.noRecordedResult}</div>}
     {snippet && <div className="kb-card-summary">{snippet}</div>}
+    {task.status === 'scheduled' && task.wake_at && <div className="kb-card-source">{k.ui.wakesOn(showDateTime(task.wake_at * 1000))}</div>}
     <div className="kb-card-meta">
       {task.assignee && <span className="kb-avatar" title={task.assignee}>{task.assignee.slice(0, 1).toUpperCase()}</span>}
       {task.status === 'done' && task.assignee && <span role="note" aria-label={`${k.assignee}: ${task.assignee}`}>{task.assignee}</span>}
@@ -102,7 +104,7 @@ function Column({ name, tasks, columns, selected, collapsed, onToggle, onAdd, on
 }
 export function BoardCanvas({
   board, meta, profiles, profilesEditable = true, profilesError = '', knownAssignees = [], orchestration, config = null, configError = '', auxiliaryError,
-  selected, onSelect, onOpen, onAdd, onMove, onDelete, onBulk, onBulkDelete, onDispatch, archived, onArchived, onRefreshProfiles,
+  selected, onSelect, onOpen, onAdd, onMove, onDelete, onBulk, onBulkDelete, onDispatch, archived, onArchived, onRefreshProfiles, onOrchestration, onReadOrchestration,
 }: {
   board: KanbanBoard | null; meta?: BoardMeta; profiles: KanbanProfile[]; profilesEditable?: boolean; profilesError?: string; knownAssignees?: KanbanAssignee[];
   orchestration: OrchestrationSettings | null; config?: KanbanConfig | null; configError?: string; auxiliaryError: string;
@@ -110,6 +112,8 @@ export function BoardCanvas({
   onMove: (id: string, status: string) => void; onDelete: (id: string) => void; onBulk: (patch: Record<string, unknown>) => void;
   onBulkDelete: () => void; onDispatch: () => void; archived: boolean; onArchived: (v: boolean) => void;
   onRefreshProfiles?: () => Promise<void> | void;
+  onOrchestration?: (change: api.OrchestrationChange) => Promise<void> | void;
+  onReadOrchestration?: () => void;
 }) {
   const k = useKanban();
   const [search, setSearch] = useState(''); const [assignee, setAssignee] = useState(''); const [tenant, setTenant] = useState('');
@@ -189,7 +193,7 @@ export function BoardCanvas({
     <div className="kb-toolbar"><span title={k.countTip(runningTasksCount, readyTasksCount)}>{k.ui.tasksCount(totalTasks)}</span>
       <input aria-label={k.ui.searchTasks} placeholder={k.filterCards} value={search} onChange={e => setSearch(e.target.value)} />
       <button type="button" onClick={() => setShowFilters(v => !v)}>{k.filters}</button>
-      <button type="button" onClick={() => setShowOrchestration(v => !v)}>{k.ui.orchestration}</button>
+      <button type="button" onClick={() => { if (!showOrchestration) onReadOrchestration?.(); setShowOrchestration(v => !v); }}>{k.ui.orchestration}</button>
       <button type="button" onClick={onDispatch}>{k.ui.requestDispatch}</button>
     </div>
     {showFilters && <div className="kb-filters">
@@ -200,11 +204,23 @@ export function BoardCanvas({
     </div>}
     {showOrchestration && <div role="region" className="kb-orchestration" aria-label={k.orchestrationSettings}>
       <h3>{k.orchestrationSettings}</h3>
-      <p className="kb-muted">{auxiliaryError || 'Configuration changes require a Nerva adapter.'}</p>
+      <p className="kb-muted">{auxiliaryError || k.ui.orchestrationNote}</p>
       {config ? <p className="kb-muted">Runtime config loaded ({Object.keys(config).length} keys).</p> : configError ? <p className="kb-muted">Runtime config: {configError}</p> : null}
-      <label>{k.orchestratorProfile}<select disabled value={orchestration?.orchestrator_profile || ''} onChange={() => {}}><option value={orchestration?.orchestrator_profile || ''}>{orchestration?.resolved_orchestrator_profile || k.ui.unavailable}</option></select></label>
-      <label>{k.defaultAssignee}<select disabled value={orchestration?.default_assignee || ''} onChange={() => {}}><option value={orchestration?.default_assignee || ''}>{orchestration?.resolved_default_assignee || k.ui.unavailable}</option></select></label>
-      <label><input type="checkbox" aria-label={k.ui.autoDecomposeShort} checked={Boolean(orchestration?.auto_decompose)} disabled />{k.ui.autoDecomposeShort}</label>
+      {([['orchestrator_profile', k.orchestratorProfile], ['default_assignee', k.defaultAssignee]] as const).map(([field, label]) => {
+        const chosen = orchestration?.[field] || '';
+        return <label key={field}>{label}<select disabled={!orchestration || !onOrchestration} value={chosen} onChange={e => void onOrchestration?.({ [field]: e.target.value || null })}>
+          <option value="">{orchestration ? k.ui.nobody : k.ui.unavailable}</option>
+          {chosen && !profiles.some(p => p.name === chosen) && <option value={chosen}>{chosen}{orchestration?.[`resolved_${field}`] ? '' : ` · ${k.ui.unavailable}`}</option>}
+          {profiles.map(p => <option key={p.name} value={p.name}>{p.name}</option>)}
+        </select></label>;
+      })}
+      <label><input type="checkbox" aria-label={k.ui.autoDecomposeShort} checked={Boolean(orchestration?.auto_decompose)} disabled={!orchestration || !onOrchestration}
+        onChange={e => void onOrchestration?.({ auto_decompose: e.target.checked })} />{k.ui.autoDecomposeShort}</label>
+      <p className="kb-muted">{k.ui.autoDecomposeNote(orchestration?.planning?.per_pass ?? 1)}</p>
+      <label><input type="checkbox" checked={orchestration?.auto_promote_children === false} disabled={!orchestration || !onOrchestration}
+        onChange={e => void onOrchestration?.({ auto_promote_children: !e.target.checked })} />{k.ui.readFirst}</label>
+      <p className="kb-muted">{k.ui.readFirstNote}</p>
+      {orchestration?.planning && <p className="kb-muted">{k.ui.planningUsed(orchestration.planning.used, orchestration.planning.daily)}</p>}
       <h4>{profilesEditable ? k.profileDescriptions : k.ui.registeredProfiles}</h4>
       {!profilesEditable && <p className="kb-muted">{k.ui.registeredProfilesReadonly}</p>}
       {!profilesEditable && profiles.map(p => <div className="kb-profile-row" key={p.name}><strong>{p.name}</strong>{p.description && <span className="kb-muted">{p.description}</span>}</div>)}
@@ -223,8 +239,8 @@ export function BoardCanvas({
     {auxiliaryError && !showOrchestration && <div className="kb-muted" role="status">Additional Kanban options unavailable: {auxiliaryError}</div>}
     {board && !introDismissed && <div className="kb-intro"><p>{k.introBody}</p><button type="button" onClick={() => { setIntroDismissed(true); try { localStorage.setItem('nerva.kanban.intro', 'dismissed'); } catch { /* storage disabled */ } }}>{k.introGotIt}</button></div>}
     {!board ? <div className="kb-loading" role="status">{k.ui.loadingBoard}</div> : <div role="region" className="kb-lanes" aria-label={k.ui.kanbanBoardRegion}>
-      {filtered.map(c => groupRunning && c.name === 'running' && c.tasks.length ? <div className="kb-running-groups" key={c.name}>{[...new Set(c.tasks.map(t => t.assignee || k.unassigned))].sort().map(name => <div key={name}><h4 className="kb-profile-heading">{name}</h4><Column name={c.name} tasks={c.tasks.filter(t => (t.assignee || k.unassigned) === name)} columns={names} selected={selected} collapsed={false} onToggle={() => setGroupRunning(false)} onAdd={onAdd} onOpen={onOpen} onSelect={select} onMove={onMove} onDelete={onDelete} fallbackAssignee={orchestration?.resolved_default_assignee || ''} /></div>)}</div> :
-        <Column key={c.name} name={c.name} tasks={c.tasks} columns={names} selected={selected} collapsed={collapsed[c.name] ?? (board.columns.some(col => col.tasks.length > 0) && c.tasks.length === 0)} onToggle={() => toggleCollapse(c.name)} onAdd={onAdd} onOpen={onOpen} onSelect={select} onMove={onMove} onDelete={onDelete} fallbackAssignee={orchestration?.resolved_default_assignee || ''} />)}
+      {filtered.map(c => groupRunning && c.name === 'running' && c.tasks.length ? <div className="kb-running-groups" key={c.name}>{[...new Set(c.tasks.map(t => t.assignee || k.unassigned))].sort().map(name => <div key={name}><h4 className="kb-profile-heading">{name}</h4><Column name={c.name} tasks={c.tasks.filter(t => (t.assignee || k.unassigned) === name)} columns={names} selected={selected} collapsed={false} onToggle={() => setGroupRunning(false)} onAdd={onAdd} onOpen={onOpen} onSelect={select} onMove={onMove} onDelete={onDelete} fallbackAssignee="" /></div>)}</div> :
+        <Column key={c.name} name={c.name} tasks={c.tasks} columns={names} selected={selected} collapsed={collapsed[c.name] ?? (board.columns.some(col => col.tasks.length > 0) && c.tasks.length === 0)} onToggle={() => toggleCollapse(c.name)} onAdd={onAdd} onOpen={onOpen} onSelect={select} onMove={onMove} onDelete={onDelete} fallbackAssignee="" />)}
     </div>}
     {selected.size > 0 && <div className="kb-selection" role="toolbar" aria-label={k.ui.selectedTasksToolbar}><strong>{k.nSelected(selected.size)}</strong>
       <select aria-label={k.ui.moveSelected} defaultValue="" onChange={e => { if (e.target.value) onBulk({status: e.target.value}); }}><option value="">{k.moveToShort}</option>{names.filter(n => !isLockedTarget(n)).map(n => <option key={n} value={n}>{columnLabel(k, n)}</option>)}</select>
@@ -249,6 +265,7 @@ export function NewTaskDialog({
   const [assignee, setAssignee] = useState(''); const [skills, setSkills] = useState(''); const [parent, setParent] = useState('');
   const [modelOverride, setModelOverride] = useState(''); const [providerOverride, setProviderOverride] = useState(''); const [reasoningEffort, setReasoningEffort] = useState('');
   const [draftEstimate, setDraftEstimate] = useState<TaskEstimate | null>(null); const [estimating, setEstimating] = useState(false);
+  const [goalMode, setGoalMode] = useState(false); const [goalTurns, setGoalTurns] = useState('20');
   const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   const assigneeOptions = useMemo(() => {
     const seen = new Set<string>();
@@ -277,6 +294,7 @@ export function NewTaskDialog({
         ...(modelOverride.trim() ? { model_override: modelOverride.trim() } : {}),
         ...(providerOverride.trim() ? { provider_override: providerOverride.trim() } : {}),
         ...(reasoningEffort.trim() ? { reasoning_effort: reasoningEffort.trim() } : {}),
+        ...(goalMode ? { goal_mode: true, goal_max_turns: Number(goalTurns) } : {}),
       });
       if (result.task && result.task.status !== target) await api.patchTask(slug, result.task.id, {status: target});
       onCreated();
@@ -308,7 +326,8 @@ export function NewTaskDialog({
           <label>{k.ui.reasoningEffort}<select aria-label={k.ui.reasoningEffort} value={reasoningEffort} onChange={e => setReasoningEffort(e.target.value)}><option value="">{k.ui.inheritCap}</option><option value="none">none</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></label>
         </div>
       </details>
-      <label className="kb-disabled"><input type="checkbox" disabled />{k.ui.goalModeUnavailable}</label>
+      {!['review', 'done'].includes(target) && <label><input type="checkbox" checked={goalMode} onChange={e => setGoalMode(e.target.checked)} />{k.goalMode}</label>}
+      {goalMode && <label>{k.ui.goalTurns}<input type="number" required min={1} max={50} value={goalTurns} onChange={e => setGoalTurns(e.target.value)} /></label>}
       {error && <div role="alert" className="kb-alert">{error}</div>}
       <footer><button type="button" onClick={onClose}>{k.cancel}</button><button type="submit" disabled={!title.trim() || busy}>{busy ? k.creating : k.createTask}</button></footer>
     </form>

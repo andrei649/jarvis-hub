@@ -237,9 +237,14 @@ def ca_files() -> tuple[Path, ...]:
 async def _run(argv: list[str], env: dict[str, str], base: Path) -> tuple[int, str]:
     wrapped, _ = confine.wrap(argv, root=base, state_dir=base, network=True, read_only=ca_files())
     kwargs: dict[str, Any] = {"start_new_session": True} if os.name == "posix" else {}
-    proc = await asyncio.create_subprocess_exec(  # nosec B603 — fixed argv from the registry, no shell
-        *wrapped, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT, cwd=str(base), env=env, **kwargs)
+    from agents.core.security import child_network
+
+    try:
+        proc, _network = await child_network.start(  # nosec B603 — fixed argv from the registry, no shell
+            "lsp", wrapped, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT, cwd=str(base), env=env, **kwargs)
+    except child_network.ChildNetworkRefused as refusal:
+        return -1, refusal.detail
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), INSTALL_TIMEOUT_SECONDS)
     except TimeoutError:

@@ -26,11 +26,17 @@ What each foreign artefact becomes (and what it never becomes):
   ``SOUL.local.md`` — adopting a persona stays an owner edit.
 * **memory**   (MEMORY.md) → facts marked **tainted** (``security.taint``) that each
   cross the ``kg.write`` kernel kind through an *injected* authorizer. The default
-  authorizer only ever QUEUEs: facts land in a pending store the owner approves;
-  nothing self-authorizes a knowledge-graph write. Injection-flagged lines are
-  denied at the contract and reported, not queued.
+  authorizer only ever QUEUEs: facts land in ``data/imports/imports.db``, and the hub
+  asks the owner about each in its memory review (``learning/imported_memory.py``).
+  Injection-flagged lines are denied at the contract and reported, not queued.
 * **tokens**   (.env / openclaw.json / settings.json env) → ``SecretStore`` under the
-  original name, never printed (reports carry a masked form only).
+  original name, never printed (reports carry a masked form only). Copied only when
+  ``--only`` names ``tokens``; otherwise the report says how many were left behind.
+
+* **mcp** (every assistant) and **schedules** (``cron/jobs.json``, Hermes only) → a server
+  the hub never connects by itself and a paused job that delivers nowhere, without values,
+  headers or consents (``scripts/import_inactive.py``). Brought over only when ``--only`` names
+  them, and only while the profile's hub is stopped; otherwise the report counts them.
 
 Default is a dry run that writes nothing; ``--apply`` is the owner's explicit
 opt-in. No network, no subprocesses, no symlink following.
@@ -50,11 +56,9 @@ import sqlite3
 import stat
 import sys
 import tempfile
-import threading
-import time
 import tomllib
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -68,6 +72,14 @@ from agents.core.automation_contracts import (  # noqa: E402
     contract_denial,
     predicate,
 )
+from agents.core.learning.imported_memory import (  # noqa: E402, F401 - also this module's names for its callers
+    APPROVED,
+    KG_WRITE_KIND,
+    PENDING,
+    REJECTED,
+    ImportedMemoryView,
+    PendingMemoryStore,
+)
 from agents.core.security import quarantine, taint  # noqa: E402
 from agents.core.skills.importer import (  # noqa: E402
     MIGRATION_SOURCES,
@@ -77,14 +89,20 @@ from agents.core.skills.importer import (  # noqa: E402
     install_root,
     rescan_imported,
 )
+from scripts import import_inactive  # noqa: E402
 
-KG_WRITE_KIND = "kg.write"
 SKILL_INSTALL_KIND = "skill.install"
 IMPORT_ORIGIN = "external"
-SECTIONS: tuple[str, ...] = ("skills", "persona", "memory", "tokens")
+SECTIONS: tuple[str, ...] = ("skills", "persona", "memory", "tokens", *import_inactive.SECTIONS)
+#: What an import copies when the person names nothing: never the tokens.
+DEFAULT_SECTIONS: tuple[str, ...] = ("skills", "persona", "memory")
+
+ONLY_HELP = (f"comma list: {','.join(SECTIONS)} (default {','.join(DEFAULT_SECTIONS)}: tokens, MCP servers and "
+             "schedules are brought over only when named)")
 
 _MAX_FACTS_PER_FILE = 200
-_MAX_OBJECT_CHARS = 500
+#: A longer line could never be saved whole (``core_block.MEMORY_CHAR_BUDGET``): it is left out and counted.
+_MAX_OBJECT_CHARS = 2000
 _MAX_PERSONA_CHARS = 64 * 1024
 _PREDICATE_RE = re.compile(r"[^a-z0-9]+")
 _BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.*)$")
@@ -241,6 +259,7 @@ class MemoryFact:
     source: str
     origin_file: str
     injection_flags: tuple[str, ...] = ()
+    line: str = ""                       # as written in the file, without its bullet
 
     def __post_init__(self) -> None:
         if self.source not in MIGRATION_SOURCES:
@@ -297,8 +316,14 @@ def _predicate_slug(key: str) -> str:
 def parse_memory_facts(text: str, source: str, origin_file: str = "") -> tuple[MemoryFact, ...]:
     """MEMORY.md → tainted facts. ``- Key: value`` becomes ``owner <key> value``;
     any other non-empty line (bullet or paragraph) becomes ``owner note <text>``.
-    Headings, code fences and blank lines are skipped; output is bounded."""
+    Headings, code fences, separators and blank lines are skipped; output is bounded."""
+    return _read_memory(text, source, origin_file)[0]
+
+
+def _read_memory(text: str, source: str, origin_file: str) -> tuple[tuple[MemoryFact, ...], int]:
+    """The facts of one MEMORY.md, and how many lines the bounds left out of them."""
     facts: list[MemoryFact] = []
+    left_out = 0
     in_fence = False
     for raw_line in (text or "").splitlines():
         line = raw_line.rstrip()
@@ -309,22 +334,23 @@ def parse_memory_facts(text: str, source: str, origin_file: str = "") -> tuple[M
             continue
         bullet = _BULLET_RE.match(line)
         body = (bullet.group(1) if bullet else line).strip()
-        if not body:
+        if not any(char.isalnum() for char in body):       # "§" between Hermes entries, "---"
             continue
         kv = _KV_RE.match(body)
         if kv and kv.group(2).strip():
             pred, obj = _predicate_slug(kv.group(1)), kv.group(2).strip()
         else:
             pred, obj = "note", body
-        obj = obj[:_MAX_OBJECT_CHARS]
+        if len(obj) > _MAX_OBJECT_CHARS or len(facts) >= _MAX_FACTS_PER_FILE:
+            left_out += 1
+            continue
         facts.append(MemoryFact(
             subject="owner", predicate=pred, object=obj, source=source,
             origin_file=origin_file,
-            injection_flags=tuple(quarantine.detect_injection(obj)),
+            # The whole line, the way the prompt block that would carry it is scanned.
+            injection_flags=tuple(quarantine.detect_injection_normalized(body)), line=body,
         ))
-        if len(facts) >= _MAX_FACTS_PER_FILE:
-            break
-    return tuple(facts)
+    return tuple(facts), left_out
 
 
 # ── tokens ───────────────────────────────────────────────────────────────────
@@ -350,6 +376,12 @@ class TokenCandidate:
         return {"name": self.name, "masked": self.masked, "origin_file": self.origin_file}
 
 
+def _token_name(key: str) -> str:
+    """*key* as a token name: unchanged when it is one, else the nearest that is (``my-key`` → ``my_key``)."""
+    name = re.sub(r"[^A-Za-z0-9_]", "_", key)[:128]
+    return f"_{name}"[:128] if name[:1].isdigit() else name
+
+
 def _strip_quotes(value: str) -> str:
     value = value.strip()
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
@@ -367,7 +399,7 @@ def parse_env_tokens(text: str, origin_file: str = "") -> tuple[TokenCandidate, 
             continue
         value = _strip_quotes(match.group(2))
         if value:
-            out.append(TokenCandidate(match.group(1), value, origin_file))
+            out.append(TokenCandidate(_token_name(match.group(1)), value, origin_file))
     return tuple(out)
 
 
@@ -389,7 +421,7 @@ def parse_json_tokens(text: str, origin_file: str = "", *, prefix: str = "") -> 
     Claude Code ``settings.json``), named by their key path (``PREFIX_A_B``)."""
     try:
         data = json.loads(text or "")
-    except json.JSONDecodeError:
+    except ValueError:                                     # malformed, or a number too long to read
         return ()
     out: list[TokenCandidate] = []
     root: tuple[str, ...] = (prefix,) if prefix else ()
@@ -397,7 +429,7 @@ def parse_json_tokens(text: str, origin_file: str = "", *, prefix: str = "") -> 
         # Claude Code settings.json carries plain env names — keep them verbatim.
         for key, value in data["env"].items():
             if isinstance(key, str) and isinstance(value, str) and value.strip() and _SECRET_NAME_RE.search(key):
-                out.append(TokenCandidate(key, value.strip(), origin_file))
+                out.append(TokenCandidate(_token_name(key), value.strip(), origin_file))
         data = {k: v for k, v in data.items() if k != "env"}
     _json_secret_walk(data, root, out, origin_file)
     return tuple(out)
@@ -417,7 +449,7 @@ def parse_toml_tokens(text: str, origin_file: str = "", *, prefix: str = "") -> 
     if isinstance(data.get("env"), dict):
         for key, value in data["env"].items():
             if isinstance(key, str) and isinstance(value, str) and value.strip() and _SECRET_NAME_RE.search(key):
-                out.append(TokenCandidate(key, value.strip(), origin_file))
+                out.append(TokenCandidate(_token_name(key), value.strip(), origin_file))
         data = {k: v for k, v in data.items() if k != "env"}
     _json_secret_walk(data, root, out, origin_file)
     return tuple(out)
@@ -431,13 +463,18 @@ def collect_tokens(source: DetectedSource) -> tuple[TokenCandidate, ...]:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        if path.suffix == ".json":
-            items = parse_json_tokens(text, str(path), prefix=source.source.replace("-", "_"))
-        elif path.suffix == ".toml":
-            items = parse_toml_tokens(text, str(path), prefix=source.source.replace("-", "_"))
-        else:
-            items = parse_env_tokens(text, str(path))
+        try:
+            if path.suffix == ".json":
+                items = parse_json_tokens(text, str(path), prefix=source.source.replace("-", "_"))
+            elif path.suffix == ".toml":
+                items = parse_toml_tokens(text, str(path), prefix=source.source.replace("-", "_"))
+            else:
+                items = parse_env_tokens(text, str(path))
+        except RecursionError:                             # nested too deep to be a settings file
+            continue
         for item in items:
+            if "TOKENS" in item.name.upper() and item.value.isdigit():
+                continue                                   # a limit (MAX_THINKING_TOKENS=31999), not a secret
             if item.name not in seen:
                 seen.add(item.name)
                 found.append(item)
@@ -492,96 +529,6 @@ def build_persona_preview(source: DetectedSource) -> PersonaPreview | None:
         source=source.source, files=tuple(files), text=text,
         injection_flags=tuple(quarantine.detect_injection(text)),
     )
-
-
-# ── pending memory store (owner approves before anything reaches the graph) ───
-
-PENDING = "pending"
-APPROVED = "approved"
-REJECTED = "rejected"
-_TRANSITIONS: dict[str, frozenset[str]] = {
-    PENDING: frozenset({APPROVED, REJECTED}),
-    APPROVED: frozenset(),
-    REJECTED: frozenset(),
-}
-_SCHEMA_VERSION = 1
-
-
-class PendingMemoryStore:
-    """SQLite (WAL) queue of imported facts awaiting owner approval.
-
-    Strict transition table (``pending → approved | rejected``; terminals never
-    exit), one ``threading.Lock`` per store, fingerprint-keyed (a fact is queued
-    once). Approval here records the owner's decision; the graph write itself is
-    whoever drains ``approved`` rows (HUD/route, integrator-wired).
-    """
-
-    def __init__(self, path: Path) -> None:
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
-        with self._connect() as conn:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS pending_memory ("
-                " fingerprint TEXT PRIMARY KEY, kind TEXT NOT NULL, source TEXT NOT NULL,"
-                " subject TEXT NOT NULL, predicate TEXT NOT NULL, object TEXT NOT NULL,"
-                " origin_file TEXT NOT NULL, taint_source TEXT NOT NULL,"
-                " injection_flags TEXT NOT NULL, status TEXT NOT NULL,"
-                " created_at REAL NOT NULL, decided_at REAL)"
-            )
-            if int(conn.execute("PRAGMA user_version").fetchone()[0]) < _SCHEMA_VERSION:
-                conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
-
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.path), timeout=5.0)
-        conn.row_factory = sqlite3.Row
-        return conn
-
-    def enqueue(self, fact: MemoryFact, now: float | None = None) -> bool:
-        with self._lock, self._connect() as conn:
-            cur = conn.execute(
-                "INSERT OR IGNORE INTO pending_memory VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL)",
-                (fact.fingerprint, KG_WRITE_KIND, fact.source, fact.subject, fact.predicate,
-                 fact.object, fact.origin_file, fact.taint_source,
-                 json.dumps(list(fact.injection_flags)), PENDING,
-                 time.time() if now is None else float(now)),
-            )
-            return cur.rowcount == 1
-
-    def list(self, status: str | None = None) -> list[dict]:
-        query = "SELECT * FROM pending_memory"
-        params: tuple = ()
-        if status is not None:
-            query += " WHERE status = ?"
-            params = (status,)
-        with self._lock, self._connect() as conn:
-            rows = conn.execute(query + " ORDER BY created_at, fingerprint", params).fetchall()
-        out = []
-        for row in rows:
-            item = dict(row)
-            item["injection_flags"] = json.loads(item["injection_flags"])
-            item["metadata"] = taint.mark({}, item["taint_source"])
-            out.append(item)
-        return out
-
-    def transition(self, fingerprint: str, new_status: str, now: float | None = None) -> bool:
-        if new_status not in _TRANSITIONS:
-            raise ValueError(f"unknown status: {new_status!r}")
-        with self._lock, self._connect() as conn:
-            row = conn.execute(
-                "SELECT status FROM pending_memory WHERE fingerprint = ?", (fingerprint,)
-            ).fetchone()
-            if row is None or new_status not in _TRANSITIONS[row["status"]]:
-                return False
-            conn.execute(
-                "UPDATE pending_memory SET status = ?, decided_at = ? WHERE fingerprint = ?",
-                (new_status, time.time() if now is None else float(now), fingerprint),
-            )
-            return True
-
-    def count(self, status: str | None = None) -> int:
-        return len(self.list(status))
 
 
 # ── authorizer seam ──────────────────────────────────────────────────────────
@@ -697,13 +644,14 @@ class ImportRunner:
         secret_store=None,
         skills_dir: Path | None = None,
         kg_writer: Callable[[MemoryFact], Any] | None = None,
-        pending_store: PendingMemoryStore | None = None,
+        pending_store: PendingMemoryStore | ImportedMemoryView | None = None,
         preview_dir: Path | None = None,
-        sections: tuple[str, ...] = SECTIONS,
+        sections: tuple[str, ...] = (*DEFAULT_SECTIONS, "tokens"),
         overwrite_tokens: bool = False,
         update_skills: bool = False,
         skill_backup_dir: Path | None = None,
         approval_revoker: Callable[[Path], bool] | None = None,
+        data_root: Path | None = None,
     ) -> None:
         unknown = set(sections) - set(SECTIONS)
         if unknown:
@@ -720,29 +668,39 @@ class ImportRunner:
         self.update_skills = update_skills
         self.skill_backup_dir = skill_backup_dir
         self.approval_revoker = approval_revoker
+        #: The profile this import is for. ``mcp`` and ``schedules`` are written to it (the caller holds it:
+        #: :func:`import_inactive.exclusive`).
+        self.data_root = data_root
+        #: Memory files with lines the last read left out: ``{file, lines}`` (``lines`` None: all of it).
+        self.memory_left_out: list[dict] = []
 
     # -- read side (shared by plan and apply; never writes) --
 
     def memory_facts(self) -> tuple[MemoryFact, ...]:
-        facts: list[MemoryFact] = []
-        seen: set[str] = set()
+        facts: dict[str, MemoryFact] = {}
+        self.memory_left_out = []
         for path in self.source.memory_files:
             try:
                 text = path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
+                self.memory_left_out.append({"file": str(path), "lines": None})
                 continue
-            for fact in parse_memory_facts(text, self.source.source, str(path)):
-                if fact.fingerprint not in seen:
-                    seen.add(fact.fingerprint)
-                    facts.append(fact)
-        return tuple(facts)
+            found, left_out = _read_memory(text, self.source.source, str(path))
+            if left_out:
+                self.memory_left_out.append({"file": str(path), "lines": left_out})
+            for fact in found:
+                known = facts.setdefault(fact.fingerprint, fact)
+                if str(path) not in known.origin_file.split("\n"):    # one name per line
+                    facts[fact.fingerprint] = replace(known, origin_file=f"{known.origin_file}\n{path}")
+        return tuple(facts.values())
 
-    def _importer(self) -> SkillImporter | None:
-        return SkillImporter(str(self.skills_dir)) if self.skills_dir else None
+    def _importer(self, dry_run: bool) -> SkillImporter | None:
+        return SkillImporter(str(self.skills_dir), read_only=dry_run) if self.skills_dir else None
 
     async def _skills(self, dry_run: bool) -> list[dict]:
-        importer = self._importer()
+        importer = self._importer(dry_run)
         results = []
+        planned: set[str] = set()
         for skill_dir in self.source.skill_dirs:
             if importer is None:
                 results.append({"slug": skill_dir.name, "status": "skipped", "reason": "skills_dir_unset"})
@@ -755,10 +713,19 @@ class ImportRunner:
             wanted = probe["status"] == "would_import" or (
                 probe["status"] == "changed" and self.update_skills
             )
+            # An install can hold skills in more than one folder: say which one this row is.
+            probe["source_dir"] = skill_dir.relative_to(self.source.root).as_posix()
+            if dry_run and probe["status"] == "would_import":
+                if probe["slug"] in planned:
+                    # The write would find the first skill of this name already there.
+                    probe.update(status="skipped", reason="exists")
+                    probe.pop("quarantined", None)
+                planned.add(probe["slug"])
             if dry_run or not wanted:
                 results.append(probe)
                 continue
-            results.append(await self._install_skill(importer, skill_dir, probe))
+            result = await self._install_skill(importer, skill_dir, probe)
+            results.append({**result, "source_dir": probe["source_dir"]})
         if importer is not None:
             # A record already followed to its new folder is not "removed".
             followed = {row["slug"] for row in results if row.get("moved_from")}
@@ -833,10 +800,8 @@ class ImportRunner:
             if denial:
                 row.update(status="denied", reason=denial)
             elif dry_run:
-                pending = self.pending_store is not None and any(
-                    r["fingerprint"] == fact.fingerprint for r in self.pending_store.list()
-                )
-                row.update(status="already_pending" if pending else "would_queue", reason="")
+                known = self.pending_store.status(fact.fingerprint) if self.pending_store is not None else None
+                row.update(status=f"already_{known}" if known else "would_queue", reason="")
             else:
                 row.update(self._mediate(fact))
             out.append(row)
@@ -859,18 +824,19 @@ class ImportRunner:
         if self.pending_store is None:
             return {"status": "skipped", "reason": "pending_store_unset"}
         queued = self.pending_store.enqueue(fact)
-        return {"status": "queued" if queued else "already_pending", "reason": reason}
+        return {"status": "queued" if queued else f"already_{self.pending_store.status(fact.fingerprint)}",
+                "reason": reason}
 
     def _tokens(self, dry_run: bool) -> list[dict]:
         out = []
         for token in collect_tokens(self.source):
             row = token.as_dict()
-            if dry_run:
+            if self.secret_store is not None and token.name in self.secret_store and not self.overwrite_tokens:
+                row.update(status="skipped", reason="exists")
+            elif dry_run:
                 row.update(status="would_store", reason="")
             elif self.secret_store is None:
                 row.update(status="skipped", reason="secret_store_unavailable")
-            elif token.name in self.secret_store and not self.overwrite_tokens:
-                row.update(status="skipped", reason="exists")
             else:
                 self.secret_store.set(token.name, token.value)
                 row.update(status="stored", reason="")
@@ -878,15 +844,28 @@ class ImportRunner:
         return out
 
     async def _run(self, dry_run: bool) -> dict:
-        report: dict = {"source": self.source.as_dict(), "dry_run": dry_run, "sections": {}}
+        report: dict = {"source": self.source.as_dict(), "dry_run": dry_run, "sections": {},
+                        "destination": str(self.data_root) if self.data_root else None}
         if "skills" in self.sections:
             report["sections"]["skills"] = await self._skills(dry_run)
         if "persona" in self.sections:
             report["sections"]["persona"] = self._persona(dry_run)
         if "memory" in self.sections:
             report["sections"]["memory"] = self._memory(dry_run)
+            report["memory_left_out"] = self.memory_left_out
         if "tokens" in self.sections:
             report["sections"]["tokens"] = self._tokens(dry_run)
+        else:
+            report["tokens_left_behind"] = {
+                "count": len(collect_tokens(self.source)), "include_with": with_tokens(self.sections),
+            }
+        if import_inactive.wanted(self.sections):
+            if self.data_root is None:
+                raise ValueError("mcp and schedules need the profile's data root")
+            report["sections"].update(await asyncio.to_thread(
+                import_inactive.run, self.source, self.data_root, self.sections, apply=not dry_run))
+        else:
+            report["inactive_left_behind"] = import_inactive.count(self.source)
         return report
 
     async def plan(self) -> dict:
@@ -1088,6 +1067,56 @@ def _default_skills_dir() -> Path:
     return user_skills_dir() or (app_root() / "skills")
 
 
+def with_tokens(sections) -> str:
+    """The ``--only`` that adds the tokens to *sections*."""
+    return "--only " + ",".join([*(s for s in sections if s != "tokens"), "tokens"])
+
+
+def tokens_left_line(reports: list[dict]) -> str:
+    """One line on the tokens the person did not name, or "" when there are none."""
+    left = [(r["source"]["source"], r["tokens_left_behind"]) for r in reports if "tokens_left_behind" in r]
+    left = [(name, row) for name, row in left if row["count"]]
+    if not left:
+        return ""
+    total = sum(row["count"] for _name, row in left)
+    found = ", ".join(f"{name} {row['count']}" for name, row in left)
+    return (f"  ({total} token{'' if total == 1 else 's'} left behind, not copied: {found}. To include them, "
+            f"run the same command with {left[0][1]['include_with']})")
+
+
+def memory_lines(reports: list[dict]) -> list[str]:
+    """What a person has to know about the imported facts beyond their counts."""
+    out = []
+    for item in (item for report in reports for item in report.get("memory_left_out") or []):
+        if item["lines"] is None:
+            out.append(f"  ({item['file']} could not be read as text and was left out)")
+        else:
+            out.append(f"  ({item['lines']} line{'' if item['lines'] == 1 else 's'} of {item['file']} left out: "
+                       f"at most {_MAX_FACTS_PER_FILE} facts are read from a file, each up to {_MAX_OBJECT_CHARS} characters)")
+    waiting = sum(row.get("status") in ("queued", "already_pending")
+                  for report in reports for row in report["sections"].get("memory") or [])
+    if waiting:
+        out.append(f"  ({waiting} imported fact{' waits' if waiting == 1 else 's wait'} for you and "
+                   f"{'is' if waiting == 1 else 'are'} not in memory yet. With the hub running, decide each in "
+                   "Memory → Long-Term Memory, or with `nerva memory pending` for the same profile)")
+    return out
+
+
+def overwrite_needs_tokens(sections) -> str:
+    """Why ``--overwrite-tokens`` is refused for *sections*, or ""."""
+    if "tokens" in sections:
+        return ""
+    return f"--overwrite-tokens replaces saved tokens, so name them too: {with_tokens(sections)}"
+
+
+def cleanup_token_line(reports: list[dict]) -> str:
+    """What a cleanup preview says about token files, or "" when it found none."""
+    if not any(item["section"] == "tokens" for rep in reports for item in rep["items"]):
+        return ""
+    return ("  (token files go to the archive, not into Nerva. To keep their tokens in Nerva, first run "
+            "the import with --only tokens and the same --from and --home)")
+
+
 def _summary_line(section: str, rows) -> str:
     if rows is None:
         return f"  {section:8s} —"
@@ -1106,8 +1135,8 @@ def build_parser() -> argparse.ArgumentParser:
                         choices=(*MIGRATION_SOURCES, "all"))
     parser.add_argument("--home", default=None, help="home directory holding the installs (default ~)")
     parser.add_argument("--apply", action="store_true", help="write (default: dry run)")
-    parser.add_argument("--only", default=",".join(SECTIONS),
-                        help="comma list of sections: skills,persona,memory,tokens")
+    parser.add_argument("--only", default=",".join(DEFAULT_SECTIONS),
+                        help=ONLY_HELP)
     parser.add_argument("--skills-dir", default=None)
     parser.add_argument("--overwrite-tokens", action="store_true")
     parser.add_argument(
@@ -1456,10 +1485,9 @@ def _skill_notes(rows, *, applied_update: bool) -> list[str]:
     return notes
 
 
-async def _main_async(args) -> int:
+async def _run_command(args, sections: tuple[str, ...]) -> int:
     from agents.core.paths import data_path
 
-    sections = tuple(s.strip() for s in args.only.split(",") if s.strip())
     home = Path(args.home) if args.home else None
     try:
         detected = detect_sources(home, None if args.source == "all" else args.source)
@@ -1504,20 +1532,27 @@ async def _main_async(args) -> int:
             if rep.get("archive_dir"):
                 print(f"  archived backup: {rep['archive_dir']}")
         if dry:
+            if line := cleanup_token_line(cleanup_reports):
+                print(line)
             print("  (nothing removed — re-run with --cleanup --apply --confirm to archive & remove)")
         return 0 if all(rep["ok"] for rep in cleanup_reports) else 1
+
+    if args.overwrite_tokens and (refused := overwrite_needs_tokens(sections)):
+        print(refused, file=sys.stderr)
+        return 2
 
     secret_store = None
     pending_store = None
     revoker = None
-    if args.apply:
-        pending_store = PendingMemoryStore(data_path("imports", "imports.db"))
-        if "tokens" in sections:
-            from agents.core.secrets import SecretStore
+    if "memory" in sections:
+        pending_store = (PendingMemoryStore if args.apply else ImportedMemoryView)(data_path("imports", "imports.db"))
+    if "tokens" in sections:
+        from agents.core.secrets import DEFAULT_STORE, SecretStore
 
-            secret_store = SecretStore()
-        if args.update and "skills" in sections:
-            revoker = _approval_revoker()
+        if args.apply or DEFAULT_STORE.exists():        # a store that is opened is also made, and a plan makes nothing
+            secret_store = SecretStore(DEFAULT_STORE)
+    if args.apply and args.update and "skills" in sections:
+        revoker = _approval_revoker()
     reports = []
     for source in detected:
         runner = ImportRunner(
@@ -1535,24 +1570,44 @@ async def _main_async(args) -> int:
             update_skills=args.update,
             skill_backup_dir=data_path("imports", "skill_backups") if args.apply else None,
             approval_revoker=revoker,
+            data_root=data_path("settings.db").parent,
         )
         reports.append(await (runner.apply() if args.apply else runner.plan()))
 
+    code = 1 if import_inactive.failed(reports) else 0
     if args.json:
         print(json.dumps(reports, indent=2, ensure_ascii=False))
-        return 0
+        return code
     for report in reports:
         mode = "APPLIED" if args.apply else "DRY RUN"
         print(f"→ {report['source']['source']} at {report['source']['root']} [{mode}]")
+        print(f"  into {report['destination']}")
         for section in sections:
             print(_summary_line(section, report["sections"].get(section)))
         for line in _skill_notes(
             report["sections"].get("skills"), applied_update=args.apply and args.update
         ):
             print(line)
+    for line in (*memory_lines(reports), *import_inactive.report_lines(reports)):
+        print(line)
+    for line in filter(None, (tokens_left_line(reports), import_inactive.left_line(reports))):
+        print(line)
     if not args.apply:
         print("  (nothing written — re-run with --apply; memory facts still queue for your approval)")
-    return 0
+    return code
+
+
+async def _main_async(args) -> int:
+    from agents.core.paths import data_path
+
+    sections = tuple(s.strip() for s in args.only.split(",") if s.strip())
+    try:
+        writes = sections if args.apply and not args.cleanup else ()
+        with import_inactive.exclusive(data_path("settings.db").parent, writes):
+            return await _run_command(args, sections)
+    except import_inactive.Refused as exc:
+        print(f"✗ {exc}", file=sys.stderr)
+        return 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1560,7 +1615,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.preview_hermes:
         if (not args.source_root or not args.destination_root or args.apply or args.cleanup or
                 args.confirm or args.update or args.overwrite_tokens or args.home or args.skills_dir or
-                args.only != ",".join(SECTIONS) or args.source != "hermes"):
+                args.only != ",".join(DEFAULT_SECTIONS) or args.source != "hermes"):
             print("Preview needs --from hermes, --source-root and --destination-root without write options.", file=sys.stderr)
             return 2
         try:

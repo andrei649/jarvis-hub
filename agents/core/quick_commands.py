@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from . import settings_db
 
@@ -78,7 +79,41 @@ def named(name: str) -> bool:
     return _names(settings_db.get_value("commands", "quick_commands", {}), name)
 
 
-async def dispatch_quick(registry, name, args, *, text, orch, principal, seen):
+@lru_cache(maxsize=1)
+def _built_in() -> frozenset[str]:
+    from .commands import ALIASES, build_default_registry
+
+    registry = build_default_registry()
+    return frozenset(ALIASES) | {word for command in registry.commands() for word in (command.name, *command.aliases)}
+
+
+def alias_target(name: str) -> str | None:
+    """The built-in command the owner's alias ``/name`` ends at (:func:`alias_call`), or None."""
+    call = alias_call(name)
+    return call[0] if call is not None else None
+
+
+def alias_call(name: str, args: str = "") -> tuple[str, str] | None:
+    """The built-in command that ``/name args`` runs, and its words, those of the owner's alias
+    first; None when it is no alias: a built-in's own name is none (dispatch takes the built-in
+    first), and a store that cannot be read or is invalid names nothing (dispatch then refuses it)."""
+    from .commands import CommandRegistry
+
+    if name in _built_in():
+        return None
+    try:
+        mapping = configured()
+    except Exception:
+        return None
+    while (spec := mapping.get(name)) is not None and spec["type"] == "alias":      # no cycle: configured()
+        target = spec["target"]
+        name, args = CommandRegistry.parse(f"{target if target.startswith('/') else '/' + target} {args}".strip())
+        if name in _built_in():
+            return name, args
+    return None
+
+
+async def dispatch_quick(registry, name, args, *, text, orch, principal, seen, agent=""):
     from .commands import CommandOutcome
     from .slash_access import refusal
 
@@ -103,21 +138,27 @@ async def dispatch_quick(registry, name, args, *, text, orch, principal, seen):
         expanded = f"{target if target.startswith('/') else '/' + target} {args}".strip()
         if len(expanded) > _MAX_TEXT:
             return CommandOutcome(name, "refused", "Quick-command alias is too long; nothing changed.")
-        return await registry.dispatch(expanded, orch=orch, principal=principal, _quick_seen=seen | {name})
+        return await registry.dispatch(expanded, orch=orch, principal=principal, agent=agent,
+                                       _quick_seen=seen | {name})
 
     server = getattr(orch, "tool_rpc", None)
     if not callable(getattr(server, "handle", None)):
         return CommandOutcome(name, "refused", "Governed terminal execution is unavailable.")
     try:
-        result = await server.handle({"tool": "terminal_run", "args": {
-            "target": "local-host", "command": spec["command"],
-        }}, actor="jarvis")
+        from .approval_outcomes import owners_own_request
+
+        with owners_own_request():
+            result = await server.handle({"tool": "terminal_run", "args": {
+                "target": "local-host", "command": spec["command"],
+            }}, actor="jarvis")
     except Exception:
-        return CommandOutcome(name, "failed", "Governed quick-command intake failed.")
+        return CommandOutcome(name, "failed", "Governed quick-command intake failed.", own_words=True)
     if type(result) is not dict:
-        return CommandOutcome(name, "failed", "Invalid governed terminal response.")
+        return CommandOutcome(name, "failed", "Invalid governed terminal response.", own_words=True)
     if result.get("reason") == "approval_required" and type(result.get("task_id")) is int:
         return CommandOutcome(name, "queued", f"Quick command queued for approval: {result['task_id']}.")
+    if result.get("reason") == "hardline_denied" and isinstance(result.get("detail"), str):
+        return CommandOutcome(name, "refused", result["detail"], own_words=True)
     if result.get("ok") is not True:
         return CommandOutcome(name, "refused", "Governed quick-command request refused; check the hub log.")
     value = result.get("result")
@@ -129,7 +170,7 @@ async def dispatch_quick(registry, name, args, *, text, orch, principal, seen):
         output = redact(output) if callable(redact) else output
         output = SecretRedactionFilter().redact_text(output)
     except Exception:
-        return CommandOutcome(name, "failed", "Command output could not be safely shown.")
+        return CommandOutcome(name, "failed", "Command output could not be safely shown.", own_words=True)
     status = "failed" if type(value) is dict and (value.get("ok") is False or value.get("exit_code", 0) != 0) else "answered"
     return CommandOutcome(name, status, output[:20_000])
 

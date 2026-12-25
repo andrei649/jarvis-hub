@@ -6,9 +6,13 @@ import json
 import logging
 import os
 import re
+import socket
+import threading
+import time
 import uuid
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from http.client import HTTPConnection
 from pathlib import Path
 
 from agents.core.env_alias import preferred_name
@@ -16,6 +20,8 @@ from agents.core.paths import PROFILE_ENV, data_root, install_root, profile_name
 
 FILE = "hub.endpoint.json"
 HEADER = "X-Nerva-Profile-Run"
+#: Beside the identity: the key this hub asks for, "owner", "user" (it has no owner key) or "none".
+KEY_HEADER = "X-Nerva-Profile-Key"
 _LOG = logging.getLogger(__name__)
 
 
@@ -71,6 +77,35 @@ def publish(state, environ: Mapping[str, str], port: int, *, installation: str |
                 path.unlink(missing_ok=True)
         except OSError:
             _LOG.warning("Could not clear the local profile port record.")
+
+
+@contextmanager
+def connected(port: int, seconds: float, *, connect: float) -> Iterator[HTTPConnection]:
+    """A direct connection to a local hub, cut after *seconds* whatever the other side does.
+
+    A socket timeout applies to each receive, so a listener that sends one byte at a time
+    never meets it. No proxy and no redirect: ``http.client`` does neither.
+    """
+    connection = HTTPConnection("127.0.0.1", port, timeout=min(seconds, connect))
+    timer, started = None, time.monotonic()
+    try:
+        connection.connect()
+        line = connection.sock          # http.client forgets it while the answer is still being read
+
+        def cut() -> None:
+            try:
+                line.shutdown(socket.SHUT_RDWR)
+            except OSError:             # already closed
+                return
+
+        timer = threading.Timer(max(0.0, started + seconds - time.monotonic()), cut)
+        timer.daemon = True
+        timer.start()
+        yield connection
+    finally:
+        if timer is not None:
+            timer.cancel()
+        connection.close()
 
 
 def read(environ: Mapping[str, str]) -> tuple[int, str]:

@@ -443,8 +443,14 @@ def test_switching_on_needs_the_approval_intake(monkeypatch, tmp_path):
     client, orch = _client(monkeypatch, tmp_path)
     _store(disabled=["Weather Intel"])
     orch.intent_log = None
+    monkeypatch.setenv("JARVIS_ACTION_KERNEL", "0")
     resp = _post(client, {"skill": "weather", "enabled": True})
     assert resp.status_code == 503 and resp.json()["reason"] == "approval_unavailable"
+    assert "set NERVA_ACTION_KERNEL=1" in resp.json()["error"], "the refusal names the way out"
+    monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")   # then something else is missing: no false remedy
+    resp = _post(client, {"skill": "weather", "enabled": True})
+    assert resp.status_code == 503 and resp.json()["reason"] == "approval_unavailable"
+    assert "NERVA_ACTION_KERNEL" not in resp.json()["error"]
     assert switches.state()["disabled"] == ["Weather Intel"]
     off = _post(client, {"skill": "spotify", "enabled": False}).json()
     assert off["changed"] == ["Spotify"] and off["audited"] is False

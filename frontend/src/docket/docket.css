@@ -184,6 +184,8 @@
   line-height: calc(var(--n-lh-label) + 1px);
   color: var(--n-text-2);
 }
+.n-entry__cmdrisk { margin: 2px 0 0; overflow-wrap: anywhere; }
+.n-entry__cmdrisk:is([data-command-risk="high"], [data-command-risk="refused"]) { font-weight: 600; }
 .n-entry__undo { display: block; color: var(--n-text-3); }
 
 .n-entry__hand {

@@ -166,14 +166,19 @@ function BuildMode({ t }){
   // moderated, H12.12). On success we flip the row to INSTALLED; on failure (404 not
   // in registry / 403 blocked by moderation) we revert and surface an honest tag so
   // the seeded demo skill names that aren't in the live registry don't fake success.
+  // H332: a package the hub holds for review, or its package check refuses, says so.
   const [errIdx,setErrIdx]=uS2(null);
+  const [errText,setErrText]=uS2('');
   const install = i => {
     const s = skills[i];
     if (s.installed || pending != null) return;
     setPending(i); setErrIdx(null);
     installSkill(s.name)
-      .then(() => setSkills(ss=>ss.map((x,j)=>j===i?{...x,installed:true}:x)))
-      .catch(() => setErrIdx(i))
+      .then((answer: any) => {
+        if (answer?.quarantined === true) { setErrText('held for review'); setErrIdx(i); }
+        else setSkills(ss=>ss.map((x,j)=>j===i?{...x,installed:true}:x));
+      })
+      .catch((err: any) => { setErrText(err?.body?.reason === 'scan_dangerous' ? 'refused by the package check' : 'not in registry'); setErrIdx(i); })
       .finally(() => setPending(null));
   };
   const kindColor = k => k==='trigger'?'var(--amber)':k==='plugin'?'var(--accent-light)':k==='agent'?'var(--accent)':'var(--green)';
@@ -199,7 +204,7 @@ function BuildMode({ t }){
           {skills.map((s,i)=>(
             <div className="skill-row" key={i}>
               <div><div className="skn">{s.name}</div><div className="skd">{s.desc}</div>
-                <div className="skmeta"><span className="skby"><Gl id={s.author} size={11}/>{s.author}</span>{s.installed&&<span className="skruns">{s.runs} runs</span>}{errIdx===i&&<span className="skruns" style={{color:'var(--amber)'}}>not in registry</span>}</div></div>
+                <div className="skmeta"><span className="skby"><Gl id={s.author} size={11}/>{s.author}</span>{s.installed&&<span className="skruns">{s.runs} runs</span>}{errIdx===i&&<span className="skruns" style={{color:'var(--amber)'}}>{errText}</span>}</div></div>
               <button className={'skbtn '+(s.installed?'on':'')} disabled={s.installed||pending!=null} onClick={()=>install(i)} title={s.installed?'installed':'install via signed marketplace'}>{s.installed?'INSTALLED':pending===i?'…':'INSTALL'}</button>
             </div>
           ))}
@@ -224,6 +229,23 @@ function BuildMode({ t }){
    never a fabricated 0; the interrupt counter flags when it breaches the ≤4/day
    budget. This was the missing HUD consumer — the endpoint existed, nothing
    surfaced it. */
+// GAP-0: installation to the first action a person accepted, or how long it has been without one.
+function howLong(seconds: number): string {
+  if (seconds < 60) return `${Math.round(seconds)} s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min`;
+  if (seconds < 86_400) return `${(seconds / 3600).toFixed(1)} h`;
+  return `${(seconds / 86_400).toFixed(1)} days`;
+}
+function ActivationLine({ a }: { a: any }){
+  if (!a || a.installed !== true || a.migration_required) return null;
+  const seconds = a.activated ? a.seconds : a.waiting_seconds;
+  if (typeof seconds !== 'number') return null;
+  const since = a.inferred_start ? 'the first start on record (the installation may have been earlier)' : 'installation';
+  return <div className="pol-note">{a.activated
+    ? `The first action you accepted came ${howLong(seconds)} after ${since}.`
+    : `No action accepted yet, ${howLong(seconds)} after ${since}.`}</div>;
+}
+
 function NorthStarMeter(){
   const [d,setD] = uS2(null);
   const [st,setSt] = uS2('loading');
@@ -270,6 +292,10 @@ function NorthStarMeter(){
         <div className="stat-card"><div className="sv">{p100(pf.surface_rate)}</div><div className="sl">surfaced / proposed</div></div>
         <div className="stat-card"><div className="sv">{p100(pf.accept_rate)}</div><div className="sl">accept rate</div></div>
       </div>
+      <ActivationLine a={d && d.activation} />
+      {has(d?.guardian) && (d.guardian.approved > 0 || d.guardian.denied > 0) && <div className="pol-note">
+        The guardian model, not you, approved {n(d.guardian.approved)} of these actions and denied {n(d.guardian.denied)} more. Its denials are not in the reject rate.
+      </div>}
     </div>
   );
 }

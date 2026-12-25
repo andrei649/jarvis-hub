@@ -561,7 +561,8 @@ async def _probe_operator_durable_desktop_actuation() -> dict:
         and completed.result.get("status") == "ok"
         and executed == 3
         and backend.closed
-        and launches == [(["browser.exe", "--private"], {"shell": False})]
+        and [argv for argv, _kwargs in launches] == [["browser.exe", "--private"]]
+        and launches[0][1].get("shell") is False
     )
     if backend.closed:
         ledger.record("desktop-runtime", "cleanup", "windows_desktop.close")

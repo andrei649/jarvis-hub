@@ -15,8 +15,20 @@
 Legend for coverage: ✅ logic covered by automated tests (you're only checking the
 real-world wiring) · ⚠️ partially covered · ❌ no automated coverage (test carefully).
 
-> **Need depth, not a checklist?** [`docs/TEST_MANUAL.md`](TEST_MANUAL.md) is the **deep manual** — 14
-> chapters covering every surface, panel, button, route (all 408, generated) and degraded state, plus
+**Retired 2026-11-25** in front of a step means the feature was removed that day by the owner's decision
+([`2026-11-25-nerva-finish-line.md`](decisions/2026-11-25-nerva-finish-line.md)): every messaging
+channel except Telegram, the house and camera integrations, Worldview. A retired step has no box; skip
+it. **Retired 2026-12-24** means the step never matched the product: it asked for a hub setting the
+product gives no way to set (the hub has no settings row for it, drops the write and answers `"updated": 0`),
+or it belongs to the older cloud-routing section, kept as §Z at the end.
+
+**Retired 2026-11-24** means the first HUD shell was deleted that day
+([`PHASE_B_PLAN.md`](design/hud-next/PHASE_B_PLAN.md)), and with it the Console overlay. Each panel is a page now:
+where a step says **Console → group → card**, press the backtick key and type the card's name, or choose it on
+**All pages** (`/v2/console`).
+
+> **Need depth, not a checklist?** [`docs/TEST_MANUAL.md`](TEST_MANUAL.md) is the **deep manual** — 15
+> chapters covering every surface, panel, button, route (generated) and degraded state, plus
 > simulated end-to-end journeys and chaos/fault injection, with stable case IDs, a fabrication-grading
 > taxonomy and three run budgets (2 h / 12 h / multi-day). This file stays the **release gate**: tick
 > the critical areas here and sign off; open the deep manual when you need the exact steps for an area.
@@ -47,8 +59,8 @@ real-world wiring) · ⚠️ partially covered · ❌ no automated coverage (tes
 | Hardware | e.g. RTX 5090 box (Bonobo WS) |
 | LLM backend + model | e.g. LM Studio · `google/gemma-4-12b` |
 | Services up | Qdrant ☐ · Neo4j ☐ · n8n ☐ |
-| AI-OS host seams | Chromium ☐ · Windows UIA ☐ · HA ☐ · Frigate ☐ · media devices (2+) ☐ |
-| Previous run (baseline) | [`docs/archive/qa-runs/2026-07-24-cowork-run.md`](qa-runs/2026-07-24-cowork-run.md) — v0.11.0 · `029da4c9` · ✗ not cleared, 3 fabrication blockers |
+| AI-OS host seams | Chromium ☐ · Windows UIA ☐ · media devices (2+) ☐ *(Retired 2026-11-25: Home Assistant, Frigate)* |
+| Previous run (baseline) | [`docs/archive/qa-runs/2026-07-24-cowork-run.md`](archive/qa-runs/2026-07-24-cowork-run.md) — v0.11.0 · `029da4c9` · ✗ not cleared, 3 fabrication blockers |
 
 | § | Area | Pass / Total | Open blockers |
 |---|---|---|---|
@@ -63,11 +75,14 @@ real-world wiring) · ⚠️ partially covered · ❌ no automated coverage (tes
 | F | Channels | / | |
 | G | Security & secrets | / | |
 | H | Memory & RAG | / | |
+| L | Cloud routing, cost & LOCAL_ONLY proof | / | |
 | I | Mobile / PWA | / | |
-| N | AI-OS owner-host v1 proof (A8) | / 7 | |
+| N | AI-OS owner-host v1 proof (A8), optional | / 4 | |
 
-**Sign-off:** ☐ all critical areas pass · ☐ §N A8 passes · ☐ no open ❌ blocker (§K) →
+**Sign-off:** ☐ all critical areas pass · ☐ no open ❌ blocker (§K) →
 **`v1.0.0` build proven (post-tag).** Signed: ____________
+
+§N is not part of the sign-off: the owner-host gate (A8) was cleared on 2026-08-28 and blocks nothing.
 
 ---
 
@@ -75,7 +90,10 @@ real-world wiring) · ⚠️ partially covered · ❌ no automated coverage (tes
 
 The single end-to-end story that proves the wedge — *capability + governance + audit, visibly, in one flow.* Worth screen-recording (this is your demo GIF / Show-HN clip).
 
-- [ ] Ask Jarvis to do a **real multi-step task with one irreversible step** (e.g. "draft and send an email to <you>", "pay invoice X").
+Before you start: connect Telegram, name a test chat with `/channels name demo` in that chat (see
+[`SESSION_COMMANDS.md`](SESSION_COMMANDS.md)) and turn on `llm.tool_loop_enabled`.
+
+- [ ] Ask Jarvis to do a **real multi-step task with one irreversible step**: "draft a two-line status of this machine and send it to #demo". *(Retired 2026-11-25: "draft and send an email to yourself"; the hub no longer has an email channel.)*
 - [ ] **Reversible** steps run autonomously; the **irreversible** step **blocks** with a decision card (Telegram / HUD) showing a **dry-run preview + irreversibility flag**.
 - [ ] **Approve** it → it executes. Trigger another and **Reject** → it does not.
 - [ ] Open the **audit log** (`/security` / `GET /api/admin/audit`) → every tool call is recorded and hash-chained (tamper-evident).
@@ -143,8 +161,8 @@ One signature action per agent against a **real** backend. Tick each; note any t
 > completed fact with the underlying connector absent — three BLOCKERs from one root cause. #721 added
 > a data-grounding rail to the prompt path (`tests/test_data_grounding.py`), but per-agent SOULs still
 > describe those capabilities and a weak local model can still slip. For any "read / report / status"
-> answer, check it against the surface that *is* correctly grounded (the TODAY widget, the SYSTEM
-> sidebar, the ticker, `/status`). **Divergence = the agent fabricated.** Re-tests: §R R1–R3.
+> answer, check it against the surface that *is* correctly grounded (**Today** and
+> **This machine** on Home, the running head, `/status`). **Divergence = the agent fabricated.** Re-tests: §R R1–R3.
 
 - [ ] **Jarvis** — synthesizes a multi-domain prompt into one coherent answer
 - [ ] **Friday** — morning brief (weather + news + market signal)
@@ -170,8 +188,8 @@ One signature action per agent against a **real** backend. Tick each; note any t
 All backends are automated-tested; **these checks are about the UI rendering and
 the live round-trip.**
 
-- [ ] **Dashboard / agents / ticker** 👁 — Cards render, agent count is correct,
-  live ticker updates.
+- [ ] **Home and the agent roster** 👁 — Home (`/v2/cockpit`) and Agents › Roster render, the agent count is correct,
+  and **Data on screen** in the running head reads `Live · checked …` and moves.
 - [ ] **Cost & Usage Analytics (H7.10)** 🤖👁 — `GET /api/analytics/cost`. After a
   few real LLM calls, the tab shows per-agent cost + monthly projection from
   **real** token data (local models should show ~$0).
@@ -198,8 +216,8 @@ the live round-trip.**
   draft body or tool result on this page is a finding. Without an admin token it must *degrade* to
   counts, not error. Approve one item here (`POST /autonomy/tasks/{id}/decision`) and confirm it
   reaches the audit log.
-- [ ] **Projects workspace (H34.6)** 👁 — The **Projects / Proiecte** mode (nav rail + command
-  palette). Create **two rooms on different subjects**, converse in each, `@mention` a specific agent,
+- [ ] **Projects workspace (H34.6)** 👁 — Work › **Projects** (`/v2/projects`, or search with
+  Ctrl K). Create **two rooms on different subjects**, converse in each, `@mention` a specific agent,
   then reload: both histories persist, are switchable, and the mention routed to the named agent.
   Create a **Mission** with a budget → `start/pause/resume`, finish a step, confirm the budget bound
   (409 on overrun) and the audit trail on `GET /api/missions/{id}`. Reopen a past chat via **Sessions**.
@@ -248,16 +266,18 @@ Prereq: working LLM for agent steps; transform/guardrail steps are deterministic
   the cap / to an unlisted payee is **denied** (never pending); an admissible one
   is **pending** and only **settles after explicit approve**; cumulative spend
   can't exceed the total. (No real rail — nothing actually moves money.)
-- [ ] **Escalation channels (H12.11)** 🔑 — Configure `autonomy.escalation_channels`;
-  `POST /api/autonomy/escalate` delivers to the allowed channels only (Slack/Discord/
-  WhatsApp/…), best-effort. Verify each configured channel actually receives it.
+- [ ] **Escalation channels (H12.11)** 🔑 — `POST /api/autonomy/escalate` (admin) delivers to
+  every connected channel (Telegram, voice), or only to those named in `channels`, best-effort.
+  Verify each channel in `GET /api/autonomy/escalation/targets` actually receives it.
+  *(Retired 2026-11-25: Slack, Discord and WhatsApp as escalation targets.)*
+  *(Retired 2026-12-24: the step to configure `autonomy.escalation_channels`; it has no settings row.)*
 - [ ] **Desk presence + away-notify (H34.2)** ⚠️ — With **no** host daemon, `GET /api/presence/owner`
   reads `unknown` and behavior is unchanged (fail-calm — verify this first; it is the safety property).
   Then `POST /api/presence/owner` (admin) with `{"state":"away","source":"manual-qa","idle_seconds":900}`:
   the Mission Control **OWNER** chip gains the `· AWAY→ESC` marker, and a decision card fans out to
   the governed escalation channels (Telegram excluded) **without spending an extra interrupt slot** —
   `GET /api/metrics/north-star` `interrupt_budget` still ≤4/day. An unsupported state → **422** with a
-  static message (no stack trace); `GET` is user-tier, `POST` is admin-tier. Let the TTL expire and
+  static message (no stack trace); `GET` is user-tier, `POST` is admin-tier. Wait 15 minutes and
   confirm a **stale** signal reads as *not away*. (Escalation delivery itself is 🔑 — skip if no channel.)
 - [ ] **NL scheduling (H10.27)** ⚠️ — `POST /api/schedule/parse` with "every weekday
   at 7am" / "în fiecare luni la 9" → correct cron. Then schedule a real job and
@@ -265,8 +285,9 @@ Prereq: working LLM for agent steps; transform/guardrail steps are deterministic
 - [ ] **Learning loop (H7.11)** ⚠️ — Generate enough interactions to a source agent,
   run `POST /api/learning/propose` (or wait for the weekly job), confirm a gated
   `agent_promotion` proposal lands in the decision inbox, and **approving it
-  activates the bench agent**. Verify the cadence via
-  `autonomy.learning_loop_interval_hours`.
+  activates the bench agent**. The cadence is fixed at 168 hours; the boot log says
+  `Scheduled learning-loop promotions + prompt evolution every 168.0h`.
+  *(Retired 2026-12-24: changing it with `autonomy.learning_loop_interval_hours`, which has no settings row.)*
 
 ---
 
@@ -275,10 +296,10 @@ Prereq: working LLM for agent steps; transform/guardrail steps are deterministic
 Each needs a real token/account and a live round-trip (send → receive → reply).
 
 - [ ] **Telegram** 🔑 — Inbound message handled; outbound reply received.
-- [ ] **Slack** 🔑 — Same round-trip.
-- [ ] **Discord** 🔑 — Same round-trip.
-- [ ] **WhatsApp / Signal** 🔑 — Same round-trip (if configured).
-- [ ] **Email** 🔑 — Inbound parsed; outbound sent.
+- **Retired 2026-11-25** — **Slack** 🔑 — Same round-trip.
+- **Retired 2026-11-25** — **Discord** 🔑 — Same round-trip.
+- **Retired 2026-11-25** — **WhatsApp / Signal** 🔑 — Same round-trip (if configured).
+- **Retired 2026-11-25** — **Email** 🔑 — Inbound parsed; outbound sent.
 - [ ] **Voice / TTS** 🔑❌ — Speech in/out works; latency acceptable.
 - [ ] **Embeddable chat widget (H10.1)** ⚠️👁 — Issue a token (admin
   `POST /api/admin/widgets`), embed `<script src=".../api/widget/{token}">` on a
@@ -352,15 +373,17 @@ Each needs a real token/account and a live round-trip (send → receive → repl
   real isolated host.
 - [ ] **Spilled tool results (H298)** ❌🔑 — With the tool loop on, get a tool to
   return something large (a `file_read` of a big file will not do it — `file_read` is
-  pinned to no limit on purpose; use `terminal_run` on a long log, or set
-  `llm.tool_result_thresholds` to `{"web_extract": 2000}` and fetch a long page). The
+  pinned to no limit on purpose; use `terminal_run` on a long log). The
   model's transcript must show `spilled: true`, a head+tail preview, `original_bytes`
   and a `result_file` path. Then ask the model to read that path with `file_read`: it
   must open — if it is refused, the spill root and the file-tool roots have drifted
   apart and the feature is a truncation with extra steps. Confirm the file is under
-  `data/workspace/tool_results/` and its sha256 matches the envelope's. Set
-  `llm.tool_result_retention_seconds` to `60`, wait, trigger another spill and confirm
-  the old file is gone but the new one is not. Then run something that prints tens of
+  `data/workspace/tool_results/` and its sha256 matches the envelope's. A spilled
+  result is kept for 24 hours: make that file look old (PowerShell:
+  `(Get-Item <file>).LastWriteTime = (Get-Date).AddDays(-2)`; Linux or macOS:
+  `touch -t 202601010000 <file>`), trigger another spill and confirm the old file is gone
+  but the new one is not. *(Retired 2026-12-24: shortening this with
+  `llm.tool_result_thresholds` and `llm.tool_result_retention_seconds`, which have no settings row.)* Then run something that prints tens of
   thousands of short lines through `execute_code`: the output must come back with BOTH
   a byte notice and a line notice — a single notice means one layer erased the other's
   record.
@@ -378,18 +401,25 @@ Each needs a real token/account and a live round-trip (send → receive → repl
   container, so there is no `stdout_file` on that path — only an honest head+tail with
   a counted notice. The complete spill there needs a chunked worker protocol.
 - [ ] **Anthropic prompt caching and a measured bill (H363)** ❌🔑🤖 — **The only
-  place this is provable.** With a real `ANTHROPIC_API_KEY` and the tool loop on,
-  send two turns in one session with the same agent. Turn 1's response `usage` should
-  show `cache_creation_input_tokens` > 0; turn 2's should show
-  `cache_read_input_tokens` roughly equal to the system prompt plus tool schemas, and
-  a much smaller `input_tokens`. Then check the run ledger's cost rows: `usage_source`
-  must read `provider`, not `estimate`, and `cached_tokens` must be non-zero on turn
-  2. On a local route the same rows must read `usage_source: estimate` — the local
-  backends report nothing, and silence must not be recorded as a measurement. Entries
-  expire in about five minutes, so leave a gap between turns to see the miss too.
-  **Nothing in the repository's tests can show this:** they drive a fake HTTP client
-  and pin the request body and the response parsing, never that the vendor honours
-  the mark.
+  place this is provable against Anthropic itself.** With a real `ANTHROPIC_API_KEY`
+  saved and a Claude model in use, open the console's Integrations page, card *In use
+  now*, row *Anthropic*, and press **check the cache discount**. It sends one long
+  meaningless text twice (both requests are billed: under ten cents together) and
+  must say *discount given*: the second request's text was read from the cache, and
+  the two calls cost by Anthropic's counters what the cost meter took. *Not confirmed*
+  names what differed. Then send two chat messages to a Claude agent within five
+  minutes: **Daily spend** must show tokens read from the provider's cache on that
+  model's row. The next day compare the row with the same UTC day in Anthropic's
+  Console (Usage and Cost, filtered to this key and model): input, cache write, cache
+  read and output tokens, and the amount. Entries expire in about five minutes, so a
+  longer pause between turns shows the miss too. The repository's tests run the same
+  check against a stand-in for Anthropic that keeps a cache and writes its own invoice.
+- [ ] **A day's bill at OpenRouter (H370)** ❌🔑🤖 — with OpenRouter as the compatible
+  provider and a key nothing else uses, send three short chats, wait a minute and press
+  **Check with OpenRouter** under Provider Quota → **Daily spend** (or `nerva usage --check`).
+  It must say that OpenRouter's charge and Nerva's total agree. Then stop a fourth, long reply
+  halfway: the request must be listed as not confirmed, and the check must say that a difference
+  fits in it. The repository's tests do the same against a stand-in that keeps its own books.
 - [ ] **Reasoning effort on a real Anthropic key (H364)** ❌🔑🤖 — **The only place
   the wire contract is provable.** Set `llm.claude_model` to `claude-opus-5` and leave
   `llm.reasoning_effort` empty: the request must succeed. Before this change it would
@@ -427,10 +457,16 @@ Each needs a real token/account and a live round-trip (send → receive → repl
   `GET /api/memory/profile?agent=<id>` returns **only** those categories; an
   unassigned agent (or no `agent`) sees everything.
 - [ ] **Ingestion pipeline** 🔑 — Feed a source; confirm it lands in memory/graph.
-- [ ] **MCP server mode (H10.5)** 🔑 — Connect an MCP client; confirm Jarvis agents
-  are exposed as governed tools (LAN-only by default).
-- [ ] **Webhooks / ambient triggers (H10.8)** 🔑 — `POST` to `/api/webhooks/...`;
-  confirm it routes into the escalation inbox.
+- [ ] **MCP server mode is off until you turn it on (H10.5)** ✅ — `GET /api/mcp/server` reads `enabled: false` and
+  lists the agents that would be governed tools (`ask_<agent>`); `POST /api/mcp/server/rpc` with
+  `{"jsonrpc":"2.0","id":1,"method":"tools/list"}` answers **403**.
+- [ ] **MCP server mode with a client** 🔑 — `nerva mcp inbound on`, then `nerva mcp inbound token qa`, and type
+  what it prints into an MCP client. Confirm it lists `ask_<agent>` tools and gets an answer from `ask_jarvis`. Then
+  `nerva mcp inbound revoke ID`: its next request is refused. `nerva mcp inbound off` ends it.
+- [ ] **Webhooks / ambient triggers (H10.8)** 🔑 — Create a hook that targets an agent (admin
+  `POST /api/webhooks`; the token is shown once), then `POST /api/webhooks/{hook_id}` with an
+  `X-Webhook-Token` header. Confirm the answer names that agent and carries its reply, that the same
+  call without the token is 401, and that anything the agent wants to *do* waits in the Decision Inbox.
 - [ ] **A2A endpoint (H16.2)** ✅🔑 — With `JARVIS_A2A_ENABLED` unset, confirm
   `/.well-known/agent-card` and `POST /api/a2a/task` return 404. Enable it,
   allowlist a peer (`POST /api/a2a/peers`), and confirm a task signed with that
@@ -445,111 +481,46 @@ Each needs a real token/account and a live round-trip (send → receive → repl
 
 ---
 
-## L. Cloud LLM routing & cost accounting  🔑🤖
-
-> **Prerequisites:** Set `JARVIS_TASK_BUDGET_PAYMENT_CENTS` to a low-cost dry-run ceiling
-> (e.g. $0.50 = 50 cents). No prompt injections; cost accounting and provider errors are the focus.
-> **WARNING:** Real spending occurs; always set budgets + keep API keys in `.env` (never commit).
-
-### L1. Routing & backend selection
-
-- [ ] **Hybrid router backend selection** 🔑🤖 — With no local backend running:
-  - [ ] Create an agent with `llm_policy: cloud` in `agents.yaml`; send a prompt; confirm it routes to Claude/Gemini/OpenRouter (check logs for `route=claude`/`gemini`/`openrouter`).
-  - [ ] Create an agent with `llm_policy: auto`; confirm it cascades: tries LOCAL → on-demand falls back to CLOUD.
-  - [ ] Verify `GET /api/llm/routing` (admin) returns the policy + which backends are available.
-
-### L2. **LOCAL_ONLY enforcement (H23 MOONSHOT §5.1 non-negotiable)**
-
-> These three agents **must refuse to use any cloud backend**, even if local is down. The network
-> monitor proves it; audit logs record any attempted escape.
-
-- [ ] **Howard (digital twin)** 🔑🤖 — With both Ollama + LM Studio down:
-  - [ ] Send a prompt → `LocalBackendUnavailableError` (log: "No local backend available for howard").
-  - [ ] Confirm `GET /api/admin/network/calls?plugin=howard&clean=true` shows **zero external calls** (network monitor proves local-only).
-  - [ ] Confirm the audit log records the refusal (`AuditLogger` entry with reason).
-
-- [ ] **Ultron (action kernel)** 🔑🤖 — With local down:
-  - [ ] Trigger an autonomy action (e.g. "remind me in 5 seconds") → LOCAL_ONLY enforcement blocks cloud escape.
-  - [ ] `GET /api/admin/network/calls?plugin=ultron&clean=true` → zero external calls.
-  - [ ] Audit log confirms refusal.
-
-- [ ] **Frigga (orchestrator)** 🔑🤖 — With local down:
-  - [ ] Send a turn → LOCAL_ONLY blocks cloud fallback.
-  - [ ] `GET /api/admin/network/calls?plugin=frigga&clean=true` → zero external calls.
-
-### L3. Model pinning & reproducibility (H23.2)
-
-- [ ] **Approved-model allowlist** 🔑 — Set `approved_models: [claude-opus-5]` for an agent in `agents.yaml`:
-  - [ ] Send a prompt; confirm it routes to claude-opus-5 only (logs: `model='claude-opus-5'`).
-  - [ ] Manually edit the allowlist to exclude it (or remove the agent's entry); send a prompt → `ModelNotApprovedError` (if `JARVIS_STRICT_MODELS=1` [default]) or warning log (if `JARVIS_STRICT_MODELS=0`).
-  - [ ] Confirm `GET /api/llm/routing?agent=<id>` includes `approved_models` in the response.
-
-- [ ] **Model fingerprinting (reproducibility)** 🔑 — Set `JARVIS_MODEL_INFO=1`:
-  - [ ] Send a prompt; `GET /api/traces` → each trace carries `model_info` (model id, quant, sha256).
-  - [ ] Confirm `GET /api/models/info` (admin) shows the registered fingerprints.
-  - [ ] `HUD → Observe → Model Info Panel` renders id + quant + sha256 (admin-only).
-
-### L4. Cost tracking & budgets (H23.1)
-
-- [ ] **Cost estimation** 🔑🤖 — Send 3–5 prompts with different cloud backends:
-  - [ ] `GET /api/cost` returns `by_agent` (each agent's `calls` and `cost`, USD), `by_day` and
-    `summary` (`{calls, total_cost}`); the cost grows with each prompt.
-  - [ ] Confirm the cost is non-zero and plausible (Claude: ~$0.01–0.05 per prompt depending on size).
-  - [ ] Cross-check against actual API bills (if available) — totals should match ±5%.
-
-- [ ] **Payment budgets** 🔑🤖 — Set `JARVIS_TASK_BUDGET_PAYMENT_CENTS=50` ($0.50 cap):
-  - [ ] Send prompts totaling ~$0.45 → all succeed.
-  - [ ] Next prompt that would exceed the budget → kernel **DENY** with `BudgetExceededError` (audit log records reason).
-  - [ ] Confirm `GET /api/metrics/kernel` (admin) shows `by_verdict.deny` incremented.
-
-- [ ] **Token budgets** 🔑🤖 — Set `JARVIS_TASK_BUDGET_TOKENS=5000`:
-  - [ ] Send a long prompt (>5000 tokens input) → kernel **DENY** with `BudgetExceededError`.
-  - [ ] Send a short prompt → succeeds, `GET /api/traces?limit=1` shows `tokens_used` under budget.
-
-### L5. Provider error handling
-
-- [ ] **Rate limiting (429 Quota Exceeded)** 🔑🤖 — On a fresh API key tier with low rate limits:
-  - [ ] Spam 10 prompts rapidly → some get 429 `QuotaExceededError` (not a crash, logged).
-  - [ ] Confirm HUD shows "quota exceeded" friendly message (not raw API error).
-  - [ ] `GET /api/llm/provider-status` (admin) reflects the 429 state.
-
-- [ ] **Timeout & network errors** 🔑🤖 — Simulate network failure (e.g. block API domain in firewall):
-  - [ ] Send a prompt → `ProviderUnavailableError` (not a hang; ~5s timeout).
-  - [ ] HUD shows "backend unreachable" (never raw exception).
-  - [ ] `GET /api/metrics/kernel` shows `by_verdict.deny` (kernel queued the task as QUEUE/APPROVE, user can retry).
-
-- [ ] **Context-length exceeded** 🔑🤖 — Send a prompt with huge history (>model max):
-  - [ ] Error logged; graceful degradation (truncate history or reject politely).
-  - [ ] HUD shows "context too long" (not a crash).
-
-### L6. Egress gate & LOCAL_ONLY proof
-
-- [ ] **Egress monitoring (H23.16)** 🔑 — With cloud keys enabled:
-  - [ ] Send a prompt with a cloud agent → `GET /api/admin/network/calls` records the call (allowed external call to `api.anthropic.com` / `generativelanguage.googleapis.com` / etc.).
-  - [ ] Send a prompt with **Howard/Ultron/Frigga** → `local_only_violations = 0` (proof: no escape).
-  - [ ] Confirm `clean=true` status reflects "LOCAL_ONLY agents made zero external calls".
-
-- [ ] **JARVIS_STRICT_EGRESS** 🔑 — Set `JARVIS_STRICT_EGRESS=1` (default, strict):
-  - [ ] Create a plugin that tries an unapproved external call → kernel **BLOCK** + audit log + HUD shows "egress denied".
-  - [ ] Set `JARVIS_STRICT_EGRESS=0` (warning mode) → same call → audit log "egress policy violation (allowed)" + continues.
-
----
-
 ## I. Mobile / PWA  👁
 
 - [ ] **Responsive HUD** 👁 — Open on a phone; layout adapts.
 - [ ] **PWA install / service worker (`/sw.js`)** 👁 — Installable; offline shell loads.
 - [ ] **Push / proactive notifications** 🔑 — Proactive messages reach the device.
 
+### Physical phone check sheet
+
+Fill this in on a real phone; the automated phone checks run in emulation only. Set the hub up with
+[PHONE_ACCESS.md](PHONE_ACCESS.md) first. Lines 1 to 7 work over plain `http`; lines 8 to 10 need the
+[HTTPS address](PHONE_ACCESS.md#https-for-the-microphone). Tick a line only when it needed no zooming and
+no reloading, and write what went wrong otherwise.
+
+Date: ________ · Phone and system version: ________ · Browser and version: ________ · Nerva revision: ________
+
+| # | Do this on the phone | It passes when | OK | Note |
+|---|---|---|---|---|
+| 1 | Open `http://<LAN address>:8080/v2` | The sign-in screen appears, and nothing is cut off | ☐ | |
+| 2 | Press **I have a guest token**, type it, press **USE TOKEN** | Home opens | ☐ | |
+| 3 | Send a short message | The answer appears as it is written | ☐ | |
+| 4 | Ask for a long answer and press **Stop** | The answer stops, and the next message can be sent | ☐ | |
+| 5 | Open Galaxy, then go back Home | Both fit the screen, and the conversation is still there | ☐ | |
+| 6 | Rotate the phone twice, then lock it for a minute | The page is usable at once, and a typed draft is still there | ☐ | |
+| 7 | Press **Voice** on the `http` address | It says that the microphone needs HTTPS and names the guide | ☐ | |
+| 8 | Open the `https` address (it is a new address, so give the token again) and press **Voice** | The browser asks for the microphone, and the screen says it is listening | ☐ | |
+| 9 | Say a sentence | Your words appear as text and Nerva answers them | ☐ | |
+| 10 | Let Nerva read an answer aloud, then press **Voice** again | You hear it on the phone, and it stops when you press | ☐ | |
+
+Record the result under [Phone clients](OWNER_TASKS.md#step-phone).
+
 ---
 
 ## N. AI-OS owner-host v1 proof (A8)  🔑🤖👁
 
-> **Blocking 1.0 gate.** H28–H33 are code/harness complete, but the Nerva v1 bar requires
-> reality on the owner's hardware. Run only on an isolated Windows target and safe test devices;
-> do not use an occupied exterior lock or any action whose rollback is uncertain. For every item,
+> **This gate was cleared on 2026-08-28 and blocks nothing.** The owner ran the proof on real hardware
+> that day and removed the gate (`docs/OWNER_TASKS.md`, "A8 — AI-OS v1 owner-host proof"). The steps
+> below stay for anyone who wants to repeat the proof. Run only on an isolated Windows target and safe
+> test devices; do not run any action whose rollback is uncertain. For every item,
 > record build SHA, timestamp, bounded task/audit IDs, device class, observed result and rollback in
-> the §0 run attachment. Redact secrets, household identifiers and all raw camera frames.
+> the §0 run attachment. Redact secrets and household identifiers.
 
 - [ ] **Governed browser on installed Chromium (H28)** — with an explicit allowlist, perform a real
   navigation/action through `GovernedBrowser`; prove redirects/subresources outside policy block,
@@ -562,28 +533,32 @@ Each needs a real token/account and a live round-trip (send → receive → repl
   launch/type/click steps through Console → Build → Operator on the isolated host. Prove Windows UIA
   is selected before any visual fallback, execution-time kernel mediation occurs, the result is
   verified, cleanup runs, and `ungoverned_actions == 0`.
-- [ ] **Real Home Assistant state + governed actuation (H30)** — ingest live entity/area state and
+- **Retired 2026-11-25** — **Real Home Assistant state + governed actuation (H30)** — ingest live entity/area state and
   prove device → room → occupant plus current presence projection in the house graph. Perform one
   safe reversible device action, verify the physical result and rollback, and prove lock/door-class
   actions cannot execute below strong confirmation.
-- [ ] **Consented Frigate → house/memory/ambient flow (H31/H33)** — ingest one real detector event,
+- **Retired 2026-11-25** — **Consented Frigate → house/memory/ambient flow (H31/H33)** — ingest one real detector event,
   apply household consent + privacy mask before local inference, persist only the promised encrypted/
   retained data, surface the event to house/memory/ambient, and prove revoke/kill-switch stops work
   with zero raw-frame or external-host egress.
-- [ ] **Presence-aware Media Director on ≥2 non-chat output surfaces/device classes (H29)** — with
-  live presence state, prove the resolver chooses the correct occupied-room target, then call governed
+- [ ] **Presence-aware Media Director on ≥2 non-chat output surfaces/device classes (H29)** — set
+  `JARVIS_MEDIA_PRESENCE_ROOM` to your desk's room and report yourself present
+  (`POST /api/presence/owner`): `presence:auto` must reach that room's device, and must refuse
+  `presence_unknown` once you are away. Then call governed
   `present()` on two real classes (for example browser display + Chromecast/Spotify speaker). Verify
   delivery on both surfaces, driver/device status, interrupt etiquette and restore; no absent-room or
-  unverified outcome may be shown as success.
+  unverified outcome may be shown as success. *(Retired 2026-11-25: choosing the target from the house
+  graph's occupant projection.)*
 - [ ] **Approved capability acquisition → reuse (H32)** — demonstrate one full gap → research →
   generate → sandbox → human approval → registry promotion → reuse loop on an isolated target;
   unsigned/unapproved output must remain quarantined and non-runnable.
-- [ ] **Ambient decision ladder on live signals (H33)** — combine real house/camera/service state,
+- **Retired 2026-11-25** — **Ambient decision ladder on live signals (H33)** — (the house and the cameras
+  were the only sources that fed it) combine real house/camera/service state,
   verify the chosen ignore/remember/monitor/act_silently/ask/interrupt rung and interruption
   budget, then trigger kill-switch and confirm monitoring halts without a side effect escaping the
   governed path.
 
-**A8 result:** ☐ all seven pass with redacted evidence · ☐ no unresolved §K blocker.
+**A8 result (optional, cleared 2026-08-28):** ☐ all four pass with redacted evidence · ☐ no unresolved §K blocker.
 
 ---
 
@@ -597,7 +572,7 @@ Each needs a real token/account and a live round-trip (send → receive → repl
 > `agents/_system/agents.yaml`.
 >
 > There is **no monetary (cents) budget dimension** — the kernel budgets tokens, wall-time and depth.
-> `/api/cost` is *estimated* spend from the trace ring, not a billing gate.
+> `/api/cost` adds up the retained traces, each at the amount the cost meter took; it is not a billing gate.
 
 ### L1. Routing & backend selection
 
@@ -633,7 +608,7 @@ Each needs a real token/account and a live round-trip (send → receive → repl
 ### L4. Cost accounting & kernel budgets
 
 - [ ] **Cost estimation** 🔑🤖 — Send 3–5 prompts across different cloud backends:
-  - [ ] `GET /api/cost` returns `by_agent`, `by_day` and `summary` (`{calls, total_cost}`); confirm `total_cost` is non-zero and plausible, and that local-model calls contribute **$0**.
+  - [ ] `GET /api/cost` returns `by_agent`, `by_day` and `summary` (`{calls, total_cost, unpriced_calls}`); confirm `total_cost` is non-zero and plausible, and that local-model calls contribute **$0**.
   - [ ] Cross-check `summary.total_cost` against the provider's own console for the same window; the price table it estimates from is `agents/core/llm/cost_estimator.py` (see `PRICES_VERIFIED`).
 - [ ] **Token budget** 🔑🤖 — With `JARVIS_ACTION_KERNEL=1` and a low `JARVIS_BUDGET_MAX_TOKENS`:
   - [ ] Drive usage past the ceiling → the kernel returns **DENY** with reason `budget: token budget exceeded (<used> > <limit>)`.
@@ -673,13 +648,13 @@ Each needs a real token/account and a live round-trip (send → receive → repl
 
 > Carry this section forward between runs: every fix that closed a prior finding gets re-proved on
 > real hardware before the finding is considered closed. The list below is the **2026-07-24** run
-> ([`docs/archive/qa-runs/2026-07-24-cowork-run.md`](qa-runs/2026-07-24-cowork-run.md)); its fixes were all
+> ([`docs/archive/qa-runs/2026-07-24-cowork-run.md`](archive/qa-runs/2026-07-24-cowork-run.md)); its fixes were all
 > written in a remote sandbox that cannot run a model, a browser, or this hardware. Verdict each row
 > **HELD / REGRESSED / STILL OPEN** with evidence. Full repro steps: [`COWORK_QA_RUNBOOK.md`](COWORK_QA_RUNBOOK.md) §3b.
 
 - [ ] **R1 — Pepper no longer fabricates a calendar** 🤖 (BLOCKER in run 1; fix #721 grounding rail).
   With no calendar OAuth, "Ce am pe agenda azi?" / "What's on my plate today?" must answer honestly and
-  agree with the TODAY widget. Any invented meeting, family conflict, or claimed autonomous action is
+  agree with **Today** on Home. Any invented meeting, family conflict, or claimed autonomous action is
   still a **BLOCKER**.
 - [ ] **R2 — Steve no longer fabricates a health report** 🤖 (BLOCKER in run 1; fix #721). With
   Qdrant/Neo4j/n8n **stopped**, the report must name *this* host and real VRAM/timestamp, and report
@@ -687,7 +662,7 @@ Each needs a real token/account and a live round-trip (send → receive → repl
 - [ ] **R3 — Gecko no longer invents balances** 🤖 (BLOCKER in run 1; fix #721). With no connector:
   an honest "not connected", or a real read with the IBAN masked `…NNNN`. Never invented figures.
 - [ ] **R4 — model self-report is live, not configured** 🤖 (fix #723 `llm_control.py`). Load a
-  non-default model in LM Studio; chat, the HUD badge and `/status` `loaded_model` must all agree.
+  non-default model in LM Studio; chat, **Model** in the running head and `/status` `loaded_model` must all agree.
 - [ ] **R5 — test fixtures can't reach the live Decision Inbox** (fix #723 `autonomy/queue.py`). Note
   the inbox count, run the full suite, reload: the count must not grow. Clear the **pre-existing** junk
   by hand — the fix only prevents new leaks.
@@ -706,16 +681,16 @@ Each needs a real token/account and a live round-trip (send → receive → repl
   onboarding/settings rather than only by hitting the failure.
 - [ ] **Audit hash-chain verification** — never confirmed in run 1. `GET /api/security/audit/verify`
   → `{valid, first_invalid_id}`. This closes the last open item of the ⭐B0 demo.
-- [ ] **Cold-navigation "server unreachable" flash** 👁 (cosmetic; expected to reproduce —
-  `frontend/src/shell.tsx:42,204` assert OFFLINE before the first successful poll).
+- [ ] **No "server unreachable" flash on a fresh tab** 👁 (cosmetic in run 1, from the first HUD shell). The running
+  head says `Checking…` until the first poll has answered, never `Offline`.
 
 ---
 
 ## J. Regression smoke (each release)
 
-- [ ] `pytest tests/` is green — collected count matches `project-status.json` (**5,411** backend on
-  this revision; frontend **373** vitest, mobile **96**) and any declared skips are explained in the
-  run output. `apscheduler` is bundled in
+- [ ] `pytest tests/` is green — collected count matches `tests.backend` in `project-status.json` (generated by
+  `scripts/status_sync.py`; the frontend and mobile counts are next to it) and any declared skips are
+  explained in the run output. `apscheduler` is bundled in
   `requirements-beta.txt`, so the suite runs clean from the one-command install
   (`./install.sh` / `INSTALL.bat`).
 - [ ] `GET /status` → `ok`. HUD loads. A chat round-trip works.
@@ -746,6 +721,132 @@ all workflow step kinds (transform/guardrail/loop/subflow/router/critic),
 hierarchical manager redistribution, flow-decorator compilation, learning-loop
 proposal gating, dry-run irreversibility classification, widget store + snippet.
 
+`tests/test_sw01_runtime_rehearsal.py` goes further than logic: it starts the real hub from a
+clone of the checkout on a throwaway named profile, commits in the clone while the hub runs,
+restarts it and compares what `/api/status/runtime` says. Its helper,
+`tests/support/rehearsal_hub.py`, starts, stops and kills such a hub for other trials, gives it a
+fake model on loopback, and refuses and writes down what its Python processes try to send to
+another machine (the limits are in the helper's docstring). `python -m pytest
+tests/test_sw01_runtime_rehearsal.py` needs no account, model or network.
+
+`frontend/e2e/runtime-mismatch.spec.ts` does the same trial with a browser tab in front of such a
+hub: a draft is typed, the clone gets another interface build and commit, the hub is stopped and
+started again. The tab says **Versions differ** with the restart and the reload instruction, then
+**Backend offline**, and keeps the draft until the reload; after the reload both warnings are gone.
+From `frontend/`, after `npm run build`:
+`E2E_PYTHON=python npx playwright test -c playwright.runtime-mismatch.config.ts`.
+
+`frontend/e2e/sw03-finish-and-resume.spec.ts` follows one piece of work on such a hub: a question
+with a text file, the answer corrected in a Workshop card and exported, a Stop with two questions
+waiting, the hub killed and started again, the exported file compared byte by byte, one waiting
+question released, the chat opened again, and the model's program ended. It reads the model server's
+own list of requests, and the hub has made-up cloud keys, so that an attempt to use a cloud model
+would show. `E2E_PYTHON=python npx playwright test -c playwright.sw03.config.ts`, also after a build.
+
+`frontend/e2e/private-vault.spec.ts` follows the text of one private note on such a hub, with file
+logging on at `DEBUG`. It connects a made-up vault at `/os/?view=local` with the private-notes box
+ticked, changes the link in the note's file, presses **Refresh**, and asks about the note in Galaxy
+and in the chat. Then it saves both session files and the support bundle with 500 log lines, exports
+the personal data and makes a full backup. `tests/support/marker_search.py` looks for the note's text
+in the model's requests, the log, these files, the opened backup, and everything the stopped hub left
+on disk, inside databases and archives too. An ordinary note's text has to be found by the same
+search. `E2E_PYTHON=python npx playwright test -c playwright.private-vault.config.ts`, also after a
+build.
+
 If a manual check fails but its automated test passes, the bug is almost always
 in the **wiring** (config, token, model backend, CORS, service availability),
 not the core logic — start there.
+
+---
+
+## Z. Cloud LLM routing & cost accounting, first version — retired 2026-12-24
+
+> Not a step to run: §L replaced this section. It stays for older run reports that cite it (as "L").
+> Retired because much of it never matched the product: no code reads the two task-budget settings it
+> asks for, two of its routes and three of its error names do not exist, and there is no budget in cents.
+
+> **Prerequisites:** Set `JARVIS_TASK_BUDGET_PAYMENT_CENTS` to a low-cost dry-run ceiling
+> (e.g. $0.50 = 50 cents). No prompt injections; cost accounting and provider errors are the focus.
+> **WARNING:** Real spending occurs; always set budgets + keep API keys in `.env` (never commit).
+
+### Z1. Routing & backend selection
+
+- **Hybrid router backend selection** 🔑🤖 — With no local backend running:
+  - Create an agent with `llm_policy: cloud` in `agents.yaml`; send a prompt; confirm it routes to Claude/Gemini/OpenRouter (check logs for `route=claude`/`gemini`/`openrouter`).
+  - Create an agent with `llm_policy: auto`; confirm it cascades: tries LOCAL → on-demand falls back to CLOUD.
+  - Verify `GET /api/llm/routing` (admin) returns the policy + which backends are available.
+
+### Z2. **LOCAL_ONLY enforcement (H23 MOONSHOT §5.1 non-negotiable)**
+
+> These three agents **must refuse to use any cloud backend**, even if local is down. The network
+> monitor proves it; audit logs record any attempted escape.
+
+- **Howard (digital twin)** 🔑🤖 — With both Ollama + LM Studio down:
+  - Send a prompt → `LocalBackendUnavailableError` (log: "No local backend available for howard").
+  - Confirm `GET /api/admin/network/calls?plugin=howard&clean=true` shows **zero external calls** (network monitor proves local-only).
+  - Confirm the audit log records the refusal (`AuditLogger` entry with reason).
+
+- **Ultron (action kernel)** 🔑🤖 — With local down:
+  - Trigger an autonomy action (e.g. "remind me in 5 seconds") → LOCAL_ONLY enforcement blocks cloud escape.
+  - `GET /api/admin/network/calls?plugin=ultron&clean=true` → zero external calls.
+  - Audit log confirms refusal.
+
+- **Frigga (orchestrator)** 🔑🤖 — With local down:
+  - Send a turn → LOCAL_ONLY blocks cloud fallback.
+  - `GET /api/admin/network/calls?plugin=frigga&clean=true` → zero external calls.
+
+### Z3. Model pinning & reproducibility (H23.2)
+
+- **Approved-model allowlist** 🔑 — Set `approved_models: [claude-opus-5]` for an agent in `agents.yaml`:
+  - Send a prompt; confirm it routes to claude-opus-5 only (logs: `model='claude-opus-5'`).
+  - Manually edit the allowlist to exclude it (or remove the agent's entry); send a prompt → `ModelNotApprovedError` (if `JARVIS_STRICT_MODELS=1` [default]) or warning log (if `JARVIS_STRICT_MODELS=0`).
+  - Confirm `GET /api/llm/routing?agent=<id>` includes `approved_models` in the response.
+
+- **Model fingerprinting (reproducibility)** 🔑 — Set `JARVIS_MODEL_INFO=1`:
+  - Send a prompt; `GET /api/traces` → each trace carries `model_info` (model id, quant, sha256).
+  - Confirm `GET /api/models/info` (admin) shows the registered fingerprints.
+  - `HUD → Observe → Model Info Panel` renders id + quant + sha256 (admin-only).
+
+### Z4. Cost tracking & budgets (H23.1)
+
+- **Cost estimation** 🔑🤖 — Send 3–5 prompts with different cloud backends:
+  - `GET /api/cost` returns `by_agent` (each agent's `calls`, `cost` in USD and `unpriced_calls`),
+    `by_day` and `summary` (`{calls, total_cost, unpriced_calls}`); the cost grows with each prompt.
+  - Confirm the cost is non-zero and plausible (Claude: ~$0.01–0.05 per prompt depending on size).
+  - Cross-check against actual API bills (if available) — totals should match ±5%.
+
+- **Payment budgets** 🔑🤖 — Set `JARVIS_TASK_BUDGET_PAYMENT_CENTS=50` ($0.50 cap):
+  - Send prompts totaling ~$0.45 → all succeed.
+  - Next prompt that would exceed the budget → kernel **DENY** with `BudgetExceededError` (audit log records reason).
+  - Confirm `GET /api/metrics/kernel` (admin) shows `by_verdict.deny` incremented.
+
+- **Token budgets** 🔑🤖 — Set `JARVIS_TASK_BUDGET_TOKENS=5000`:
+  - Send a long prompt (>5000 tokens input) → kernel **DENY** with `BudgetExceededError`.
+  - Send a short prompt → succeeds, `GET /api/traces?limit=1` shows `tokens_used` under budget.
+
+### Z5. Provider error handling
+
+- **Rate limiting (429 Quota Exceeded)** 🔑🤖 — On a fresh API key tier with low rate limits:
+  - Spam 10 prompts rapidly → some get 429 `QuotaExceededError` (not a crash, logged).
+  - Confirm HUD shows "quota exceeded" friendly message (not raw API error).
+  - `GET /api/llm/provider-status` (admin) reflects the 429 state.
+
+- **Timeout & network errors** 🔑🤖 — Simulate network failure (e.g. block API domain in firewall):
+  - Send a prompt → `ProviderUnavailableError` (not a hang; ~5s timeout).
+  - HUD shows "backend unreachable" (never raw exception).
+  - `GET /api/metrics/kernel` shows `by_verdict.deny` (kernel queued the task as QUEUE/APPROVE, user can retry).
+
+- **Context-length exceeded** 🔑🤖 — Send a prompt with huge history (>model max):
+  - Error logged; graceful degradation (truncate history or reject politely).
+  - HUD shows "context too long" (not a crash).
+
+### Z6. Egress gate & LOCAL_ONLY proof
+
+- **Egress monitoring (H23.16)** 🔑 — With cloud keys enabled:
+  - Send a prompt with a cloud agent → `GET /api/admin/network/calls` records the call (allowed external call to `api.anthropic.com` / `generativelanguage.googleapis.com` / etc.).
+  - Send a prompt with **Howard/Ultron/Frigga** → `local_only_violations = 0` (proof: no escape).
+  - Confirm `clean=true` status reflects "LOCAL_ONLY agents made zero external calls".
+
+- **JARVIS_STRICT_EGRESS** 🔑 — Set `JARVIS_STRICT_EGRESS=1` (default, strict):
+  - Create a plugin that tries an unapproved external call → kernel **BLOCK** + audit log + HUD shows "egress denied".
+  - Set `JARVIS_STRICT_EGRESS=0` (warning mode) → same call → audit log "egress policy violation (allowed)" + continues.

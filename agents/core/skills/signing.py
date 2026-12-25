@@ -28,6 +28,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from agents.core.env_config import env_str
+
 logger = logging.getLogger("jarvis.skills.signing")
 
 SIG_FILENAME = "SKILL.sig"
@@ -201,7 +203,7 @@ class SkillSigningMisconfigured(RuntimeError):
 
 
 def _signing_key() -> Optional[bytes]:
-    key = os.environ.get("JARVIS_SKILL_SIGNING_KEY", "").strip()
+    key = env_str("JARVIS_SKILL_SIGNING_KEY").strip()
     return key.encode("utf-8") if key else None
 
 

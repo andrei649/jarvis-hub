@@ -10,6 +10,21 @@ const CHECK = { version: '1.0.0', install: 'git', restart: 'self', branch: 'main
   apply_refused: ['no signature or pinned-ref check exists', 'the working tree has uncommitted changes'],
   manual_steps: 'docs/UPGRADE.md' };
 
+/** The hub's action stream: each entry is a frame, or a promise the next frames wait for. */
+function sse(frames) {
+  return new ReadableStream({
+    async start(controller) {
+      for (const frame of frames) {
+        if (frame instanceof Promise) await frame;
+        else controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'ops_action', ...frame })}\n\n`));
+      }
+      controller.close();
+    },
+  });
+}
+const forever = new Promise(() => {});
+const STREAM = '/api/admin/ops/actions/stream';
+
 function hub(routes) {
   const calls = [];
   global.fetch = vi.fn(async (url, init = {}) => {
@@ -17,6 +32,7 @@ function hub(routes) {
     const body = init.body ? JSON.parse(init.body) : undefined;
     calls.push({ url: String(url), method, body });
     const answer = routes(String(url), method, body, calls);
+    if (answer.frames) return { ok: true, status: 200, body: sse(answer.frames) };
     return { ok: answer.status < 400, status: answer.status, json: async () => answer.body };
   });
   return calls;
@@ -46,37 +62,84 @@ describe('Restart / Update panel', () => {
   });
 
   it('checks now and shows the fetch log as it runs', async () => {
-    let polls = 0;
-    const calls = hub((url, method) => {
-      if (url.includes('/api/admin/ops/update/fetch')) return { status: 202, body: { id: 'a1b2c3d4e5f60718', kind: 'fetch', status: 'running', lines: ['$ git fetch --prune origin'] } };
-      if (url.includes('/api/admin/ops/actions/')) {
-        polls += 1;
-        return { status: 200, body: { id: 'a1b2c3d4e5f60718', kind: 'fetch', status: polls > 1 ? 'ok' : 'running',
-          lines: polls > 1 ? ['$ git fetch --prune origin', 'behind 2 · ahead 0 · upstream origin/main'] : ['$ git fetch --prune origin'] } };
-      }
+    const act = { id: 'a1b2c3d4e5f60718', kind: 'fetch', status: 'running' };
+    let begin; const asked = new Promise((r) => { begin = r; });
+    let finish; const over = new Promise((r) => { finish = r; });
+    const calls = hub((url) => {
+      if (url.includes('/api/admin/ops/update/fetch')) { begin(); return { status: 202, body: act }; }
+      if (url.includes(STREAM)) return { frames: [{ action: null, from: 0, lines: [] }, asked,
+        { action: act, from: 0, lines: ['$ git fetch --prune origin'] }, over,
+        { action: { ...act, status: 'ok' }, from: 1, lines: ['behind 2 · ahead 0 · upstream origin/main'] }, forever] };
       return { status: 200, body: CHECK };
     });
-    render(<SystemUpdatePanel pollMs={5} />);
+    render(<SystemUpdatePanel retryMs={5} />);
     await screen.findByText(/as of the last fetch/);
     fireEvent.click(screen.getByText('check now'));
-    expect(await screen.findByText(/behind 2 · ahead 0/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole('log').textContent).toBe('$ git fetch --prune origin'));
+    expect(screen.getByText(/Update check in progress/)).toBeTruthy();
+    const reads = () => calls.filter((c) => c.url.endsWith('/api/admin/ops/update')).length;
+    const before = reads();
+    finish();
+    expect(await screen.findByText(/Update check finished/)).toBeTruthy();
+    expect(screen.getByRole('log').textContent).toContain('behind 2 · ahead 0');
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));     // and the facts are read again
     expect(calls.find((c) => c.method === 'POST').body).toEqual({});
   });
 
-  it('asks before restarting, then waits for the hub to answer again', async () => {
-    let ready = 0;
-    const calls = hub((url, method) => {
-      if (url.includes('/api/admin/ops/restart')) return { status: 202, body: { id: 'f0e1d2c3b4a59687', kind: 'restart', status: 'running', lines: ['restart requested'], restart: 'requested' } };
-      if (url.includes('/readyz')) { ready += 1; return ready > 1 ? { status: 200, body: { ready: true } } : { status: 503, body: { ready: false } }; }
+  it('asks before restarting, then follows the log until the hub that started says it is ready (H160)', async () => {
+    const act = { id: 'f0e1d2c3b4a59687', kind: 'restart', status: 'running', phase: 'restarting' };
+    let begin; const asked = new Promise((r) => { begin = r; });
+    let streams = 0;
+    const calls = hub((url) => {
+      if (url.includes('/api/admin/ops/restart')) { begin(); return { status: 202, body: { ...act, restart: 'requested' } }; }
+      if (url.includes(STREAM)) {
+        streams += 1;
+        if (streams === 1) return { frames: [asked, { action: act, from: 0, lines: ['restart requested'] }] };
+        if (streams === 2) throw new TypeError('connection refused');
+        return { frames: [{ action: act, from: 0, lines: ['restart requested', 'Nerva started again 4 s later'] },
+          { action: { ...act, status: 'ok' }, from: 2, lines: ['ready: Nerva is back'] }, forever] };
+      }
       return { status: 200, body: CHECK };
     });
-    render(<SystemUpdatePanel pollMs={5} />);
+    render(<SystemUpdatePanel retryMs={30} />);
     await screen.findByText(/as of the last fetch/);
     fireEvent.click(screen.getByText('restart…'));
     expect(calls.some((c) => c.url.includes('/restart'))).toBe(false);
     fireEvent.click(screen.getByText('restart now'));
-    expect(await screen.findByText(/Nerva is back/)).toBeTruthy();
+    expect(await screen.findByText(/not answering right now; this log goes on when it is back/)).toBeTruthy();
+    expect(screen.getByRole('log').textContent).toBe('restart requested');
+    expect(screen.getByText('restart…').disabled).toBe(true);
+    expect(await screen.findByText(/Restart finished/)).toBeTruthy();
+    expect(screen.getByRole('log').textContent).toBe('restart requested\nNerva started again 4 s later\nready: Nerva is back');
     expect(calls.find((c) => c.url.includes('/api/admin/ops/restart')).body).toEqual({ confirm: 'restart' });
+  });
+
+  it('says where the restart went when the approval mode asks first, or when the gate denies it (H160)', async () => {
+    const answers = [{ status: 202, body: { status: 'pending_approval', task_id: 12 } },
+      { status: 403, body: { error: 'kernel_denied', detail: 'the control gate refused it (host locked); restart it the way it was started' } }];
+    hub((url) => {
+      if (url.includes('/api/admin/ops/restart')) return answers.shift();
+      if (url.includes(STREAM)) return { frames: [{ action: null, from: 0, lines: [] }, forever] };
+      return { status: 200, body: CHECK };
+    });
+    render(<SystemUpdatePanel />);
+    await screen.findByText(/as of the last fetch/);
+    fireEvent.click(screen.getByText('restart…'));
+    fireEvent.click(screen.getByText('restart now'));
+    expect(await screen.findByText(/approval card #12 queued: your approval mode asks before Nerva restarts/)).toBeTruthy();
+    fireEvent.click(screen.getByText('restart…'));
+    fireEvent.click(screen.getByText('restart now'));
+    expect(await screen.findByText(/not restarted · the control gate refused it \(host locked\)/)).toBeTruthy();
+    expect(screen.queryByRole('log')).toBeNull();
+  });
+
+  it('lets the owner restart while the log only reports on the last update (H160)', async () => {
+    const act = { id: 'a1b2c3d4e5f60718', kind: 'update', status: 'running', phase: 'verifying', reporting: true };
+    hub((url) => (url.includes(STREAM) ? { frames: [{ action: act, from: 0, lines: ['automatic rollback held (estop_engaged)'] }, forever] }
+      : { status: 200, body: CHECK }));
+    render(<SystemUpdatePanel />);
+    expect(await screen.findByText(/Update in progress · verifying/)).toBeTruthy();
+    expect(screen.getByText('restart…').disabled).toBe(false);
   });
 
   it('says when the hub cannot restart itself', async () => {
@@ -99,6 +162,7 @@ describe('Restart / Update panel', () => {
     });
     render(<SystemUpdatePanel />);
     expect(await screen.findByText(/gpg · ABCDEF/)).toBeTruthy();
+    expect(screen.getByText('update available')).toBeTruthy();
     fireEvent.click(screen.getByText('plan'));
     expect(await screen.findByText(/release 1.1.0/)).toBeTruthy();
     fireEvent.click(screen.getByText('request update'));
@@ -140,6 +204,27 @@ describe('Restart / Update panel', () => {
     fireEvent.click(screen.getByText('request rollback'));
     expect(await screen.findByText(/approval card #9 queued: roll back to aaaaaaaaaaaa/)).toBeTruthy();
     expect(calls.some((c) => c.url.includes('/update/rollback') && c.method === 'POST')).toBe(true);
+  });
+
+  it('says that a stop holds the automatic rollback of a failed update (H084)', async () => {
+    const HELD = { ...CHECK, dirty: false, behind: 0, last_receipt: null,
+      in_progress: { id: 'r3', kind: 'update', from: 'a'.repeat(40), to: 'b'.repeat(40), phase: 'verifying',
+        action_needed: 'the automatic rollback is held: the emergency stop is engaged' } };
+    hub(() => ({ status: 200, body: HELD }));
+    render(<SystemUpdatePanel />);
+    expect(await screen.findByText(/action needed: the automatic rollback is held: the emergency stop is engaged/)).toBeTruthy();
+  });
+
+  it('names the step an update was cut off at, in progress and afterwards (H695)', async () => {
+    const CUT = { ...CHECK, dirty: false, behind: 0,
+      in_progress: { id: 'r4', kind: 'update', from: 'a'.repeat(40), to: 'b'.repeat(40), phase: 'fast_forwarded',
+        interrupted_at: 'installing packages', action_needed: 'run `nerva update repair` with Nerva stopped' },
+      last_receipt: { id: 'r3', kind: 'update', from: 'c'.repeat(40), to: 'd'.repeat(40), result: 'rolled_back',
+        interrupted_at: 'writing the new files' } };
+    hub(() => ({ status: 200, body: CUT }));
+    render(<SystemUpdatePanel />);
+    expect(await screen.findByText(/cut off while installing packages · action needed: run `nerva update repair`/)).toBeTruthy();
+    expect(screen.getByText(/rolled_back · cut off while writing the new files/)).toBeTruthy();
   });
 
   it('formats ages', () => {

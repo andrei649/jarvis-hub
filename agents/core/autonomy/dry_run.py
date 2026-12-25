@@ -9,6 +9,7 @@ actions. Reuses the H17.1 irreversibility classification.
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Union
 
@@ -20,7 +21,7 @@ except Exception:  # pragma: no cover - security module always present
 
 # payload keys that describe a concrete, observable effect
 _EFFECT_KEYS = ("target", "url", "to", "recipient", "amount", "command",
-                "path", "file", "channel", "query", "body", "cmd", "service")
+                "path", "file", "channel", "query", "body", "cmd", "service", "privacy_note")
 
 
 def _irreversible_tokens() -> tuple[str, ...]:
@@ -42,7 +43,7 @@ def _as_dict(task: Union[dict, object]) -> dict:
     if isinstance(task, dict):
         return task
     if hasattr(task, "to_dict"):
-        return task.to_dict()
+        return task.to_view() if hasattr(task, "to_view") else task.to_dict()
     return dict(getattr(task, "__dict__", {}))
 
 
@@ -56,6 +57,78 @@ def _is_irreversible(kind: str, title: str) -> bool:
     # the tokenizer, so those few match as literal substrings instead.
     words = set(re.split(r"[^a-z0-9]+", blob))
     return any(tok in blob if "_" in tok else tok in words for tok in _IRREVERSIBLE_TOKENS)
+
+
+def outgoing_message(task: Union[dict, object]) -> tuple[str, str] | None:
+    """``(where it goes, the words the chat will get)`` for a task that sends a written
+    message (H062) or posts a drafted pull request review (H648), else None.
+
+    For the cards an owner decides on. It is not part of :func:`preview_task`, whose summary
+    also goes to shared channels and is spoken aloud. The words are shown as the transport
+    sends them: keys masked, invisible characters gone.
+    """
+    from ..channels.outbound_safety import sanitize_text
+
+    t = _as_dict(task)
+    payload = t.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    if t.get("kind") == "toolrpc.channel_send":
+        args = payload.get("args")
+        if not isinstance(args, dict):
+            return None
+        to, text = f"{args.get('channel')} ({args.get('destination')})", args.get("text")
+    elif t.get("kind") == "channel.reply":
+        reply = payload.get("reply") if isinstance(payload.get("reply"), dict) else {}
+        chat, topic = reply.get("chat_id"), reply.get("message_thread_id")
+        where_to = "" if chat is None else f" ({chat}{f':topic:{topic}' if topic is not None else ''})"
+        to, text = f"{payload.get('channel') or ''}{where_to}", payload.get("text")
+    elif t.get("kind") == "writeback.github.review_pull":
+        # H648: the pull request review a webhook drafted, posted as written once approved.
+        from ..webhook_review import where
+
+        fields = payload.get("fields")
+        if not isinstance(fields, dict):
+            return None
+        to, text = where(fields), fields.get("body")
+    else:
+        return None
+    return (sanitize_text(to), sanitize_text(text)) if isinstance(text, str) and text else None
+
+
+def script_request(task: Union[dict, object]) -> list[tuple[str, str]] | None:
+    """All that a card to run a skill's own script approves (H342), one ``(name, text)`` a line,
+    else None. An argument is written as a quoted string, so that no character in it, a space
+    or an invisible one, reads as another; the stored values are named, never shown."""
+    t = _as_dict(task)
+    payload = t.get("payload")
+    args = payload.get("args") if isinstance(payload, dict) and t.get("kind") == "toolrpc.skill_run" else None
+    if not isinstance(args, dict):
+        return None
+
+    def many(key: str) -> list:
+        return args[key] if isinstance(args.get(key), list) else []
+
+    return [("skill", json.dumps(args.get("skill"))), ("script", json.dumps(args.get("script"))),
+            *((f"argument {index}", json.dumps(arg)) for index, arg in enumerate(many("args"), 1)),
+            *(("is given the stored value", json.dumps(name)) for name in many("values")),
+            *(("is given the credential file", json.dumps(path)) for path in many("credential_files")),
+            ("the skill's files", str(args.get("fingerprint") or "not named"))]
+
+
+def agent_request(task: Union[dict, object]) -> list[tuple[str, str]] | None:
+    """All that a card to start somebody else's agent approves (H421), one ``(name, text)`` a line, else None."""
+    from ..channels.outbound_safety import sanitize_text
+
+    t = _as_dict(task)
+    payload = t.get("payload")
+    args = payload.get("args") if isinstance(payload, dict) and t.get("kind") == "toolrpc.outside_agent" else None
+    if not isinstance(args, dict):
+        return None
+    hosts = args.get("may_reach") if isinstance(args.get("may_reach"), list) else []
+    return [("agent", str(args.get("agent") or "")), ("program", str(args.get("program") or "not named")),
+            ("may reach", ", ".join(map(str, hosts)) or "not named"), ("works in", "a copy of the project, on a branch of its own"),
+            ("task", sanitize_text(str(args.get("task") or "")))]
 
 
 def _tier_of(raw) -> int:
@@ -111,10 +184,20 @@ def preview_task(task: Union[dict, object], *, autonomy_level: str | None = None
         summary = (
             f"Would run '{kind or 'task'}'"
             + (f" → {target}" if target else "")
-            + f"; {'IRREVERSIBLE' if irreversible else 'reversible'}"
+            # H065: never "reversible" about a task whose own tier says otherwise.
+            + f"; {'IRREVERSIBLE' if irreversible or tier >= 2 else 'reversible'}"
             + f"; {'approval required' if requires_approval else 'auto-approvable'}."
+            # What the hub says this request keeps about people, on every card with a summary.
+            + (f" Privacy: {payload['privacy_note']}" if payload.get("privacy_note") else "")
         )
+    from .terminal_risk import task_risk
+
+    # H481: named from a fixed catalogue, so no part of the command is quoted here.
+    risk = task_risk(t)
+    if risk is not None and risk["level"] != "none":
+        summary = f"{summary} {risk['summary']}"
     return {
+        **({"command_risk": risk} if risk is not None else {}),
         "kind": kind,
         "title": title,
         "target": target,

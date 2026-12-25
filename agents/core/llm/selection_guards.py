@@ -15,6 +15,9 @@ model pin. A guard registered here appears on all of them at once.
   acknowledgement is a consent event: it is written to the audit log before the choice is
   stored, and a choice whose consent row cannot be written is not stored.
 
+- **local model** (H634) — a model on this machine whose context, memory or measurement says it
+  cannot carry a Nerva conversation (``local_fitness``) is refused. No flag clears it.
+
 A confirmation is never stored with the choice: the next choice asks again.
 """
 from __future__ import annotations
@@ -27,13 +30,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
+from .local_fitness import SERVERS, LocalFit
 from .providers import DATA_POLICIES, get_profile, list_profiles
 
 logger = logging.getLogger("jarvis.llm.selection_guards")
 
-__all__ = ["DATA_POLICIES", "Choice", "Finding", "SelectionRefused", "GUARDS", "register", "evaluate",
+__all__ = ["DATA_POLICIES", "Choice", "Finding", "SelectionRefused", "UnsafeLocalModel", "GUARDS", "register", "evaluate",
            "enforce", "price_of", "choices_from_settings", "choices_from_changes", "choices_from_subagent",
-           "choices_from_job", "consent_rows"]
+           "choices_from_job", "choices_from_moa", "consent_rows", "refuse_unsafe_local"]
 
 COST_SETTING = ("llm", "cost_confirm_usd_per_mtok")
 DEFAULT_COST_LINE = 40.0
@@ -44,12 +48,15 @@ ACKNOWLEDGE_TRAINING = "acknowledge_training"
 @dataclass(frozen=True)
 class Choice:
     """One model being chosen: the setting (or pin) that picks it, its provider and model.
-    ``route`` names a routing choice that is not a model (OpenRouter's data collection)."""
+    ``route`` names a routing choice that is not a model (OpenRouter's data collection).
+    ``fit`` is there when a server on this machine would, or may, run it (H634); provider
+    ``local`` means that nothing else can."""
 
     setting: str
     provider: str
     model: str
     route: str = ""
+    fit: LocalFit | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -81,22 +88,48 @@ class SelectionRefused(ValueError):
                 "guards": [f.as_dict() for f in self.findings]}
 
 
+class UnsafeLocalModel(SelectionRefused):
+    """A local model that cannot carry a conversation here. There is nothing to confirm."""
+
+    def __init__(self, findings: list[Finding]) -> None:
+        super().__init__(findings, [])
+
+    def payload(self) -> dict:
+        found = self.findings[0]
+        return {"error": "local_model_unsafe", "detail": str(self), "needs": [], "reason": found.detail["code"],
+                "remedy": found.detail["remedy"], "guards": [f.as_dict() for f in self.findings]}
+
+
 # ── the price table ──────────────────────────────────────────────────────────────
 
-def price_of(model: str) -> dict | None:
+def price_of(model: str, provider: str = "") -> dict | None:
     """``{"input", "output"}`` USD per million tokens for *model*, or None if unpriced. A routed
-    slug (``vendor/model``) and a variant (``model:beta``) are priced by the model."""
+    slug (``vendor/model``) and a variant (``model:beta``) are priced by the model. With the cloud
+    *provider* that would bill, its own price for exactly this model goes first (H369). It is the
+    price of a short request; :func:`_dearest` has the one of a long request."""
     from . import cost_estimator
 
     name = str(model or "").strip()
     if not name:
         return None
+    listed = cost_estimator.price_row(provider, name) if provider else None
+    if listed is not None:
+        return {"input": float(listed["input"]), "output": float(listed["output"])}
     base = name.split(":", 1)[0]
     for candidate in (name, base, base.rsplit("/", 1)[-1]):
         row = cost_estimator.MODELS.get(candidate)
         if row is not None:
             return {"input": float(row["input"]), "output": float(row["output"])}
     return None
+
+
+def _dearest(model: str, provider: str) -> dict | None:
+    """What the longest requests to *model* cost where the vendor asks more for them, else None."""
+    from . import cost_estimator
+    from .model_catalog import long_price_view
+
+    known = cost_estimator.price_record(provider, str(model or "").strip()) if provider else None
+    return max(long_price_view(known["long_prices"]), key=lambda row: row["output_usd"], default=None) if known else None
 
 
 def _cost_line() -> float:
@@ -161,8 +194,9 @@ def register(guard: Guard) -> Guard:
 
 @register
 def cost_guard(choice: Choice) -> Finding | None:
-    if not choice.model or choice.provider == "chatgpt-plan":
-        # A name in the API price table does not price usage through a ChatGPT plan.
+    if not choice.model or choice.provider in ("chatgpt-plan", "local"):
+        # A name in the API price table does not price usage through a ChatGPT plan, nor on
+        # the owner's own machine.
         return None
     if _current_signed_choice(choice):
         # The static table describes built-in billing only. Selection already
@@ -170,11 +204,16 @@ def cost_guard(choice: Choice) -> Finding | None:
         # signed binding; a matching model name does not supply vendor pricing.
         return None
     line = _cost_line()
-    price = price_of(choice.model)
-    if line <= 0 or price is None or price["output"] < line:
+    price = price_of(choice.model, choice.provider)
+    if line <= 0 or price is None:
         return None
+    long = _dearest(choice.model, choice.provider)       # a chat can grow into that price without a question
+    if max(price["output"], long["output_usd"] if long else 0) < line:
+        return None
+    more = (f", and {_usd(long['input_usd'])} and {_usd(long['output_usd'])} for a request above "
+            f"{long['above_tokens']:,} tokens" if long else "")
     return Finding("cost", CONFIRM_EXPENSIVE, choice,
-                   f"{choice.model} costs {_usd(price['input'])}/M input and {_usd(price['output'])}/M output tokens "
+                   f"{choice.model} costs {_usd(price['input'])}/M input and {_usd(price['output'])}/M output tokens{more} "
                    f"(the owner is asked at {_usd(line)}/M output and up, {COST_SETTING[0]}.{COST_SETTING[1]})",
                    {"input": price["input"], "output": price["output"], "threshold": line})
 
@@ -252,18 +291,21 @@ def data_policy_guard(choice: Choice) -> Finding | None:
     return None
 
 
-def _adopted_profile_for(choice: Choice):
-    """The adopted-from-Hermes profile *choice* selects, or None (a signed package that uses
-    the same id is the owner's own declaration and is not this)."""
-    from .hermes_provider_table import ADOPTED_MODEL_PROVIDER_IDS
+#: H680 — built-in providers that ask as the adopted ones do: nobody has verified with an
+#: account how they handle prompts or what they bill.
+UNVERIFIED_PROVIDERS = frozenset({"router", "tencent-tokenplan"})
 
-    if choice.provider not in ADOPTED_MODEL_PROVIDER_IDS or not choice.model:
-        return None
-    if _current_signed_choice(choice):
-        return None
+
+def _adopted_profile_for(choice: Choice):
+    """The adopted-from-Hermes or otherwise unverified profile *choice* selects, or None (a
+    signed package that uses the same id is the owner's own declaration and is not this)."""
     from .hermes_profiles import is_adopted_profile
 
-    return next((p for p in _profiles_for(choice.provider, choice.model) if is_adopted_profile(p)), None)
+    if not choice.provider or not choice.model:
+        return None
+    profile = next((p for p in _profiles_for(choice.provider, choice.model)
+                    if is_adopted_profile(p) or p.id in UNVERIFIED_PROVIDERS), None)
+    return None if profile is None or _current_signed_choice(choice) else profile
 
 
 @register
@@ -287,12 +329,38 @@ def adopted_price_guard(choice: Choice) -> Finding | None:
     """Nerva has no price for most models of an adopted provider: the owner confirms
     choosing a model whose cost it cannot show."""
     profile = _adopted_profile_for(choice)
-    if profile is None or price_of(choice.model) is not None:
+    if profile is None or price_of(choice.model, choice.provider) is not None:
         return None
     return Finding("cost", CONFIRM_EXPENSIVE, choice,
                    f"{choice.model} on {profile.display_name}: Nerva has no price for this model, so its cost "
                    "cannot be shown before use",
                    {"price": "unknown", "provider": profile.id})
+
+
+@register
+def local_fitness_guard(choice: Choice) -> Finding | None:
+    """H634 — a model this machine cannot run well enough. What the servers say now is read by
+    ``local_fitness.prepare`` before the guards; without it the saved measurement decides."""
+    if choice.fit is None or not choice.model:
+        return None
+    from . import local_fitness
+
+    verdict = local_fitness.judge(choice.model, choice.fit)
+    if verdict is None or verdict["verdict"] != "unsafe":
+        return None
+    return Finding("local_fitness", "", choice, local_fitness.refusal_text(choice.model, verdict), verdict)
+
+
+def refuse_unsafe_local(choices: Iterable[Choice]) -> None:
+    """Raise :class:`UnsafeLocalModel` when a server on this machine would run one of *choices*
+    and cannot do it well enough. For a surface that asks for no confirmations; it asks the
+    servers first and waits for them, so it does not belong on an event loop."""
+    from .local_fitness import prepare_sync
+
+    choices = [choice for choice in choices if choice.fit is not None]
+    prepare_sync(choices)
+    if unsafe := [found for choice in choices if (found := local_fitness_guard(choice)) is not None]:
+        raise UnsafeLocalModel(unsafe)
 
 
 # ── running them ─────────────────────────────────────────────────────────────────
@@ -313,6 +381,9 @@ def enforce(choices: Iterable[Choice], *, confirm_expensive: bool = False,
     """The findings, all cleared — or :class:`SelectionRefused` naming the flags missing.
     A flag clears only a literal ``True``."""
     findings = evaluate(choices)
+    unsafe = [f for f in findings if f.guard == "local_fitness"]
+    if unsafe:
+        raise UnsafeLocalModel(unsafe)
     given = {CONFIRM_EXPENSIVE: confirm_expensive is True, ACKNOWLEDGE_TRAINING: acknowledge_training is True}
     missing = sorted({f.needs for f in findings if not given.get(f.needs, False)})
     if missing:
@@ -383,6 +454,102 @@ def record(findings: Iterable[Finding], surface: str, audit_log: Any = _HUB) -> 
 
 # ── what a surface is choosing ───────────────────────────────────────────────────
 
+#: The settings that give an agent, a channel or a chat its own model (H260, H076).
+_OVERRIDES = frozenset({"agent_overrides", "channel_overrides"})
+
+
+def _override_pins(table: Any) -> dict[str, tuple[str, str]]:
+    """``{place: (server, model)}`` for each local model such a setting names."""
+    from agents.core.session_runtime import PROVIDER_ALIASES
+
+    pins = {}
+    for name, entry in (table.items() if isinstance(table, dict) else ()):
+        if not isinstance(entry, dict):
+            continue
+        channels = entry.get("channels")
+        for place, row in ((name, entry), *((f"{name}.{channel}", row) for channel, row in
+                                            (channels.items() if isinstance(channels, dict) else ()))):
+            if isinstance(row, dict) and isinstance(row.get("model"), str) and row["model"].strip():
+                provider = PROVIDER_ALIASES.get(str(row.get("provider")).lower())
+                if provider in SERVERS:
+                    pins[str(place)] = provider, row["model"].strip()
+    return pins
+
+
+def _local_choices(values: dict, current: Callable[[str], Any]) -> list[Choice]:
+    """H634: the local models an ``llm`` write chooses. One that is saved already is not asked
+    about again, so a model in use never stops an unrelated change."""
+    floor = values.get("min_context_tokens")
+    terms = {"floor": floor if type(floor) is int else 0}
+    num_ctx = values.get("ollama_num_ctx")
+    if type(num_ctx) is int:
+        terms["num_ctx"] = num_ctx
+
+    def named(value: Any) -> str:
+        return value.strip() if isinstance(value, str) else ""
+
+    if not {"backend_type", "default_model", "howard_model", "ollama_num_ctx", "auxiliary_models", "local_fallbacks",
+            "auxiliary_fallbacks", *_OVERRIDES} & set(values):
+        return []
+    rows = []
+    saved_backend = current("backend_type")
+    backend = values.get("backend_type") if "backend_type" in values else saved_backend
+    server = backend if backend in (*SERVERS, "auto") else ""
+    model = named(values.get("default_model"))
+    if model and model != named(current("default_model")):
+        rows.append(("default_model", model, LocalFit(server, **terms)))
+    elif server != saved_backend and server:             # the same name, answered by another server
+        rows.append(("backend_type", model or named(current("default_model")), LocalFit(server, **terms)))
+    model = named(values.get("howard_model"))
+    if model and model != named(current("howard_model")):
+        rows.append(("howard_model", model, LocalFit("ollama", **terms)))
+    if type(num_ctx) is int and num_ctx != current("ollama_num_ctx") and server != "lm-studio":
+        rows.append(("ollama_num_ctx", named(values.get("default_model")) or named(current("default_model")) or "Ollama's model",
+                     LocalFit("ollama", **terms)))
+    if isinstance(values.get("auxiliary_models"), dict):
+        saved = current("auxiliary_models")
+        saved = saved if isinstance(saved, dict) else {}
+        for task, choice in values["auxiliary_models"].items():
+            if choice == saved.get(task):
+                continue
+            row = choice if isinstance(choice, dict) else {"model": choice, "provider": server}     # H261
+            where = row.get("provider") if row.get("provider") in SERVERS else server
+            rows.append((f"auxiliary_models.{task}", named(row.get("model")), LocalFit(where, task=True, **terms)))
+    if isinstance(values.get("local_fallbacks"), list):
+        saved = current("local_fallbacks")
+        saved = saved if isinstance(saved, list) else []
+        rows += [("local_fallbacks", named(row.get("model")), LocalFit(row["provider"], row["origin"], **terms))
+                 for row in values["local_fallbacks"]
+                 if isinstance(row, dict) and row.get("provider") in SERVERS and isinstance(row.get("origin"), str)
+                 and row not in saved]
+    for task, added in _added_task_rows(values, current):                    # H635
+        rows += [(f"auxiliary_fallbacks.{task}", named(row.get("model")),
+                  LocalFit(row["provider"], row["origin"], task=True, **terms))
+                 for row in added if row.get("provider") in SERVERS and isinstance(row.get("origin"), str)]
+    for key in _OVERRIDES & set(values):
+        saved = _override_pins(current(key))
+        rows += [(f"{key}.{place}", model, LocalFit(provider, **terms))
+                 for place, (provider, model) in _override_pins(values[key]).items()
+                 if saved.get(place) != (provider, model)]
+    return [Choice(f"llm.{key}", "local", model, fit=fit) for key, model, fit in rows if model]
+
+
+def _added_task_rows(values: dict, current: Callable[[str], Any]) -> list[tuple[str, list[dict]]]:
+    """The rows a write adds to the background tasks' fallback lists (H635)."""
+    lists = values.get("auxiliary_fallbacks")
+    if not isinstance(lists, dict):
+        return []
+    saved = current("auxiliary_fallbacks")
+    saved = saved if isinstance(saved, dict) else {}
+    return [(task, [row for row in rows if isinstance(row, dict) and row not in (saved.get(task) or [])])
+            for task, rows in lists.items() if isinstance(rows, list)]
+
+
+def _pinned_fit(provider: str) -> LocalFit | None:
+    """A pin that names no provider may be served by this machine too."""
+    return LocalFit(provider) if provider in SERVERS or not provider else None
+
+
 def choices_from_settings(category: str, values: dict, current: Callable[[str], Any]) -> list[Choice]:
     """The model choices a settings write to *category* makes (``llm``, and ``autonomy``'s
     sub-agent model, H681). *current* reads a stored key of that category, for the half
@@ -394,10 +561,13 @@ def choices_from_settings(category: str, values: dict, current: Callable[[str], 
         provider = values["subagent_provider"] if "subagent_provider" in values else current("subagent_provider")
         if not isinstance(model, str) or not model.strip():
             return []
-        return [Choice("autonomy.subagent_model", provider if isinstance(provider, str) else "", model.strip())]
+        provider = provider if isinstance(provider, str) else ""
+        return [Choice("autonomy.subagent_model", provider, model.strip(), fit=_pinned_fit(provider))]
     if category != "llm" or not isinstance(values, dict):
         return []
-    choices = []
+    from .fallback_settings import fallback_problem, is_cloud_row
+
+    choices = _local_choices(values, current)
     if isinstance(values.get("claude_model"), str) and values["claude_model"].strip():
         choices.append(Choice("llm.claude_model", "anthropic", values["claude_model"].strip()))
     if isinstance(values.get("gemini_model"), str) and values["gemini_model"].strip():
@@ -408,6 +578,25 @@ def choices_from_settings(category: str, values: dict, current: Callable[[str], 
         # An empty provider routes the compatible slot to Gemini's own model setting.
         if isinstance(provider, str) and provider and isinstance(model, str) and model.strip():
             choices.append(Choice("llm.compatible_model", provider, model.strip()))
+    if isinstance(values.get("local_fallbacks"), list):
+        # H374: a cloud model added to the fallback list is chosen like a primary model.
+        # Rows already saved (a reorder, a removal) are not asked about again.
+        rows = values["local_fallbacks"]
+        if not fallback_problem(rows):
+            saved = current("local_fallbacks")
+            saved = saved if isinstance(saved, list) else []
+            choices += [Choice("llm.local_fallbacks", row["provider"], row["model"])
+                        for row in rows if is_cloud_row(row) and row not in saved]
+    for task, added in _added_task_rows(values, current):         # H635: as a chosen background route
+        choices += [Choice(f"llm.auxiliary_fallbacks.{task}", str(row.get("provider")), str(row.get("model")))
+                    for row in added if is_cloud_row(row)]
+    if isinstance(values.get("auxiliary_routes"), dict):          # H379: background routes
+        from .auxiliary_routes import default_model
+
+        for task, row in values["auxiliary_routes"].items():
+            if isinstance(row, dict) and isinstance(row.get("provider"), str):
+                model = str(row.get("model") or "").strip() or default_model(task, row["provider"])
+                choices.append(Choice(f"llm.auxiliary_routes.{task}", row["provider"], model))
     if values.get("openrouter_data_collection") == "allow":
         choices.append(Choice("llm.openrouter_data_collection", "openrouter", "", route="data_collection=allow"))
     return choices
@@ -430,7 +619,8 @@ def choices_from_subagent(model: Any, provider: Any = "") -> list[Choice]:
     """The choice a sub-agent spawn's model pin makes (none without a model, H681)."""
     if not isinstance(model, str) or not model.strip():
         return []
-    return [Choice("subagent.model", provider if isinstance(provider, str) else "", model.strip())]
+    provider = provider if isinstance(provider, str) else ""
+    return [Choice("subagent.model", provider, model.strip(), fit=_pinned_fit(provider))]
 
 
 def choices_from_job(options: Any) -> list[Choice]:
@@ -438,4 +628,24 @@ def choices_from_job(options: Any) -> list[Choice]:
     if not isinstance(options, dict) or not isinstance(options.get("model"), str) or not options["model"].strip():
         return []
     provider = options.get("provider") if isinstance(options.get("provider"), str) else ""
-    return [Choice("job.model", provider, options["model"].strip())]
+    return [Choice("job.model", provider, options["model"].strip(), fit=_pinned_fit(provider))]
+
+
+def choices_from_moa(preset: Any, before: Any = None) -> list[Choice]:
+    """The local models a Mixture-of-Agents *preset* names (H634), without those that *before*,
+    the saved one, has already. ``local``, ``local-deep`` and ``ollama`` alone name none: they
+    are whatever the hub uses."""
+    from .moa import _LOCAL_PREFIXES, _LOCAL_SPECS, _spec_is_local_only
+
+    members = dict.fromkeys((*preset.proposers, preset.aggregator))
+    held = {*before.proposers, before.aggregator} if before is not None else set()
+    choices = []
+    for spec in members:
+        if spec in held or not _spec_is_local_only(spec) or spec.lower() in _LOCAL_SPECS:
+            continue
+        prefix = next((start for start in _LOCAL_PREFIXES if spec.lower().startswith(start)), "")
+        # Only ``ollama:`` picks its server; the others run on the chosen one (moa.resolve_member_spec).
+        fit = LocalFit("ollama" if prefix == "ollama:" else "")
+        if model := spec[len(prefix):].strip():
+            choices.append(Choice("moa.member", "local", model, fit=fit))
+    return choices

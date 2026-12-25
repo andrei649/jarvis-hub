@@ -237,7 +237,8 @@ async def test_recall_eval_mode_uses_memory_manager_recall_path(monkeypatch):
     class SpyMemoryManager:
         instances = []
 
-        def __init__(self):
+        def __init__(self, **backends):
+            assert backends == {"graph_backend": "memory", "vector_backend": "memory"}
             self.remembered = []
             self.recalled = []
             SpyMemoryManager.instances.append(self)

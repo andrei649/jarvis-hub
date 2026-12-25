@@ -34,15 +34,18 @@ import asyncio
 import errno
 import logging
 import os
+import signal
 import socket
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from types import FrameType
 
 import uvicorn
 
-from . import host_identity
+from . import host_identity, lifecycle_ledger
+from .env_alias import ConfigurationRefused
 from .env_config import env_flag, env_str
 
 logger = logging.getLogger("jarvis.sd_notify")
@@ -173,15 +176,66 @@ class NotifyingServer(uvicorn.Server):
         self._readiness = readiness
 
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
-        await super().startup(sockets=sockets)      # a failed bind exits here, unannounced
+        app, failed = self.config.loaded_app, []
+
+        async def noticed(scope, receive, send):
+            try:
+                await app(scope, receive, send)
+            except BaseException as exc:
+                failed.append(exc)
+                raise
+
+        self.config.loaded_app = noticed
+        try:
+            await super().startup(sockets=sockets)  # a failed start or bind exits here, unannounced
+        except SystemExit as leaving:
+            # H082: uvicorn logged the cause and leaves with a bare status: keep its name too.
+            # A refused configuration is the launcher's to record (serve.run_server).
+            status = leaving.code if type(leaving.code) is int else 1
+            if isinstance(leaving.__context__, OSError):
+                lifecycle_ledger.ended_unbound(leaving.__context__, status)
+            elif failed and not isinstance(failed[0], ConfigurationRefused):
+                lifecycle_ledger.ended_while_starting(failed[0], status)
+            raise
+        finally:
+            self.config.loaded_app = app
         if self.started:
-            NOTIFIER.ready(self._readiness())
+            told = NOTIFIER.ready(self._readiness())
+            if not self.should_exit:   # told to stop as it started: it serves nobody
+                lifecycle_ledger.served(ready=told or not enabled())
+
+    @contextmanager
+    def capture_signals(self) -> Iterator[None]:
+        """uvicorn drains on SIGINT and SIGTERM. A closed terminal sends SIGHUP, which cut the
+        hub off mid-turn: it drains too now, unless ``nohup`` said to ignore it."""
+        hangup = getattr(signal, "SIGHUP", None)
+        with super().capture_signals():
+            if (hangup is None or threading.current_thread() is not threading.main_thread()
+                    or signal.getsignal(hangup) is signal.SIG_IGN):
+                yield
+                return
+            before = signal.signal(hangup, self.handle_exit)
+            try:
+                yield
+            finally:
+                signal.signal(hangup, before)
+
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        lifecycle_ledger.stopping_by_signal(sig)
+        super().handle_exit(sig, frame)
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
-        from . import hub_restart
+        from . import hub_restart, hub_update
 
-        await NOTIFIER.stopping(restarting=hub_restart.requested())
+        restarting = hub_restart.requested()
+        hub_update.stop_followers()   # H160: an open action log never holds the drain
+        if restarting:
+            lifecycle_ledger.stopping(lifecycle_ledger.RESTART, f"restarted itself ({restarting})")
+        else:
+            lifecycle_ledger.stopping()
+        await NOTIFIER.stopping(restarting=restarting)
         await super().shutdown(sockets=sockets)
+        lifecycle_ledger.finished_stopping()
 
 
 #: The keepalive beat when no watchdog is armed (only the timeout is extended then).

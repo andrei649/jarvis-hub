@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from .media_limits import MediaTooLarge
 from .media_reader import (
     REASON_DOWNLOAD,
     REASON_EMPTY,
@@ -126,6 +127,8 @@ class StickerCaptioner:
         try:
             try:
                 data = await download(attachment.file_id, cap)
+            except MediaTooLarge:
+                result = Description(False, reason=REASON_TOO_LARGE)
             except Exception:
                 result = Description(False, reason=REASON_DOWNLOAD)
             else:

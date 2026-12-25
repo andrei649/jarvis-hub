@@ -12,6 +12,7 @@ from . import selection_guards as sg
 from .data_handling import DataHandlingRefused, physical_request_scope
 from .direct_transport import require_direct_async_transport
 from .model_roles import _is_loopback_base
+from .provider_routing import at_openrouter
 from .providers import DATA_POLICIES, get_profile
 from .vision_retry import RETRY_NOTICE, resolve_vision_empty_retries, vision_retry_scope
 
@@ -46,7 +47,9 @@ def authorization(base_url, api_key):
         request = httpx.Request('POST', url)
         prepared = next(httpx.BasicAuth(url.username, url.password).auth_flow(request))
         return prepared.headers['Authorization']
-    return ''
+    from .local_keys import authorization as server_key
+
+    return server_key(str(base_url))            # H382: the key of the hub's own server there
 
 
 @dataclass(frozen=True)
@@ -121,6 +124,10 @@ def describe(config):
         block = current_provider_block()
         provider_block = json.dumps(block, sort_keys=True, separators=(',', ':'))
         policy, note = policy_for(config.model, block)
+    elif config.backend == 'custom' and at_openrouter(config.base_url):
+        # H583: OpenRouter under the generic name; the owner's constraints still travel.
+        from .vision_openrouter import current_provider_block
+        provider_block = json.dumps(current_provider_block(), sort_keys=True, separators=(',', ':'))
     if config.backend == 'custom':
         policy, note = 'unknown', 'Custom vision endpoint data handling is unknown.'
     elif policy == 'local' and not _is_loopback_base(config.base_url):
@@ -259,10 +266,14 @@ def _native_request_scope(config, backend, *, resolve_config, frozen, authorize=
     request_marker = object()
 
     def check():
+        from .key_pools import keep_key
+
         if request_validity is not None:
             request_validity()
         try:
-            current = describe(resolve_config())
+            # H372: another key of the pool being ready by now is no other destination.
+            with keep_key(config.api_key):
+                current = describe(resolve_config())
             if current.binding != frozen.binding:
                 raise VisionDestinationChanged('vision configuration changed')
             if current.selection_findings != cleared_findings:

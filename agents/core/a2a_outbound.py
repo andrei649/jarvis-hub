@@ -36,12 +36,19 @@ This module is the Nerva side that decides whether and where they may reach:
 The vendored functions are synchronous: they run on a small executor of their own (four
 threads, three calls at a time), never the loop's default one, with a deadline; a caller
 that leaves abandons its worker at the next poll.
+
+**Another Nerva** (H246, ``auth: signed``) answers when its owner has decided, not in the same
+request. A call to one is therefore not run by the vendored client: ``a2a_sent.A2ASent`` signs it
+with the shared secret, delivers it, asks for the answer later and gives it to the conversation
+that asked. The approval, the kernel, the e-stop, the redaction, the egress client and the
+transcripts are the same.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
 import logging
 import re
 import time
@@ -52,7 +59,17 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from agents.core.a2a import A2ARegistry, is_lan_host, peer_token_name, url_origin
+from agents.core.a2a import (
+    _CONTEXT_RE,
+    MAX_ASKED,
+    A2ARegistry,
+    is_lan_host,
+    peer_token_name,
+    signature_holds,
+    signed_headers,
+    url_origin,
+)
+from agents.core.a2a_sent import ASK_SECONDS, MAX_ANSWER_BYTES, REQUEST_SECONDS, A2ASent, why_text
 
 logger = logging.getLogger("jarvis.a2a.outbound")
 
@@ -84,6 +101,9 @@ MAX_TEXT_CHARS = 20_000
 _CREDENTIAL_HEADERS = frozenset({"x-api-key", "api-key", "x-subscription-token", "x-goog-api-key",
                                  "proxy-authorization", "cookie"})
 _HANDLE_RE = re.compile(r"Bearer " + re.escape(CREDENTIAL_HANDLE_PREFIX) + r"(?P<peer>[^\s]{1,128})")
+
+#: The line the adopted client puts before a reply.
+_HEADER_RE = re.compile(r"\[[^\n\]]* · context (?P<context>[^\s\]]+)(?: · [a-z-]+)?\]\n")
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=EXECUTOR_WORKERS, thread_name_prefix="hermes-a2a")
 _SLOTS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
@@ -139,6 +159,7 @@ class A2AOutbound:
                  kernel: Callable[[], Any] = lambda: None,
                  client: Callable[[], Any] | None = None,
                  home: Path | Callable[[], Path] | None = None,
+                 sent_path: str | Path | None = None,
                  deadline_seconds: float = CALL_DEADLINE_SECONDS) -> None:
         self._registry = registry
         self._secret_broker = secret_broker
@@ -146,6 +167,8 @@ class A2AOutbound:
         self._client = client
         self._home = home
         self._deadline = float(deadline_seconds)
+        self.sent = A2ASent(self._signed_request, self._peers, path=sent_path, keep=self._keep_answer)
+        self._own: set[asyncio.Future] = set()       # the owner's own messages that wait for their answer
 
     # ── who a call may reach ─────────────────────────────────────────────────
 
@@ -345,6 +368,206 @@ class A2AOutbound:
             origin=current_action_origin()))
         return decision.reason or "denied" if decision.verdict is Verdict.DENY else None
 
+    # ── another Nerva (H246) ─────────────────────────────────────────────────
+
+    def _reachable(self) -> list[str]:
+        """Every address the egress client may dial: the peers', and those the owner gave for answers."""
+        try:
+            told = [target["url"] for target in self._registry().callbacks().values()]
+        except Exception:  # noqa: BLE001 - as unreadable as the peers
+            told = []
+        return [p["url"] for p in self._peers()] + told
+
+    async def _post(self, url: str, body: bytes, headers: dict, *, allow_lan: bool) -> tuple[int, dict]:
+        """One POST through the guarded client. ``(0, …)`` when there is no answer that can be read."""
+        from agents.core import estop
+        from agents.core.plugin_gate import set_dynamic_domains
+
+        if estop.is_engaged():
+            return 0, {"error": "estop_engaged"}
+        if is_lan_host(url_origin(url)[1]) and not allow_lan:
+            return 0, {"error": "lan_not_allowed"}
+        set_dynamic_domains(EGRESS_IDENTITY, self._reachable())
+        client = self._egress_client()
+        try:
+            response = await client.post(url, content=body, headers=headers, timeout=REQUEST_SECONDS)
+            answer = response.json() if len(response.content) <= MAX_ANSWER_BYTES else None
+            return response.status_code, answer if isinstance(answer, dict) else {}
+        except Exception as exc:  # noqa: BLE001 - every failure on the way means "not now"
+            logger.info("a2a: no answer from %s (type=%s)", url_origin(url)[1], type(exc).__name__)
+            return 0, {}
+        finally:
+            await client.close()
+
+    async def _signed_request(self, peer: dict, path: str, body: bytes, key: str) -> tuple[int, dict]:
+        """One signed POST to a path of the peer's own address."""
+        secret = await asyncio.to_thread(self._token, peer["peer_id"])
+        if not secret:
+            return 0, {"error": "credential_unavailable"}
+        headers = {**signed_headers(str(peer.get("known_as") or ""), secret, body), **({"Idempotency-Key": key} if key else {})}
+        return await self._post(peer["url"].rstrip("/") + path, body, headers, allow_lan=bool(peer.get("allow_lan")))
+
+    async def call_back(self, target: dict, peer_id: str, body: bytes) -> bool:
+        """Tell a peer what became of its task, at the address its owner asked for (H121). Whether it arrived."""
+        status, _answer = await self._post(target["url"], body, signed_headers(peer_id, str(target.get("secret") or ""), body),
+                                           allow_lan=bool(target.get("allow_lan")))
+        return 200 <= status < 300
+
+    def hear(self, known_as: str, body: bytes, signature: str, *, timestamp: str | None, nonce: str | None) -> int | None:
+        """What another Nerva tells by itself about tasks of this hub. None unless it is signed with the secret of a
+        peer that knows this hub as *known_as*."""
+        if not nonce or not timestamp:
+            return None
+        for peer in self._peers():
+            if peer.get("auth") != "signed" or peer.get("known_as") != known_as or not signature_holds(
+                    self._token(peer["peer_id"]) or "", body, signature, timestamp=timestamp, nonce=nonce):
+                continue
+            try:
+                said = json.loads(body)["tasks"]
+            except (ValueError, TypeError, KeyError, RecursionError):
+                return 0
+            return self.sent.hear(peer["peer_id"], said) if isinstance(said, dict) and len(said) <= MAX_ASKED else 0
+        return None
+
+    async def watch(self, tasks: Any = None) -> None:
+        """While the hub runs: deliver and ask (:meth:`A2ASent.check`), and tell the peers that want to be told."""
+        while True:
+            await asyncio.sleep(ASK_SECONDS / 4)
+            try:
+                if outbound_enabled():
+                    await self.sent.check()
+                    if tasks is not None:
+                        await tasks.sweep(self.call_back)
+            except Exception:  # noqa: BLE001 - the next look comes in a moment
+                logger.warning("the tasks between this hub and its peers could not be looked after", exc_info=True)
+
+    def _in_scope(self, work: Callable[[Any, Any], Any]) -> Any:
+        """Run *work(protocol, security)* of the vendored code with this hub's home and redactor."""
+        from agents.vendor.hermes.plugins.platforms.a2a import protocol, security
+        from agents.vendor.hermes_compat import a2a_shared
+
+        home = self._home_dir()
+        home.mkdir(parents=True, exist_ok=True)
+        with a2a_shared.bound_scope(a2a_shared.A2AScope(config={}, home=home, redact=self._redact)):
+            return work(protocol, security)
+
+    def _keep(self, peer_id: str, context: str, role: str, text: str, ident: str) -> None:
+        from agents.vendor.hermes_compat.a2a_shared import note_peer
+
+        def write(protocol: Any, _security: Any) -> None:
+            note_peer(peer_id)
+            protocol.persist_message(context, role, text, ident)
+        self._in_scope(write)
+
+    def _keep_answer(self, peer_id: str, context: str, text: str, ident: str) -> None:
+        self._keep(peer_id, context, "agent", self._redact(text), ident)
+
+    def asked_in(self, card: int) -> None:
+        """The chat of this turn, which asked for the call that *card* waits for."""
+        from agents.core.subagents import conversation_origin
+
+        self.sent.asked_in(card, conversation_origin())
+
+    # ── a message to one peer, or to several (H562) ──────────────────────────
+
+    def _outgoing(self, args: dict) -> tuple[str, str]:
+        """The text without credentials, and the conversation it goes on with."""
+        text = self._in_scope(lambda _protocol, security: security.redact_outbound(_text_arg(args, "message", "text", "task")))
+        context = _text_arg(args, "context_id", "contextId")
+        return text, context if _CONTEXT_RE.fullmatch(context) else ""
+
+    async def _give(self, peer: dict, text: str, context: str, agent: str, **row: Any) -> tuple[dict, dict]:
+        """A task for another Nerva: its row, and what to say about it now."""
+        sent = await self.sent.send(peer, text, context_id=context, agent=agent, **row)
+        await asyncio.to_thread(self._keep, peer["peer_id"], sent["context_id"], "user", text, sent["key"])
+        name, thread = sent["peer"], sent["context_id"]
+        said = {"waiting": f"{name} has the task (context {thread}). Its owner decides whether it is answered.",
+                "sending": f"{name} cannot be reached now. The task is sent again until it is there, for a day at most (context {thread}).",
+                }.get(sent["state"])
+        if said is None:
+            return sent, {"ok": False, "reason": "not_taken", "text": f"{name} did not take the task. {why_text(sent.get('why') or '')}"}
+        return sent, {"ok": True, "text": f"{said} The answer comes into this conversation. a2a_history reads it by the context."}
+
+    async def _send(self, tool: str, args: dict, targets: list[dict], peers: list[dict]) -> dict:
+        """The approved message. Each peer has a row of its own, all under the number of the card, so that the answers
+        come back together, one can be cancelled alone, and no peer can answer in the name of another."""
+        from agents.core.tool_rpc import running_card
+
+        text, context = self._outgoing(args)
+        card = running_card()
+        row = {"origin": self.sent.origin_of(card), "card": card}
+        places = asyncio.Semaphore(MAX_CONCURRENT)
+
+        async def one(peer: dict) -> dict:
+            if peer.get("auth") == "signed":
+                return (await self._give(peer, text, context, _text_arg(args, "remote_agent"), **row))[1]
+            key = self.sent.begin(peer, text, context_id=context, **row)
+            call = {"agent": peer["peer_id"], "message": text, **({"context_id": context} if context else {})}
+            return await self.sent.run(key, self._answered(TOOL_CALL, call, [peer], peers, places))
+
+        async def chosen(group: list[dict]) -> dict:
+            """``first`` and ``best``: the adopted client chooses one reply of several."""
+            named = {"peer_id": ",".join(p["peer_id"] for p in group), "name": ", ".join(p.get("name") or p["peer_id"] for p in group)}
+            return await self.sent.run(self.sent.begin(named, text, context_id=context, **row),
+                                       self._answered(tool, {**args, "message": text}, group, peers, places))
+
+        # Each call ran in a task of its own: what it read is marked here, in the turn that asked.
+        from agents.core.security.recall_taint import mark_turn_recall_tainted
+
+        if tool == TOOL_CALL:
+            answer = await one(targets[0])
+            if answer.get("tainted"):
+                mark_turn_recall_tainted()
+            return {**{key: value for key, value in answer.items() if key not in ("reply", "context_id")},
+                    "tool": tool, "peers": [targets[0]["peer_id"]]}
+        groups = [[peer] for peer in targets]
+        if _text_arg(args, "mode").lower() in ("first", "best"):
+            groups = [[p] for p in targets if p.get("auth") == "signed"] + [g for g in [[p for p in targets if p.get("auth") != "signed"]] if g]
+        answers = await asyncio.gather(*(one(group[0]) if len(group) == 1 else chosen(group) for group in groups))
+        out: dict[str, Any] = {"ok": any(answer.get("ok") for answer in answers), "tool": tool, "peers": [p["peer_id"] for p in targets]}
+        replies = [{"peer": ",".join(p["peer_id"] for p in group), "ok": bool(answer.get("ok")),
+                    "text": str(answer.get("text") or why_text(str(answer.get("reason") or "")))}
+                   for group, answer in zip(groups, answers, strict=True)]
+        out["replies"] = replies
+        out["text"] = "\n".join([f"Orchestrated '{_text_arg(args, 'capability')}' to {len(targets)} peer(s):",
+                                 *(line for reply in replies for line in (f"\n--- {reply['peer']} ---", reply["text"]))])
+        if refused := sorted({answer["detail"] for answer in answers if answer.get("reason") == "egress_refused"}):
+            out["refused"] = refused
+        if any(answer.get("tainted") for answer in answers):
+            out.update(tainted=True, taint_source=f"a2a:{','.join(out['peers'])}"[:120])
+            mark_turn_recall_tainted()
+        if not out["ok"]:
+            out["reason"] = "peer_error"
+        return out
+
+    async def _answered(self, tool: str, args: dict, targets: list[dict], peers: list[dict], places: asyncio.Semaphore) -> dict:
+        async with places:
+            return await self._run_vendored(tool, args, targets, peers)
+
+    async def ask(self, peer_id: str, text: str, *, agent: str = "", context_id: str = "") -> dict:
+        """The owner's own message to a peer, from the page or the terminal: its row. There is no card, for it is the
+        owner who asks. A call that answers in the same request goes on after this returns."""
+        from agents.core import estop
+
+        peers = self._peers()
+        try:
+            peer = self._one_peer(peers, peer_id)
+        except _Refused as refusal:
+            raise ValueError(refusal.reason) from None
+        if estop.is_engaged():
+            raise ValueError("estop_engaged")
+        if self._kernel_denial(TOOL_CALL, [peer], {"message": text}, "owner"):
+            raise ValueError("kernel_denied")
+        text, context = self._outgoing({"message": text, "context_id": context_id})
+        if peer.get("auth") == "signed":
+            return (await self._give(peer, text, context, agent))[0]
+        key = self.sent.begin(peer, text, context_id=context)
+        call = {"agent": peer["peer_id"], "message": text, **({"context_id": context} if context else {})}
+        work = asyncio.ensure_future(self.sent.run(key, self._run_vendored(TOOL_CALL, call, [peer], peers)))
+        self._own.add(work)
+        work.add_done_callback(lambda done: (self._own.discard(done), done.cancelled() or done.exception()))
+        return self.sent.row(key) or {}
+
     # ── one call ─────────────────────────────────────────────────────────────
 
     async def run(self, tool: str, args: dict, *, actor: str = "jarvis") -> dict:
@@ -364,6 +587,14 @@ class A2AOutbound:
             denied = self._kernel_denial(tool, targets, args, actor)
             if denied:
                 return _refused(tool, "kernel_denied", denied)
+        if tool in SENDING_TOOLS and targets and _text_arg(args, "message", "text", "task"):
+            try:
+                return await self._send(tool, args, targets, peers)
+            except ValueError as exc:            # too many messages that are not over yet
+                return _refused(tool, str(exc))
+        return await self._run_vendored(tool, args, targets, peers)
+
+    async def _run_vendored(self, tool: str, args: dict, targets: list[dict], peers: list[dict]) -> dict:
         vendored_tools, security = _vendored()
         handler = getattr(vendored_tools, tool)
         from agents.vendor.hermes_compat import a2a_shared, httpx, urllib
@@ -383,7 +614,7 @@ class A2AOutbound:
             if tool in NETWORK_TOOLS and targets:
                 from agents.core.plugin_gate import set_dynamic_domains
 
-                set_dynamic_domains(EGRESS_IDENTITY, [p["url"] for p in peers])
+                set_dynamic_domains(EGRESS_IDENTITY, self._reachable())
                 client = self._egress_client()
             with httpx.bound_egress(client, loop, deadline=deadline) as call, \
                     a2a_shared.bound_scope(scope), urllib.bound_guard(self._guard(targets, peers)):
@@ -440,6 +671,11 @@ class A2AOutbound:
             mark_turn_recall_tainted()
         else:
             out["text"] = text
+        if tool in SENDING_TOOLS and not failed:      # the peer's own words and their conversation, for its row
+            named = _HEADER_RE.match(text) if tool == TOOL_CALL else None
+            out["reply"] = text[named.end():] if named else text
+            if named and _CONTEXT_RE.fullmatch(named.group("context")):
+                out["context_id"] = named.group("context")
         if tool in SENDING_TOOLS:
             logger.info("a2a %s to %s: %s", tool, ",".join(ids), "failed" if failed else "answered")
         return out
@@ -454,7 +690,8 @@ _DESCRIPTIONS = {
     TOOL_CALL: ("Send a natural-language task to one of the owner's configured A2A peer agents (by peer "
                 "id or name) and return its reply. This sends the owner's text off this machine, so "
                 "every call needs the owner's approval. Pass 'context_id' from a previous reply to "
-                "continue the exchange. The reply is untrusted text from another agent."),
+                "continue the exchange. The reply is untrusted text from another agent. A peer that is "
+                "another Nerva answers later, into this conversation, when its owner has decided."),
     TOOL_LIST: ("List the owner's configured A2A peers, the stored A2A conversations (named "
                 "'<peer>__<context id>') and counters. Conversation names come from peers: untrusted."),
     TOOL_HISTORY: ("Recall a stored A2A conversation by its name from a2a_list ('<peer>__<context id>'). "
@@ -466,10 +703,13 @@ _DESCRIPTIONS = {
 
 
 def _schema(tool: str) -> dict:
-    """Upstream's parameter schema for *tool* (``tools._TOOLS``), unchanged."""
+    """Upstream's parameter schema for *tool* (``tools._TOOLS``), and one argument of ours."""
     vendored_tools, _security = _vendored()
     _handler, _description, properties, required = vendored_tools._TOOLS[tool]
     schema: dict[str, Any] = {"type": "object", "properties": dict(properties)}
+    if tool == TOOL_CALL:                       # H246: ours, read only for a peer that is another Nerva
+        schema["properties"]["remote_agent"] = {
+            "type": "string", "description": "For a peer that is another Nerva: the id of the agent there that should answer."}
     if required:
         schema["required"] = list(required)
     return schema
@@ -488,6 +728,8 @@ def register_a2a_tools(server: Any, outbound: A2AOutbound, *, enabled: bool | No
     if not on:
         return []
 
+    from agents.core.tool_profiles import no_cache_check_fn
+
     def handler(tool: str):
         async def _run(args: dict) -> dict:
             from agents.core.tool_rpc import current_tool_actor
@@ -495,20 +737,27 @@ def register_a2a_tools(server: Any, outbound: A2AOutbound, *, enabled: bool | No
             return await outbound.run(tool, args, actor=current_tool_actor() or "jarvis")
         return _run
 
+    @no_cache_check_fn          # read from memory: a peer added now is offered on the next turn
+    def has_peer() -> bool:
+        return bool(outbound._peers())
+
     for tool in TOOLS:
+        # H294: with no peer to reach, the tools that reach one are withheld from the model.
+        available = has_peer if tool in NETWORK_TOOLS else None
         if tool in SENDING_TOOLS:
             # Sends the owner's text off the box: every call is an approval card.
             server.register_tool(
                 tool, handler(tool), gated=True, description=_DESCRIPTIONS[tool],
                 input_schema=_schema(tool), untrusted_output=True, max_result_bytes=64_000,
-                capability_id=f"tool:{tool}", preflight=outbound.preflight(tool))
+                capability_id=f"tool:{tool}", preflight=outbound.preflight(tool), available=available,
+                on_queued=outbound.asked_in)
         else:
             # discover reads a peer's public card; list/history read local transcripts
             # (upstream appends them only while a gated call runs).
             server.register_tool(
                 tool, handler(tool), gated=False, description=_DESCRIPTIONS[tool],
                 input_schema=_schema(tool), untrusted_output=tool in PEER_TEXT_TOOLS,
-                max_result_bytes=64_000, capability_id=f"tool:{tool}", risk="read_only")
+                max_result_bytes=64_000, capability_id=f"tool:{tool}", risk="read_only", available=available)
     return list(TOOLS)
 
 

@@ -3,12 +3,69 @@ tokenizer.py — Token estimator for hybrid routing decisions.
 Uses tiktoken cl100k_base when available, conservative Unicode fallback otherwise.
 """
 
+from __future__ import annotations
 
-try:
-    import tiktoken
-    _ENCODING = tiktoken.get_encoding("cl100k_base")
-except Exception:
-    _ENCODING = None
+import contextlib
+import hashlib
+import tempfile
+from pathlib import Path
+
+_UNREAD = object()
+_ENCODING = _UNREAD
+#: The vocabulary in the data folder, and the digest the library itself holds it to.
+VOCABULARY_FILE = "token_vocabulary.tiktoken"
+VOCABULARY_SHA256 = "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+_MAX_BYTES = 8 * 1024 * 1024
+
+
+def _vocabulary(address: str, _digest: str | None = None) -> bytes:
+    """In the place of the library's own way, which asks the network by itself and keeps the answer in the temporary
+    folder only, so that it asks again whenever the computer has started. The hub keeps a copy of its own, and fetches
+    it once: the declared way out (H281), and not at all while everything has to stay local. Without it tokens are
+    estimated."""
+    from agents.core import outbound
+    from agents.core.env_config import env_flag
+    from agents.core.paths import data_path
+    from agents.core.persistence.private_file import atomic_private_write
+
+    kept = data_path(VOCABULARY_FILE)
+    of_the_library = Path(tempfile.gettempdir()) / "data-gym-cache" / hashlib.sha1(address.encode(), usedforsecurity=False).hexdigest()
+    for copy in (kept, of_the_library):
+        with contextlib.suppress(OSError):
+            words = copy.read_bytes()
+            if hashlib.sha256(words).hexdigest() == VOCABULARY_SHA256:
+                return words
+    if env_flag("JARVIS_STRICT_LOCAL", False):
+        raise OSError("not fetched: everything stays local")
+    words = b""
+    with outbound.download(address, "download:token-vocabulary", timeout=15.0) as body:
+        for piece in body:
+            words += piece
+            if len(words) > _MAX_BYTES:
+                raise OSError("this is not the vocabulary")
+    if hashlib.sha256(words).hexdigest() == VOCABULARY_SHA256:
+        with contextlib.suppress(OSError):
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            atomic_private_write(kept, lambda stage: stage.write_bytes(words))
+    return words
+
+
+def load_encoding():
+    """tiktoken's vocabulary, or None without it. Read once, when it is first wanted: it is fetched
+    from the network when no copy is here, and a command that counts
+    nothing (an offline import, a backup) must not connect anywhere. The hub reads it while it
+    starts (``orchestrator``), so no turn waits for it."""
+    global _ENCODING
+    if _ENCODING is _UNREAD:
+        try:
+            import tiktoken
+            import tiktoken.load
+
+            tiktoken.load.read_file_cached = _vocabulary
+            _ENCODING = tiktoken.get_encoding("cl100k_base")
+        except Exception:
+            _ENCODING = None
+    return _ENCODING
 
 
 #: H297 — what one attached image costs the context window: about what a provider
@@ -19,9 +76,23 @@ except Exception:
 IMAGE_TOKEN_COST = 1_600
 
 
+class MessageOfSize(str):
+    """A stand-in for a message of *tokens* tokens, to ask the router where one would go
+    (H208) without building half a megabyte of text. Its own text is empty."""
+
+    tokens: int
+
+    def __new__(cls, tokens: int) -> MessageOfSize:
+        self = super().__new__(cls)
+        self.tokens = tokens
+        return self
+
+
 def estimate_tokens(text: str) -> int:
-    if _ENCODING:
-        return len(_ENCODING.encode(text))
+    if isinstance(text, MessageOfSize):
+        return text.tokens
+    if encoding := load_encoding():
+        return len(encoding.encode(text))
     # ASCII prose keeps the historical estimate. Without a tokenizer, count
     # each non-ASCII UTF-8 byte conservatively: rare Unicode can consume several
     # tokens per character and must not bypass a known context-window limit.

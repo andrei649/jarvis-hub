@@ -23,6 +23,7 @@ from types import MappingProxyType
 
 from agents.core.env_config import env_str
 
+from . import auxiliary_chain
 from .auxiliary_recovery import (
     auxiliary_temperature_recovery_scope,
     may_omit_rejected_output_cap,
@@ -30,7 +31,7 @@ from .auxiliary_recovery import (
 from .base import THINKING_EXHAUSTED_REPLY, LMStudioBackend, OllamaBackend, is_auto_max_tokens
 from .data_handling import auxiliary_request_scope
 from .job_selection import SelectionError, current_selection
-from .model_config import DEFAULT_LOCAL_MODEL
+from .model_config import DEFAULT_AGENT_MODEL, DEFAULT_LOCAL_MODEL
 
 
 class AuxiliaryConfigError(ValueError):
@@ -38,13 +39,28 @@ class AuxiliaryConfigError(ValueError):
 
 
 class AuxiliaryBackendFailure(RuntimeError):
-    """The local backend answered a one-shot with its fixed failure text, not an answer."""
+    """The local backend answered a one-shot with its fixed failure text (*reply*), not an answer."""
 
+    def __init__(self, message: str, reply: str = ""):
+        super().__init__(message)
+        self.reply = reply
+
+
+class TaskServerUnavailable(RuntimeError):
+    """The local server the owner chose for this task cannot be used; no other one is asked."""
+
+    def __init__(self, provider: str, place: str, why: str):
+        super().__init__(why)
+        self.provider, self.place = provider, place
+
+
+#: H261: the local servers a task can be sent to by name, whichever of them serves the chat.
+TASK_SERVERS: Mapping[str, str] = MappingProxyType({"lm-studio": "LM Studio", "ollama": "Ollama"})
 
 _TASKS: Mapping[str, tuple[str, str, bool]] = MappingProxyType({
     "session_title": ("JARVIS_AUX_SESSION_TITLE_MODEL", DEFAULT_LOCAL_MODEL, True),
     "query_rewrite": ("JARVIS_AUX_QUERY_REWRITE_MODEL", DEFAULT_LOCAL_MODEL, True),
-    "review": ("JARVIS_AUX_REVIEW_MODEL", "google/gemma-4-31b-a4b", True),
+    "review": ("JARVIS_AUX_REVIEW_MODEL", DEFAULT_AGENT_MODEL, True),
     "compression": ("JARVIS_AUX_COMPRESSION_MODEL", DEFAULT_LOCAL_MODEL, True),
     "acquisition_capability": ("JARVIS_AUX_ACQUISITION_CAPABILITY_MODEL", "local", False),
     "acquisition_draft": ("JARVIS_AUX_ACQUISITION_DRAFT_MODEL", "local", False),
@@ -60,14 +76,28 @@ def _model_override(raw: str) -> str:
     return raw.strip(" ")
 
 
+def _parts(value: object) -> tuple[object, object]:
+    """``(provider, model)`` of one saved choice: a model ID alone follows the chat's local
+    server, ``{"provider", "model"}`` names the server (H261)."""
+    if type(value) is dict and set(value) == {"provider", "model"}:
+        return value["provider"], value["model"]
+    return None, value
+
+
+def _choice_valid(value: object) -> bool:
+    provider, model = _parts(value)
+    return ((type(value) is not dict or isinstance(provider, str) and provider in TASK_SERVERS)
+            and isinstance(model, str) and bool(model.strip(" "))
+            and model == model.strip(" ") and not _model_invalid(model))
+
+
 def auxiliary_models_problem(value: object) -> str | None:
     """The saved task map uses the same bounded model IDs as environment overrides."""
     if (type(value) is not dict or len(value) > len(_TASKS)
-            or any(not isinstance(task, str) or task not in _TASKS
-                   or not isinstance(model, str) or not model.strip(" ")
-                   or model != model.strip(" ") or _model_invalid(model)
-                   for task, model in value.items())):
-        return "auxiliary_models: expected known task names mapped to non-empty model IDs of at most 256 printable characters"
+            or any(not isinstance(task, str) or task not in _TASKS or not _choice_valid(choice)
+                   for task, choice in value.items())):
+        return ("auxiliary_models: expected known task names mapped to non-empty model IDs of at most 256 printable "
+                'characters, or to {"provider": "lm-studio" or "ollama", "model": ID}')
     return None
 
 
@@ -75,11 +105,11 @@ def _model_invalid(model: str) -> bool:
     return len(model) > 256 or not model.isprintable()
 
 
-def _saved_choices() -> tuple[dict[str, str], set[str]]:
+def _saved_choices() -> tuple[dict[str, str | dict], set[str]]:
     """Read the selected profile without creating a store for an untouched profile."""
     from agents.core import managed_scope, settings_db
 
-    pin = managed_scope.setting_pin("llm", "auxiliary_models")
+    pin = settings_db.pin_in_force("llm", "auxiliary_models", managed_scope.setting_pin("llm", "auxiliary_models"))
     if pin is not None and auxiliary_models_problem(pin[0]):
         raise AuxiliaryConfigError("invalid managed auxiliary model settings")
     if Path(settings_db.DB_PATH).exists():
@@ -97,21 +127,22 @@ def _saved_choices() -> tuple[dict[str, str], set[str]]:
     return {**saved, **pinned}, set(pinned)
 
 
-def _task_choice(task: str, lookup: Callable[[str], str], saved: Mapping[str, str],
+def _task_choice(task: str, lookup: Callable[[str], str], saved: Mapping[str, str | dict],
                  pinned: set[str]) -> dict[str, str | None]:
     name, fallback, _ = _TASKS[task]
     override = _model_override(lookup(name))
+    provider = None     # the server the owner named, or None for the one that serves the chat
     if task in pinned:
-        model, source = saved[task], "managed setting"
+        (provider, model), source = _parts(saved[task]), "managed setting"
     elif override:
         model, source = override, "environment"
     elif task in saved:
-        model, source = saved[task], "profile"
+        (provider, model), source = _parts(saved[task]), "profile"
     elif task == "session_title":
         model, source = fallback, "default"
     else:
         model, source = None, "active model"
-    return {"task": task, "model": model, "source": source,
+    return {"task": task, "provider": provider, "model": model, "source": source,
             "fallback": fallback, "env_name": name}
 
 
@@ -151,8 +182,9 @@ _ONESHOT_USAGE: dict[str, dict] = {}
 _ONESHOT_LOCK = threading.Lock()
 
 
-def _direct_local_request_check(router, backend, model, prompt, system, max_tokens, temperature):
-    """Bind a private auxiliary prompt to its owned loopback HTTPX route."""
+def _direct_local_request_check(selected_backend, backend, model, prompt, system, max_tokens, temperature):
+    """Bind a private auxiliary prompt to its owned loopback HTTPX route. ``selected_backend()``
+    names the connection the route has now."""
     from .data_handling import DataHandlingRefused
     from .direct_transport import require_direct_async_transport
     from .model_roles import public_local_origin, same_origin
@@ -177,7 +209,7 @@ def _direct_local_request_check(router, backend, model, prompt, system, max_toke
 
     def request_check(request):
         try:
-            selected = router.local_backend
+            selected = selected_backend()
         except Exception as exc:
             raise DataHandlingRefused("private auxiliary backend changed") from exc
         current_hooks = client.event_hooks.get("request", [])
@@ -228,12 +260,53 @@ def resolve_auxiliary_model(
     task: str, active_model: str | None, *, env: Mapping[str, str] | None = None,
 ) -> str:
     """Resolve one task's model from managed, environment, profile and fallback layers."""
+    return _resolve(task, active_model, env)[1]
+
+
+def _resolve(task: str, active_model: str | None, env: Mapping[str, str] | None = None) -> tuple[str | None, str]:
+    """``(provider, model)`` of the task from one reading of the settings."""
     if not isinstance(task, str) or task not in _TASKS:
         raise AuxiliaryConfigError("unknown auxiliary task")
     lookup = env_str if env is None else lambda name: env.get(name, "")
     saved, pinned = _saved_choices()
     choice = _task_choice(task, lookup, saved, pinned)
-    return choice["model"] or active_model or choice["fallback"]
+    return choice["provider"], choice["model"] or active_model or choice["fallback"]
+
+
+# ── H261: the server of a task ────────────────────────────────────────────────────
+
+def task_provider(task: str) -> str | None:
+    """The local server the owner named for *task*, or None when it follows the chat's."""
+    return _resolve(task, None)[0]
+
+
+def server_url(router, provider: str) -> str:
+    """The address this hub has for a local server. Nothing is contacted or connected."""
+    return str(getattr(router, {"lm-studio": "lm_studio_url", "ollama": "ollama_url"}[provider], "") or "")
+
+
+def server_backend(router, provider: str | None):
+    """The connection of a task: the chat's local server, or the one named for the task. A
+    named server that is not on this machine is refused, and never replaced by the other."""
+    if provider is None:
+        return router.local_backend
+    from .auxiliary_routes import public_origin
+    from .model_roles import public_local_origin
+
+    name, find = TASK_SERVERS[provider], getattr(router, "task_backend", None)
+    backend = find(provider) if callable(find) else None
+    if backend is None:
+        raise TaskServerUnavailable(provider, public_origin(server_url(router, provider)),
+                                    f"this hub has no connection to {name}")
+    if not public_local_origin(str(backend.base_url)):
+        raise TaskServerUnavailable(provider, public_origin(backend.base_url),
+                                    f"{name} was chosen for this task and its address is not on this machine")
+    return backend
+
+
+def task_backend(router, task: str):
+    """The connection *task* would use now; raises RuntimeError when there is none."""
+    return server_backend(router, task_provider(task))
 
 
 def _auxiliary_wire_model(backend, model: str) -> str:
@@ -255,20 +328,58 @@ def json_schema_supported(backend, model: str) -> bool:
 def local_json_schema_supported(router, task: str) -> bool:
     """The same question for the local backend and the model ``task`` would run on now."""
     active_model = None if task == "session_title" else getattr(router, "active_model", None)
-    return json_schema_supported(router.local_backend, resolve_auxiliary_model(task, active_model))
+    provider, model = _resolve(task, active_model)
+    return json_schema_supported(server_backend(router, provider), model)
 
 
-def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False):
-    """Bind one local route; private calls also bind the final HTTP request."""
+def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False, charge: bool = True,
+                            on_model: Callable[[str], None] | None = None):
+    """Bind one local route; private calls also bind the final HTTP request.
+
+    H635: when its model fails, the owner's list for this task is asked in order, local
+    models only; *on_model* is told which model answered.
+
+    H379: what the call used goes to the task's own row of the cost ledger, except where
+    the caller charges it itself (``review`` and ``/btw``, to their conversation)."""
+    options = {"private_direct": private_direct, "charge": charge}
+    backend, model, chosen, missing = own_call(router, task, **options)
+    if missing is not None and not auxiliary_chain.has_local_row(router, task):
+        auxiliary_chain.note_missing(task, model, missing)
+        raise missing     # H635: with a list, it may name a server the hub does have
+
+    async def generate(**request) -> str:
+        steps = auxiliary_chain.local_steps(router, task, request, **options)
+        first = auxiliary_chain.chosen_step(backend, model, chosen, missing, request)
+        if not steps and chosen is not None:
+            return await auxiliary_chain.ask_alone(task, first, request.get("on_token"))
+        return await auxiliary_chain.in_order(router, task, [first, *steps], on_token=request.get("on_token"),
+                                              on_model=on_model)
+
+    return generate
+
+
+def own_call(router, task: str, **options):
+    """``(backend, model, call, missing)`` for the task's own local model, on the server the
+    owner named for it (H261) or the chat's. Without that server *missing* is the reason, and
+    there is no backend or call."""
     if not isinstance(task, str) or task not in _TASKS:
         raise AuxiliaryConfigError("unknown auxiliary task")
-    private_direct = private_direct or task == "review"
-    exclude_job_pins = _TASKS[task][2]
-    if exclude_job_pins and current_selection() is not None:
+    if _TASKS[task][2] and current_selection() is not None:
         raise SelectionError("job model pins exclude auxiliary calls")
     active_model = None if task == "session_title" else getattr(router, "active_model", None)
-    model = resolve_auxiliary_model(task, active_model)
-    backend = router.local_backend
+    provider, model = _resolve(task, active_model)
+    try:
+        backend = server_backend(router, provider)
+    except RuntimeError as exc:
+        return None, model, None, exc
+    return backend, model, local_call(router, task, backend, model, lambda: server_backend(router, provider),
+                                      **options), None
+
+
+def local_call(router, task: str, backend, model: str, selected_backend, *, private_direct: bool, charge: bool):
+    """One request of *task* to one local model, with every check of the auxiliary rail."""
+    private_direct = private_direct or task == "review"
+    exclude_job_pins = _TASKS[task][2]
     wire_model = _auxiliary_wire_model(backend, model)
 
     async def generate(*, system: str, prompt: str, max_tokens: int,
@@ -281,11 +392,26 @@ def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False):
         if task in {"session_title", "query_rewrite", "soul_description"} and "qwen3" in model.lower():
             prompt = f"{prompt}\n/no_think"
         request_check = (_direct_local_request_check(
-            router, backend, wire_model, prompt, system, max_tokens, temperature)
+            selected_backend, backend, wire_model, prompt, system, max_tokens, temperature)
                          if task == "soul_description" or private_direct else None)
+        from .auxiliary_routes import metered
+
+        if not charge or task == "review":
+            return await run(system, prompt, max_tokens, temperature, summary_idle, on_token,
+                             json_schema, recover_reasoning, prefer_no_think, request_check)
+        with metered(task, wire_model, "local") as meter:
+            answer = await run(system, prompt, max_tokens, temperature, summary_idle, on_token,
+                               json_schema, recover_reasoning, prefer_no_think, request_check)
+            meter.dispatched = max(1, len(meter.usages))    # answered: at least one request went out
+            return answer
+
+    async def run(system, prompt, max_tokens, temperature, summary_idle, on_token,
+                  json_schema, recover_reasoning, prefer_no_think, request_check) -> str:
+        from agents.core.session_runtime import answering
         from agents.core.turn_usage import model_usage_scope
-        with auxiliary_request_scope(router, backend, model, role=task,
-                                     request_check=request_check), model_usage_scope(model=wire_model, route="local"):
+        with answering(False), auxiliary_request_scope(
+                router, backend, model, role=task, request_check=request_check), model_usage_scope(
+                model=wire_model, route="local"):
             if task == "compression":
                 from agents.core.compaction_hold import DEFAULT_IDLE, stream_summary
 
@@ -314,7 +440,7 @@ def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False):
             from .request_context import primary_ollama_no_think
 
             def check_selection():
-                if router.local_backend is not backend or current_selection() is not None:
+                if selected_backend() is not backend or current_selection() is not None:
                     raise SelectionError("local model selection changed during reasoning selection")
 
             # A short Workshop card can time out before a reasoning-only reply reaches recovery.
@@ -392,6 +518,7 @@ async def run_oneshot(
     max_tokens: int = DEFAULT_ONESHOT_TOKENS, temperature: float = 0.2,
     on_token: Callable[[str], Awaitable[None] | None] | None = None,
     private_direct: bool = False, recover_reasoning: bool = False, prefer_no_think: bool = False,
+    on_model: Callable[[str], None] | None = None,
 ) -> str:
     """One stateless side call on the auxiliary rail (Hermes' ``run_oneshot``).
 
@@ -406,6 +533,7 @@ async def run_oneshot(
     ``on_token`` streams the answer through the same guarded scope. ``private_direct``
     requires the approved loopback adapter and checks the final unstreamed request;
     Ollama uses its atomic ``:local`` selector so remote aliases cannot answer.
+    ``on_model`` is told which model answered.
     """
     if not isinstance(purpose, str) or _PURPOSE.fullmatch(purpose) is None:
         raise AuxiliaryConfigError("one-shot purpose must be a short lowercase label")
@@ -423,8 +551,14 @@ async def run_oneshot(
         raise AuxiliaryConfigError("one-shot temperature must be a number in 0..2")
     prompt_chars = len(prompt) + len(system)
     model = None
+
+    def served(name):
+        nonlocal model
+        model = name
+
     try:
-        generate = prepare_local_auxiliary(router, "oneshot", private_direct=private_direct)
+        generate = prepare_local_auxiliary(router, "oneshot", private_direct=private_direct,
+                                           charge=purpose != "btw", on_model=served)
         model = resolve_auxiliary_model("oneshot", getattr(router, "active_model", None))
         options = {"recover_reasoning": True} if recover_reasoning else {}
         if prefer_no_think:
@@ -436,13 +570,15 @@ async def run_oneshot(
         from .base import is_backend_failure_reply
 
         if is_backend_failure_reply(answer):
-            raise AuxiliaryBackendFailure("the local model did not answer")
+            raise AuxiliaryBackendFailure("the local model did not answer", answer)
     except asyncio.CancelledError:
         raise            # a cancelled call is neither answered nor refused
     except Exception:
         _record_oneshot(purpose, prompt_chars=prompt_chars, max_tokens=max_tokens,
                         model=model, answered=False)
         raise
+    if on_model is not None and model is not None:
+        on_model(model)
     _record_oneshot(purpose, prompt_chars=prompt_chars, max_tokens=max_tokens,
                     model=model, answered=True)
     return answer
@@ -454,7 +590,7 @@ async def resolve_btw_fork_budget(router) -> int:
     ``context_window(model)``; the family table only when neither answers."""
     window = None
     try:
-        backend = getattr(router, "local_backend", None)
+        backend = task_backend(router, "oneshot")
     except Exception:  # noqa: BLE001 — no local backend: the fork itself will say so
         backend = None
     try:
@@ -509,8 +645,13 @@ async def run_side_fork(router, conversation: str, question: str, *, system: str
     system = _bounded_text(system, name="system", required=False)
     prompt = f"Conversation:\n{conversation}\n\nQuestion about this conversation: {question}"
     model = None
+
+    def served(name):
+        nonlocal model
+        model = name
+
     try:
-        generate = prepare_local_auxiliary(router, "oneshot")
+        generate = prepare_local_auxiliary(router, "oneshot", charge=False, on_model=served)
         model = resolve_auxiliary_model("oneshot", getattr(router, "active_model", None))
         answer = await generate(system=system, prompt=prompt, max_tokens=max_tokens,
                                 temperature=temperature)

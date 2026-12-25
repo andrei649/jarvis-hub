@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 from agents.core.paths import data_path
+from agents.core.security.log_redaction import scrub_record
 
 logger = logging.getLogger("jarvis.learning")
 
@@ -223,11 +224,14 @@ class LearningLoop:
         path = self.db_path / f"{record.agent_id}.jsonl"
         record_dict = asdict(record)
         record_dict["metadata"] = dict(record_dict.get("metadata", {}))
+        record_dict = scrub_record(record_dict)      # H495
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record_dict, ensure_ascii=False) + "\n")
 
     def _load(self):
         for path in sorted(self.db_path.glob("*.jsonl")):
+            if ".json." in path.name:
+                continue      # a ledger's own journal in the same folder (memory_proposals.json.reasons.jsonl)
             try:
                 with open(path, "r", encoding="utf-8") as f:
                     for line in f:

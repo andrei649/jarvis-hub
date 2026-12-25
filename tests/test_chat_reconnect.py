@@ -500,8 +500,9 @@ async def test_non_streaming_command_returns_created_instance(hub):
 
 
 @pytest.mark.asyncio
-async def test_fast_sender_is_backpressured_while_detached(hub):
+async def test_fast_sender_is_backpressured_while_detached(hub, monkeypatch):
     client, state = hub
+    monkeypatch.setattr(relay, "_MAX_BYTES", 64 * 1024)
     produced = 0
 
     async def fast(message, channel, on_token, **kwargs):
@@ -516,7 +517,11 @@ async def test_fast_sender_is_backpressured_while_detached(hub):
 
     web.orch.handle_input_stream = fast
     await asyncio.wait_for(drop_after_start(state), 4)
-    assert produced < 5000
+    before = -1
+    while before != produced:
+        before = produced
+        await asyncio.sleep(0.05)
+    assert 0 < produced < 1000
     assert (await client.post(DISCARD, headers=HEADERS)).is_success
     await asyncio.wait_for(state.stopped.wait(), 4)
 

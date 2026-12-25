@@ -19,10 +19,14 @@ keyring; SSH with ssh-keygen where it is installed), nothing faked about git:
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import importlib.metadata
 import json
 import os
 import shutil
 import subprocess
+import sys
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -550,7 +554,8 @@ def test_the_irreversible_tier_knows_the_update_kinds():
 def test_the_cli_has_the_update_verbs():
     from agents.cli.nerva import build_parser, command_tree
 
-    assert command_tree(build_parser())["update"] == ["apply", "plan", "rollback", "status", "trust"]
+    assert command_tree(build_parser())["update"] == ["apply", "plan", "repair", "rollback", "status",
+                                                       "trust"]
 
 
 def test_status_reads_without_a_receipt(upd):
@@ -647,6 +652,113 @@ def test_the_rollback_removes_the_packages_the_new_lock_added(upd, monkeypatch):
     assert _head(upd) == before and removed == [["new-pkg"]]          # never pip itself
     hub_update_apply._BOOT["commit"] = None
     assert hub_update_apply.on_boot()["result"] == "rolled_back"
+
+
+def _wheel(registry: Path, name: str, version: str, module: str, script: str = "") -> str:
+    """Put a small pure-Python wheel in a local package index (PEP 503) and return its lock line."""
+    dist, info = name.replace("-", "_"), f"{name.replace('-', '_')}-{version}.dist-info"
+    members = {f"{module}.py": f"VERSION = {version!r}\n\n\ndef main():\n    import sys\n    print(sys.prefix)\n",
+               f"{info}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+               f"{info}/WHEEL": "Wheel-Version: 1.0\nGenerator: t\nRoot-Is-Purelib: true\nTag: py3-none-any\n"}
+    if script:
+        members[f"{info}/entry_points.txt"] = f"[console_scripts]\n{script} = {module}:main\n"
+    rows = [f"{path},," for path in (*members, f"{info}/RECORD")]
+    page = registry / name
+    page.mkdir(parents=True, exist_ok=True)
+    wheel = page / f"{dist}-{version}-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for path, text in members.items():
+            archive.writestr(path, text)
+        archive.writestr(f"{info}/RECORD", "\n".join(rows) + "\n")
+    links = "".join(f'<a href="{found.name}">{found.name}</a>\n' for found in sorted(page.glob("*.whl")))
+    (page / "index.html").write_text(links, encoding="utf-8")
+    return f"{name}=={version} --hash=sha256:{hashlib.sha256(wheel.read_bytes()).hexdigest()}\n"
+
+
+def _installed(venv: Path) -> dict[str, str]:
+    """Every installed file of an environment with its content hash, byte-code caches aside."""
+    return {path.relative_to(venv).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in venv.rglob("*") if path.is_file() and "__pycache__" not in path.parts}
+
+
+def _packages(venv: Path) -> dict[str, str]:
+    return {dist.metadata["Name"]: dist.version
+            for site in venv.rglob("site-packages") for dist in importlib.metadata.distributions(path=[str(site)])}
+
+
+def test_an_optional_tool_and_a_rolled_back_update_leave_the_locked_environment_as_it_was(upd, monkeypatch):
+    """Real pip on a real environment, with a package index in a local folder and no network.
+
+    1. the installer builds the environment from the lock; 2. an optional tool that needs pip is
+    approved, fails, is approved again and works; 3. an update changes the lock and is rolled back.
+    """
+    from agents import web
+    from agents.core.codeintel.lsp import confine
+    from agents.core.codeintel.lsp import install as lsp_install
+    from agents.core.codeintel.lsp import manager as lsp_manager
+    from scripts import bootstrap
+
+    registry = upd.tmp / "simple"
+    base_1, base_2 = (_wheel(registry, "nerva-base", v, "nerva_base") for v in ("1.0", "2.0"))
+    kept, added = _wheel(registry, "nerva-kept", "3.0", "nerva_kept"), _wheel(registry, "nerva-added", "1.0", "nerva_added")
+    first = _publish(upd, version="1.0.1", files={"requirements-beta.lock": base_1 + kept, ".gitignore": ".venv/\n"})
+    _run(upd.work, "merge", "-q", "--ff-only", first, env=upd.env)
+
+    # 1. The locked install, by the installer people run.
+    monkeypatch.setenv("PIP_INDEX_URL", registry.as_uri())
+    assert bootstrap.main(["--root", str(upd.work), "--skip-smoke", "--json"]) == 0
+    venv, python = upd.work / ".venv", bootstrap.venv_python(upd.work)
+    # The update runs pip without this process's PIP_ variables: it reads the environment's own file.
+    (venv / ("pip.ini" if os.name == "nt" else "pip.conf")).write_text(
+        f"[global]\nindex-url = {registry.as_uri()}\n", encoding="utf-8")
+    original, listed = _installed(venv), _packages(venv)
+    assert (listed["nerva-base"], listed["nerva-kept"]) == ("1.0", "3.0")
+    # From here on this process is a hub that runs from that environment.
+    monkeypatch.setattr(sys, "executable", str(python))
+    monkeypatch.setattr(sys, "prefix", str(venv))
+
+    # 2. The optional tool. No sandbox here: what keeps it out of the environment is the install itself.
+    monkeypatch.setenv("JARVIS_LSP", "1")
+    monkeypatch.setenv("JARVIS_LSP_REQUIRE_SANDBOX", "0")
+    monkeypatch.setattr(confine, "_bwrap", lambda: None)
+    monkeypatch.setitem(lsp_install.REGISTRIES, "pip", registry.as_uri())
+    monkeypatch.setattr(web, "orch", upd.orch)
+    monkeypatch.setattr(lsp_manager, "_MANAGER", None)
+    tools = lsp_manager.get_manager().tools
+    assert not tools.is_relative_to(venv)
+
+    def install_pylsp() -> dict:
+        queued = upd.client.post("/api/codeintel/lsp/install", json={"server": "pylsp"}, headers=ADMIN)
+        assert queued.status_code == 202, queued.text
+        return _accept(upd, queued.json()["task_id"])
+
+    failed = install_pylsp()                                     # the index does not have it yet
+    assert failed["status"] == "failed" and failed["reason"] == "exit 1", failed
+    assert _installed(venv) == original
+    _wheel(registry, "python-lsp-server", "1.12.0", "pylsp", script="pylsp")
+    assert install_pylsp()["status"] == "ok"
+    assert _packages(tools / "venv" / "pylsp")["python-lsp-server"] == "1.12.0"
+    server = lsp_install.install_state(tools)["pylsp"]["binary"]
+    ran = subprocess.run([server], capture_output=True, text=True, check=True, timeout=60)
+    assert Path(ran.stdout.strip()).resolve() == (tools / "venv" / "pylsp").resolve()
+    assert _installed(venv) == original and _packages(venv) == listed
+
+    # 3. An update with another lock, checked after its restart, then rolled back by the owner.
+    before = _head(upd)
+    target = _publish(upd, files={"requirements-beta.lock": base_2 + kept + added})
+    _pin(target)
+    assert _accept(upd, _request_apply(upd)["task_id"])["status"] == "ok"
+    updated = _packages(venv)
+    assert (updated["nerva-base"], updated["nerva-kept"], updated["nerva-added"]) == ("2.0", "3.0", "1.0")
+    hub_update_apply.verify_after_restart(lambda: {"ready": True, "version": "1.1.0", "commit": target},
+                                          deadline=1, sleep=lambda s: None)
+    queued = upd.client.post("/api/admin/ops/update/rollback", headers=ADMIN, json={"restore_data": False})
+    assert queued.status_code == 202, queued.text
+    assert _accept(upd, queued.json()["task_id"])["status"] == "ok"
+    assert _head(upd) == before
+    assert _packages(venv) == listed
+    assert _installed(venv) == original
+    assert _packages(tools / "venv" / "pylsp")["python-lsp-server"] == "1.12.0"       # the tool stays
 
 
 def test_restoring_an_older_backup_keeps_the_live_update_trust_and_receipts(upd, tmp_path):

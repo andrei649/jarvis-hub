@@ -383,7 +383,8 @@ def test_the_hub_name_check_is_a_lookup_and_the_getter_builds_no_string(clean, m
 
     assert env_config._OTHER["JARVIS_HARDENED"] == "NERVA_HARDENED" and env_config._OTHER["NERVA_PORT"] == "JARVIS_PORT"
     assert len(env_config._OTHER) == 2 * len(env_config.HUB_ENV_SUFFIXES)
-    built = {instruction.opname for instruction in dis.get_instructions(env_config._read)}
+    built = {instruction.opname for getter in (env_config._read, env_config._read_raw)      # H272: two steps
+             for instruction in dis.get_instructions(getter)}
     assert not built & {"BINARY_SLICE", "BUILD_STRING", "FORMAT_VALUE", "BINARY_SUBSCR", "BINARY_OP"}
     clean.setenv("JARVIS_HARDENED", "1")
     reads = []

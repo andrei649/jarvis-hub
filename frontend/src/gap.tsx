@@ -8,37 +8,49 @@ import { internalLink } from './base-path';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { FIRST_RUN_DISMISS_KEY } from './onboarding-state';
 import { CONSOLE_PANEL_MAP } from './console-routes';
-import { routeHref } from './hud-routing';
+import { navigatePage, pageHref, routeHref } from './hud-routing';
+import { failureWords, surelyRefused } from './failure-words';
 import { apiGet, apiPost, apiPut, apiPatch, apiDelete, actionFailures, onActionFailure, clearActionFailures } from './api/client';
 import { isKillSwitchState } from './api/actions';
 import { localModelStatus } from './api/live';
 import { ownerSignedIn } from './api/owner-session';
+import { LearningNote, reviewsToday } from './learning-review';
 import { approvalModeNote } from './api/loaders';
-import { setAgentAutonomyMode, agentModeRefusalNote } from './api/actions';
+import { setAgentAutonomyMode, setRoomApprovalMode, agentModeRefusalNote } from './api/actions';
 import { OperatorPanel } from './operator-panel';
 import { CoachPanel } from './panels/coach';
 import { DocsPanel, docHref, sectionIndex } from './panels/docs';
 import { AppearancePanel } from './panels/appearance';
+import { AuthProfilesPanel } from './panels/auth-profiles';
+import { ProcessesPanel } from './panels/processes';
 import { WebhooksPanel } from './panels/webhooks';
 import { McpPanel } from './panels/mcp';
 import { SavedFacts } from './panels/saved-facts';
+import { SearchMemoryPlaces } from './panels/search-memory';
 import { LongTermMemoryPanel } from './panels/long-term-memory';
 import { MemoryApprovalScope, MemoryRemovalReview, memoryApprovalScope, useRomanian } from './panels/memory-removal';
 import { SessionUsage } from './panels/session-usage';
+import { SkillManagerPanel } from './panels/skill-manager';
 import { SkillSwitchesPanel } from './panels/skill-switches';
+import { SkillCuratorPanel } from './panels/skill-curator';
+import { SkillLedger } from './panels/skill-ledger';
 import { ProviderCheckPanel } from './panels/provider-check';
 import { ProviderQuotaPanel } from './panels/provider-quota';
 import { InspectorPanel } from './panels/inspector';
 import { refusalText } from './soul-edit';
 import { ConfirmAction, RISK_TIER } from './confirm';
 import { LogsPanel } from './panels/logs';
-import { BackupRowActions, BackupUpload, CheckpointList, StagedRestore } from './panels/backup-transfer';
+import { backupMadeNote, backupNotMadeNote, BackupRowActions, BackupUpload, CheckpointList, StagedRestore } from './panels/backup-transfer';
+import { ERASE_CHATS_KIND, ErasedChats } from './panels/erase-chats';
 import { SessionsPanel } from './panels/sessions';
-import { ResetAll, ResetCategory, SettingsSearch, SettingsTransfer, UndoReset, settingMatches, shown as shownSetting } from './panels/settings-tools';
+import { OpsActionLog } from './panels/ops-action-log';
+import { OwnerConfig } from './panels/owner-config';
+import { ResetAll, ResetCategory, SettingsSearch, SettingsTransfer, UndoReset, linkedSetting, settingHref, settingMatches, shown as shownSetting, storedKeys } from './panels/settings-tools';
 import { useSelectionGuard, type GuardFlags } from './selection-guard';
 import { PLANS_PATH, PlansInFlight } from './panels/plans';
 import { SKILL_CHANGES_PATH, SkillChangesInbox } from './panels/skill-changes';
-import { BatchReferences, SKILL_BATCHES_PATH, SkillBatchEditor, SkillBatchesInbox, SkillConsolidation } from './panels/skill-batches';
+import { TOOL_CARDS_PATH, ToolCardsInbox, toolCards } from './panels/tool-cards';
+import { BatchReferences, SKILL_BATCHES_PATH, SkillBatchEditor, SkillBatchesInbox, SkillConsolidation, SkillConsolidations, SKILL_CONSOLIDATIONS_PATH } from './panels/skill-batches';
 import { RETENTION_KIND, RetentionBanner, RetentionCard, refusedWhy, saveOrder, sentFor } from './panels/retention';
 import { VOICE_COMMAND_KIND, VoiceCommandCard, VoiceCommands } from './panels/voice-commands';
 import { CodeIntelPanel } from './panels/codeintel';
@@ -49,7 +61,9 @@ import { editValid } from './api/images';
 import { ImageRegionProof } from './panels/image-region';
 import { KanbanView } from './panels/kanban/KanbanView';
 import { MarketplaceAdminPanel } from './panels/marketplace-admin';
+import { ProfileBundlesPanel } from './panels/profile-bundles';
 import { MarketplacePanel } from './panels/marketplace-versions';
+import { knownZones, showDateTime, showHour } from './clock';
 export { MarketplacePanel } from './panels/marketplace-versions';
 import { SecuritySkillsMapPanel } from './panels/security-skills-map';
 import { PaymentsPanel } from './panels/payments';
@@ -59,11 +73,15 @@ import { LlmRoutingPanel } from './panels/llm-routing';
 import { CustomEndpointsPanel } from './panels/custom-endpoints';
 import { ProviderPackagesPanel } from './panels/provider-packages';
 import { MoaPresetsPanel } from './panels/moa-presets';
+import { ModelPanel } from './panels/model-panel';
 import { IntegrationsPanel } from './panels/integrations';
 import { FilesPanel } from './panels/files';
+import { PeerSteps, PeerTasks, SentTasks } from './panels/a2a-tasks';
+import { OutsideAgentsPanel } from './panels/outside-agents';
 import { RoomPeersPanel } from './panels/room-peers';
 import { HooksPanel } from './panels/hooks';
 import { ChannelsConfigPanel } from './panels/channels-config';
+import { PairLink, SenderRows } from './panels/channel-senders';
 import { SystemUpdatePanel } from './panels/system-update';
 import { WorkflowTracesPanel } from './panels/workflows-advanced';
 import { PresenceInboxPanel } from './panels/presence-inbox';
@@ -75,6 +93,8 @@ import { AgentsArenaPanel } from './panels/agents-arena';
 import { MissionCanvasPanel } from './panels/mission-canvas';
 import { ContextMeterPanel } from './panels/context-meter';
 import { SkillsImportPanel } from './panels/skills-import';
+import { MigrationPanel } from './panels/migration-plan';
+import { ProfilesPanel } from './panels/profiles';
 import { TodayReceiptPanel } from './panels/today-receipt';
 import { JobsPanel } from './panels/jobs';
 import { ModelSetupPanel } from './panels/model-setup';
@@ -83,6 +103,7 @@ import { ExtensionInspectionPanel } from './panels/extension-inspection';
 import { BrowserBrokerPanel } from './panels/browser-broker';
 import { CodeReviewPanel } from './panels/code-review';
 import { DeviceSyncPanel } from './panels/device-sync';
+import { GatewaysPanel } from './panels/gateways';
 import { PetsPanel } from './panels/pets';
 import { CompanyRoomPanel } from './panels/company-room';
 import { QuickbarPanel } from './panels/quickbar';
@@ -90,13 +111,22 @@ import { MemoryConsolidatePanel } from './panels/memory-consolidate';
 import { PermissionsPanel } from './panels/permissions';
 import { DataHandling } from './panels/data-handling';
 import { CredentialShares } from './panels/credential-shares';
+import { ReleaseAdvisories } from './panels/release-advisories';
 import { UsagePanel } from './panels/usage';
+import { UsageInsights } from './panels/usage-insights';
+import { PendingSkillEdit, editableWords } from './panels/pending-skill-edit';
+import { PackageScan } from './panels/package-scan';
+import { SkillAsks } from './panels/skill-asks';
+import { ProjectSkills } from './panels/skill-projects';
+import { AcquisitionProposals } from './panels/acquisition-proposals';
+import { FitnessFacts, FitnessTag, MeasurementLine, readFitness, useMeasurement } from './panels/local-fitness';
+import { FreeMemory, MakeRoom, readNoRoom } from './panels/local-memory';
 
 /* Contract §5: `mono` is for identifiers only (ids, paths, code, JSON, model and skill names,
    figures in a column); messages, notes, errors and hints take the kit's `note` (the label
    step in the interface face). It is imported as `noteS` because fourteen panels below keep a
    local `note` of their own, which would shadow the style. */
-import { useApi, arr, mono, note as noteS, asLive, PanelChip, Card, State, Row, Tag, Btn, act, actA, refusalReason, inpS, taS, codeS, Json } from './panel-kit';
+import { useApi, arr, mono, note as noteS, asLive, PanelChip, Card, State, Row, Tag, Btn, act, actA, localModelRefusal, refusalReason, notDone, SaidLine, type Said, inpS, taS, codeS, Json } from './panel-kit';
 /* IDENT: an identifier inside a label (a room id), mono in its own case and spacing whatever
    the label voice does to the words around it. */
 import { IDENT, LABEL, MONO } from './theme/type';
@@ -105,6 +135,8 @@ import { IDENT, LABEL, MONO } from './theme/type';
 import { decide as decideRequest, decideConsent as consentRequest, demoActive, preview as previewRequest, rejectGroup as rejectGroupRequest } from './api/decisions';
 import { isCatalogRefreshProposal, isCloudImageProposal, isImageProposal, isKreaEnhanceProposal, isKreaResumeProposal, kreaEnhanceDetails } from './docket/special';
 import { DOCKET_FEED_PATH } from './docket/types';
+import { canCaptureScreen, captureScreen, imageBase64, policyNotices, visionRefusal } from './screen-ask';
+import { chordOf, displayChord, loadOverrides } from './shortcuts';
 import { phraseFor } from './docket/phrases';
 import { isMoney } from './docket/kinds';
 import { tierKey } from './frame/kit/marks';
@@ -129,7 +161,9 @@ function MediaOutcome({ value }) {
   }
   if (value.status === 'queued') {
     return <div role="status" style={{ ...noteS, color: 'var(--amber)', marginTop: 8 }}>
-      queued for approval · {value.reason || 'approval_required'}
+      queued for approval · {Number.isSafeInteger(value.task_id)
+        ? <>it runs after you approve <a href={internalLink('/v2/console/decision-inbox?card=' + value.task_id)}>decision #{value.task_id}</a></>
+        : value.reason || 'approval_required'}
     </div>;
   }
   if (value.status === 'refused' || value.status === 'disabled' || value.status === 'failed') {
@@ -185,9 +219,8 @@ export function CapturePanel() {
     if (!text) return;
     act('/api/transcripts/ingest', { transcript: text, source: 'hud.capture' }, (r) => {
       setTranscript('');
-      const items = Array.isArray(r?.items) ? r.items.length : (r?.queued ?? 0);
       const cap = r?.capture?.captured ? 'inbox synced' : 'inbox off';
-      setSyncNote(`transcript processed (${items} item(s) · ${cap})`);
+      setSyncNote(`transcript processed (${transcriptOutcome(r)} · ${cap})`);
       reload();
       status.reload();
     }, (err) => setSyncNote(`sync refused · ${err?.message || 'error'}`));
@@ -226,6 +259,9 @@ export function CapturePanel() {
     </Card>
   );
 }
+/* H488 — 202 from a memory write: nothing changed yet, the owner decides in Long-Term Memory. */
+const heldWrite = (r: any): string => (r?.pending === true
+  ? `waiting for your approval in Long-Term Memory · ${String(r.proposal_id || '')} · nothing written yet` : '');
 export function KgPanel() {
   const ro = useRomanian();
   const { d, e, loading, reload } = useApi('/api/kg/entities');
@@ -245,22 +281,31 @@ export function KgPanel() {
   const [triples, setTriples] = useState([]);
   const writeErr = (err) => setMsg(err?.status === 400 ? 'invalid relation type'
     : err?.status === 503 ? 'refused · 503 · graph unavailable'
+    : err?.status === 429 && err?.body?.outcome === 'full' ? 'not kept · too many changes already wait for the owner'
     : `refused · ${err?.status || 'error'}`);
   const addRelation = () => {
     const source = relSrc.trim(); const relation = relRel.trim(); const target = relTgt.trim();
     if (!source || !relation || !target) return;
-    act('/api/kg/relations', { source, relation, target },
-      () => { setRelSrc(''); setRelRel(''); setRelTgt(''); setMsg(`relation added · ${source} ${relation} ${target}`); reload(); },
+    // As the owner when their token is stored (H447): another user's line, or delete, stops at what the owner said.
+    actA('/api/kg/relations', { source, relation, target },
+      (r) => { setRelSrc(''); setRelRel(''); setRelTgt('');
+        // H447: 202 — it says what the owner retracted, so it was not drawn.
+        setMsg(heldWrite(r) || (r?.outcome === 'declined' ? 'not added · the owner declined this before'
+          : r?.outcome ? 'not added · waits for the owner in What Nerva holds true' : `relation added · ${source} ${relation} ${target}`)); reload(); },
       writeErr);
   };
   const ingest = () => {
     const text = ingestText.trim();
     if (!text) return;
     act('/api/kg/ingest', { text },
-      (r) => { setMsg(`added ${r?.added ?? 0} triple(s)`); setTriples(arr(r, 'triples')); setIngestText(''); reload(); },
+      (r) => { const held = arr(r, 'held'); setMsg(heldWrite(r) || `added ${r?.added ?? 0} triple(s)${held.length ? ` · ${held.length} not filed, see What Nerva holds true` : ''}`); setTriples(arr(r, 'triples')); setIngestText(''); reload(); },
       writeErr);
   };
-  const del = (name) => apiDelete('/api/kg/entities/' + encodeURIComponent(name)).then(reload).catch(() => {});
+  // H447: another user's delete leaves what the owner said or confirmed.
+  const del = (name) => apiDelete('/api/kg/entities/' + encodeURIComponent(name), { admin: true }).then((r: any) => {
+    setMsg(heldWrite(r) || (r?.facts_kept > 0 ? `deleted from the graph · ${r.facts_kept} fact(s) of the owner stay` : `deleted · ${name}`)); reload();
+  }).catch((err) => setMsg(err?.body?.facts_kept > 0 ? 'not deleted · only the owner can delete what the owner said or confirmed'
+    : `not deleted · ${err?.status || 'error'}`));
   /* PNL-059: the route answers 200 with {entities: [], error} when the store is
      down — reading only `entities` rendered a dead graph as a clean empty one
      under a green LIVE chip. */
@@ -367,9 +412,13 @@ export function MemoryWritePanel() {
           : !e && d?.vector_backend === 'off' ? (ro ? 'Căutarea vectorială este oprită.' : 'Vector search is off.')
             : (ro ? 'Destinație indisponibilă. Reîncarcă înainte de trimitere.' : 'Destination unavailable. Reload before sending.')}</p>
       <p><a href={routeHref('/v2/console/settings')}>{ro ? 'Setări pentru memoria de căutare' : 'Search memory settings'}</a>
-        {ro ? ' · Caută memory.vector_backend. Alege sqlite pentru a păstra textul indexat pe disc sau off pentru a opri căutarea vectorială. Salvează și repornește Nerva. Schimbarea nu mută și nu șterge datele.'
-          : ' · Find memory.vector_backend. Choose sqlite to keep indexed text on disk or off to disable vector search. Save and restart Nerva. Switching leaves existing data in place.'}</p>
-      {ready && d.vector_backend === 'sqlite' && <p>
+        {ro ? ' · memory.vector_backend pe off oprește căutarea după repornire și nu șterge nimic. Ca să schimbi locul și să iei textele cu tine, folosește lista de mai jos.'
+          : ' · memory.vector_backend set to off stops the search after a restart and erases nothing. To change the place and take the texts along, use the list below.'}</p>
+      <SearchMemoryPlaces onMoved={reload} />
+      {d?.vector_backend_saved && d.vector_backend_saved !== d.vector_backend && <p role="status">{ro
+        ? `După repornire se folosește ${d.vector_backend_saved}.` : `${d.vector_backend_saved} is used after a restart.`}</p>}
+      {typeof d?.vector_problem === 'string' && <p role="alert" style={{ color: 'var(--red)', overflowWrap: 'anywhere' }}>{d.vector_problem}</p>}
+      {ready && (d.vector_backend === 'sqlite' || d.vector_backend === 'qdrant') && <p>
         <a href={routeHref('/v2/console/memory-consolidate')}>{ro ? 'Caută, corectează sau șterge textul indexat' : 'Find, correct or remove indexed text'}</a>
         {ro ? ' · Pentru folosirea în conversații, verifică separat memory.recall_enabled.' : ' · To use results in chat, check memory.recall_enabled separately.'}
       </p>}
@@ -481,7 +530,7 @@ export function MemoryEvalPanel() {
   );
 }
 export function DataSpacesPanel() {
-  const { d, e, loading, reload } = useApi('/api/memory/spaces');
+  const { d, e, loading, reload } = useApi('/api/memory/spaces', true, true);
   const spaces = arr(d, 'spaces');
   const assignments = d?.assignments || {};
   const assignmentRows = Object.entries(assignments).flatMap(([agent, names]: any) =>
@@ -490,23 +539,34 @@ export function DataSpacesPanel() {
   const spaceName = (s) => s?.name || s?.space || s;
   const [name, setName] = useState(''); const [src, setSrc] = useState('');
   const [agent, setAgent] = useState(''); const [assignSpace, setAssignSpace] = useState('');
-  const [msg, setMsg] = useState('');
+  const [said, setSaid] = useState<Said>(null);
+  const refused = (what) => (err) => setSaid({ bad: true, text: notDone(what, err) });
   const inp = { background: 'var(--surface)', color: 'var(--ink)', border: '1px solid var(--panel-line)', borderRadius: 4, padding: 5, ...mono, fontSize: 'var(--n-fs-meta)', flex: 1 };
-  const create = () => { if (!name.trim()) return; apiPost('/api/memory/spaces', { name: name.trim(), sources: src.split(',').map((s) => s.trim()).filter(Boolean) }, { admin: true }).then(() => { setName(''); setSrc(''); reload(); }).catch(() => {}); };
+  const create = () => {
+    const sp = name.trim();
+    if (!sp) { setSaid({ bad: true, text: 'not created · a space name is needed' }); return; }
+    apiPost('/api/memory/spaces', { name: sp, sources: src.split(',').map((s) => s.trim()).filter(Boolean) }, { admin: true })
+      // Emptied only if untouched since: what was typed while the hub answered stays.
+      .then(() => { setSaid({ text: `space ${sp} saved` }); setName((v) => v === name ? '' : v); setSrc((v) => v === src ? '' : v); reload(); })
+      .catch(refused(`space ${sp} not created`));
+  };
+  const remove = (sp) => apiDelete('/api/memory/spaces/' + encodeURIComponent(sp), { admin: true })
+    .then(() => { setSaid({ text: `space ${sp} deleted` }); reload(); })
+    .catch(refused(`space ${sp} not deleted`));
   const assign = () => {
     const a = agent.trim(); const sp = assignSpace.trim();
     if (!a || !sp) return;
     apiPost('/api/memory/spaces/assign', { agent: a, space: sp }, { admin: true })
-      .then(() => { setMsg(`${a} -> ${sp}`); reload(); })
-      .catch(() => setMsg('assign failed'));
+      .then(() => { setSaid({ text: `${a} -> ${sp}` }); reload(); })
+      .catch(refused(`${a} not assigned`));
   };
   const unassign = (a, sp) => apiPost('/api/memory/spaces/unassign', { agent: a, space: sp }, { admin: true })
-    .then(() => { setMsg(`${a} unrestricted from ${sp}`); reload(); })
-    .catch(() => setMsg('unassign failed'));
+    .then(() => { setSaid({ text: `${a} unrestricted from ${sp}` }); reload(); })
+    .catch(refused(`${a} not unassigned`));
   const optionSpaces = spaces.map(spaceName).filter(Boolean);
   return <Card title="DATA SPACES" live={asLive(d)} sub={spaces.length} onReload={reload}>
     <State e={e} loading={loading} n={spaces.length} />
-    {spaces.slice(0, 12).map((s, i) => <Row key={i}><span style={{ ...mono, color: 'var(--accent-light)' }}>{spaceName(s)}</span><span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{(s.sources || s.categories || []).join?.(', ')}</span><Btn onClick={() => apiDelete('/api/memory/spaces/' + spaceName(s), { admin: true }).then(reload).catch(() => {})}>✕</Btn></Row>)}
+    {spaces.slice(0, 12).map((s, i) => <Row key={i}><span style={{ ...mono, color: 'var(--accent-light)' }}>{spaceName(s)}</span><span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{(s.sources || s.categories || []).join?.(', ')}</span><Btn onClick={() => remove(spaceName(s))}>✕</Btn></Row>)}
     {assignmentRows.length > 0 && <div style={{ marginTop: 8 }}>
       <div style={{ ...LABEL, color: 'var(--ink-2)', fontSize: 'var(--n-fs-meta)', marginBottom: 4 }}>ASSIGNMENTS</div>
       {assignmentRows.slice(0, 16).map((r, i) => <Row key={`${r.agent}:${r.space}:${i}`}>
@@ -528,28 +588,38 @@ export function DataSpacesPanel() {
       </select>
       <button className="tool-btn" onClick={assign}>assign</button>
     </div>
-    {msg && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>{msg}</div>}
+    <SaidLine said={said} />
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>per-agent read scope (H10.26) · default-open</div>
   </Card>;
 }
 function LocalDocsPanel() {
   const { d, e, loading, reload } = useApi('/api/local-docs');
-  const keys = arr(d, 'folders', 'keys'); const docs = d?.indexed || d?.docs;
+  const [msg, setMsg] = useState<string | null>(null);
+  const keys = arr(d, 'available', 'folders', 'keys'); const docs = d?.indexed || d?.docs;
   return <Card title="LOCAL DOCS" live={asLive(d)} sub={docs != null ? docs : keys.length} onReload={reload}>
     <State e={e} loading={loading} n={keys.length} />
-    {keys.slice(0, 8).map((k, i) => <Row key={i}><span style={mono}>{k.key || k}</span><Btn onClick={() => act('/api/local-docs/index', { key: k.key || k }, reload)}>index</Btn></Row>)}
+    {keys.slice(0, 8).map((k, i) => <Row key={i}><span style={mono}>{k.key || k}</span><Btn onClick={() => act('/api/local-docs/index', { key: k.key || k },
+      (r) => { setMsg(heldWrite(r) || `indexed ${r?.files_indexed ?? 0} file(s)`); reload(); },
+      (err) => setMsg(`not indexed · ${err?.body?.error || err?.status || 'error'}`))}>index</Btn></Row>)}
+    {msg && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>{msg}</div>}
   </Card>;
 }
-function NotesPanel() {
+export function NotesPanel() {
   const { d, reload } = useApi('/api/notes');
   const [v, setV] = useState(null);
+  const [said, setSaid] = useState<Said>(null);
+  const rewrite = () => {
+    setSaid(null);
+    act('/api/notes/rewrite', { save: true }, reload, (err) => setSaid({ text: notDone('not rewritten', err), bad: true }));
+  };
   const cur = v != null ? v : (d?.content || d?.notes || '');
   return <Card title="NOTES" live={asLive(d)} onReload={reload}>
     <textarea value={cur} onChange={(ev) => setV(ev.target.value)} placeholder="session notes injected into every turn…" style={{ width: '100%', minHeight: 70, background: 'var(--surface)', color: 'var(--ink)', border: '1px solid var(--panel-line)', borderRadius: 4, padding: 6, ...noteS, fontFamily: 'var(--n-font-ui)' }} />
     <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
       <button className="tool-btn" onClick={() => apiPut('/api/notes', { content: cur }).catch(() => {})}>save</button>
-      <button className="tool-btn" onClick={() => act('/api/notes/rewrite', { save: true }, reload)}>rewrite with AI</button>
+      <button className="tool-btn" onClick={rewrite}>rewrite with AI</button>
     </div>
+    <SaidLine said={said} />
   </Card>;
 }
 
@@ -740,7 +810,11 @@ export function VaultPanel() {
         content: capBody,
         links,
       });
-      if (res && res.ok !== false) {
+      if (res?.pending === true) {
+        setCapturedRelPath('');
+        setCapStatus('Not saved yet: it waits for your approval in Memory → Long-Term Memory.');
+        setCapTitle(''); setCapBody(''); setCapLinks('');
+      } else if (res && res.ok !== false) {
         setCapStatus(`Saved ${res.relPath || 'note'}`);
         setCapturedRelPath(res.relPath || '');
         setCapTitle(''); setCapBody(''); setCapLinks('');
@@ -749,8 +823,8 @@ export function VaultPanel() {
         setCapturedRelPath('');
         setCapStatus(res?.error || 'Could not capture note.');
       }
-    } catch {
-      setCapStatus('Could not capture note.');
+    } catch (err: any) {
+      setCapStatus(typeof err?.body?.error === 'string' ? err.body.error : 'Could not capture note.');
     } finally { setCapSaving(false); }
   }
 
@@ -904,9 +978,6 @@ function ReflectionPanel() {
 }
 
 /* ── Trust / Security ───────────────────────────────────── */
-/* H051: the sender store writes ALLOWED = "allowed" (agents/core/channels/pairing.py);
-   'paired' is accepted too so an older reply still reads as approved. */
-const senderApproved = (status) => status === 'allowed' || status === 'paired';
 export function PairingPanel() {
   const { d, e, loading, reload } = useApi('/api/channels/pairing', true, true);
   const senders = arr(d, 'senders');
@@ -934,19 +1005,7 @@ export function PairingPanel() {
   };
   return <Card title="SENDER PAIRING" live={asLive(d)} sub={d?.summary ? (d.summary.pending ?? senders.length) + ' pending' : senders.length} onReload={reload}>
     <State e={e} loading={loading} n={senders.length} />
-    {senders.slice(0, 10).map((s, i) => { const ok = senderApproved(s.status); return <Row key={i}>
-      <span style={s.name ? noteS : mono}>{s.name || s.sender_id || s.id}</span>
-      <Tag>{s.channel}</Tag>
-      <Tag c={ok ? 'var(--green)' : s.status === 'blocked' ? 'var(--red)' : 'var(--amber)'}>{s.status || 'pending'}</Tag>
-      <span style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>
-        {!ok && <button className="tool-btn" title="approve" onClick={() => decide(s, 'approve')}>✓</button>}
-        {s.status !== 'blocked' && <button className="tool-btn" title="block" onClick={() => decide(s, 'block')}>⛔</button>}
-        {/* reject only drops a *pending* record server-side; an approved or blocked
-            sender is revoked with `unpair` (back to unknown). */}
-        {(s.status || 'pending') === 'pending'
-          ? <button className="tool-btn" title="reject" onClick={() => decide(s, 'reject')}>✕</button>
-          : <button className="tool-btn" title="unpair" onClick={() => decide(s, 'unpair')}>✕</button>}
-      </span></Row>; })}
+    <SenderRows senders={senders} decide={decide} showChannel />
     {pendingCount > 0 && <div style={{ display: 'flex', marginTop: 6 }}>
       <span style={{ marginLeft: 'auto' }}>
         <ConfirmAction tier={RISK_TIER.REVERSIBLE} label="clear pending" title="drop every pending request at once"
@@ -959,19 +1018,12 @@ export function PairingPanel() {
       <button className="tool-btn" onClick={() => actA('/api/channels/pairing/code', { code: code || null }, () => { setCode(''); reload(); })}>set code</button>
     </div>
     <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
-      <input value={bot} onChange={(ev) => setBot(ev.target.value)} placeholder="bot @username (for the link)" style={{ ...inpS, flex: 1 }} />
+      <input value={bot} onChange={(ev) => setBot(ev.target.value)} placeholder="bot @username (empty: the connected bot)" style={{ ...inpS, flex: 1 }} />
       <button className="tool-btn" title="mint a one-use pairing link" onClick={mintLink}>pair a phone</button>
       {(d?.summary?.deeplinks_outstanding ?? 0) > 0
         && <button className="tool-btn" title="invalidate every outstanding link" onClick={revokeLinks}>revoke links</button>}
     </div>
-    {link && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginTop: 6, wordBreak: 'break-all' }}>
-      <div style={{ ...MONO, color: 'var(--green)' }}>{link.url || link.token}</div>
-      {/* Said plainly: a link that looks reusable gets treated as one. */}
-      <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 3 }}>
-        One use, then dead — whoever opens it first is the one paired. Expires in
-        {' '}{Math.round((link.ttl_seconds || 0) / 60)} min.
-      </div>
-    </div>}
+    {link && <PairLink link={link} />}
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>unknown senders are held until you decide (H12.19)</div>
   </Card>;
 }
@@ -989,20 +1041,31 @@ function InjectionScanPanel() {
   </Card>;
 }
 function SecretsPanel() {
-  const { d, e, loading, reload } = useApi('/api/secrets/broker');
+  const { d, e, loading, reload } = useApi('/api/secrets/broker', true, true);
   const names = arr(d, 'names', 'secrets');
   const [nm, setNm] = useState(''); const [vl, setVl] = useState('');
   const inp = { background: 'var(--surface)', color: 'var(--ink)', border: '1px solid var(--panel-line)', borderRadius: 4, padding: 5, ...mono, fontSize: 'var(--n-fs-meta)' };
-  const store = () => { if (!nm.trim()) return; apiPost('/api/secrets/broker', { name: nm.trim(), value: vl }, { admin: true }).then(() => { setNm(''); setVl(''); reload(); }).catch(() => {}); };
+  const [said, setSaid] = useState<Said>(null);
+  const store = () => {
+    const name = nm.trim();
+    if (!name || !vl) { setSaid({ bad: true, text: `not stored · a ${name ? 'value' : 'name'} is needed` }); return; }
+    apiPost('/api/secrets/broker', { name, value: vl }, { admin: true })
+      .then(() => { setSaid({ text: 'stored ' + name }); setNm((v) => v === nm ? '' : v); setVl((v) => v === vl ? '' : v); reload(); })
+      .catch((err) => setSaid({ bad: true, text: notDone('not stored', err, { hide: vl }) }));
+  };
+  const remove = (name) => apiDelete('/api/secrets/broker/' + encodeURIComponent(name), { admin: true })
+    .then(() => { setSaid({ text: name + ' deleted' }); reload(); })
+    .catch((err) => setSaid({ bad: true, text: notDone(name + ' not deleted', err) }));
   return <Card title="SECRET BROKER" live={asLive(d)} sub={names.length} onReload={reload}>
     <State e={e} loading={loading} n={names.length} />
-    {names.slice(0, 12).map((n, i) => <Row key={i}><span style={mono}>{n.name || n}</span><Btn onClick={() => apiDelete('/api/secrets/broker/' + (n.name || n), { admin: true }).then(reload).catch(() => {})}>✕</Btn></Row>)}
+    {names.slice(0, 12).map((n, i) => <Row key={i}><span style={mono}>{n.name || n}</span><Btn onClick={() => remove(n.name || n)}>✕</Btn></Row>)}
     <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
       <input value={nm} onChange={(ev) => setNm(ev.target.value)} placeholder="NAME" style={{ ...inp, flex: '0 0 38%' }} />
-      <input value={vl} onChange={(ev) => setVl(ev.target.value)} placeholder="value" type="password" style={{ ...inp, flex: 1 }} />
+      <input value={vl} onChange={(ev) => setVl(ev.target.value)} placeholder="value" type="password" autoComplete="new-password" style={{ ...inp, flex: 1 }} />
       <button className="tool-btn" onClick={store}>store</button>
     </div>
-    <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>just-in-time {'{{secret:NAME}}'} injection at approval time</div>
+    <SaidLine said={said} />
+    <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>just-in-time {'{{secret:NAME}}'} injection at approval time. A key in .env and a credential setting may be written as {'{{secret:NAME}}'} too: it is read here each time it is used.</div>
   </Card>;
 }
 export function KillSwitchPanel() {
@@ -1134,6 +1197,9 @@ export function KernelMetricsPanel() {
   const { d, e, loading, reload } = useApi('/api/metrics/kernel');
   const v = (d && d.by_verdict) || {};
   const denials = (d && d.recent_denials) || [];
+  const around = d?.ungoverned_actions || 0;
+  const evidence = d?.evidence;
+  const onOff = (label, on) => <Tag c={on ? 'var(--green)' : 'var(--amber)'}>{`${label} ${on ? 'on' : 'off'}`}</Tag>;
   return (
     <Card title="ACTION KERNEL" live={asLive(d, d?.enabled ?? d?.total > 0)} sub={d ? `${d.total} decisions` : null} onReload={reload}>
       <State e={e} loading={loading} n={d ? d.total : 0} />
@@ -1147,10 +1213,39 @@ export function KernelMetricsPanel() {
           </span>
         </Row>
       )}
-      {denials.slice(0, 8).map((dn, i) => (
+      {d && d.enabled !== undefined && (
+        <Row>
+          <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>switches</span>
+          <span style={{ marginLeft: 'auto', display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
+            {onOff('kernel', d.enabled)}
+            {onOff('unified API', d.unified_action_api)}
+            <Tag c={around > 0 ? 'var(--red)' : 'var(--ink-2)'}>{`${around} around the kernel`}</Tag>
+          </span>
+        </Row>
+      )}
+      {Object.entries(d?.ungoverned_by_kind || {}).map(([kind, count]) => (
+        <Row key={kind}>
+          <span style={{ ...mono, color: 'var(--red)' }}>{kind}</span>
+          <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{`ran without a kernel decision: ${count}`}</span>
+        </Row>
+      ))}
+      {evidence && (
+        <Row>
+          <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>evidence</span>
+          <span style={{ marginLeft: 'auto' }}>
+            <Tag c={evidence.ready ? 'var(--green)' : 'var(--ink-2)'}>{`${evidence.run} of ${evidence.needed} days in a row`}</Tag>
+          </span>
+        </Row>
+      )}
+      {evidence?.unreviewed > 0 && (
+        <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
+          {`${evidence.unreviewed} denials not reviewed: nerva kernel evidence`}
+        </div>
+      )}
+      {denials.map((dn, i) => (
         <Row key={i}>
           <span style={{ ...mono, color: 'var(--red)' }}>{dn.kind}</span>
-          <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{(dn.reason || '').slice(0, 48)}</span>
+          <span style={{ minWidth: 0, overflowWrap: 'anywhere', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{dn.reason}</span>
         </Row>
       ))}
       {d && d.total === 0 && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>empty until JARVIS_ACTION_KERNEL is on</div>}
@@ -1289,6 +1384,7 @@ export function PosturePanel() {
               {sb.docker_available && <Tag>docker</Tag>}
             </span>
           </Row>
+          <ReleaseAdvisories value={d.advisories} reload={reload} />
           <DataHandling value={d.data_handling} reload={reload} />
           <CredentialShares value={d.credential_shares} reload={reload} />
         </>
@@ -1318,7 +1414,7 @@ export function AuditAnchorsPanel() {
   const when = (ts) => {
     const t = Number(ts);
     if (!Number.isFinite(t) || t <= 0) return '—';
-    try { return new Date(t * 1000).toISOString().replace('T', ' ').slice(0, 19); } catch { return '—'; }
+    return showDateTime(t * 1000) || '—';
   };
   return (
     <Card title="AUDIT ANCHORS" live={asLive(d, n > 0)} sub={d ? `${n} receipt(s)` : null} onReload={reload}>
@@ -1366,8 +1462,8 @@ export function AuditAnchorsPanel() {
 }
 
 /* Self-Improvement dashboard — read-only aggregation of subsystems that already
-   exist (error diagnostics, the resource/service Observer, H32 Capability
-   Acquisition, H33 Ambient Intelligence, the Proactive Technology Scout), plus a
+   exist (error diagnostics, the resource/service Observer, the per-turn learning loop,
+   H32 Capability Acquisition, H33 Ambient Intelligence, the Proactive Technology Scout), plus a
    one-button convenience toggle for the documented enable-bundle (each flag it
    flips already exists and is individually admin-settable; see
    docs/OWNER_TASKS.md). Admin-guarded like PosturePanel — the aggregation can
@@ -1379,7 +1475,9 @@ export function SelfImprovementPanel() {
   const acquisition = (d && d.acquisition) || {};
   const ambient = (d && d.ambient) || {};
   const techScout = (d && d.tech_scout) || {};
-  const allOn = observer.enabled && acquisition.enabled && ambient.enabled && techScout.enabled;
+  const cognition = (d && d.cognition) || {};
+  const allOn = observer.enabled && cognition.enabled && cognition.review_enabled
+    && acquisition.enabled && ambient.enabled && techScout.enabled;
   return (
     <Card title="SELF-IMPROVEMENT" live={asLive(d)} sub={d ? `${errors.active_groups ?? 0} active error group(s)` : null} onReload={reload}>
       <State e={e} loading={loading} n={d ? 1 : 0} />
@@ -1396,6 +1494,15 @@ export function SelfImprovementPanel() {
               <Tag>{(observer.unhealthy || []).length} unhealthy</Tag>
             </span>
           </Row>
+          <Row><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>learning loop</span>
+            <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
+              <Tag c={cognition.review_enabled ? 'var(--green)' : 'var(--ink-2)'}>{cognition.review_enabled ? 'on' : 'off'}</Tag>
+              {cognition.available ? <Tag>{reviewsToday(cognition.reviews_today, cognition.daily_budget)}</Tag>
+                : <Tag c="var(--amber)">unavailable</Tag>}
+            </span>
+          </Row>
+          {cognition.available && <LearningNote enabled={cognition.enabled} reviewEnabled={cognition.review_enabled}
+            outcome={cognition.last_review} lastReviewAt={cognition.last_review_at} />}
           <Row><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>capability acquisition</span>
             <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
               <Tag c={acquisition.enabled ? 'var(--green)' : 'var(--ink-2)'}>{acquisition.enabled ? 'on' : 'off'}</Tag>
@@ -1444,22 +1551,37 @@ const reviewKey = (kind, id) => `${kind}:${id}`;
 const linkedPendingSkill = () => new URLSearchParams(window.location.hash.slice(1)).get('skill');
 const linkedSkillProposal = () => new URLSearchParams(window.location.hash.slice(1)).get('proposal');
 
-function PendingSkillDetail({ name, onReviewed }) {
-  const { d, e, loading } = useApi(`/api/skills/pending/${encodeURIComponent(name)}`, true, true);
+function PendingSkillDetail({ name, onReviewed, onChanged }) {
+  const { d, e, loading, reload } = useApi(`/api/skills/pending/${encodeURIComponent(name)}`, true, true);
+  const [editing, setEditing] = useState(false);
+  const [saved, setSaved] = useState<string[] | null>(null);
   React.useEffect(() => {
-    if (!e && !loading && typeof d?.fingerprint === 'string') onReviewed(name, d.fingerprint);
-  }, [d, e, loading, name, onReviewed]);
+    // H417: while the owner's words are not saved, the text they replace cannot be approved.
+    if (!e && !loading && typeof d?.fingerprint === 'string') onReviewed(name, editing ? '' : d.fingerprint);
+    else if (loading) onReviewed(name, '');
+  }, [d, e, loading, name, onReviewed, editing]);
   const files = arr(d, 'files');
   const warnings = arr(d, 'warnings');
   return (
     <div data-testid={`pending-detail-${name}`} style={{ padding: '4px 0 8px 18px', borderBottom: '1px solid var(--panel-line)' }}>
       <State e={e} loading={loading} n={d ? files.length : undefined} />
+      {d && editableWords(d.words) && (editing
+        ? <PendingSkillEdit name={name} words={d.words} fingerprint={d.fingerprint} onStale={reload} onClose={() => setEditing(false)}
+          onSaved={(advice) => { setSaved(advice); setEditing(false); reload(); onChanged(); }} />
+        : <button className="tool-btn" title="change its description and steps before you approve it" aria-label={`edit ${name}`}
+          disabled={loading} onClick={() => { setSaved(null); setEditing(true); }}>edit</button>)}
+      {saved && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>
+        saved. Read it below; it still waits for your approval.
+        {saved.length > 0 && <ul style={{ margin: '2px 0 0' }}>{saved.map((line) => <li key={line}>{line}</li>)}</ul>}
+      </div>}
       {d && d.review_note && <Json v={d.review_note} max={80} />}
       {warnings.length > 0 && (
         <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 4 }}>
           {warnings.length} code warning(s): {[...new Set(warnings.map((w) => w.rule))].join(', ')}
         </div>
       )}
+      {d && <PackageScan scan={d.scan || {}} />}
+      {d && <SkillAsks asks={d.privileges} />}
       {files.map((f) => (
         <div key={f.path} style={{ marginTop: 6 }}>
           <span style={{ ...mono, color: 'var(--accent-light)' }}>{f.path}</span>
@@ -1563,7 +1685,9 @@ function PendingSkillsPanelBody() {
               <strong>{s.name}</strong>
               {s.description && <span>{s.description}</span>}
               <span className="pending-skill-scope">
-                <Tag c="var(--amber)">quarantined</Tag>
+                <Tag c="var(--amber)">{s.changed_since_approval ? 'changed since you approved it' : s.held ? 'held' : 'quarantined'}</Tag>
+                {/* H343 — an installed skill whose files changed, or hold a dangerous line. */}
+                {s.held && <span>{s.reason}</span>}
                 {arr(s, 'agents').length > 0 && <span>For {arr(s, 'agents').join(', ')}</span>}
               </span>
             </div>
@@ -1583,7 +1707,7 @@ function PendingSkillsPanelBody() {
                 onConfirm={() => discard(s.name)} />
             </div>
           </div>
-          {open === reviewKey('skill', s.name) && <PendingSkillDetail name={s.name} onReviewed={recordReview} />}
+          {open === reviewKey('skill', s.name) && <PendingSkillDetail name={s.name} onReviewed={recordReview} onChanged={reload} />}
         </React.Fragment>
       ))}
       {(linkedProposal ? [...proposals].sort((a, b) => Number(b.id === linkedProposal) - Number(a.id === linkedProposal)) : proposals)
@@ -1632,6 +1756,7 @@ function PendingSkillsPanelBody() {
         LLM-authored code is never exec&apos;d in-process until approved. Review the files before deciding.
         Leaving a skill here is a safe outcome.
       </div>}
+      <ProjectSkills />
     </Card>
   );
 }
@@ -1676,6 +1801,7 @@ export function CognitionPanel() {
   const onCount = flagKeys.filter((k) => flags[k]).length;
   const reloadAll = () => { st.reload(); hon.reload(); per.reload(); mem.reload(); lrn.reload(); ens.reload(); };
   const num = (x) => (x == null ? '—' : Number(x).toFixed(2));
+  const review = lrn.d && lrn.d.review;
   return (
     <Card
       title="COGNITION (H21)"
@@ -1715,10 +1841,12 @@ export function CognitionPanel() {
           <CogModule label="governed learning" s={lrn.d}>
             <Tag>{(lrn.d && lrn.d.kc_count) ?? 0} kc</Tag>
             <Tag>{(lrn.d && lrn.d.corrections) ?? 0} correction(s)</Tag>
-            {lrn.d && lrn.d.review ? <Tag>review loop</Tag> : null}
+            {review ? <Tag>{reviewsToday(review.reviews_today, review.daily_budget)}</Tag> : null}
             {lrn.d && lrn.d.curator ? <Tag>curator</Tag> : null}
             {lrn.d && lrn.d.skill_proposals ? <Tag>skill proposals</Tag> : null}
           </CogModule>
+          {review ? <LearningNote enabled={st.d.enabled} reviewEnabled={flags.review_enabled}
+            outcome={review.last_outcome || review.last_result} lastReviewAt={review.last_review_at} /> : null}
           <CogModule label="ensemble" s={ens.d}>
             <Tag>{arr(ens.d, 'agents').length} agent(s)</Tag>
             <Tag>diversity {num(ens.d && ens.d.diversity)}</Tag>
@@ -1873,6 +2001,8 @@ export function SubAgentsPanel() {
     return () => window.clearInterval(timer);
   }, [liveWork, reload]);
   const atCap = stats.cap != null && (stats.active ?? 0) >= stats.cap;
+  // H491: a sub-agent that stopped for an approval, by the numbers of its requests in Decisions.
+  const waitsFor = (asked) => (Array.isArray(asked) ? asked : []).map((a) => `#${a?.task_id ?? '?'}`).join(', ') || 'its request';
   const statusColor = (s) => (s === 'done' ? 'var(--green)' : s === 'failed' ? 'var(--red)' : 'var(--amber)');
   // H400 — whether a NEW sub-agent would start now: the emergency stop, the kill switch and
   // the owner's pause all refuse new spawns (the model's delegate_task included) and leave
@@ -1909,7 +2039,9 @@ export function SubAgentsPanel() {
     act('/api/subagents/spawn', body,
       (r) => {
         setPending(false);
-        setNote(r && r.ok === false
+        setNote(r && r.status === 'waiting'
+          ? `${r.id} waits for your answer to ${waitsFor(r.result?.pending_approvals)}`
+          : r && r.ok === false
           ? `refused · ${r.reason || 'spawn_failed'}`
           : `spawned ${(r && r.id) || ''} · ${(r && r.status) || 'done'}`);
         setTask('');
@@ -2157,8 +2289,17 @@ export function SubAgentsPanel() {
                       >stop</button>
                     </>
                   )}
+                  {s.status === 'waiting' && (
+                    <button className="tool-btn" title="do not let this sub-agent go on; its request stays in Decisions"
+                      onClick={() => stopSpawn(s.id)}>stop</button>
+                  )}
                 </span>
               </Row>
+              {s.status === 'waiting' && (
+                <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', margin: '0 0 4px 8px' }}>
+                  waits for your answer to {waitsFor(s.pending_approvals)} in Decisions, then goes on by itself
+                </div>
+              )}
               {details(s.id)}
               {s.status === 'failed' && s.failure && (
                 <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--red)', margin: '0 0 4px 8px' }}>
@@ -2201,7 +2342,9 @@ export function SubAgentsPanel() {
                 <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
                   <Tag>{job.agent || 'sub'}</Tag>
                   <Tag c={statusColor(job.status)}>{job.status}</Tag>
-                  <span style={{ fontSize: 'var(--n-fs-meta)' }}>created {new Date(job.created_at * 1000).toLocaleString()}</span>
+                  {job.status === 'waiting' && <button className="tool-btn" title="do not let this sub-agent go on; its request stays in Decisions"
+                    onClick={() => { stopSpawn(job.delegation_id); loadHistory(); }}>stop</button>}
+                  <span style={{ fontSize: 'var(--n-fs-meta)' }}>created {showDateTime(job.created_at * 1000)}</span>
                   <button className="tool-btn" onClick={() => openTranscript(job.delegation_id)}>transcript</button>
                   <button className="tool-btn" onClick={() => openResult(job.delegation_id)}>result</button>
                 </span>
@@ -2350,7 +2493,7 @@ export function SystemMapPanel() {
               return (
                 <g key={n.id} style={{ cursor: n.href ? 'pointer' : 'default' }}
                   onClick={() => { if (n.href) window.open(internalLink(n.href), '_blank', 'noopener'); }}>
-                  <title>{`${n.label} — ${info.status}\n${Object.entries(info.stats || {}).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join('\n')}`}</title>
+                  <title>{`${n.label} — ${info.status}\n${Object.entries(info.stats || {}).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join('\n')}${info.evidence ? `\nevidence: ${info.evidence}` : ''}`}</title>
                   <rect x={n.pos[0]} y={n.pos[1]} width={n.size[0]} height={n.size[1]} rx={6}
                     fill="var(--surface-2)" stroke={stroke} strokeWidth={1.6}
                     opacity={info.status === 'off' ? 0.55 : 1}
@@ -2441,6 +2584,8 @@ export function MeshPeersPanel() {
   };
   return (
     <Card title="MESH PEERS" live={asLive(d)} sub={d ? `${peers.length} allowlisted` : null} onReload={reload}>
+      {/* H563: where a peer reaches this hub, as the hub reports it */}
+      {d?.listener?.note && <div role="status" style={{ ...noteS, marginBottom: 6, color: d.listener.network ? 'var(--amber)' : 'var(--ink-2)' }}>{d.listener.note}</div>}
       <State e={e} loading={loading} n={peers.length} />
       {peers.slice(0, 12).map((p, i) => (
         <Row key={p.peer_id ?? i}>
@@ -2533,6 +2678,7 @@ export function A2AInboxPanel() {
   const [timeoutSec, setTimeoutSec] = useState(60);
   const [caps, setCaps] = useState('');
   const [tenant, setTenant] = useState('');
+  const [knownAs, setKnownAs] = useState('');
   const [peerNote, setPeerNote] = useState(null);
   const loadPeers = () => {
     apiGet('/api/a2a/peers', { admin: true })
@@ -2558,6 +2704,7 @@ export function A2AInboxPanel() {
       timeout: Math.max(5, Math.min(90, Number(timeoutSec) || 60)),
       capabilities: caps.split(',').map((s) => s.trim()).filter(Boolean),
       tenant: tenant.trim(),
+      ...(knownAs.trim() ? { known_as: knownAs.trim() } : {}),
     };
     apiPut(`/api/a2a/peers/${encodeURIComponent(id)}/outbound`, body, { admin: true })
       .then(() => { setPeerToken(''); setPeerNote(`outbound configured · ${id}`); loadPeers(); })
@@ -2571,15 +2718,10 @@ export function A2AInboxPanel() {
   };
   return <Card title="A2A APPROVAL INBOX" live={asLive(d)} sub={items.length} onReload={reload}>
     <State e={e} loading={loading} n={items.length} />
-    {/* H563: the peer's text as the hub defanged and framed it (banner dropped here) */}
-    {items.slice(0, 10).map((it, i) => <Row key={i}><span style={mono}>{it.peer_id || it.peer || '?'}</span><span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{String(it.view || '').split('\n\n').slice(1).join(' ').slice(0, 40)}</span>
-      <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
-        {/* PNL-106: the API body is {approve} — {approved} 422'd invisibly */}
-        <button className="tool-btn" onClick={() => actA(`/api/a2a/inbox/${it.id || it.task_id}/decide`, { approve: true }, reload)}>✓</button>
-        <button className="tool-btn" onClick={() => actA(`/api/a2a/inbox/${it.id || it.task_id}/decide`, { approve: false }, reload)}>✕</button>
-      </span></Row>)}
+    <PeerTasks rows={items} reload={reload} />
+    <SentTasks />
     <Row>
-      <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>verified peer tasks land here; never auto-execute (H16.2)</span>
+      <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>a peer's task does nothing until you decide</span>
       <button className="tool-btn" style={{ marginLeft: 'auto' }} onClick={togglePeers}>{peersOpen ? 'hide peers' : 'outbound peers'}</button>
     </Row>
     {peersOpen && (
@@ -2589,7 +2731,8 @@ export function A2AInboxPanel() {
             <span style={mono}>{p.peer_id}</span>
             <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{(p.outbound && p.outbound.url) || 'inbound only'}</span>
             <span style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>
-              <button className="tool-btn" onClick={() => { setPeerId(p.peer_id || ''); setPeerUrl((p.outbound && p.outbound.url) || ''); setAllowLan(!!(p.outbound && p.outbound.allow_lan)); }}>select</button>
+              <button className="tool-btn" onClick={() => { setPeerId(p.peer_id || ''); setPeerUrl((p.outbound && p.outbound.url) || ''); setAllowLan(!!(p.outbound && p.outbound.allow_lan)); setKnownAs((p.outbound && p.outbound.known_as) || ''); }}>select</button>
+              <PeerSteps peer={p} say={setPeerNote} reload={loadPeers} />
               {p.outbound && p.outbound.url && (
                 <button className="tool-btn" onClick={() => clearOutbound(p.peer_id)}>clear outbound</button>
               )}
@@ -2602,12 +2745,16 @@ export function A2AInboxPanel() {
             <input aria-label="peer outbound url" placeholder="https://peer.example.test" value={peerUrl} onChange={(ev) => setPeerUrl(ev.target.value)} style={{ ...inpS, flex: 1 }} />
           </Row>
           <Row>
-            <input aria-label="peer bearer token" type="password" autoComplete="off" placeholder="bearer token (optional, never echoed)" value={peerToken} onChange={(ev) => setPeerToken(ev.target.value)} style={{ ...inpS, flex: 1 }} />
+            <input aria-label="peer bearer token" type="password" autoComplete="off" placeholder={knownAs.trim() ? 'the secret that hub showed for this one' : 'bearer token (optional, never echoed)'} value={peerToken} onChange={(ev) => setPeerToken(ev.target.value)} style={{ ...inpS, flex: 1 }} />
             <input aria-label="peer timeout" type="number" min={5} max={90} value={timeoutSec} onChange={(ev) => setTimeoutSec(Number(ev.target.value))} style={{ ...inpS, width: 64 }} />
           </Row>
           <Row>
             <input aria-label="peer capabilities" placeholder="capabilities (comma-separated)" value={caps} onChange={(ev) => setCaps(ev.target.value)} style={{ ...inpS, flex: 1 }} />
             <input aria-label="peer tenant" placeholder="tenant (optional)" value={tenant} onChange={(ev) => setTenant(ev.target.value)} style={{ ...inpS, width: 110 }} />
+          </Row>
+          <Row>
+            {/* H246: another Nerva gets signed tasks, and answers when its owner has decided. */}
+            <input aria-label="this hub's id there" placeholder="for another Nerva: this hub's id there" value={knownAs} onChange={(ev) => setKnownAs(ev.target.value)} style={{ ...inpS, flex: 1 }} />
           </Row>
           <Row>
             <label style={{ fontSize: 'var(--n-fs-meta)', display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" checked={keepToken} onChange={(ev) => setKeepToken(ev.target.checked)} /> keep stored token</label>
@@ -2696,6 +2843,11 @@ export function ReviewPanel() {
     </div>
   </Card>;
 }
+/* H417 — Usage: what was used over a period, with which tools and when, and below it the totals
+   since the ledger began, by agent, model and place. */
+function UsagePage() {
+  return <><UsageInsights /><UsagePanel /></>;
+}
 function APMPanel() {
   // Main's measured usage/billing view (totals, locality, agents, models) and, below it,
   // H443's one conversation's usage by purpose — its turns and the reviews made for it.
@@ -2733,6 +2885,15 @@ function HeartbeatPanel() {
       </span></Row>; })}
   </Card>;
 }
+/** What became of a transcript's action items: how many wait for the owner, and why the others do not. */
+function transcriptOutcome(r) {
+  const items = arr(r, 'items');
+  const found = `${items.length} action item(s)`;
+  if (typeof r?.enqueued !== 'number') return `${found} · preview only (queue offline)`;
+  const refused = items.filter((it) => it.queued === false);
+  const why = [...new Set(refused.map((it) => it.detail || it.reason || 'no reason given'))].join('; ');
+  return `${found} · ${r.enqueued} waiting for approval` + (refused.length ? ` · ${refused.length} refused: ${why}` : '');
+}
 function TranscriptPanel() {
   const [text, setText] = useState('');
   const [src, setSrc] = useState('');
@@ -2746,7 +2907,7 @@ function TranscriptPanel() {
     </div>
     {out != null && (typeof out === 'string' ? <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>{out}</div>
       : <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>
-        {(out.items || out.tasks || []).length} action item(s) {out.enqueued != null ? `· ${out.enqueued} queued for approval` : '· preview only (queue offline)'}
+        {transcriptOutcome(out)}
         {(out.items || out.tasks || []).slice(0, 5).map((it, i) => <div key={i} style={{ color: 'var(--ink-2)' }}>· {(it.title || it.text || it).toString().slice(0, 60)}</div>)}
       </div>)}
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>governed — every item is an ask-tier task you approve (H12.25)</div>
@@ -2978,6 +3139,7 @@ export function SandboxPanel() {
       .then(setOut)
       .catch((err) => setOut(
         err?.status === 403 ? 'sandbox disabled — set DEV_MODE=1 on the server'
+          : err?.status === 400 ? 'refused · ' + refusalReason(err, 'not run')
           : err?.status === 422 ? 'refused · ' + refusalReason(err, 'tool_rpc_pipeline_python_only') + ' — the governed pipeline is python-only'
           : err?.status === 503 ? 'refused · ' + refusalReason(err, 'tool_rpc unavailable') + ' — NOT run ungoverned as a fallback'
           : 'offline · ' + refusalReason(err, err?.message || '')));
@@ -3044,8 +3206,9 @@ export function SandboxPanel() {
 /* DRA-06 — 0.65 screen reflex, console half. The capture-to-answer core
    (agents/core/screen_reflex.py) had no product caller at all; POST
    /api/screen/reflex is its first one. Honest scope: the OS-level screen grab
-   and the 0.64 global hotkey that fires it are host-gated and NOT shipped here —
-   the panel says so instead of faking a hotkey. What the console can really
+   and the 0.64 global hotkey that fires it are host-gated and NOT shipped here;
+   the panel says so, and names the HUD's own shortcut (screen-ask.tsx, which
+   also holds the capture used below). What the console can really
    produce is bytes: a picked file, a pasted screenshot, or getDisplayMedia where
    the browser offers it. The route refuses a non-loopback VLM with a 503, so the
    screen never leaves the host; this panel shows that posture up front. */
@@ -3057,46 +3220,26 @@ export function ScreenReflexPanel() {
   const [mode, setMode] = useState('answer');
   const [out, setOut] = useState(null);
   const [note, setNote] = useState('');
-  // Feature-detect: absent in jsdom and on a non-secure-context LAN load.
-  const canCapture = typeof navigator !== 'undefined' && !!(navigator as any).mediaDevices?.getDisplayMedia;
+  const canCapture = canCaptureScreen();
   const configured = !!vlm.d && vlm.d.configured === true;
   const isLocal = configured && vlm.d.local === true;
-  const policyMessages = [...new Set([vlm.d?.data_policy_note, vlm.d?.warning, vlm.d?.retry_notice,
-    out?.data_policy_note, out?.warning, out?.retry_notice]
-    .filter((value) => typeof value === 'string' && value.trim()).map((value) => value.trim().slice(0, 500)))];
+  const policyMessages = policyNotices(vlm.d, out);
   const generated = out?.ok === true && out?.generated === true;
 
+  const load = (bytes, label) => { setImg(bytes); setImgName(label || 'screenshot'); setOut(null); setNote(''); };
   const readBlob = (blob, label) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result || '');
-      setImg(result.slice(result.indexOf(',') + 1));   // strip the data: prefix — bytes only
-      setImgName(label || 'screenshot');
-      setOut(null);
-      setNote('');
-    };
-    reader.readAsDataURL(blob);
+    imageBase64(blob).then((bytes) => load(bytes, label))
+      .catch((err) => setNote(`refused · ${err?.message || 'unreadable picture'}`));
   };
   const onPaste = (ev) => {
     const f = ev.clipboardData && ev.clipboardData.files && ev.clipboardData.files[0];
     if (f) readBlob(f, f.name || 'pasted screenshot');
   };
   const capture = async () => {
-    let stream = null;
     try {
-      stream = await (navigator as any).mediaDevices.getDisplayMedia({ video: true });
-      const video = document.createElement('video');
-      (video as any).srcObject = stream;
-      await video.play();
-      const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth || 1280;
-      canvas.height = video.videoHeight || 720;
-      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-      await new Promise((done) => canvas.toBlob((b) => { if (b) readBlob(b, 'screen capture'); done(null); }, 'image/png'));
+      load(await captureScreen(), 'screen capture');
     } catch (err: any) {
       setNote(`refused · screen capture unavailable (${err?.message || 'denied'})`);
-    } finally {
-      try { ((stream as any)?.getTracks?.() || []).forEach((t) => t.stop()); } catch { /* already stopped */ }
     }
   };
   const observe = () => {
@@ -3119,12 +3262,12 @@ export function ScreenReflexPanel() {
   >
     {vlm.d && !configured && (
       <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginBottom: 6 }}>
-        no VLM configured · {vlm.d.reason || 'set JARVIS_VLM_BACKEND'} — the reflex will refuse rather than guess
+        {visionRefusal(vlm.d)}
       </div>
     )}
     {configured && !isLocal && (
       <div role="alert" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--red)', marginBottom: 6 }}>
-        {vlm.d.base_url} is not loopback — the route refuses it (a local VLM on the Nerva server is required)
+        {visionRefusal(vlm.d)}
       </div>
     )}
     {policyMessages.map((message) => <div key={message} role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginBottom: 6 }}>{message}</div>)}
@@ -3169,7 +3312,8 @@ export function ScreenReflexPanel() {
     )}
     {note && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: note.startsWith('refused') ? 'var(--red)' : 'var(--amber)', marginTop: 6 }}>{note}</div>}
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
-      screen bytes are held in memory and sent to the local VLM on the Nerva server · the global hotkey + OS-level grab stay host-gated
+      screen bytes are held in memory and sent to the local VLM on the Nerva server · {displayChord(chordOf(loadOverrides(), 'session.screen'))} captures
+      and answers over any HUD page (change it under Keyboard shortcuts) · a global hotkey from other programs + the OS-level grab stay host-gated
     </div>
   </Card>;
 }
@@ -3245,14 +3389,20 @@ export function LMStudioPanel() {
   const reported = (value) => typeof value === 'boolean'
     ? (value ? (ro ? 'da' : 'yes') : (ro ? 'nu' : 'no')) : unknown;
   const [note, setNote] = useState('');
+  const [blocked, setBlocked] = useState(null);        // H382: a load that needs other models gone first
+  const measurement = useMeasurement(reload);
   const say = (r) => { setNote(typeof r === 'object' ? (r.detail || r.status || (r.ok ? 'ok' : JSON.stringify(r).slice(0, 60))) : String(r)); reload(); };
-  const runAction = (label, path, id, provider = '') => {
+  const runAction = (label, path, id, provider = '', extra = {}) => {
+    setBlocked(null);
     const action = ro ? ({configure: 'Selectare', load: 'Încărcare', unload: 'Eliberare'}[label] || label) : label;
     setNote(`${action}…`);
-    const body = provider ? { model: id, provider } : { model: id };
+    const body = provider ? { model: id, provider } : { model: id, ...extra };
     apiPost(path, body, { admin: true }).then(say).catch((err) => {
       const status = Number(err?.status);
-      setNote(`${action} ${ro ? 'a eșuat' : 'failed'}${Number.isFinite(status) ? ` · HTTP ${status}` : ''}`.slice(0, 80));
+      const room = readNoRoom(err, id);
+      if (room) setBlocked(room);
+      setNote(room?.reason || localModelRefusal(err)
+        || `${action} ${ro ? 'a eșuat' : 'failed'}${Number.isFinite(status) ? ` · HTTP ${status}` : ''}`.slice(0, 80));
       reload();
     });
   };
@@ -3267,6 +3417,8 @@ export function LMStudioPanel() {
       <label>{ro ? 'Caută modele' : 'Search models'}{' '}<input type="search" aria-label={ro ? 'Caută modele' : 'Search models'}
         value={search} onChange={(ev) => setSearch(ev.target.value)} style={inpS} /></label>
     </div>
+    <FreeMemory memory={d?.memory} ro={ro} />
+    <MakeRoom blocked={blocked} ro={ro} onLoad={(id) => runAction('load', '/api/llm/load', id, '', { make_room: true })} />
     {models.length > 0 && <div style={{ ...noteS, color: 'var(--ink-2)', marginBottom: 6 }}>
       {ro ? `${shown.length} din ${models.length} modele` : `${shown.length} of ${models.length} models`}
     </div>}
@@ -3284,6 +3436,7 @@ export function LMStudioPanel() {
         : status.includes('unknown') ? 'var(--amber)'
           : 'var(--ink-2)';
       const controls = m.controls || {};
+      const fitness = readFitness(m.fitness);
       const details = m.details && typeof m.details === 'object' && !Array.isArray(m.details) ? m.details : {};
       const facts = [
         [ro ? 'Context încărcat (tokeni)' : 'Loaded context (runtime)', count(details.context_tokens)],
@@ -3301,12 +3454,18 @@ export function LMStudioPanel() {
         <Tag>{provider}</Tag>
         <Tag c={statusColor}>{statusLabel}</Tag>
         {m.configured === true && <Tag c="var(--accent-light)">{ro ? 'implicit' : 'configured'}</Tag>}
+        <FitnessTag fitness={fitness} ro={ro} />
         <span style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>
           {controls.can_configure === true && m.configured !== true && <button
             className="tool-btn"
             title={ro ? `Alege ${key} ca model implicit` : `configure ${key}`}
             onClick={() => runAction('configure', '/api/models/local/switch', id, provider)}
           >{ro ? 'Alege ca implicit' : 'set default'}</button>}
+          {fitness && m.available !== false && <button
+            className="tool-btn" disabled={measurement.running}
+            title={ro ? `Măsoară ${key} pe acest calculator: durează minute și încarcă modelul` : `measure ${key} on this computer: it takes minutes and loads the model`}
+            onClick={() => measurement.start(provider, id)}
+          >{ro ? 'Măsoară' : 'measure'}</button>}
           {lmStudioLifecycle && controls.can_load === true && <button
             className="tool-btn"
             title={ro ? `Încarcă ${key}` : `load ${key}`}
@@ -3325,9 +3484,11 @@ export function LMStudioPanel() {
             {ro ? 'ID exact al modelului' : 'Exact model ID'}: {id}
           </div>
           {facts.map(([label, value]) => <div key={label} style={{ ...noteS, color: 'var(--ink-2)' }}>{label}: {value}</div>)}
+          <FitnessFacts fitness={fitness} ro={ro} />
         </details>
       </div>;
     })}
+    <MeasurementLine run={measurement.run} error={measurement.error} stop={measurement.stop} ro={ro} />
     {note && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>{note}</div>}
     {vlmD && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: vlmD.configured ? 'var(--ink-2)' : 'var(--ink-2)', marginTop: 6 }}>
       VLM · {vlmD.configured
@@ -3465,29 +3626,25 @@ export function VlmDescribePanel() {
     </div>
   </Card>;
 }
-export function AuthProfilesPanel() {
-  const { d, e, loading, reload } = useApi('/api/llm/auth-profiles', true, true);
-  /* arr() is always truthy, so the old `|| Object.entries(...)` fallback was dead
-     and this panel rendered permanently empty: the API shape is {pools: {provider: status}}. */
-  const fromArr = arr(d, 'profiles', 'pools');
-  const list = fromArr.length ? fromArr : Object.entries((d as any)?.pools || {}).map(([k, v]) => ({ provider: k, ...(typeof v === 'object' ? v : {}) }));
-  return <Card title="CLOUD AUTH PROFILES" live={asLive(d)} sub={list.length} onReload={reload}>
-    <State e={e} loading={loading} n={list.length} />
-    {list.slice(0, 8).map((p, i) => <Row key={i}>
-      <span style={mono}>{p.provider || p.name || '?'}</span>
-      <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{p.active || p.current || ''}</span>
-      <span style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>
-        <Tag c={(p.healthy ?? p.ok ?? true) ? 'var(--green)' : 'var(--red)'}>{p.keys != null ? p.keys + ' key(s)' : (p.healthy ?? p.ok ?? true) ? 'healthy' : 'failing'}</Tag>
-        {p.cooldown ? <Tag c="var(--amber)">cooldown</Tag> : null}
-      </span></Row>)}
-    <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>masked rotation/failover pools (H12.20) · keys never shown</div>
-  </Card>;
-}
+export { AuthProfilesPanel };
 export function OAuthPanel() {
   const { d, e, loading, reload } = useApi('/api/oauth/status');
   /* same dead-fallback bug: /api/oauth/status returns a bare {service: {...}} map */
   const fromArr = arr(d, 'services');
   const svcs = fromArr.length ? fromArr : Object.entries(d || {}).filter(([, v]) => v && typeof v === 'object').map(([k, v]: [string, any]) => ({ service: k, ...(v || {}) }));
+  const [renewed, setRenewed] = useState(null);
+  /* The sign-in happens in another tab, and one that failed has used up the address shown here:
+     back in this window the state is read again, so the next "connect" has a new one. */
+  useEffect(() => {
+    window.addEventListener('focus', reload);
+    return () => window.removeEventListener('focus', reload);
+  }, [reload]);
+  const renew = (name) => {
+    setRenewed(null);
+    actA('/api/oauth/refresh?service=' + name, {},
+      (r) => { setRenewed(r && r.ok ? `${name} · renewed` : `refused · ${name} · ${(r && r.error) || 'not renewed'}`); reload(); },
+      (err) => setRenewed(`refused · ${name} · ${refusalReason(err, 'not renewed')}`));
+  };
   const [nousProfile, setNousProfile] = useState('default');
   const [nousState, setNousState] = useState(null);
   const [nousLogin, setNousLogin] = useState(null);
@@ -3533,10 +3690,12 @@ export function OAuthPanel() {
     <State e={e} loading={loading} n={svcs.length} />
     {svcs.slice(0, 8).map((s, i) => <Row key={i}><span style={mono}>{s.service || s.label || s.key}</span>
       <span style={{ marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' }}>
-        <Tag c={s.connected ? 'var(--green)' : 'var(--ink-2)'}>{s.connected ? 'connected' : 'disconnected'}</Tag>
-        {s.connected ? <button className="tool-btn" onClick={() => act('/api/oauth/refresh?service=' + (s.service || s.key), {}, reload)}>refresh</button>
-          : s.auth_url ? <button className="tool-btn" onClick={() => window.open(s.auth_url, '_blank')}>connect</button> : null}
+        <Tag c={s.connected ? 'var(--green)' : s.missing_permission ? 'var(--amber)' : 'var(--ink-2)'}>{s.connected ? 'connected' : s.missing_permission ? 'no permission' : 'disconnected'}</Tag>
+        {s.connected ? <button className="tool-btn" aria-label={`refresh ${s.service || s.key}`} onClick={() => renew(s.service || s.key)}>refresh</button>
+          : s.auth_url && s.configured !== false ? <button className="tool-btn" aria-label={`connect ${s.service || s.key}`} onClick={() => window.open(s.auth_url, '_blank')}>connect</button>
+          : arr(s, 'needs').length ? <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>set <span style={mono}>{s.needs.join(', ')}</span> first</span> : null}
       </span></Row>)}
+    {renewed && <div role="alert" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginTop: 4, color: renewed.startsWith('refused') ? 'var(--red)' : 'var(--ink-2)' }}>{renewed}</div>}
     <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid var(--panel-line)' }}>
       <Row>
         <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>Nous Portal</span>
@@ -3563,6 +3722,18 @@ export function OAuthPanel() {
     </div>
   </Card>;
 }
+const splitTags = (text: string) => text.split(',').map((s) => s.trim()).filter(Boolean);
+/* A list typed as comma-separated text. The text stays as typed while it is edited: built
+   again from the list on each keystroke it lost every space and comma just typed, so an entry
+   with spaces in it (security.credential_bindings) could not be written at all. */
+function TagsField({ name, val, on, style }: { name: string; val: any; on: (v: string[]) => void; style: any }) {
+  const shown = Array.isArray(val) ? val.join(', ') : (val || '');
+  const [text, setText] = useState(shown);
+  // A value that did not come from this box (a reset, an import, a reload) replaces the text.
+  const current = splitTags(text).join(', ') === splitTags(shown).join(', ') ? text : shown;
+  return <input aria-label={'value of ' + name} value={current} title={current}
+    onChange={(e) => { setText(e.target.value); on(splitTags(e.target.value)); }} style={style} />;
+}
 function settingsField(it, val, on, suggest?: string[]) {
   const ip = { background: 'var(--surface)', color: 'var(--ink)', border: '1px solid var(--panel-line)', borderRadius: 4, padding: '3px 6px', ...mono, fontSize: 'var(--n-fs-meta)' };
   // H613: a text setting with known choices (voice.tts_voice: the Piper voices, the command
@@ -3576,9 +3747,14 @@ function settingsField(it, val, on, suggest?: string[]) {
   }
   switch (it.kind) {
     case 'toggle': return <input type="checkbox" checked={!!val} onChange={(e) => on(e.target.checked)} />;
-    case 'select': return <select value={val} onChange={(e) => on(e.target.value)} style={ip}>{(it.opts || []).map((o) => <option key={o} value={o}>{o}</option>)}</select>;
+    case 'select': {
+      // A saved value that is not on offer now (H459: the trigger of a missing plugin) is shown, not the first choice.
+      const opts = it.opts || [];
+      const shown = val == null || val === '' || opts.some((o) => String(o) === String(val)) ? opts : [val, ...opts];
+      return <select value={val} onChange={(e) => on(e.target.value)} style={ip}>{shown.map((o) => <option key={o} value={o}>{o}</option>)}</select>;
+    }
     case 'number': case 'slider': return <input type="number" value={val} onChange={(e) => on(e.target.value === '' ? '' : Number(e.target.value))} style={{ ...ip, width: 84 }} />;
-    case 'tags': return <input aria-label={'value of ' + it.key} value={Array.isArray(val) ? val.join(', ') : (val || '')} onChange={(e) => on(e.target.value.split(',').map((s) => s.trim()).filter(Boolean))} style={{ ...ip, width: 150 }} />;
+    case 'tags': return <TagsField name={it.key} val={val} on={on} style={{ ...ip, width: 150 }} />;
     // A JSON setting is edited as JSON and saved parsed (H340 review: skills.template_vars
     // saved from a text box was a string the hub ignored). Text that does not parse is sent
     // as typed, so the hub's refusal names what is wrong.
@@ -3589,21 +3765,47 @@ function settingsField(it, val, on, suggest?: string[]) {
 export function SettingsPanel() {
   const { d, e, loading, reload } = useApi('/api/admin/settings');
   const [billingView, setBillingView] = useState(false);
+  const [ownerView, setOwnerView] = useState(false);      // H268/H632: one value by name, the source map
   // H165 — a setting FLAGS.md documents links to its section: its cost, at the toggle.
   const costs = sectionIndex(useApi('/api/help/docs').d, 'flags');
   // H613 — the voices this hub can speak with (Piper models, the command provider).
   const voiceCaps: any = useApi('/api/voice/capabilities').d;
   const voiceChoices: string[] = Array.isArray(voiceCaps?.voices) ? voiceCaps.voices.filter((v) => typeof v === 'string') : [];
+  // Howard's model: the ones Ollama has on this machine that can answer a message.
+  const localModels: any = useApi('/api/models/local', true, true).d;
+  const howardChoices: string[] = Array.isArray(localModels?.models) ? localModels.models
+    .filter((m: any) => m?.provider === 'ollama' && m.available === true && !m.cloud && !m.embedding && typeof m.id === 'string')
+    .map((m: any) => m.id) : [];
   const [dirty, setDirty] = useState<Record<string, any>>({});
   const [saved, setSaved] = useState(null);
+  const [savedKeys, setSavedKeys] = useState<string[]>([]);      // H207: what the last save changed, by name
   const [refused, setRefused] = useState<string[]>([]);
   // H262 — the categories a save sent to Approvals instead (a retention write that deletes
   // deeper than approved: 202, its retention keys queued, the rest written).
   const [sent, setSent] = useState<string[]>([]);
+  // H268 — the saved settings only the next start reads, named by the hub.
+  const [atRestart, setAtRestart] = useState<string[]>([]);
   const [retentionTick, setRetentionTick] = useState(0);
   // H157 — one search across every category (key or label), a reset per category, and a
   // configuration moved between boxes as JSON (SettingsTransfer).
-  const [query, setQuery] = useState(() => window.location.hash === '#daily-cloud-limit' ? 'llm.daily_cost_cap_usd' : '');
+  // H207 — the page address may name one setting: it is searched for, marked and focused.
+  const [linked, setLinked] = useState(() => linkedSetting());
+  const [query, setQuery] = useState(linked);
+  useEffect(() => {
+    const onHash = () => {
+      const name = linkedSetting();
+      if (name) { setLinked(name); setQuery(name); setBillingView(false); setOwnerView(false); }
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  const linkedRow = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const row = d ? linkedRow.current : null;
+    if (!row) return;
+    row.scrollIntoView?.({ block: 'center' });
+    row.querySelector<HTMLElement>('input, select, textarea')?.focus({ preventScroll: true });
+  }, [linked, !d]);
   const cats = d && typeof d === 'object' ? d : {};
   const shownCats = Object.entries(cats)
     .map(([cat, items]: [string, any]) => [cat, (items || []).filter((it) => settingMatches(cat, it, query))] as [string, any[]])
@@ -3618,7 +3820,15 @@ export function SettingsPanel() {
   // H259: a reset (one category or all) or an undo re-reads the list of resets.
   const [resetTick, setResetTick] = useState(0);
   const afterReset = (cats: string[]) => { dropDirty(cats); setResetTick((n) => n + 1); setRetentionTick((n) => n + 1); reload(); };
-  const setVal = (cat, key, v) => setDirty((p) => ({ ...p, [cat]: { ...(p[cat] || {}), [key]: v } }));
+  const setVal = (cat, key, v) => setDirty((p) => {
+    // An edit that comes back to the stored value is no change, so nothing is sent for it.
+    const stored = (cats[cat] || []).find((it) => it.key === key);
+    const rest = { ...(p[cat] || {}), [key]: v };
+    if (stored && JSON.stringify(stored.value) === JSON.stringify(v)) delete rest[key];
+    const next = { ...p, [cat]: rest };
+    if (!Object.keys(rest).length) delete next[cat];
+    return next;
+  });
   const valOf = (cat, it) => (dirty[cat] && it.key in dirty[cat]) ? dirty[cat][it.key] : it.value;
   const nDirty = Object.values(dirty).reduce((a, o) => a + Object.keys(o).length, 0);
   // H378 — a model choice the hub's selection guards ask about (a very expensive model, a
@@ -3628,8 +3838,9 @@ export function SettingsPanel() {
   const saveGuarded = (cat: string, values: Record<string, any>) => (flags: GuardFlags) =>
     apiPut('/api/admin/settings/' + cat, { values, ...flags }, { admin: true })
       .then((r: any) => {
-        setSaved((r && r.updated) || 0); setRefused([]);
+        setSaved((r && r.updated) || 0); setSavedKeys(storedKeys(cat, values, r)); setRefused([]);
         setSent(sentFor(cat, r)); setRetentionTick((n) => n + 1);
+        setAtRestart((p) => [...new Set([...p, ...arr(r, 'restart_required')])]);
         setDirty((p) => {                            // drop what was saved; a later edit stays
           const rest = { ...(p[cat] || {}) };
           for (const k of Object.keys(values)) if (JSON.stringify(rest[k]) === JSON.stringify(values[k])) delete rest[k];
@@ -3647,27 +3858,32 @@ export function SettingsPanel() {
     const kept: Record<string, any> = {};
     const why: string[] = [];
     const queued: string[] = [];
+    const restart: string[] = [];
+    const stored: string[] = [];
     // H262: the ungated one of retention / memory first, one at a time (saveOrder).
     const retentionOn = (cats.retention || []).some((it: any) => it && it.key === 'enabled' && it.value === true);
     for (const cat of saveOrder(Object.keys(dirty), retentionOn)) {
       try {
         const r: any = await apiPut('/api/admin/settings/' + cat, { values: dirty[cat] }, { admin: true });
         n += (r && r.updated) || 0;
+        stored.push(...storedKeys(cat, dirty[cat], r));
         queued.push(...sentFor(cat, r));
+        restart.push(...arr(r, 'restart_required'));
       }
       catch (err) {
         kept[cat] = dirty[cat];
         guard.catchGuard(saveGuarded(cat, dirty[cat]), (e) => why.push(`${cat}: ${refusedWhy(e, 'not saved')}`))(err);
       }
     }
-    setSaved(n); setRefused(why); setSent(queued); setDirty(kept); setRetentionTick((t) => t + 1); reload();
+    setSaved(n); setSavedKeys(stored); setRefused(why); setSent(queued); setAtRestart((p) => [...new Set([...p, ...restart])]); setDirty(kept); setRetentionTick((t) => t + 1); reload();
   };
   return <>
     <div role="tablist" aria-label="Settings sections" style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
-      <button type="button" role="tab" aria-selected={!billingView} className="tool-btn" onClick={() => setBillingView(false)}>Settings</button>
-      <button type="button" role="tab" aria-selected={billingView} className="tool-btn" onClick={() => setBillingView(true)}>Billing</button>
+      <button type="button" role="tab" aria-selected={!billingView && !ownerView} className="tool-btn" onClick={() => { setBillingView(false); setOwnerView(false); }}>Settings</button>
+      <button type="button" role="tab" aria-selected={ownerView} className="tool-btn" onClick={() => { setBillingView(false); setOwnerView(true); }}>Configuration</button>
+      <button type="button" role="tab" aria-selected={billingView} className="tool-btn" onClick={() => { setBillingView(true); setOwnerView(false); }}>Billing</button>
     </div>
-    {billingView ? <UsagePanel /> : <Card title="SETTINGS DB" live={asLive(d)} sub={Object.keys(cats).length + ' cat'} onReload={reload}>
+    {billingView ? <UsagePanel /> : ownerView ? <OwnerConfig /> : <Card title="SETTINGS DB" live={asLive(d)} sub={Object.keys(cats).length + ' cat'} onReload={reload}>
     <State e={e} loading={loading} n={Object.keys(cats).length} />
     <SettingsSearch value={query} onChange={setQuery} matches={nMatches} />
     {query.trim() && nMatches === 0 && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>no setting matches “{query.trim()}”</div>}
@@ -3683,8 +3899,11 @@ export function SettingsPanel() {
           {cat === 'retention' && <RetentionBanner refresh={retentionTick} />}
           {cat === 'voice' && <VoiceCommands />}
           {(items || []).map((it) => (
-            <Row key={it.key}>
-              <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', flex: '0 0 46%' }} title={it.key}>{it.label || it.key}</span>
+            <div key={it.key} ref={linked === `${cat}.${it.key}` ? linkedRow : undefined} data-linked={linked === `${cat}.${it.key}` || undefined}
+              style={linked === `${cat}.${it.key}` ? { outline: '1px solid var(--cyan)', outlineOffset: 2 } : undefined}>
+            <Row>
+              <a href={settingHref(`${cat}.${it.key}`)} title={`${cat}.${it.key}`}
+                style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', flex: '0 0 46%', textDecoration: 'none' }}>{it.label || it.key}</a>
               {costs[`${cat}.${it.key}`] && (
                 <a href={docHref('flags', costs[`${cat}.${it.key}`])} target="_blank" rel="noopener noreferrer"
                   style={{ ...noteS, fontSize: 'var(--n-fs-meta)' }} title="what flipping this costs (FLAGS.md)">cost ↗</a>
@@ -3712,14 +3931,23 @@ export function SettingsPanel() {
                     <span style={{ display: 'block', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>change it in {it.written_by}</span>
                   </span>
                 : <span style={{ marginLeft: 'auto' }}>{settingsField(it, valOf(cat, it), (v) => setVal(cat, it.key, v),
-                    cat === 'voice' && it.key === 'tts_voice' ? voiceChoices : undefined)}</span>}
+                    cat === 'voice' && it.key === 'tts_voice' ? voiceChoices
+                      : cat === 'llm' && it.key === 'howard_model' ? howardChoices
+                      : cat === 'general' && it.key === 'timezone' ? knownZones() : undefined)}
+                    {/* H248: what the posture forces is in effect; the box holds what is saved for later. */}
+                    {it.overlay && <span data-testid="posture-setting" style={{ display: 'block', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}
+                      title={it.overlay}>in effect: {shownSetting(it.in_effect)}, set by the selected posture</span>}</span>}
             </Row>
+            </div>
           ))}
         </div>
       ))}
     </div>
     {nDirty > 0 && <button className="tool-btn" style={{ marginTop: 8 }} onClick={save}>💾 save {nDirty} change{nDirty === 1 ? '' : 's'}{nHidden ? ` (${nHidden} hidden by the search)` : ''}</button>}
     {saved != null && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--green)', marginLeft: 8 }}>updated {saved}</span>}
+    {saved != null && savedKeys.length > 0 && <span data-testid="saved-keys" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginLeft: 6 }}>{savedKeys.join(', ')}</span>}
+    {atRestart.length > 0 && <div data-testid="restart-required" role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 4 }}>
+      restart the hub to apply: {atRestart.join(', ')}</div>}
     {refused.map((r) => <div key={r} role="alert" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--red)', marginTop: 4 }}>not saved · {r}</div>)}
     {sent.length > 0 && <div data-testid="sent-to-approvals" role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 4 }}>
       {sent.map((line) => <div key={line}>{line}</div>)}
@@ -3733,29 +3961,44 @@ export function SettingsPanel() {
 }
 function PromptsPanel() {
   const [agent, setAgent] = useState('jarvis');
-  const { d, e, loading, reload } = useApi('/api/admin/prompts/' + agent + '/history', true, true);
+  const { d, e, loading, reload } = useApi('/api/admin/prompts/' + encodeURIComponent(agent) + '/history', true, true);
   const vers = arr(d, 'history', 'versions');
   const [pick, setPick] = useState([]);          // up to 2 selected versions → [A, B]
   const [diff, setDiff] = useState(null);
   const [ab, setAb] = useState(null);
   const [edit, setEdit] = useState(null);        // { version, content, message }
   const [preview, setPreview] = useState(null);
-  const [note, setNote] = useState('');
+  const [said, setSaid] = useState<Said>(null);
   const a = pick[0], b = pick[1];
-  const base = '/api/admin/prompts/' + agent;
+  const base = '/api/admin/prompts/' + encodeURIComponent(agent);
+  // What was read for another agent than the one picked now is dropped; what a write did is said
+  // with that agent's name.
+  const shown = useRef(agent); shown.current = agent;
+  const here = (fn) => (r) => { if (shown.current === agent) fn(r); };
+  const say = (text, bad = false) => setSaid(shown.current === agent ? { bad, text } : { bad, text: `${agent}: ${text}`, of: agent });
+  const unread = (what) => here((err) => setSaid({ bad: true, text: notDone(what, err, { read: true }) }));
+  const refused = (what) => (err) => say(notDone(what, err), true);
+  const drafts = useRef(new Map());              // agent -> the edit left open when another was picked
   const inp = { background: 'var(--surface)', color: 'var(--ink)', border: '1px solid var(--panel-line)', borderRadius: 4, padding: 5, ...mono, fontSize: 'var(--n-fs-meta)' };
 
-  const onAgent = (v) => { setAgent(v); setPick([]); setDiff(null); setAb(null); setEdit(null); setPreview(null); setNote(''); };
+  const onAgent = (v) => { drafts.current.set(agent, edit); setAgent(v); setPick([]); setDiff(null); setAb(null); setEdit(drafts.current.get(v) || null); setPreview(null);
+    // A line that names its agent stays until the next action: it may land between two keys.
+    setSaid((line) => line?.of ? line : null); };
   const toggle = (vn) => setPick((p) => p.includes(vn) ? p.filter((x) => x !== vn) : [...p, vn].slice(-2));
-  const loadAB = () => apiGet(base + '/ab', { admin: true }).then((r: any) => setAb(r.ab || null)).catch(() => setAb(null));
-  const doDiff = () => { if (a == null || b == null) return; setDiff('…'); apiGet(`${base}/diff?a=${a}&b=${b}`, { admin: true }).then((r: any) => setDiff(r.diff ?? '')).catch(() => setDiff(null)); };
-  const doAB = () => { if (a == null || b == null) return; apiPost(`${base}/ab`, { a, b, split: 0.5 }, { admin: true }).then(loadAB).catch(() => {}); };
-  const rollback = (vn) => apiPost(`${base}/rollback`, { version: vn }, { admin: true }).then((r: any) => { setNote('rolled back to v' + vn + (r?.live ? ' · live' : '')); reload(); }).catch((err: any) => setNote(refusalText(err)));
-  const loadEdit = (vn) => apiGet(`${base}/version/${vn}`, { admin: true }).then((v: any) => { setEdit({ version: vn, content: v.content || '', message: '' }); setPreview(null); }).catch(() => {});
-  const doPreview = () => { if (!edit) return; apiPost(`${base}/preview`, { proposed: edit.content }, { admin: true }).then(setPreview).catch(() => {}); };
-  const doCommit = () => { if (!edit) return; apiPost(`${base}/commit`, { content: edit.content, message: edit.message || ('edit of v' + edit.version) }, { admin: true }).then((r: any) => { setNote('committed v' + (r.version?.version ?? '?')); setEdit(null); setPreview(null); setPick([]); reload(); }).catch(() => {}); };
+  const loadAB = () => apiGet(base + '/ab', { admin: true }).then(here((r: any) => setAb(r.ab || null))).catch(here(() => setAb(null)));
+  const doDiff = () => { if (a == null || b == null) return; setDiff('…'); apiGet(`${base}/diff?a=${a}&b=${b}`, { admin: true }).then(here((r: any) => { setDiff(r.diff ?? ''); setSaid(null); })).catch(here((err) => { setDiff(null); unread('no diff')(err); })); };
+  const doAB = () => { if (a == null || b == null) return; apiPost(`${base}/ab`, { a, b, split: 0.5 }, { admin: true }).then(() => { say(`A/B started · v${a} vs v${b}`); here(loadAB)(null); }).catch(refused('A/B not started')); };
+  const rollback = (vn) => apiPost(`${base}/rollback`, { version: vn }, { admin: true }).then((r: any) => { say('rolled back to v' + vn + (r?.live ? ' · live' : '')); here(reload)(null); }).catch((err: any) => say(refusalText(err), true));
+  const loadEdit = (vn) => apiGet(`${base}/version/${vn}`, { admin: true }).then(here((v: any) => { setEdit({ version: vn, content: v.content || '', message: '' }); setPreview(null); setSaid(null); })).catch(unread(`v${vn} not opened`));
+  const doPreview = () => { if (!edit) return; apiPost(`${base}/preview`, { proposed: edit.content }, { admin: true }).then(here((r) => { setPreview(r); setSaid(null); })).catch(unread('no preview')); };
+  // Closed only if untouched since it was sent: what was typed while the hub answered stays.
+  const closeEdit = (saved) => {
+    if (shown.current !== agent) { if (drafts.current.get(agent) === saved) drafts.current.delete(agent); return; }
+    setEdit((cur) => cur === saved ? null : cur); setPreview(null); setPick([]); reload();
+  };
+  const doCommit = () => { if (!edit) return; apiPost(`${base}/commit`, { content: edit.content, message: edit.message || ('edit of v' + edit.version) }, { admin: true }).then((r: any) => { say('committed v' + (r.version?.version ?? '?')); closeEdit(edit); }).catch(refused('not committed')); };
   // H156: apply = a new version AND the live persona (the agent's next turn uses it).
-  const doApply = () => { if (!edit) return; apiPut('/api/admin/agents/' + encodeURIComponent(agent) + '/soul', { content: edit.content, message: edit.message || ('edit of v' + edit.version) }, { admin: true }).then((r: any) => { setNote('applied v' + (r.version?.version ?? '?') + ' · live'); setEdit(null); setPreview(null); setPick([]); reload(); }).catch((err: any) => setNote(refusalText(err))); };
+  const doApply = () => { if (!edit) return; apiPut('/api/admin/agents/' + encodeURIComponent(agent) + '/soul', { content: edit.content, message: edit.message || ('edit of v' + edit.version) }, { admin: true }).then((r: any) => { say('applied v' + (r.version?.version ?? '?') + ' · live'); closeEdit(edit); }).catch((err: any) => say(refusalText(err), true)); };
 
   useEffect(() => { loadAB(); }, [agent]); // eslint-disable-line
 
@@ -3779,8 +4022,8 @@ function PromptsPanel() {
     <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center', flexWrap: 'wrap' }}>
       <button className="tool-btn" onClick={doDiff} disabled={a == null || b == null}>diff {a ?? '·'}↔{b ?? '·'}</button>
       <button className="tool-btn" onClick={doAB} disabled={a == null || b == null}>A/B {a ?? '·'}↔{b ?? '·'}</button>
-      {note && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--green)' }}>{note}</span>}
     </div>
+    <SaidLine said={said} />
     {diff != null && <DiffView text={diff === '…' ? '' : diff} />}
     {ab && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginTop: 8, padding: 8, background: 'var(--surface)', border: '1px solid var(--panel-line)', borderRadius: 4 }}>
       <div style={{ color: 'var(--ink-2)' }}>A/B · v{ab.a} vs v{ab.b} · split {Math.round((ab.split ?? 0.5) * 100)}% → B</div>
@@ -3804,16 +4047,25 @@ function PromptsPanel() {
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>click v# to pick A/B · ✎ edit · ⟲ rollback (an agent's rollback is live) · commit saves a version, apply makes it live (H10.22, H156)</div>
   </Card>;
 }
+// The last eight messages with the tool calls between them (D18), so a turn with many calls
+// does not push its own question out of sight.
+function roomRowsStart(turns: any[]) {
+  let messages = 0;
+  for (let i = turns.length - 1; i >= 0; i -= 1) if (turns[i].role !== 'tool' && ++messages === 8) return i;
+  return 0;
+}
 export function RoomsPanel() {
   const { d, e, loading, reload } = useApi('/api/rooms');
   const rooms = arr(d, 'rooms');
   const [name, setName] = useState(''); const [sel, setSel] = useState(''); const [msg, setMsg] = useState('');
   const [showFailover, setShowFailover] = useState(false);
   const [confirmPromote, setConfirmPromote] = useState(false);
+  const [mayForce, setMayForce] = useState(false);
   const [failoverJson, setFailoverJson] = useState('');
   const [failoverNote, setFailoverNote] = useState('');
   const hist = useApi(sel ? '/api/rooms/' + encodeURIComponent(sel) + '/history' : '/api/rooms', Boolean(sel));
   const rep = useApi(sel ? `/api/rooms/${encodeURIComponent(sel)}/replica-state` : '/api/rooms', Boolean(sel));
+  const repData: any = rep.d || {};
   const turns = arr(hist.d, 'history');
   const inp = { background: 'var(--surface)', color: 'var(--ink)', border: '1px solid var(--panel-line)', borderRadius: 4, padding: 5, ...mono, fontSize: 'var(--n-fs-meta)', flex: 1 };
   const create = () => { if (!name.trim()) return; apiPost('/api/rooms', { name: name.trim() }).then(() => { setName(''); reload(); }).catch(() => {}); };
@@ -3843,16 +4095,32 @@ export function RoomsPanel() {
       })
       .catch((err: any) => setFailoverNote(String(err?.message || 'replicate refused')));
   };
-  const promoteRoom = () => {
+  const whyNot = (err: any, otherwise: string) => (typeof err?.body?.detail === 'string' ? err.body.detail : refusalReason(err, otherwise));
+  // The epoch on screen goes with the step: a room that moved on meanwhile is not taken over (H245).
+  const promoteRoom = (force = false) => {
     if (!sel) return;
-    apiPost(`/api/rooms/${encodeURIComponent(sel)}/promote`, { confirm: confirmPromote }, { admin: true })
+    apiPost(`/api/rooms/${encodeURIComponent(sel)}/promote`, { confirm: confirmPromote, force, expected_epoch: repData.authority_epoch }, { admin: true })
       .then((res: any) => {
         if (res?.fencing_proof) setFailoverJson(JSON.stringify(res.fencing_proof, null, 2));
-        setConfirmPromote(false);
-        setFailoverNote(`promoted to owner @ epoch ${res?.authority_epoch}`);
+        setConfirmPromote(false); setMayForce(false);
+        setFailoverNote(`this hub holds the room now @ epoch ${res?.authority_epoch}`);
         rep.reload(); reload();
       })
-      .catch((err: any) => setFailoverNote(String(err?.message || 'promote refused')));
+      .catch((err: any) => {
+        setFailoverNote(whyNot(err, 'promote refused'));
+        setMayForce(['copy_behind', 'copy_only'].includes(err?.body?.error));
+        rep.reload();
+      });
+  };
+  const roomStep = (step: Promise<unknown>, done: (r: any) => string) => { step
+    .then((r: any) => { setFailoverNote(done(r)); hist.reload(); })
+    .catch((err: any) => setFailoverNote(whyNot(err, 'refused'))); };
+  const renameRoom = () => {
+    const was = rooms.find((r) => r.id === sel)?.name || '';
+    const next = window.prompt('name of this room', was);
+    if (!next?.trim() || next.trim() === was) return;
+    apiPatch(`/api/rooms/${encodeURIComponent(sel)}`, { name: next.trim() }).then(() => { setFailoverNote(''); reload(); })
+      .catch((err: any) => setFailoverNote(whyNot(err, 'not renamed')));
   };
   const demoteRoom = () => {
     if (!sel || !failoverJson.trim()) return;
@@ -3865,7 +4133,20 @@ export function RoomsPanel() {
       })
       .catch((err: any) => setFailoverNote(String(err?.message || 'demote refused')));
   };
-  const repData: any = rep.d || {};
+  // H484: the least this room asks. Raising it is one step, lowering it two, as for the approval mode.
+  const selMode = agentModeKnown(rooms.find((r) => (r.id || r.name) === sel)?.approval_mode)
+    ? rooms.find((r) => (r.id || r.name) === sel).approval_mode as AgentMode : null;
+  const [looserRoom, setLooserRoom] = useState<{ room: string; mode: AgentMode } | null>(null);
+  const [roomModeNote, setRoomModeNote] = useState('');
+  const writeRoomMode = (room: string, mode: string) => setRoomApprovalMode(room, mode)
+    .then((r) => { setRoomModeNote(agentModeRefusalNote(`room ${room}`, mode, r) || ''); setLooserRoom(null); reload(); })
+    .catch(() => { setRoomModeNote(`room ${room}: ${mode} was not applied (the hub refused the request)`); setLooserRoom(null); });
+  const chooseRoomMode = (mode: AgentMode) => {
+    setRoomModeNote('');
+    if (!selMode || mode === selMode) { setLooserRoom(null); return; }
+    if (AGENT_MODE_RANK[mode] < AGENT_MODE_RANK[selMode]) setLooserRoom({ room: sel, mode });
+    else void writeRoomMode(sel, mode);
+  };
   return <Card title="ROOMS" live={asLive(d)} sub={rooms.length} onReload={reload}>
     <State e={e} loading={loading} n={rooms.length} />
     {rooms.slice(0, 10).map((r, i) => <Row key={i}><span style={{ ...mono, color: sel === (r.id || r.name) ? 'var(--accent)' : 'var(--accent-light)', cursor: 'pointer' }} onClick={() => { setSel(r.id || r.name); setFailoverNote(''); }}>{r.name || r.id}</span>{r.authority_role && <Tag c={r.authority_role === 'fenced' ? 'var(--amber)' : 'var(--ink-2)'}>{r.authority_role}·e{r.authority_epoch ?? 1}</Tag>}<span style={{ marginLeft: 'auto', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{(r.agents || []).join(', ')}</span></Row>)}
@@ -3876,7 +4157,23 @@ export function RoomsPanel() {
     {sel && <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
       <input value={msg} onChange={(ev) => setMsg(ev.target.value)} placeholder={'message ' + sel + ' (@agent)'} onKeyDown={(ev) => { if (ev.key === 'Enter') send(); }} style={{ ...inp, fontFamily: 'var(--n-font-ui)' }} />
       <button className="tool-btn" onClick={send}>send</button>
-      <button className="tool-btn" onClick={() => setShowFailover((v) => !v)} title="H657 room replica failover and fencing">{showFailover ? 'hide failover' : 'failover'}</button>
+      <button className="tool-btn" onClick={() => roomStep(apiPost(`/api/rooms/${encodeURIComponent(sel)}/retry`, {}), () => '')} title="let an agent answer the last message once more">retry</button>
+      <button className="tool-btn" onClick={() => roomStep(apiPost(`/api/rooms/${encodeURIComponent(sel)}/stop`, {}), (r) => (r?.stopped ? 'stopped' : 'nothing is being answered here'))} title="end the answer that is being written">stop</button>
+      <button className="tool-btn" onClick={renameRoom}>rename…</button>
+      <button className="tool-btn" onClick={() => setShowFailover((v) => !v)} title="which hub holds this room, and taking it over">{showFailover ? 'hide failover' : 'failover'}</button>
+    </div>}
+    {sel && selMode && <div style={{ display: 'flex', gap: 6, marginTop: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+      <label style={{ ...noteS, color: 'var(--ink-2)' }}>asks at least{' '}
+        <select value={looserRoom?.room === sel ? looserRoom.mode : selMode} aria-label="Approval floor of this room"
+          onChange={(ev) => chooseRoomMode(ev.target.value as AgentMode)} style={{ ...inp, flex: 'none' }}>
+          <option value="auto">auto · as the hub does</option><option value="ask">ask · side effects wait</option><option value="off">off · everything waits</option>
+        </select></label>
+      {looserRoom?.room === sel && <ConfirmAction tier={RISK_TIER.REVERSIBLE} armed block repeatConfirms={false}
+        label={`room on ${looserRoom.mode}`} groupLabel="Confirm the looser room policy"
+        prompt={looserRoom.mode === 'auto' ? 'This room will ask only as much as the hub does.' : 'This room will let reads run without asking.'}
+        armedLabel={`Lower this room to ${looserRoom.mode}`} cancelLabel="cancel" onCancel={() => setLooserRoom(null)}
+        onConfirm={() => writeRoomMode(looserRoom.room, looserRoom.mode)} />}
+      {roomModeNote && <span role="alert" style={{ ...noteS, color: 'var(--amber)' }}>{roomModeNote}</span>}
     </div>}
     {sel && showFailover && <div style={{ marginTop: 8, padding: 8, background: 'var(--surface)', border: '1px solid var(--panel-line)', borderRadius: 4 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
@@ -3891,18 +4188,25 @@ export function RoomsPanel() {
           <input type="checkbox" checked={confirmPromote} onChange={(ev) => setConfirmPromote(ev.target.checked)} />
           confirm epoch+1 takeover
         </label>
-        <button className="tool-btn" disabled={!confirmPromote} onClick={promoteRoom}>promote replica</button>
+        <button className="tool-btn" disabled={!confirmPromote} onClick={() => promoteRoom()}>promote replica</button>
+        {mayForce && <button className="tool-btn" disabled={!confirmPromote} onClick={() => promoteRoom(true)}>take it with what is here</button>}
       </div>
       <textarea value={failoverJson} onChange={(ev) => setFailoverJson(ev.target.value)} rows={3} placeholder="paste room log page JSON (replicate) or fencing proof JSON (demote)" style={{ ...inp, width: '100%', resize: 'vertical' }} />
-      {failoverNote && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 4 }}>{failoverNote}</div>}
     </div>}
+    {sel && failoverNote && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>{failoverNote}</div>}
     {sel && <div style={{ marginTop: 8, padding: 8, background: 'var(--surface)', border: '1px solid var(--panel-line)', borderRadius: 4 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
         <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>HISTORY · <span style={IDENT}>{sel}</span></span>
         <button className="tool-btn" style={{ marginLeft: 'auto' }} title="reload room history" onClick={hist.reload}>↻</button>
       </div>
       <State e={hist.e} loading={hist.loading} n={turns.length} />
-      {turns.slice(-8).map((t, i) => {
+      {turns.slice(roomRowsStart(turns)).map((t, i) => {
+        if (t.role === 'tool') return <Row key={i}>
+          <Tag c={t.outcome === 'ok' ? 'var(--ink-2)' : 'var(--amber)'}>{t.outcome || 'tool'}</Tag>
+          <span style={{ ...noteS, color: 'var(--ink-2)', flex: 1, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+            {t.tool && <span style={mono} title={t.child ? 'child agent ' + t.child : undefined}>{t.agent}{t.child ? ' › ' + t.child : ''} · {t.tool} </span>}{t.text}
+          </span>
+        </Row>;
         const label = t.agent || t.role || 'turn';
         const text = t.content || t.message || t.text || '';
         const ts = t.at || t.created_at || t.ts || '';
@@ -3995,6 +4299,7 @@ export function ProjectsMode({ onDiscussResult, demo = false, lang = 'en' }: { t
   if (demo) return <ProjectsSample lang={lang} />;
   return <div style={{ padding: '16px 20px', maxWidth: 1440, margin: '0 auto' }}>
     <div style={{ ...LABEL, textTransform: 'none', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 12 }}>PROJECTS · rooms = topic threads with history · missions = governed workspaces · sessions = reopen a past chat</div>
+    <OpsActionLog />
     <KanbanView onDiscussResult={onDiscussResult} />
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16, alignItems: 'start' }}>
       <RoomsPanel />
@@ -4049,6 +4354,13 @@ export function NetworkMonitorPanel() {
   const clean = d ? d.clean : true;
   const model = d && d.model_egress_total != null ? Number(d.model_egress_total) : null;
   const ledger = d && d.ledger ? d.ledger : null;
+  /* H035/H493 — which keys the hub puts in for a script or a local MCP server that holds only
+     a token, and which servers still hold the key itself. An older backend sends no block. */
+  const boundary = d && d.credential_boundary ? d.credential_boundary : null;
+  /* H645 — whether the programs the hub starts are held to the owner's network lists. */
+  const programs = d && d.child_network ? d.child_network : null;
+  /* H281 — the declared way out: the proxy, and whether it was seen to open the encrypted traffic. */
+  const way = d && d.way_out && d.way_out.declared ? d.way_out : null;
   const prompts = ((d && d.recent) || []).filter((r) => String(r.plugin || '').startsWith('llm:')).slice(0, 6);
   const headline = !d ? null
     : !clean ? 'VIOLATION'
@@ -4089,6 +4401,75 @@ export function NetworkMonitorPanel() {
       {ledger && ledger.error && (
         <Row><span style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>ledger store: {String(ledger.error)}</span></Row>
       )}
+      {way && (
+        <Row>
+          <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>way out</span>
+          <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
+            {way.problem ? <Tag c="var(--red)">nothing goes out</Tag> : <Tag c="var(--ink-2)">{`through ${(way.proxy || []).join(', ')}`}</Tag>}
+            {way.opens === 'yes' && <Tag c="var(--amber)">the proxy can read the traffic</Tag>}
+            {way.opens === 'no' && <Tag c="var(--green)">it passes the traffic unopened</Tag>}
+          </span>
+        </Row>
+      )}
+      {way && way.problem && (
+        <Row><span style={{ ...noteS, color: 'var(--red)' }}>{`${way.source}: ${way.problem}. The local model still answers`}</span></Row>
+      )}
+      {boundary && (
+        <Row>
+          <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>keys lent to scripts and MCP servers</span>
+          <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
+            <Tag c="var(--ink-2)">{`${(boundary.bindings || []).length} bound`}</Tag>
+            {boundary.raw_child_keys === 'refused' && <Tag c="var(--green)">real keys refused</Tag>}
+          </span>
+        </Row>
+      )}
+      {boundary && boundary.problem && (
+        <Row><span style={{ ...noteS, color: 'var(--red)' }}>no key is lent: {String(boundary.problem)}</span></Row>
+      )}
+      {((boundary && boundary.bindings) || []).map((b) => (
+        <Row key={`bound-${b.name}`}>
+          <span style={{ ...mono, fontSize: 'var(--n-fs-meta)' }}>{`${b.name} → ${(b.origins || []).join(', ')}`}</span>
+          <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
+            <Tag c="var(--ink-2)">{(b.methods || []).join(' ')}</Tag>
+            {!b.available && <Tag c="var(--amber)">no value set</Tag>}
+          </span>
+        </Row>
+      ))}
+      {((boundary && boundary.uncovered_servers) || []).map((s) => (
+        <Row key={`uncovered-${s.server}`}>
+          <span style={{ ...noteS, color: 'var(--amber)' }}>{`MCP server ${s.server} holds a real key: ${(s.names || []).join(', ')}`}</span>
+        </Row>
+      ))}
+      {((boundary && boundary.refused_servers) || []).map((s) => (
+        <Row key={`refused-${s.server}`}>
+          <span style={{ ...noteS, color: 'var(--amber)' }}>{`MCP server ${s.server} was not started, it would hold a real key: ${(s.names || []).join(', ')}. ${(s.names || []).some((n) => String(n).endsWith('the command')) ? 'A key in the command cannot be bound there: let the server read it from a variable and bind that' : 'Bind the key'} in security.credential_bindings, or add ${s.allow_as || s.server} to security.raw_key_servers, then press connect`}</span>
+        </Row>
+      ))}
+      {programs && (
+        <Row>
+          <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>commands, hooks, local MCP servers</span>
+          <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
+            {!programs.restricted && <Tag c="var(--ink-2)">not restricted</Tag>}
+            {programs.restricted && programs.can_hold && <Tag c="var(--green)">held to your lists</Tag>}
+            {programs.restricted && !programs.can_hold && <Tag c="var(--amber)">not started</Tag>}
+          </span>
+        </Row>
+      )}
+      {programs && programs.restricted && !programs.can_hold && (
+        <Row><span style={{ ...noteS, color: 'var(--amber)' }}>this machine cannot hold a program to your network lists, so commands, agent code, hooks and local MCP servers are not started; add the ones you need to security.child_network_open</span></Row>
+      )}
+      {programs && programs.restricted && programs.can_hold && programs.unknown_addresses > 0 && (
+        <Row><span style={{ ...noteS, color: 'var(--amber)' }}>{`the addresses of ${programs.unknown_addresses} refused websites are not known, so a program can reach one under a name you did not refuse; to close that, list the only hosts in security.child_network_hosts`}</span></Row>
+      )}
+      {programs && programs.problem && (
+        <Row><span style={{ ...noteS, color: 'var(--red)' }}>{String(programs.problem)}</span></Row>
+      )}
+      {programs && (programs.hosts || []).length > 0 && (
+        <Row><span style={{ ...mono, fontSize: 'var(--n-fs-meta)' }}>{`programs may reach only ${programs.hosts.join(', ')}`}</span></Row>
+      )}
+      {programs && programs.restricted && (programs.open || []).length > 0 && (
+        <Row><span style={{ ...noteS, color: 'var(--amber)' }}>{`outside your network lists: ${programs.open.join(', ')}`}</span></Row>
+      )}
       {prompts.length > 0 && (
         <Row><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>requested model destinations</span></Row>
       )}
@@ -4098,6 +4479,7 @@ export function NetworkMonitorPanel() {
           {typeof r.task === 'string' && r.task && <Tag c="var(--ink-2)">{r.task}</Tag>}
           <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
             {!r.allowed && <Tag c="var(--red)">refused</Tag>}
+            {r.via && <Tag c="var(--ink-2)">via proxy</Tag>}
             {r.origin && <Tag c={EGRESS_ORIGIN_COLOR[r.origin] || 'var(--ink-2)'}>{r.origin}</Tag>}
             <span style={{ ...mono, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{String(r.ts || '').slice(5, 16).replace('T', ' ')}</span>
           </span>
@@ -4159,6 +4541,32 @@ export function FeedbackPanel() {
   );
 }
 
+/* Where each first-run step is done. Opening one from a first-run screen records `start`
+   (GAP-0): without it nobody can tell a step that stopped someone from one never opened. */
+const FIRST_RUN_PAGES = {
+  intro: '/v2/console/docs',
+  model: '/v2/console/model-setup',
+  test_chat: '/v2/console/command-center',
+  autonomy: '/v2/console/autonomy-control',
+  product_posture: '/v2/console/settings',
+};
+const recordStep = (step, event, then?) => act('/api/onboarding/funnel', { step, event }, then);
+
+function OpenStep({ step, onOpen }: { step: any; onOpen?: () => void }) {
+  const page = Object.prototype.hasOwnProperty.call(FIRST_RUN_PAGES, step.key) ? FIRST_RUN_PAGES[step.key] : null;
+  if (!page) return null;
+  return (
+    <a className="console-link" href={pageHref(page)} aria-label={`open ${step.title}`}
+      onClick={(ev) => {
+        recordStep(step.key, 'start');
+        if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;   // a new tab: the browser opens it
+        ev.preventDefault();
+        navigatePage(page);
+        if (onOpen) onOpen();
+      }}>open →</a>
+  );
+}
+
 export function OnboardingPanel() {
   const { d, e, loading, reload } = useApi('/api/onboarding/wizard');
   const steps = (d && d.steps) || [];
@@ -4172,7 +4580,10 @@ export function OnboardingPanel() {
         return (
           <Row key={s.key}>
             <span style={{ color: ok ? 'var(--green)' : 'var(--ink-2)' }}>{ok ? '✓' : '○'} {s.title}</span>
-            {!ok && <button className="tool-btn" style={{ marginLeft: 'auto' }} onClick={() => act('/api/onboarding/funnel', { step: s.key, event: 'complete' }, reload)}>done</button>}
+            {!ok && <span style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
+              <OpenStep step={s} />
+              <button className="tool-btn" onClick={() => recordStep(s.key, 'complete', reload)}>done</button>
+            </span>}
           </Row>
         );
       })}
@@ -4223,6 +4634,40 @@ function LocalImageProposalPreview({ args }: { args: any }) {
    so it is not sent twice. Every request decision is posted by api/decisions.ts, and while the
    demo sample is on none of them is enabled; nor are the approve and reject of the skill
    changes and skill batches below, which this page passes the demo flag (§1.4). */
+/** H062: the words a card would send and the chat they go to, in view before the decision.
+    H648: also the review a webhook drafted, with its pull request and commit. */
+function MessageToSend({ task }) {
+  const tool = task.kind === 'toolrpc.channel_send';
+  const review = task.kind === 'writeback.github.review_pull' ? task.payload?.fields : null;
+  const text = tool ? task.payload?.args?.text : review ? review.body : task.kind === 'channel.reply' ? task.payload?.text : null;
+  if (typeof text !== 'string' || !text) return null;
+  return (
+    <div role="region" aria-label="Message to send" style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', maxHeight: 320, overflow: 'auto', overflowWrap: 'anywhere' }}>
+      <div style={{ color: 'var(--ink-2)' }}>To {tool ? `${task.payload.args.channel} (${task.payload.args.destination})`
+        : review ? `${review.repo}#${review.pull}, a comment-only review of commit ${review.commit}` : task.payload.channel}</div>
+      <div style={{ whiteSpace: 'pre-wrap' }}>{text}</div>
+    </div>
+  );
+}
+
+/** The whole of what a media card plays or stops, and on which device, before the decision. */
+function MediaToPlay({ task }) {
+  const lines = ['media.present', 'media.restore'].includes(task.kind) ? task.payload?.preview : null;
+  if (!lines || typeof lines !== 'object') return null;
+  return (
+    <div role="region" aria-label="Media request" style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', maxHeight: 320, overflow: 'auto', overflowWrap: 'anywhere' }}>
+      {Object.entries(lines).map(([name, value]) => <div key={name}><span style={{ color: 'var(--ink-2)' }}>{name} · </span>{String(value)}</div>)}
+    </div>
+  );
+}
+
+/** What the hub says this request keeps about people, in view before the decision. */
+function PrivacyNote({ task }) {
+  const text = task.payload?.privacy_note;
+  if (typeof text !== 'string' || !text) return null;
+  return <div role="note" aria-label="Privacy" style={{ ...noteS, margin: '4px 0 8px 12px', color: 'var(--amber)', overflowWrap: 'anywhere' }}>{text}</div>;
+}
+
 export function DecisionInboxPanel() {
   const { d, e, loading, reload } = useApi(DOCKET_FEED_PATH, true, true);  // admin
   useEffect(() => {
@@ -4300,6 +4745,8 @@ export function DecisionInboxPanel() {
   const plans = useApi(PLANS_PATH, true, true);   // H315 — the agent's checklists, intent before the card
   const changes = useApi(SKILL_CHANGES_PATH, true, true);   // H318 — skill changes, each with its whole diff
   const batches = useApi(SKILL_BATCHES_PATH, true, true);   // H665 — atomic multi-skill batches
+  const umbrellas = useApi(SKILL_CONSOLIDATIONS_PATH, true, true);   // H348 — applied consolidations, with undo
+  const cardFeed = useApi(TOOL_CARDS_PATH, true, true);   // H487 — requests that wait as tool cards
   const [imageReturn,setImageReturn] = useState<number | null>(null);
   const [editing, setEditing] = useState(null);   // task id whose payload is being edited
   const [draft, setDraft] = useState('');
@@ -4448,13 +4895,17 @@ export function DecisionInboxPanel() {
                   aria-label={`Approval mode for ${t.title || t.kind || ('task ' + t.id)}`}
                   style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>
                   {approvalModeNote(t.approval_mode, t.asked_under).label}</span>}
+              {t.command_risk?.level && t.command_risk.level !== 'none' &&
+                <span role="note" aria-label={`Command risk for ${t.title || t.kind || ('task ' + t.id)}`} data-command-risk={t.command_risk.level}
+                  style={{ fontSize: 'var(--n-fs-meta)', flex: '1 1 100%', overflowWrap: 'anywhere', color: t.command_risk.level === 'caution' ? 'var(--ink-2)' : 'var(--red)' }}>
+                  {String(t.command_risk.summary || 'This command could not be checked.')}</span>}
               {!isImageProposal(t) && <button className="tool-btn" title="dry-run preview" onClick={() => loadPreview(t.id)}>preview</button>}
               <ConfirmAction tier={acceptTier(t)} className="tool-btn" title="accept" label={groupLeaders.has(t.id) ? 'approve once' : '✓'}
                 phrase={acceptPhrase(t)} enterConfirms={false} repeatConfirms={false} armedLabel="confirm accept" cancelLabel="cancel"
                 inputLabel={`type ${acceptPhrase(t)} to accept ${t.title || t.kind || ('task ' + t.id)}`}
                 groupLabel={`confirming accept of ${t.title || t.kind || ('task ' + t.id)}`}
                 disabled={demo || inFlight.has(t.id) || (t.kind === 'memory.forget' && !memoryApprovalScope(t))} onConfirm={() => decide(t.id, 'accept')} />
-              {!isImageProposal(t) && t.kind !== VOICE_COMMAND_KIND && t.kind !== 'memory.forget' && <button className="tool-btn" title="edit" disabled={demo || inFlight.has(t.id)} onClick={() => startEdit(t)}>edit</button>}
+              {!isImageProposal(t) && t.kind !== VOICE_COMMAND_KIND && t.kind !== 'memory.forget' && t.kind !== ERASE_CHATS_KIND && <button className="tool-btn" title="edit" disabled={demo || inFlight.has(t.id)} onClick={() => startEdit(t)}>edit</button>}
               <button className="tool-btn" title="reject" disabled={demo || inFlight.has(t.id)} onClick={(ev) => { if (firstClick(ev)) decide(t.id, 'reject'); }}>✕</button>
               <button className="tool-btn" title="defer" disabled={demo || inFlight.has(t.id)} onClick={(ev) => { if (firstClick(ev)) decide(t.id, 'defer'); }}>defer</button>
               {groupLeaders.has(t.id) && <ConfirmAction tier={RISK_TIER.REVERSIBLE} className="tool-btn" label="reject group" repeatConfirms={false}
@@ -4467,7 +4918,7 @@ export function DecisionInboxPanel() {
             <div role="note" aria-label={`Approval deadline for ${t.title || t.kind || ('task ' + t.id)}`}
               style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginBottom: 4 }}>
               Expires without a response: <time dateTime={t.approval_deadline_at}>
-                {new Date(t.approval_deadline_at).toLocaleString()}
+                {showDateTime(t.approval_deadline_at)}
               </time>
             </div>}
           {groupLeaders.has(t.id) && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginBottom: 4 }}>
@@ -4509,9 +4960,9 @@ export function DecisionInboxPanel() {
             {consentOffer(t).categories.some(category => !category.permanent)
               && <div>Session-only warnings stay limited to this session when you choose always.</div>}
           </div>}
-          {t.judge?.advisory === false && <div role="note" aria-label="Guardian terminal verdict" style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere' }}>
+          {t.judge?.advisory === false && <div role="note" aria-label={String(t.kind).startsWith('toolrpc.file_') ? 'Guardian verdict on a file edit' : 'Guardian terminal verdict'} style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere' }}>
             <div style={{ color: 'var(--amber)' }}>
-              {t.judge.decision === 'deny' ? 'Guardian denied this command' : 'Guardian escalated this command'} · awaiting your decision
+              {t.judge.decision === 'deny' ? 'Guardian denied this' : 'Guardian escalated this'} {String(t.kind).startsWith('toolrpc.file_') ? 'file edit' : 'command'} · awaiting your decision
             </div>
             <div style={{ color: 'var(--ink-2)' }}>
               {t.judge.judge?.provider || 'unknown provider'} · {t.judge.judge?.model || 'unknown model'} · {t.judge.judge?.local ? 'local' : 'remote'}
@@ -4572,6 +5023,10 @@ export function DecisionInboxPanel() {
           {t.kind === RETENTION_KIND && <RetentionCard task={t} />}
           {t.kind === VOICE_COMMAND_KIND && <VoiceCommandCard task={t} />}
           {t.kind === 'memory.forget' && <MemoryApprovalScope task={t} />}
+          <MessageToSend task={t} />
+          <MediaToPlay task={t} />
+          {t.kind === ERASE_CHATS_KIND && <ErasedChats task={t} />}
+          <PrivacyNote task={t} />
           {t.rollback && <div style={{ margin: '3px 0 7px 12px', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
             <div><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)' }}>rollback · </span>{t.rollback.description}</div>
             {t.rollback.limitations && <div style={{ color: 'var(--amber)', marginTop: 2 }}>{t.rollback.limitations}</div>}
@@ -4597,7 +5052,7 @@ export function DecisionInboxPanel() {
                     <div style={{ display: 'flex', gap: 5, marginTop: 3, flexWrap: 'wrap', alignItems: 'center' }}>
                       {preview.data.irreversible && <Tag c="var(--red)">irreversible</Tag>}
                       <Tag c={preview.data.would_execute ? 'var(--green)' : 'var(--ink-2)'}>{preview.data.would_execute ? 'would execute' : 'would queue'}</Tag>
-                      {t.kind === 'toolrpc.terminal_run' || t.kind === 'toolrpc.file_patch'
+                      {['toolrpc.terminal_run', 'toolrpc.file_patch', 'toolrpc.channel_send', 'toolrpc.skill_run', 'toolrpc.outside_agent', 'channel.reply', 'writeback.github.review_pull', 'media.present', 'media.restore', 'skills.publish', 'skills.publish_target'].includes(t.kind)
                         ? (preview.data.effects || []).map((ef, k) => (
                           <div key={k} style={{ width: '100%', overflowWrap: 'anywhere' }}>
                             {ef.field} <code style={{ whiteSpace: 'pre-wrap' }}>{String(ef.value)}</code>
@@ -4632,11 +5087,14 @@ export function DecisionInboxPanel() {
         {shownCards >= cards.length ? `All ${cards.length} decisions shown`
           : `Show more decisions (${cards.length - shownCards} remaining)`}
       </button>}
-      {pending.length === 0 && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--green)', marginTop: 6 }}>all clear · no decisions waiting</div>}
+      {pending.length === 0 && !toolCards(cardFeed.d).length && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--green)', marginTop: 6 }}>all clear · no decisions waiting</div>}
+      <ToolCardsInbox reply={cardFeed.d} error={cardFeed.e} onDecided={cardFeed.reload} demo={demo} />
       <SkillChangesInbox reply={changes.d} error={changes.e} onDecided={changes.reload} demo={demo} />
-      <SkillBatchesInbox reply={batches.d} error={batches.e} onDecided={batches.reload} demo={demo} />
+      <SkillBatchesInbox reply={batches.d} error={batches.e} onDecided={() => { batches.reload(); umbrellas.reload(); }} demo={demo} />
       <SkillBatchEditor onApplied={batches.reload} />
       <SkillConsolidation onProposed={batches.reload} />
+      <SkillConsolidations reply={umbrellas.d} error={umbrellas.e} demo={demo}
+        onChanged={() => { batches.reload(); umbrellas.reload(); }} />
       <PlansInFlight reply={plans.d} error={plans.e} />
     </Card></div>
   );
@@ -4753,6 +5211,8 @@ export function AgentAutonomyPanel() {
         </Row>
       ))}
       {entries.length === 0 && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>no overrides · every agent follows the global mode ({globalMode})</div>}
+      {(d?.floor?.mode === 'ask' || d?.floor?.mode === 'off') && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
+        this hub never asks less than {d.floor.mode} ({d.floor.source === 'managed' ? "your administrator's policy" : 'the floor in Settings, autonomy.mode_floor'})</div>}
       {globalMode === 'off' && entries.length > 0 && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>the global mode is off: no override applies</div>}
       {refusal && <div role="alert" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 6 }}>{refusal}</div>}
       <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
@@ -4786,7 +5246,9 @@ export function BackupPanel() {
   const backups = arr(d, 'backups');
   const [msg, setMsg] = useState(null);
   const sz = (b) => typeof b === 'number' ? (b >= 1e6 ? (b / 1e6).toFixed(1) + 'MB' : Math.max(1, Math.round(b / 1024)) + 'KB') : '—';
-  const create = () => actA('/api/admin/backup', {}, (r) => { setMsg(r && r.bytes ? 'backup created · ' + sz(r.bytes) : 'backup created'); reload(); });
+  const create = () => apiPost('/api/admin/backup', {}, { admin: true })
+    .then((r: any) => { setMsg(backupMadeNote(r, sz(r?.bytes))); reload(); })
+    .catch((x) => setMsg(backupNotMadeNote(x)));
   const exportMe = () => actA('/api/admin/export', {}, (r) => setMsg(r && r.bytes ? 'export written · ' + sz(r.bytes) : 'export written'));
   // forget-me (C9, destructive) — the backend requires {"confirm":"FORGET"}; the UI mirrors
   // that hard-to-fat-finger acknowledgement with the tier-3 typed confirmation (H168).
@@ -4807,6 +5269,9 @@ export function BackupPanel() {
         <BackupUpload onDone={(s) => { setMsg(s); reload(); }} />
       </div>
       {msg && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6, overflowWrap: 'anywhere' }}>{msg}</div>}
+      {d && typeof d.key_note === 'string' && d.key_note !== '' && (
+        <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6, overflowWrap: 'anywhere' }}>{d.key_note}</div>
+      )}
       {backups.map((b, i) => (
         <div className="n-row" key={JSON.stringify([b.name ?? i, b.modified_at, b.bytes])} style={{ flexWrap: 'wrap' }}>
           <span style={{ ...mono, color: 'var(--ink-2)', flex: '1 1 240px', minWidth: 0, overflowWrap: 'anywhere' }}>{b.name}</span>
@@ -4814,7 +5279,7 @@ export function BackupPanel() {
             <Tag>{b.quick ? 'quick' : 'full'}</Tag>
             <Tag c={b.encrypted ? 'var(--green)' : 'var(--amber)'}>{b.encrypted ? 'encrypted' : 'unencrypted'}</Tag>
             <Tag>{sz(b.bytes)}</Tag>
-            {b.name && <BackupRowActions name={b.name} uploaded={!!b.uploaded} onRestore={reload} />}
+            {b.name && <BackupRowActions name={b.name} uploaded={!!b.uploaded} plain={b.encrypted === false} quick={!!b.quick} onRestore={reload} />}
           </span>
         </div>
       ))}
@@ -4871,7 +5336,7 @@ export function TodayPanel() {
   const fmt = (ts) => {
     if (!ts) return '—';
     const t = new Date(String(ts).replace(' ', 'T'));
-    return isNaN(t.getTime()) ? String(ts) : t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return isNaN(t.getTime()) ? String(ts) : showHour(t);
   };
   const refused = (err) => { setRefs([]); setMsg(`refused · ${refusalReason(err)}`); return false; };
   const path = (it) => '/api/dashboard/today/entries/' + encodeURIComponent(it.entry_id);
@@ -4934,7 +5399,8 @@ export function TodayPanel() {
 /* 0.58 — the skill version-history read surface (GET /api/skills/marketplace/history,
    admin). Renders publish/install/uninstall events + per-action stats. Honesty contract:
    when JARVIS_SKILL_HISTORY is off the endpoint reports enabled:false and the panel says
-   so plainly rather than implying history is being kept. */
+   so plainly rather than implying history is being kept. H346: below it, the skill ledger —
+   every change to an installed skill, always recorded, each one undoable. */
 export function SkillHistoryPanel() {
   const { d, e, loading, reload } = useApi('/api/skills/marketplace/history', true, true);
   const enabled = !!(d && d.enabled);
@@ -4943,7 +5409,7 @@ export function SkillHistoryPanel() {
   return (
     <Card title="SKILL HISTORY" live={d ? (enabled ? 'live' : 'seed') : undefined} sub={d ? (enabled ? `${(d.stats && d.stats.total) || 0} events` : 'disabled') : null} onReload={reload}>
       <State e={e} loading={loading} n={events.length} />
-      {d && !enabled && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>empty until JARVIS_SKILL_HISTORY is on — rollback does not depend on this ledger; its control is in SKILLS MARKETPLACE</div>}
+      {d && !enabled && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>package events are empty until JARVIS_SKILL_HISTORY is on — rollback does not depend on this ledger; its control is in SKILLS MARKETPLACE</div>}
       {enabled && Object.keys(byAction).length > 0 && (
         <Row>
           <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>actions</span>
@@ -4958,6 +5424,7 @@ export function SkillHistoryPanel() {
           <span style={{ marginLeft: 'auto', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{ev.action} · {ev.version}</span>
         </Row>
       ))}
+      <SkillLedger />
     </Card>
   );
 }
@@ -5308,6 +5775,7 @@ export function AcquisitionPanel() {
   const [entrypoint, setEntrypoint] = useState('run');
   const [cases, setCases] = useState('[{"input": {}, "expected": null}]');
   const gaps = arr(requests.d, 'requests').slice(0, 50);
+  const [drives, setDrives] = useState(0);     // the proposals below are read again after a drive
 
   const reload = () => { status.reload(); audit.reload(); };
   const lifecycle = (name, action) => {
@@ -5317,7 +5785,7 @@ export function AcquisitionPanel() {
         setOutcome(`${result.status || action} · ${result.name || name}`);
         reload();
       })
-      .catch((error) => setOutcome(`refused · ${error?.message || `${action}_failed`}`));
+      .catch((error) => setOutcome(`refused · ${error?.body?.needs?.[0] || error?.message || `${action}_failed`}`));
   };
   const exportLedger = () => {
     setOutcome('exporting…');
@@ -5348,6 +5816,7 @@ export function AcquisitionPanel() {
     apiPost(`/api/acquisition/${encodeURIComponent(requestId)}/drive`, { entrypoint, cases: parsed }, { admin: true })
       .then((result: any) => {
         setOutcome(`${result.status || 'driven'} · ${result.name || result.reason || requestId.slice(0, 8)}`);
+        setDrives((n) => n + 1);
         reload();
         requests.reload();
       })
@@ -5390,6 +5859,7 @@ export function AcquisitionPanel() {
             {data.audit?.chain_valid ? 'chain verified' : 'chain degraded'}
           </Tag>
         </div>
+        <AcquisitionProposals key={drives} onChanged={() => { reload(); requests.reload(); }} />
         <div style={{ ...LABEL, color: 'var(--ink-2)', fontSize: 'var(--n-fs-meta)', margin: '4px 0' }}>SIGNED · SANDBOX-ONLY PACKAGES</div>
         {packages.map((item) => (
           <Row key={item.name}>
@@ -5463,16 +5933,26 @@ export function AcquisitionPanel() {
 /* 0.37 — the ingestion-provenance read surface (GET /api/ingestion/provenance, admin).
    Renders recent provenance records + by-source stats. Honesty contract: when
    JARVIS_PROVENANCE is off the endpoint reports enabled:false and the panel says so
-   (records carry conversation ids, so nothing is recorded by default). */
+   (records carry conversation ids, so nothing is recorded by default). What the last import
+   read, how much of it is the owner's and any warning show with the ledger on or off. */
 export function ProvenancePanel() {
   const { d, e, loading, reload } = useApi('/api/ingestion/provenance', true, true);
   const enabled = !!(d && d.enabled);
   const records = arr(d && d.records);
   const bySource = (d && d.stats && d.stats.by_source) || {};
+  const last = d && d.last_import;
+  const warnings = arr(last && last.warnings);
   return (
     <Card title="PROVENANCE" live={d ? (enabled ? 'live' : 'seed') : undefined} sub={d ? (enabled ? `${(d.stats && d.stats.total) || 0} recs · ${(d.stats && d.stats.runs) || 0} runs` : 'disabled') : null} onReload={reload}>
       <State e={e} loading={loading} n={records.length} />
       {d && !enabled && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>empty until JARVIS_PROVENANCE is on</div>}
+      {last && <Row>
+        <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>last import</span>
+        <span style={{ marginLeft: 'auto', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{last.total_messages || 0} messages · {last.my_messages || 0} yours</span>
+      </Row>}
+      {warnings.map((w) => <div key={w} role="status" style={{ ...noteS, color: 'var(--amber)', marginTop: 6 }}>{w}</div>)}
+      {warnings.length > 0 && arr(last.senders).length > 0 && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>
+        senders read: {arr(last.senders).map((s) => `${s.name} (${s.messages})`).join(' · ')}</div>}
       {enabled && Object.keys(bySource).length > 0 && (
         <Row>
           <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>sources</span>
@@ -5618,15 +6098,20 @@ export function ModelInfoPanel() {
 }
 
 /* T-0.53 — the design-system manifest (GET /api/design-manifest, open like the
-   sibling meters): tokens + component-class inventory parsed live from
-   frontend/src/styles.css, so drift is visible instead of only inspectable by
-   reading the stylesheet. Figma token sync stays a separate owner-gated
-   follow-up (needs a Figma API token) — this panel is the read side. */
+   sibling meters): tokens + component-class inventory parsed live from the
+   stylesheets in frontend/src, so drift is visible instead of only inspectable by
+   reading them. The look an install starts with is shown in full: every token with
+   its dark and light value, and the kit's classes. */
 export function DesignManifestPanel() {
   const { d, e, loading, reload } = useApi('/api/design-manifest');
   const ok = !!(d && !d.error);
   const counts = (ok && d.counts) || {};
-  const variants = ok ? Object.keys((d.tokens && d.tokens.variants) || {}) : [];
+  const tokens = (ok && d.tokens) || {};
+  const variants = Object.keys(tokens.variants || {});
+  const look = (ok && d.default_look) || '';
+  const schemes = ['dark', 'light'].map((scheme) => (tokens.variants || {})[`data-look=${look} data-scheme=${scheme}`]);
+  const [dark, light] = schemes.map((own) => ({ ...tokens.base, ...own }));
+  const kits = Object.entries<string[]>((ok && d.component_sources) || {}).filter(([sheet]) => sheet.endsWith('kit.css'));
   return (
     <Card title="DESIGN MANIFEST" live={asLive(d, ok)} sub={ok ? `${counts.base_tokens || 0} tokens · ${counts.components || 0} components` : null} onReload={reload}>
       <State e={e || (d && d.error) || null} loading={loading} n={ok ? 1 : 0} />
@@ -5642,6 +6127,27 @@ export function DesignManifestPanel() {
               {variants.length ? variants.map((v) => <Tag key={v}>{v}</Tag>) : <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>none</span>}
             </span>
           </Row>
+          {schemes.every(Boolean) && (
+            <details>
+              <summary>{`${look} (default look): ${Object.keys(dark).length} tokens, dark and light`}</summary>
+              <div role="region" aria-label="Default look tokens" tabIndex={0} style={{ maxHeight: 360, overflow: 'auto', marginTop: 6 }}>
+                <table style={{ width: '100%', fontSize: 'var(--n-fs-meta)', textAlign: 'left', overflowWrap: 'anywhere' }}>
+                  <thead><tr><th scope="col">token</th><th scope="col">dark</th><th scope="col">light</th></tr></thead>
+                  <tbody>
+                    {Object.keys(dark).sort().map((name) => (
+                      <tr key={name}><th scope="row" style={{ ...mono, fontWeight: 'inherit' }}>{name}</th><td>{dark[name]}</td><td>{light[name]}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          )}
+          {kits.map(([sheet, classes]) => (
+            <details key={sheet}>
+              <summary>{`${sheet}: component classes (${classes.length})`}</summary>
+              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 6 }}>{classes.map((c) => <Tag key={c}>{`.${c}`}</Tag>)}</div>
+            </details>
+          ))}
         </>
       )}
     </Card>
@@ -5651,31 +6157,96 @@ export function DesignManifestPanel() {
 /* T-0.50 — publish readiness for a finished asset (POST /api/creative/publish/*,
    user-guarded). This surface NEVER publishes: it shows the automatic checks and
    the manual confirmations an owner must tick, and the release payload stays
-   withheld until all of them pass. The terminal upload is owner-gated
-   (per-platform OAuth) and stays approval-held — the panel says so. */
+   withheld until all of them pass. There is no uploader behind it; the owner
+   publishes the file by hand — the panel says so. */
+const NO_FILE = { artifact_id: '', filename: '', media_type: '', bytes: '', duration_seconds: '' };
+const NO_TICKS = { disclosure: false, rights: false, preview: false };
+const FILE_FIELDS = [
+  ['artifact_id', 'artifact id', 'how you find this file again'],
+  ['filename', 'file name', 'finished-cut.mp4'],
+  ['media_type', 'media type', 'video/mp4 or image/png'],
+  ['bytes', 'size in bytes', ''],
+  ['duration_seconds', 'length in seconds', 'blank for an image'],
+];
+/* Blank is missing (null). What is not a plain number goes out as typed, so the server names
+   what is wrong with it; read as null here it would be reported as missing. */
+const numberOrTyped = (text) => {
+  const t = text.trim();
+  if (!t) return null;
+  const n = Number(t);
+  return /^\d+(\.\d+)?$/.test(t) && Number.isFinite(n) ? n : t;
+};
 export function PublishReadinessPanel() {
   const [platform, setPlatform] = useState('youtube');
   const [meta, setMeta] = useState('{\n  "title": "",\n  "description": "",\n  "thumbnail": ""\n}');
-  const [confirm, setConfirm] = useState({ disclosure: false, rights: false, preview: false });
+  const [file, setFile] = useState(NO_FILE);
+  const [fileNote, setFileNote] = useState('');
+  const [confirm, setConfirm] = useState(NO_TICKS);
   const [out, setOut] = useState(null);
+  const asked = useRef(0);   // the request whose answer still describes what is on screen
+  const picked = useRef(0);  // the chosen file whose length is still wanted
+  // An answer belongs to the details it was asked about: any change drops it, also one in flight.
+  const changed = () => { asked.current += 1; setOut(null); };
   const run = (path) => {
+    changed();
     let parsed = null;
     try { parsed = JSON.parse(meta); } catch { setOut({ error: 'metadata is not valid JSON' }); return; }
-    act(path, { platform, meta: parsed, confirmations: confirm }, setOut);
+    const mine = asked.current;
+    const asset = { ...file, bytes: numberOrTyped(file.bytes), duration_seconds: numberOrTyped(file.duration_seconds) };
+    act(path, { platform, meta: parsed, asset, confirmations: confirm },
+      (answer) => { if (asked.current === mine) setOut(answer); },
+      (err) => { if (asked.current === mine) setOut({ error: notDone('not checked', err, { read: true }) }); });
   };
-  const toggle = (k) => setConfirm((c) => ({ ...c, [k]: !c[k] }));
+  const toggle = (k) => { changed(); setConfirm((c) => ({ ...c, [k]: !c[k] })); };
+  const edit = (k, value) => { changed(); setFile((f) => ({ ...f, [k]: value })); };
+  /* Reads the details off a local file. Nothing is uploaded. Another file starts clean: the id
+     and the confirmations given for the previous one do not carry over to it. */
+  const choose = (chosen) => {
+    if (!chosen) return;
+    changed();
+    const mine = ++picked.current;
+    setFile({ ...NO_FILE, filename: chosen.name, media_type: chosen.type, bytes: String(chosen.size) });
+    setConfirm(NO_TICKS);
+    if (!chosen.type.startsWith('video/')) { setFileNote('read on this device, not uploaded'); return; }
+    setFileNote('reading its length…');
+    const url = URL.createObjectURL(chosen);
+    const video = document.createElement('video');
+    const settle = () => {
+      URL.revokeObjectURL(url);
+      if (picked.current !== mine) return;
+      const known = Number.isFinite(video.duration);
+      setFileNote(known ? 'read on this device, not uploaded' : 'this browser could not read its length, type it below');
+      if (!known) return;
+      changed();
+      setFile((f) => ({ ...f, duration_seconds: f.duration_seconds || String(video.duration) }));
+    };
+    video.preload = 'metadata';
+    video.addEventListener('loadedmetadata', settle, { once: true });
+    video.addEventListener('error', settle, { once: true });
+    video.src = url;
+  };
   const checks = arr(out, 'checklist');
+  const small = { ...noteS, fontSize: 'var(--n-fs-meta)' };
   return (
     <Card title="PUBLISH READINESS" live={'live'}>
       <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
         {['youtube', 'instagram', 'readme'].map((p) => (
-          <button key={p} className={'tool-btn' + (platform === p ? ' on' : '')} aria-pressed={platform === p} onClick={() => setPlatform(p)}>{p}</button>
+          <button key={p} className={'tool-btn' + (platform === p ? ' on' : '')} aria-pressed={platform === p} onClick={() => { changed(); setPlatform(p); }}>{p}</button>
         ))}
       </div>
-      <textarea value={meta} onChange={(ev) => setMeta(ev.target.value)} placeholder="metadata JSON" style={{ ...codeS, minHeight: 70 }} />
+      <input type="file" aria-label="finished file" accept="video/*,image/*" onChange={(ev) => choose(ev.target.files && ev.target.files[0])} style={{ ...inpS, width: '100%' }} />
+      <div role="status" style={{ ...small, color: 'var(--ink-2)', marginTop: 4 }}>{fileNote || 'pick the finished file to fill these in, or type them'}</div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 6, margin: '6px 0' }}>
+        {FILE_FIELDS.map(([k, label, hint]) => (
+          <label key={k} style={{ ...small, display: 'grid', gap: 2 }}>{label}
+            <input value={file[k]} placeholder={hint} onChange={(ev) => edit(k, ev.target.value)} style={{ ...inpS, width: '100%', minWidth: 0 }} />
+          </label>
+        ))}
+      </div>
+      <textarea value={meta} onChange={(ev) => { changed(); setMeta(ev.target.value); }} placeholder="metadata JSON" style={{ ...codeS, minHeight: 70 }} />
       <div style={{ display: 'flex', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
         {['disclosure', 'rights', 'preview'].map((k) => (
-          <label key={k} style={{ ...noteS, fontSize: 'var(--n-fs-meta)', display: 'flex', alignItems: 'center', gap: 4 }}>
+          <label key={k} style={{ ...small, display: 'flex', alignItems: 'center', gap: 4 }}>
             <input type="checkbox" checked={confirm[k]} onChange={() => toggle(k)} />{k}
           </label>
         ))}
@@ -5684,15 +6255,19 @@ export function PublishReadinessPanel() {
         <button className="tool-btn" onClick={() => run('/api/creative/publish/checklist')}>check</button>
         <button className="tool-btn" onClick={() => run('/api/creative/publish/package')}>package</button>
       </div>
-      {out && out.error && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 6 }}>{out.error}</div>}
+      {out && out.error && <div role="alert" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 6 }}>{out.error}</div>}
       {checks.map((c, i) => (
         <Row key={i}>
           <span style={mono}>{c.id}</span>
+          {c.status === 'manual' && c.detail && <span style={{ ...small, color: 'var(--ink-2)' }}>{c.detail}</span>}
           <span style={{ marginLeft: 'auto', color: c.ok ? 'var(--green)' : 'var(--amber)' }}>{c.ok ? 'ok' : 'pending'}</span>
         </Row>
       ))}
       {out && arr(out, 'violations').length > 0 && (
         <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 6 }}>{arr(out, 'violations').join(' · ')}</div>
+      )}
+      {out && arr(out, 'warnings').length > 0 && (
+        <div style={{ ...small, color: 'var(--ink-2)', marginTop: 6 }}>{arr(out, 'warnings').join(' · ')}</div>
       )}
       {out && out.ready_for_approval != null && (
         <div style={{ fontSize: 'var(--n-fs-meta)', marginTop: 6, color: out.ready_for_approval ? 'var(--green)' : 'var(--ink-2)' }}>
@@ -5701,7 +6276,10 @@ export function PublishReadinessPanel() {
             : 'not ready · release payload withheld'}
         </div>
       )}
-      <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>never uploads · publishing stays approval-held (owner-gated OAuth)</div>
+      {out && out.ready_for_approval && (
+        <Json v={{ package_id: out.package_id, asset: out.asset, metadata: out.metadata, release_payload: out.release_payload }} />
+      )}
+      <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>nothing has been published · this panel never uploads, you publish the file by hand</div>
     </Card>
   );
 }
@@ -5886,8 +6464,10 @@ export function SystemProfilePanel() {
    surface (GET /api/onboarding/command-center — the screen's single fetch). Honesty
    contract: every first action carries a backend-derived `ready` flag with the reason
    when held — nothing is presented runnable that can't actually run. "Say hello" drives
-   a real /chat turn and records the wizard's test_chat funnel step on success. */
-export function CommandCenterPanel() {
+   a real /chat turn and records the wizard's test_chat funnel step: `start` when it is
+   pressed, `complete` on success. The other open steps link to where they are done;
+   `onOpenStep` lets the first-run gate step aside. */
+export function CommandCenterPanel({ onOpenStep = undefined }: { onOpenStep?: () => void } = {}) {
   const { d, e, loading, reload } = useApi('/api/onboarding/command-center');
   const install = (d && d.install) || {};
   const model = (d && d.model) || {};
@@ -5935,6 +6515,7 @@ export function CommandCenterPanel() {
   const [hello, setHello] = useState(null);
   const sayHello = () => {
     setHello('…');
+    recordStep('test_chat', 'start');
     apiPost('/chat', { message: 'Hello Nerva — first-run check.' })
       .then((r: any) => {
         const reply = (r && r.reply) ? String(r.reply) : '';
@@ -5945,7 +6526,7 @@ export function CommandCenterPanel() {
         const degraded = reply.trim().startsWith('⚠');
         setHello(reply ? reply.slice(0, 140) : 'ok');
         if (!degraded) {
-          act('/api/onboarding/funnel', { step: 'test_chat', event: 'complete' }, reload);
+          recordStep('test_chat', 'complete', reload);
         }
       })
       .catch(() => setHello('chat failed — is a model running?'));
@@ -5979,6 +6560,12 @@ export function CommandCenterPanel() {
           </span>
         </Row>
       )}
+      {steps.filter((s) => !done.has(s.key) && s.key !== 'test_chat').map((s) => (
+        <Row key={`step-${s.key}`}>
+          <span style={{ color: 'var(--ink-2)' }}>○ {s.title}</span>
+          <span style={{ marginLeft: 'auto' }}><OpenStep step={s} onOpen={onOpenStep} /></span>
+        </Row>
+      ))}
       {outcomes.length > 0 && (
         <div style={{ marginTop: 10 }}>
           <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 3 }}>
@@ -6022,6 +6609,13 @@ export function CommandCenterPanel() {
               && <button className="tool-btn" onClick={sayHello}>run</button>}
             {!a.ready && a.reason
               && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{a.reason}</span>}
+            {a.key === 'connect_telegram' && <a className="console-link" href={pageHref('/v2/console/channels-config')} aria-label="open Channels"
+              onClick={(ev) => {
+                if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+                ev.preventDefault();
+                navigatePage('/v2/console/channels-config');
+                if (onOpenStep) onOpenStep();
+              }}>{a.ready ? 'connected' : 'open'} →</a>}
           </span>
         </Row>
       ))}
@@ -6035,7 +6629,7 @@ export function CommandCenterPanel() {
    isn't usable yet (no reachable model, or the wizard incomplete) and not yet
    dismissed. Dismiss persists; a data error never blocks the cockpit. */
 export { FIRST_RUN_DISMISS_KEY, shouldShowFirstRun } from './onboarding-state';
-export function FirstRunGate({ onClose }) {
+export function FirstRunGate({ onClose, scope = null }) {
   const dismiss = () => {
     try { localStorage.setItem(FIRST_RUN_DISMISS_KEY, '1'); } catch { /* ignore */ }
     onClose();
@@ -6047,7 +6641,9 @@ export function FirstRunGate({ onClose }) {
           <span style={{ ...LABEL, color: 'var(--accent-light)' }}>FIRST RUN</span>
           <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>let's get you to a working assistant</span>
         </div>
-        <CommandCenterPanel />
+        {scope}
+        {/* Opening a step closes the gate for now, not for good: it is back at the next start. */}
+        <CommandCenterPanel onOpenStep={onClose} />
         <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 10 }}>
           <button className="tool-btn" onClick={dismiss}>continue to cockpit →</button>
         </div>
@@ -6058,11 +6654,12 @@ export function FirstRunGate({ onClose }) {
 
 const PANEL_COMPONENTS = {
   CommandCenterPanel,
-  UsagePanel,
+  UsagePage,
   TodayReceiptPanel,
   ModelSetupPanel,
   IntegrationsPanel,
   DocsPanel,
+  ProcessesPanel,
   WebhooksPanel,
   McpPanel,
   LogsPanel,
@@ -6077,14 +6674,18 @@ const PANEL_COMPONENTS = {
   MemoryWritePanel,
   LongTermMemoryPanel,
   SkillSwitchesPanel,
+  SkillCuratorPanel,
   ProviderCheckPanel,
   ProviderQuotaPanel,
   CustomEndpointsPanel,
   ProviderPackagesPanel,
   MoaPresetsPanel,
+  ModelPanel,
   BrowserBrokerPanel,
   CodeReviewPanel,
+  OutsideAgentsPanel,
   DeviceSyncPanel,
+  GatewaysPanel,
   PetsPanel,
   InspectorPanel,
   MemoryHygienePanel,
@@ -6113,7 +6714,10 @@ const PANEL_COMPONENTS = {
   InjectionScanPanel,
   PermissionsPanel,
   MarketplaceAdminPanel,
+  SkillManagerPanel,
   SkillsImportPanel,
+  MigrationPanel,
+  ProfilesPanel,
   WritebackDigestPanel,
   A2AInboxPanel,
   MeshPeersPanel,
@@ -6178,6 +6782,7 @@ const PANEL_COMPONENTS = {
   SupportVoicePanel,
   BackupPanel,
   FilesPanel,
+  ProfileBundlesPanel,
   RoomPeersPanel,
   HooksPanel,
   ChannelsConfigPanel,
@@ -6205,15 +6810,13 @@ export function ActionFailureBanner() {
     <div role="alert" style={{ border: '1px solid var(--red)', borderRadius: 4, padding: '8px 10px', marginBottom: 12, background: 'var(--n-bad-wash)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: fails.length ? 6 : 0 }}>
         <span style={{ ...noteS, color: 'var(--red)' }}>
-          {fails.length} action{fails.length > 1 ? 's' : ''} FAILED — the change did not happen
+          {fails.length} action{fails.length > 1 ? 's' : ''} FAILED — {fails.every(surelyRefused) ? 'the change did not happen' : 'check whether the change happened'}
         </span>
         <button className="tool-btn" style={{ marginLeft: 'auto' }} onClick={() => { clearActionFailures(); setFails([]); }}>dismiss</button>
       </div>
       {fails.slice(0, 5).map((f, i) => (
         <div key={i} style={{ ...mono, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
-          {f.method} {f.path} → <span style={{ color: 'var(--red)' }}>{f.status}</span>
-          {f.status === 403 ? ' · refused (kernel denial or missing admin token)' : ''}
-          {f.status === 401 ? ' · not authorised' : ''}
+          {f.method} {f.path} → <span style={{ color: 'var(--red)' }}>{f.status || 'no answer'}</span> · {failureWords(f, 'en')}
         </div>
       ))}
     </div>

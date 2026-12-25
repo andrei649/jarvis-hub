@@ -225,7 +225,7 @@ async def test_ordered_exhaustion_preserves_only_last_failure(choices):
     assert [failure.model for failure in result.failures] == ["third"]
 
 
-async def test_tiny_alternate_window_refuses_before_dispatch(choices):
+async def test_an_alternate_with_a_tiny_window_is_skipped_and_the_failure_is_reported(choices):
     choices("second")
 
     def answer(request, body, number):
@@ -238,7 +238,7 @@ async def test_tiny_alternate_window_refuses_before_dispatch(choices):
             backend, "context_window", lambda model: 80 if model == "second" else None))
     assert [body["model"] for _, body in result.requests] == ["first", "first"]
     assert result.effects == ["alpha"]
-    assert "context" in result.reply.lower()
+    assert is_backend_failure_reply(result.reply) and [f.model for f in result.failures] == ["first"]
 
 
 async def test_revocation_after_alternate_tool_reply_prevents_effect(choices):

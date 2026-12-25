@@ -18,10 +18,12 @@ from dataclasses import asdict, dataclass, fields
 
 from ..settings_db import ensure_initialized, get_conn
 
-from .auth_rotation import AuthLease, AuthProfilePool, is_rotatable_status
+from . import cloud_ledger
+from .auth_rotation import AuthLease, AuthProfilePool
 from .egress import llm_async_client
 from .gemini_context import GeminiRequestBinding
 from .provider_errors import log_provider_failure, provider_http_status
+from .tool_protocol import TokenUsage
 
 logger = logging.getLogger("jarvis.gemini.cache")
 
@@ -59,7 +61,7 @@ class ContextCache:
         self._session_locks: dict[str, asyncio.Lock] = {}
         # Same API host and same credential as generation — folded under the gemini
         # row rather than invented as a separate provider (DRA-23).
-        self._client = llm_async_client("gemini", timeout=30.0)
+        self._client = llm_async_client("gemini", timeout=30.0, own_pool=True)
 
     async def acquire_binding(
         self,
@@ -281,7 +283,7 @@ class ContextCache:
                         if self._is_rotatable_failure(exc):
                             next_lease = self._rotate_lease(
                                 pool=pool,
-                                failed_lease=current_lease,
+                                failed_lease=current_lease, session_id=session_id, exc=exc,
                                 attempted_profiles=attempted_profiles,
                             )
                             if next_lease is None:
@@ -320,7 +322,7 @@ class ContextCache:
                         return None
                     next_lease = self._rotate_lease(
                         pool=pool,
-                        failed_lease=current_lease,
+                        failed_lease=current_lease, session_id=session_id, exc=exc,
                         attempted_profiles=attempted_profiles,
                     )
                     if next_lease is None:
@@ -367,7 +369,12 @@ class ContextCache:
             json=payload,
         )
         response.raise_for_status()
-        cache_name = response.json().get("name")
+        created = response.json()
+        counted = created.get("usageMetadata")
+        kept = counted.get("totalTokenCount") if isinstance(counted, dict) else None
+        if type(kept) is int and kept > 0:   # paid once as input; keeping it by the hour is not counted
+            cloud_ledger.settle(TokenUsage(input_tokens=kept, counts_complete=True))
+        cache_name = created.get("name")
         if not isinstance(cache_name, str) or not cache_name:
             raise ValueError("Gemini cache response omitted its name")
         return cache_name
@@ -403,7 +410,7 @@ class ContextCache:
                 exc=exc,
             )
             if self._is_rotatable_failure(exc) and pool is not None:
-                pool.report_failure(lease.profile_id)
+                pool.report_failure(lease.profile_id, status=provider_http_status(exc))
             return False
         self._report_success(pool, lease)
         sessions = [
@@ -420,8 +427,12 @@ class ContextCache:
 
     @staticmethod
     def _is_rotatable_failure(exc: BaseException) -> bool:
-        status = provider_http_status(exc)
-        return status is not None and is_rotatable_status(status)
+        """Whether the provider refused the key. (A refused model or message is met again by the
+        reply itself, which decides there; a cache is not worth a second account's request.)"""
+        from .key_pools import refusal_of, refused
+
+        response = getattr(exc, "response", None)
+        return (refusal_of(provider_http_status(exc)) if response is None else refused(response)) == "key"
 
     @staticmethod
     def _report_success(
@@ -437,16 +448,14 @@ class ContextCache:
         pool: AuthProfilePool | None,
         failed_lease: AuthLease,
         attempted_profiles: set[str],
+        session_id: str,
+        exc: Exception,
     ) -> AuthLease | None:
         if pool is None:
             return None
-        pool.report_failure(failed_lease.profile_id)
-        for _ in range(pool.size):
-            lease = pool.lease()
-            if lease is not None and lease.profile_id not in attempted_profiles:
-                return lease
-            pool.rotate()
-        return None
+        # H596/H033 — with its status, so a billing refusal rests an hour and says so.
+        pool.report_failure(failed_lease.profile_id, status=provider_http_status(exc))
+        return pool.lease(session_id, exclude=attempted_profiles)
 
     async def close(self) -> None:
         await self._client.aclose()

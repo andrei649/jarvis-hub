@@ -23,6 +23,11 @@ by PATCH, checked after the event list and before anything runs; a delivery a ru
 away is answered 202 and counted as filtered), and ``POST /api/webhooks/{id}/test``, a
 signed sample delivery run through the same receive path dry, whose report says what a
 real delivery like it would do.
+
+H648: GitHub as the sender. A signed hook accepts GitHub's own signature header, GitHub's
+delivery id makes a redelivery run once, and ``deliver: github_review`` has the hook's agent
+review each pull request of one repository and leaves the review as a draft that waits for
+the owner's approval (``agents/core/webhook_review.py``).
 """
 
 import asyncio
@@ -43,10 +48,13 @@ from pydantic.json_schema import SkipJsonSchema
 
 from agents.core.action_origin import INBOUND_ACTION_ORIGIN, bind_action_origin, reset_action_origin
 from agents.core.security.taint import TaintedStr
-from agents.core.web_helpers import nocache_json, error_json
+from agents.core.turn_runtime import TURN_CAPACITY_REPLY, TURN_STALLED_REPLY, nothing_sent
+from agents.core.security.log_redaction import scrub_record
+from agents.core.security.store_seal import MaskedEdit, restore_edit
+from agents.core.web_helpers import error_json, nocache_json, shown_json
 from agents.core.app_state import get_orch
-from agents.core.routers._deps import admin_guard
-from agents.core.webhooks import DELIVER_CHOICES, FILTER_OPS, MAX_FILTER_RULES
+from agents.core.routers._deps import admin_guard, audit_door
+from agents.core.webhooks import DELIVER_CHOICES, DELIVER_REVIEW, FILTER_OPS, MAX_FILTER_RULES, SIGNATURE_HEADERS
 
 logger = logging.getLogger("jarvis.webhooks")
 
@@ -90,6 +98,14 @@ def _filter_rules(value: list) -> list:
     return value
 
 
+def _repository(value: str) -> str:
+    from agents.core.webhook_review import REPO_RULE, valid_repo
+
+    if value and not valid_repo(value):
+        raise ValueError(REPO_RULE)
+    return value
+
+
 EventName = Annotated[StrictStr, AfterValidator(_event_name)]
 EventList = Annotated[list[EventName], Field(max_length=32)]
 PromptTemplate = Annotated[StrictStr, Field(max_length=2_000)]
@@ -98,6 +114,8 @@ PromptTemplate = Annotated[StrictStr, Field(max_length=2_000)]
 Destination = Annotated[StrictStr, AfterValidator(_destination),
                         WithJsonSchema({"type": "string", "enum": list(DELIVER_CHOICES)})]
 Description = Annotated[StrictStr, Field(max_length=500)]
+# H648 — the one GitHub repository (owner/name) a github_review hook reviews; "" for none.
+Repository = Annotated[StrictStr, Field(max_length=140), AfterValidator(_repository)]
 # H039 — the payload filter: the store's own validator names the rule at fault; the schema
 # shows a rule's shape (a dotted path, one of the ops, and the value the op takes).
 FilterRules = Annotated[list[dict], AfterValidator(_filter_rules), WithJsonSchema({
@@ -116,19 +134,22 @@ class WebhookCreateBody(BaseModel):
     target: str = Field(..., max_length=128)
     target_type: str = Field("agent", pattern="^(agent|workflow)$")
     name: str = Field("", max_length=128)
-    signed: bool = False   # H16.4 — require an HMAC X-Signature-256 on triggers
+    signed: bool = False   # H16.4 — require an HMAC X-Signature-256 (or GitHub's header)
     events: EventList = Field(default_factory=list)   # H153 — empty: every event
     prompt: PromptTemplate = ""                        # H153 — empty: the payload's text
     deliver: Destination = "log"                       # H153 review — where the result goes
     deliver_only: StrictBool = False                   # H153 review — skip the agent
     description: Description = ""
     filter: FilterRules = Field(default_factory=list)  # H039 — empty: no rule
+    repo: Repository = ""                              # H648 — for deliver=github_review
 
     @model_validator(mode="after")
     def _somewhere_to_go(self):
-        from agents.core.webhooks import delivery_problem
+        from agents.core.webhooks import delivery_problem, review_problem
 
-        problem = delivery_problem(self.deliver, self.deliver_only)
+        problem = (delivery_problem(self.deliver, self.deliver_only)
+                   or review_problem(self.deliver, self.repo, signed=self.signed,
+                                     target_type=self.target_type, deliver_only=self.deliver_only))
         if problem:
             raise ValueError(problem)
         return self
@@ -145,6 +166,7 @@ class WebhookUpdateBody(BaseModel):
     deliver_only: StrictBool | SkipJsonSchema[None] = None
     description: Description | SkipJsonSchema[None] = None
     filter: FilterRules | SkipJsonSchema[None] = None
+    repo: Repository | SkipJsonSchema[None] = None
 
     @model_validator(mode="after")
     def _a_real_change(self):
@@ -219,6 +241,7 @@ async def _audit_webhook(action: str, record: dict) -> None:
     preview = (f"webhook {action}: id={_printable(record.get('id'))} target={_quoted(target)} "
                f"events={events} prompt={len(prompt)} chars filter={rule_count} "
                f"deliver={store.destination(record)} deliver_only={store.delivers_only(record)} "
+               f"repo={_quoted(store.review_repo(record))} "
                f"signed={bool(record.get('signed'))} enabled={store.is_enabled(record)}")
     try:
         await asyncio.to_thread(audit.log, SecurityEvent(
@@ -238,7 +261,7 @@ async def _audit_webhook(action: str, record: dict) -> None:
 @router.get("/api/webhooks", dependencies=[Depends(admin_guard)])
 async def list_webhooks():
     """List configured inbound webhooks (tokens masked)."""
-    return nocache_json({"webhooks": _get_webhook_store().list()})
+    return shown_json({"webhooks": _get_webhook_store().list()})      # H495
 
 
 @router.post("/api/webhooks", dependencies=[Depends(admin_guard)])
@@ -248,11 +271,12 @@ async def create_webhook(body: WebhookCreateBody):
         rec = _get_webhook_store().create(body.target, body.target_type, body.name, signed=body.signed,
                                           events=body.events, prompt=body.prompt, deliver=body.deliver,
                                           deliver_only=body.deliver_only, description=body.description,
-                                          filter=body.filter)
+                                          filter=body.filter, repo=body.repo)
     except ValueError as exc:
         return error_json(exc, 400, "invalid webhook target")
     await _audit_webhook("create", rec)
-    return nocache_json(rec)
+    # H495: the token and the signing secret are shown this once; what was typed is masked.
+    return nocache_json({**scrub_record(rec), **{key: rec[key] for key in ("token", "signing_secret") if key in rec}})
 
 
 @router.patch("/api/webhooks/{hook_id}", dependencies=[Depends(admin_guard)])
@@ -262,11 +286,17 @@ async def update_webhook(hook_id: str, body: WebhookUpdateBody):
     changes = {name: getattr(body, name) for name in body.model_fields_set}
     store = _get_webhook_store()
     current = store.get(hook_id)
-    if current is not None and ("deliver" in changes or "deliver_only" in changes):
+    try:
+        changes = restore_edit({name: (current or {}).get(name) for name in changes}, changes)      # as the list showed it
+    except MaskedEdit as exc:
+        return nocache_json({"error": str(exc)}, status_code=422)
+    if current is not None and {"deliver", "deliver_only", "repo"} & set(changes):
         from agents.core.webhooks import delivery_problem
 
         problem = delivery_problem(changes.get("deliver", store.destination(current)),
-                                   changes.get("deliver_only", store.delivers_only(current)))
+                                   changes.get("deliver_only", store.delivers_only(current))) \
+            or store.review_change_problem(current, **{key: changes[key] for key in
+                                                       ("deliver", "deliver_only", "repo") if key in changes})
         if problem:      # a fixed sentence, not exception text
             return nocache_json({"error": problem}, status_code=422)
     try:
@@ -279,7 +309,7 @@ async def update_webhook(hook_id: str, body: WebhookUpdateBody):
         await _audit_webhook("enable" if body.enabled else "disable", rec)
     else:
         await _audit_webhook("update", rec)
-    return nocache_json({"ok": True, "webhook": rec})
+    return shown_json({"ok": True, "webhook": rec})
 
 
 @router.delete("/api/webhooks/{hook_id}", dependencies=[Depends(admin_guard)])
@@ -325,7 +355,7 @@ async def test_webhook(hook_id: str, body: WebhookTestBody | None = None):
                                    payload=body.payload if body else None)
     headers, raw = sample["headers"], sample["raw"]
     if hook.get("signed"):
-        auth, authenticated = "hmac", store.verify_signature(hook_id, raw, headers.get("x-signature-256", ""))
+        auth, authenticated = "hmac", store.verify_delivery(hook_id, raw, headers)
     else:
         auth, authenticated = "token", store.verify(hook_id, headers.get("x-webhook-token", ""))
     state = await RECEIVER.astate()
@@ -571,6 +601,10 @@ def _workflow_output(pipeline, result) -> tuple[str, str]:
     if result.get("_ok") is False:
         errors = result.get("_errors")
         failed = [_event_name(step, 64) for step in errors if isinstance(step, str)] if isinstance(errors, list) else []
+        if result.get("_hub_full"):
+            # H061: earlier steps ran, so this outcome is kept: a retry would run them again.
+            return "", (f"the workflow stopped part-way, no free place at {', '.join(failed)} on a full hub: "
+                        "nothing delivered, and a retry with the same key does not run it again")
         return "", "the workflow run failed" + (f" at {', '.join(failed)}" if failed else "") + ": nothing delivered"
     for step in reversed(_run_order(pipeline)):
         out = result.get(getattr(step, "id", None))
@@ -656,12 +690,32 @@ def _classify(store, live: dict, headers, raw: bytes) -> tuple[str, str, str, st
     verdict = filter_verdict(rules, payload, event) if rules else ""
     if verdict:
         return FILTERED, event, "", verdict
+    if store.destination(live) == DELIVER_REVIEW:
+        pull, reason = _pull_request(store, live, payload, event)
+        if pull is None:
+            return SKIPPED, event, "", reason
+        return RUN, event, f"Review {pull.label} at commit {pull.head}: {pull.title}", ""
     template = live.get("prompt") if isinstance(live.get("prompt"), str) else ""
     text = render_prompt(template, payload, event) if template else extract_input(payload)
     if not text.strip():
         return SKIPPED, event, "", ("the prompt template rendered nothing" if template
                                     else "the delivery carries no text")
     return RUN, event, text, ""
+
+
+def _pull_request(store, live: dict, payload, event: str):
+    """``(pull request, "")`` when a ``github_review`` hook reviews this delivery, else
+    ``(None, why)`` (H648). A record edited by hand into a shape the API refuses (no
+    signing secret, no repository) reviews nothing."""
+    from agents.core.webhook_review import read_delivery
+
+    problem = store.review_change_problem(live)
+    if problem:
+        return None, problem
+    pull, reason = read_delivery(payload, event, store.review_repo(live))
+    if pull is not None and store.was_reviewed(live, pull.key):
+        return None, "this commit of the pull request was already reviewed"
+    return pull, reason
 
 
 @router.post("/api/webhooks/{hook_id}")
@@ -675,7 +729,7 @@ async def trigger_webhook(hook_id: str, request: Request):
     orch = get_orch()
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
-    refusal = idempotency.check_header(request)
+    refusal = idempotency.check_header(request, fallback=DELIVERY_ID_HEADER)
     if refusal is not None:
         return refusal
     # H153 — the receiver switch is read before the body (a refusal reads no body) and
@@ -692,13 +746,18 @@ async def trigger_webhook(hook_id: str, request: Request):
     if raw is None:
         return nocache_json({"error": f"the body is larger than {MAX_BODY_BYTES} bytes"}, status_code=413)
     if hook.get("signed"):
-        # H16.4: signed sources authenticate via HMAC over the raw body.
-        signature = request.headers.get("x-signature-256", "")
-        if not store.verify_signature(hook_id, raw, signature):
+        # H16.4: signed sources authenticate via HMAC over the raw body, under Nerva's
+        # header or GitHub's own (H648).
+        admitted = store.verify_delivery(hook_id, raw, request.headers)
+        audit_door(request, "webhook", ok=admitted,   # H512
+                   supplied=any(request.headers.get(name) for name in SIGNATURE_HEADERS))
+        if not admitted:
             return nocache_json({"error": "invalid or missing signature"}, status_code=401)
     else:
         token = request.headers.get("x-webhook-token") or request.query_params.get("token", "")
-        if not store.verify(hook_id, token):
+        admitted = store.verify(hook_id, token)
+        audit_door(request, "webhook", ok=admitted, supplied=bool(token))
+        if not admitted:
             return nocache_json({"error": "invalid or missing token"}, status_code=401)
     # H153 — the switch is read from the live record, after authentication: the body
     # read above can take any time, and a switch-off that lands during it must stop
@@ -718,13 +777,53 @@ async def trigger_webhook(hook_id: str, request: Request):
 
     # H659 — reserved after authentication (a caller without the token or secret cannot
     # burn a key) and before the delivery is counted, run or sent; off the event loop.
-    started = await asyncio.to_thread(idempotency.begin, request, f"webhook:{hook_id}", raw)
+    started = await asyncio.to_thread(idempotency.begin, request, f"webhook:{hook_id}", raw,
+                                      fallback=DELIVERY_ID_HEADER)
     if started.refusal is not None:
         return started.refusal
     if started.replay is not None:
         return idempotency.replayed(started.replay.ref or {}, started.replay.status_code or 200)
+    if store.destination(live) == DELIVER_REVIEW:
+        return await _answer_review(_claimed(orch, store, hook, live, hook_id, raw, request, started))
+    return await _claimed(orch, store, hook, live, hook_id, raw, request, started)
+
+
+#: H648 — GitHub gives every delivery an id and sends it again when the owner presses
+#: Redeliver. It is the delivery's key when there is no ``Idempotency-Key``.
+DELIVERY_ID_HEADER = "X-GitHub-Delivery"
+
+#: How long a review's sender is kept waiting: GitHub gives up after 10 seconds and calls the
+#: delivery failed, and a review takes longer. Past it the sender hears that the review is
+#: running, and how it ends is on the hook (its last delivery).
+REVIEW_ANSWER_SECONDS = 8.0
+#: The reviews still running after their sender was answered (a task nobody holds is dropped).
+_REVIEWS: set[asyncio.Task] = set()
+
+
+async def _answer_review(work):
+    """Run a review as its own task and answer its sender within :data:`REVIEW_ANSWER_SECONDS`.
+    A sender that hangs up does not stop it."""
+    task = asyncio.create_task(work)
+    _REVIEWS.add(task)
+    task.add_done_callback(_review_ended)
+    await asyncio.wait({task}, timeout=REVIEW_ANSWER_SECONDS)
+    if task.done():
+        return task.result()
+    return nocache_json({"ok": True, "review": "running"}, status_code=202)
+
+
+def _review_ended(task: asyncio.Task) -> None:
+    _REVIEWS.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.warning("webhook review: a review ended in an error (%s)", type(task.exception()).__name__)
+
+
+async def _claimed(orch, store, hook: dict, live: dict, hook_id: str, raw: bytes, request: Request, started):
+    """Run a delivery under its reservation, then keep its outcome or give the key back."""
     # A turn can outlast the stale window: the claim stays fresh while it runs, so a retry
     # waits for it rather than running a second one beside it.
+    from agents.core import idempotency
+
     kept = started.claim.kept_alive() if started.claim is not None else contextlib.nullcontext()
     try:
         async with kept:
@@ -734,7 +833,11 @@ async def trigger_webhook(hook_id: str, request: Request):
             started.claim.release()     # the delivery did not finish: its retry runs
         raise
     if started.claim is not None:
-        if _attempt_failed(store, hook, live, response):
+        # A delivery the hook turned away did nothing: once the owner has changed the event
+        # list or the filter, GitHub's Redeliver must read it again (H648).
+        turned_away = (request.headers.get(idempotency.HEADER) is None
+                       and bool({"skipped", "filtered"} & set(_answer_body(response))))
+        if turned_away or _attempt_failed(store, hook, live, response):
             await asyncio.to_thread(started.claim.release)
         else:
             await asyncio.to_thread(started.claim.done, _public_outcome(response), response.status_code)
@@ -759,13 +862,18 @@ def _attempt_failed(store, hook: dict, live: dict, response) -> bool:
     body = _answer_body(response)
     if "skipped" in body or "filtered" in body:
         return False
+    if store.destination(live) == DELIVER_REVIEW:
+        return False                    # a review that failed is answered with a 5xx
     if store.delivers_only(live):
         delivery = body.get("delivery")
         return isinstance(delivery, dict) and delivery.get("ok") is False
     if hook["target_type"] == "agent":
         from agents.core.orchestrator import is_failed_turn_reply
 
-        return is_failed_turn_reply(hook["target"], body.get("response"))
+        # A turn the hub ended keeps its key, as a workflow that had run a step does: what it had
+        # started can still finish, and a retry would do it a second time.
+        return (body.get("response") != TURN_STALLED_REPLY
+                and is_failed_turn_reply(hook["target"], body.get("response")))
     return False
 
 
@@ -774,6 +882,15 @@ def _public_outcome(response) -> dict:
     body = _answer_body(response)
     return {k: body[k] for k in ("ok", "target", "skipped", "filtered", "error")
             if isinstance(body.get(k), (bool, str))}
+
+
+def _hub_full(store, hook_id: str, channel: str, target: str):
+    """H061: the hub was full and no turn ran. The sender is told to try again; a 5xx gives
+    its idempotency key back."""
+    _record(store, hook_id, channel, False, "the hub was running as many turns as it may")
+    busy = nocache_json({"ok": False, "target": target, "error": "the hub is busy; try again"}, status_code=503)
+    busy.headers["Retry-After"] = "30"
+    return busy
 
 
 async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: bytes, request: Request):
@@ -791,9 +908,21 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
     # From here every way out notes the delivery's outcome on the hook, so the detail
     # pane never shows an earlier success for a call that delivered nothing.
     channel = store.destination(live)
+    from agents.core.orchestrator import TURN_BUSY_REPLY
+    from agents.core.session_access import outside_session, outside_turn
 
     # TASK-3: wrap external webhook payload text with taint provenance at ingress.
     tainted_text = TaintedStr(text, source=f"webhook:{hook_id}")
+
+    if hook["target_type"] == "agent" and (channel == DELIVER_REVIEW or not store.delivers_only(live)):
+        from agents.core import agent_overrides
+
+        if not agent_overrides.is_on(orch, hook["target"], "webhook"):   # H260: no other agent runs it
+            _record(store, hook_id, channel, False, f"{hook['target']} is turned off for webhooks: no turn ran")
+            return nocache_json({"error": "agent unavailable"}, status_code=503)
+
+    if channel == DELIVER_REVIEW:
+        return await _run_review(orch, store, live, hook_id, json.loads(raw), event)
 
     if store.delivers_only(live):
         # Deliver only: the rendered text goes where the hook says, and no turn runs.
@@ -802,13 +931,25 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
 
     if hook["target_type"] == "agent":
         try:
-            reply = await orch.handle_input(tainted_text, channel="webhook", agent_override=hook["target"])
+            # H435: the sender is not the owner, so each hook has a conversation of its own, and
+            # one next to it for a delivery that comes while another is answered.
+            reply = await outside_turn(orch, tainted_text, channel="webhook", who=str(hook_id), beside=True,
+                                       agent_override=hook["target"])
         except Exception as exc:
             # The turn did not finish: say so on the hook, and let the sender's retry run it.
             _record(store, hook_id, channel, False, f"the turn failed: {type(exc).__name__}")
             raise
+        if reply in (TURN_CAPACITY_REPLY, TURN_BUSY_REPLY):
+            return _hub_full(store, hook_id, channel, hook["target"])
         delivery = await _deliver(orch, store, live, reply if isinstance(reply, str) else str(reply), event,
                                   in_session=True)
+        if reply == TURN_STALLED_REPLY:
+            # The owner hears it where the hook delivers, and the hook and the sender see a failure.
+            delivery = _record(store, hook_id, channel, False, "the turn was ended: it made no progress for too long")
+            return _answer({"ok": False, "target": hook["target"], "response": reply, "delivery": delivery})
+        if nothing_sent(reply):                 # H260: the model set for this agent cannot answer
+            delivery = _record(store, hook_id, channel, False, "the model set for the turn could not answer")
+            return _answer({"ok": False, "target": hook["target"], "response": reply, "delivery": delivery})
         return _answer({"ok": True, "target": hook["target"], "response": reply, "delivery": delivery})
 
     # workflow target (requires the workflow engine)
@@ -817,6 +958,7 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
         _record(store, hook_id, channel, False, "workflow execution is not available on this hub")
         return nocache_json({"error": "workflow execution not available"}, status_code=501)
     from agents.core.routers.workflows import resolve_pipeline
+    from agents.core.workflows.engine import never_started
     try:
         pipeline = resolve_pipeline(orch, hook["target"])
     except Exception as exc:
@@ -831,12 +973,16 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
     # downgrades an inbound parent, so this binding is what the kernel sees.
     origin_token = bind_action_origin(INBOUND_ACTION_ORIGIN)
     try:
-        result = await engine.run(pipeline, initial_input=tainted_text)
+        # H435: … and runs on the hook's own conversation, never on the one the owner has open.
+        async with outside_session(orch, channel="webhook", who=str(hook_id), beside=True, one_turn=False):
+            result = await engine.run(pipeline, initial_input=tainted_text)
     except Exception as exc:
         _record(store, hook_id, channel, False, f"the workflow run failed: {type(exc).__name__}")
         return error_json(exc, 200, "workflow run failed", extra={"ok": False, "target": hook["target"]})
     finally:
         reset_action_origin(origin_token)
+    if never_started(result):
+        return _hub_full(store, hook_id, channel, hook["target"])
     try:
         out, why = _workflow_output(pipeline, result)
     except Exception:
@@ -849,3 +995,56 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
     # step's output (what the owner's tools returned), and the sender is not the owner.
     return _answer({"ok": ran_ok, "target": hook["target"], "steps": _steps_that_ran(pipeline, result),
                     "delivery": delivery})
+
+
+async def _run_review(orch, store, live: dict, hook_id: str, payload, event: str):
+    """H648 — review one pull request and leave the review as a draft for the owner. The
+    sender hears whether a draft was made, never what it says."""
+    from agents.core import webhook_review
+    from agents.core.webhooks import RECEIVER
+
+    pull, reason = _pull_request(store, live, payload, event)
+    if pull is None:
+        return _skipped(store, hook_id, event, reason)
+    if not webhook_review.RUNNING.start(hook_id, pull.key):
+        response = nocache_json({"error": "this commit of the pull request is being reviewed now"},
+                                status_code=503)
+        response.headers["Retry-After"] = "60"
+        return response
+    try:
+        # A review of this commit may have ended since the record was read.
+        if store.was_reviewed(store.get(hook_id) or {}, pull.key):
+            return _skipped(store, hook_id, event, "this commit of the pull request was already reviewed")
+        text = await webhook_review.review(orch, live, pull)
+        # The review can take minutes: what the owner did meanwhile decides whether it is kept.
+        now = store.get(hook_id)
+        if now is None:
+            raise webhook_review.ReviewFailed("the hook was deleted before its review ended: no draft", 410)
+        if (store.destination(now) != DELIVER_REVIEW or not store.is_enabled(now)
+                or store.review_repo(now).lower() != pull.repo.lower()):
+            raise webhook_review.ReviewFailed("the hook was switched off or changed before its review ended: "
+                                              "no draft", 503)
+        if await RECEIVER.astate() is not True:
+            raise webhook_review.ReviewFailed("the webhook receiver was switched off before this review ended: "
+                                              "no draft", 503)
+        if not text:
+            store.mark_reviewed(hook_id, pull.key)
+            delivery = _record(store, hook_id, DELIVER_REVIEW, False,
+                               f"{pull.label}: nothing to say about this change, so no draft was made")
+            return _answer({"ok": True, "target": live["target"], "delivery": delivery})
+        task_id = webhook_review.draft(orch, hook_id, pull, text, live["target"])
+        try:
+            store.mark_reviewed(hook_id, pull.key)
+        except Exception:
+            logger.warning("webhook %s: the reviewed commit could not be saved", hook_id, exc_info=True)
+        delivery = _record(store, hook_id, DELIVER_REVIEW, True)
+        return _answer({"ok": True, "target": live["target"],
+                        "delivery": {**delivery, "draft": task_id, "waits_for": "approval"}})
+    except webhook_review.ReviewFailed as exc:
+        _record(store, hook_id, DELIVER_REVIEW, False, f"{pull.label}: {exc.reason}")
+        return nocache_json({"error": exc.reason}, status_code=exc.status)
+    except Exception as exc:
+        _record(store, hook_id, DELIVER_REVIEW, False, f"{pull.label}: the review failed: {type(exc).__name__}")
+        raise
+    finally:
+        webhook_review.RUNNING.end(hook_id, pull.key)

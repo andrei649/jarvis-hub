@@ -27,15 +27,29 @@ _MAX_BREAKDOWN = 16
 _MAX_PAIRS = 64
 _MAX_PENDING = 64
 _MAX_SEEN_USAGE = 128
+#: The owner declared this endpoint's rates; no vendor list was consulted, so no check date.
+OWNER_PRICE = "owner_price"
 _IDENTITY = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/+\-]*\Z")
+#: ``custom:`` plus the longest endpoint key (64).
+_MAX_PROVIDER = 71
+#: What a server may call its model: ``name@quant``, ``@vendor/name`` or the path of a file.
+_MODEL_NAME = re.compile(r"\A[\x21-\x7e]{1,256}\Z")
 _CURRENT: ContextVar[TurnUsage | None] = ContextVar("turn_usage_collector", default=None)
 _MODEL: ContextVar[_Generation | None] = ContextVar("turn_usage_model", default=None)
+_SHARE: ContextVar[_Share | None] = ContextVar("turn_usage_share", default=None)
+_PART: ContextVar[TurnUsage | None] = ContextVar("turn_usage_part", default=None)
 
 
 def _identity(value: Any, limit: int) -> str | None:
     if not isinstance(value, str) or not (1 <= len(value) <= limit):
         return None
     return value if _IDENTITY.fullmatch(value) and "//" not in value else None
+
+
+def shown_model(value: Any) -> str | None:
+    """A model name a receipt can repeat. ``//`` is left out: it would be an address, which
+    can hold a user name and a password."""
+    return value if isinstance(value, str) and _MODEL_NAME.fullmatch(value) and "//" not in value else None
 
 
 def validated_model_calls(value: Any) -> list[dict[str, str]] | None:
@@ -46,7 +60,7 @@ def validated_model_calls(value: Any) -> list[dict[str, str]] | None:
     for row in value:
         if not isinstance(row, dict) or set(row) != {"provider", "model"}:
             return None
-        provider, model = _identity(row["provider"], 64), _identity(row["model"], 120)
+        provider, model = _identity(row["provider"], _MAX_PROVIDER), shown_model(row["model"])
         if provider is None or model is None or (provider, model) in seen:
             return None
         seen.add((provider, model))
@@ -78,6 +92,9 @@ def validated_reply_usage(value: Any) -> dict | None:
         return None
     elif basis == "local_zero":
         if cost != 0 or verified is not None:
+            return None
+    elif basis == OWNER_PRICE:
+        if verified is not None:
             return None
     elif basis == "price_table":
         try:
@@ -143,13 +160,13 @@ def _wire_model(request: Any) -> str | None:
     """Use the physical request's model selector, never a final UI label."""
     path = getattr(getattr(request, "url", None), "path", "")
     if ":generateContent" in path or ":streamGenerateContent" in path:
-        return _identity(path.rsplit("/models/", 1)[-1].split(":", 1)[0], 120)
+        return shown_model(path.rsplit("/models/", 1)[-1].split(":", 1)[0])
     try:
         body = request.content
         if len(body) > 1_000_000:
             return None
         payload = json.loads(body)
-        return _identity(payload.get("model"), 120) if isinstance(payload, dict) else None
+        return shown_model(payload.get("model")) if isinstance(payload, dict) else None
     except (AttributeError, RuntimeError, TypeError, ValueError, UnicodeError):
         return None
 
@@ -192,6 +209,15 @@ class _Pair:
     local_only: bool = True
     priced: bool = False
 
+    @property
+    def named_endpoint(self) -> bool:
+        """An owner's endpoint: its model name does not say who bills for it, or how much."""
+        return (self.provider or "").startswith("custom:")
+
+    @property
+    def cost_basis(self) -> str:
+        return "local_zero" if self.local_only else OWNER_PRICE if self.named_endpoint else "price_table"
+
 
 @dataclass(slots=True)
 class _Pending:
@@ -201,6 +227,7 @@ class _Pending:
     context_window: int | None
     primary: bool
     status_key: tuple | None
+    price: dict | None = None
 
 
 @dataclass(slots=True)
@@ -216,6 +243,14 @@ class _TransportEntry:
 def physical_transport_entry(request: Any) -> _TransportEntry:
     """Capture the clock immediately before an admitted transport is entered."""
     return _TransportEntry(_owner(), request, time.monotonic())
+
+
+@dataclass(slots=True)
+class _Share:
+    """The priced cost of a run inside the turn that has cost rows of its own."""
+
+    collector: TurnUsage
+    cost_usd: float = 0.0
 
 
 class TurnUsage:
@@ -241,6 +276,8 @@ class TurnUsage:
         self._reply_calls: list[dict[str, str]] | None = None
         self._reply_usage: dict | None = None
         self._cache_reads: int | None = 0
+        self._in_ledger_usd = 0.0
+        self._price_checked = ""
 
     def claim_session(self, session_id: str) -> bool:
         """One collector may attribute one turn in one session."""
@@ -332,7 +369,7 @@ class TurnUsage:
     def _dispatch(self, provider: str | None, model: str | None, route: str,
                   request: Any, owner: object, context_window: int | None = None,
                   primary: bool = True, agent_id: str | None = None,
-                  started: float | None = None) -> None:
+                  started: float | None = None, price: dict | None = None) -> None:
         with self._lock:
             if self._closed:
                 return
@@ -370,7 +407,7 @@ class TurnUsage:
                           else None)
             self._pending[owner] = _Pending(pair, local, time.monotonic() if started is None else started,
                                             context_window,
-                                            primary, status_key)
+                                            primary, status_key, price)
             if self._status_scope is not None and status_key is None:
                 from .status_cache_epoch import EPOCHS
 
@@ -449,33 +486,60 @@ class TurnUsage:
                 return
             if attempt.local:
                 return
-            if pair.provider == "chatgpt-plan" or pair.model is None or cache_write or (
-                    pair.model.startswith("gemini-") and "pro" in pair.model
-                    and inputs + cache_read + cache_write > 200_000):
+            if pair.named_endpoint:
+                # Every input token at the declared rate: the owner gave no cache discount.
+                # The price belongs to the endpoint, so it also holds when the model is not shown.
+                if attempt.price is None:
+                    pair.unknown_cost = True
+                    return
+                self._add_cost(pair, ((inputs + cache_read + cache_write) * attempt.price["input"]
+                                      + outputs * attempt.price["output"]) / 1_000_000)
+                return
+            if pair.provider == "chatgpt-plan" or pair.model is None:
                 pair.unknown_cost = True
                 return
-            from agents.core.llm.cost_estimator import MODELS  # lazy: llm/ imports this module
+            from agents.core.llm.cost_estimator import price_row  # lazy: llm/ imports this module
 
-            price = MODELS.get(pair.model)
-            if (price is None or (price["input"] == price["output"] == 0)
-                    or (cache_read and price.get("cached") is None)):
+            # Some vendors ask more for a long request, and the whole prompt decides its size.
+            price = price_row(pair.provider or "", pair.model, inputs + cache_read + cache_write)
+            if (price is None or (cache_read and price.get("cached") is None)
+                    or (cache_write and price.get("cache_write") is None)):
                 pair.unknown_cost = True
                 return
             rate = price.get("cached") or 0
             amount = (inputs * price["input"] + outputs * price["output"]
-                      + cache_read * rate) / 1_000_000
-            if not math.isfinite(amount) or not 0 <= amount <= _MAX_COST:
-                pair.unknown_cost = True
-                return
-            pair.estimated_cost_usd += amount
-            pair.priced = True
-            if pair.estimated_cost_usd > _MAX_COST:
-                pair.unknown_cost = True
+                      + cache_read * rate + cache_write * (price.get("cache_write") or 0)) / 1_000_000
+            # The oldest date of the prices in the total: the receipt claims no newer one.
+            self._price_checked = min(filter(None, (self._price_checked, price["checked"])))
+            self._add_cost(pair, amount)
+
+    def count(self, usage: Any) -> None:
+        """What a tool turn returned: the tool loop publishes it once this scope has closed."""
+        self._usage(usage, _owner())
+
+    def _add_cost(self, pair: _Pair, amount: float) -> None:
+        if not math.isfinite(amount) or not 0 <= amount <= _MAX_COST:
+            pair.unknown_cost = True
+            return
+        pair.estimated_cost_usd += amount
+        share = _SHARE.get()
+        if share is not None and share.collector is self:
+            share.cost_usd += amount
+        pair.priced = True
+        if pair.estimated_cost_usd > _MAX_COST:
+            pair.unknown_cost = True
 
     def known_cost_usd(self) -> float:
-        """Admission can count earlier priced requests even while another is pending."""
+        """Admission can count earlier priced requests even while another is pending.
+        What a nested run already wrote to the daily ledger is not counted again."""
         with self._lock:
-            return sum(pair.estimated_cost_usd for pair in self._pairs.values())
+            return max(0.0, sum(pair.estimated_cost_usd for pair in self._pairs.values()) - self._in_ledger_usd)
+
+    def billed(self) -> None:
+        """What the turn has cost so far is in the daily ledger now. Work that the turn started, and that
+        goes on after it, asks this collector too and must not count that a second time."""
+        with self._lock:
+            self._in_ledger_usd = max(self._in_ledger_usd, sum(pair.estimated_cost_usd for pair in self._pairs.values()))
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -483,15 +547,16 @@ class TurnUsage:
             pending = {id(item.pair) for item in self._pending.values()}
             bad_usage = self._unattributed or any(
                 pair.unknown_usage or id(pair) in pending for pair in pairs)
-            bad_cost = bad_usage or any(pair.unknown_cost for pair in pairs)
+            bases = {pair.cost_basis for pair in pairs} - {"local_zero"}
+            # One total cannot say it rests on both a vendor's list and the owner's own
+            # rate; the breakdown still prices each pair.
+            bad_cost = bad_usage or len(bases) > 1 or any(pair.unknown_cost for pair in pairs)
             bad_calls = self._unattributed
             if not pairs and not bad_calls:
                 usage_basis = cost_basis = "measured_zero"
             else:
                 usage_basis = "unknown" if bad_usage else "provider_complete"
-                cost_basis = ("unknown" if bad_cost else
-                              "local_zero" if all(pair.local_only for pair in pairs) else
-                              "price_table")
+                cost_basis = "unknown" if bad_cost else next(iter(bases), "local_zero")
             breakdown = []
             for pair in pairs[:_MAX_BREAKDOWN]:
                 pair_bad_usage = pair.unknown_usage or id(pair) in pending
@@ -504,8 +569,7 @@ class TurnUsage:
                     "estimated_cost_usd": None if pair_bad_cost else
                     (0.0 if pair.local_only else round(pair.estimated_cost_usd, 10)),
                     "usage_basis": "unknown" if pair_bad_usage else "provider_complete",
-                    "cost_basis": ("unknown" if pair_bad_cost else
-                                   "local_zero" if pair.local_only else "price_table"),
+                    "cost_basis": "unknown" if pair_bad_cost else pair.cost_basis,
                 })
             one = pairs[0] if len(pairs) == 1 and not bad_calls else None
             result = {
@@ -523,9 +587,7 @@ class TurnUsage:
                 "breakdown_truncated": len(pairs) > _MAX_BREAKDOWN,
             }
             if cost_basis == "price_table":
-                from agents.core.llm.cost_estimator import PRICES_VERIFIED
-
-                result["price_verified_at"] = PRICES_VERIFIED
+                result["price_verified_at"] = self._price_checked
             return result
 
     def status_snapshot(self) -> dict:
@@ -556,8 +618,49 @@ def turn_usage_scope(*, on_progress: Callable[[dict], None] | None = None):
         _CURRENT.reset(token)
 
 
+def current_route() -> str:
+    """The route of the generation in progress, "" when no scope names one."""
+    generation = _MODEL.get()
+    return generation.route if generation is not None and generation.active else ""
+
+
 def current_turn_usage() -> TurnUsage | None:
     return _CURRENT.get()
+
+
+@contextmanager
+def receipt_scope():
+    """The collector of one turn: the caller's (the web chat reads it for its answer), or one of
+    its own when nobody opened one (a channel, a scheduled message), so the saved reply names
+    the models that were asked wherever the message came from."""
+    collector = _CURRENT.get()
+    if collector is not None and not collector._closed:
+        yield collector
+        return
+    with turn_usage_scope() as collector:
+        yield collector
+
+
+@contextmanager
+def separately_billed_run():
+    """A run that writes its own cost rows before this scope ends (H374).
+
+    Inside an open turn its calls stay on the turn's receipt, but once the rows are written
+    the spend cap reads them from the ledger only. Outside a turn it gets a collector of its
+    own, so that its earlier rounds count toward the cap while it runs."""
+    collector = _CURRENT.get()
+    if collector is None or collector._closed:
+        with turn_usage_scope():
+            yield
+        return
+    share = _Share(collector)
+    token = _SHARE.set(share)
+    try:
+        yield
+    finally:
+        _SHARE.reset(token)
+        with collector._lock:
+            collector._in_ledger_usd += share.cost_usd
 
 
 @contextmanager
@@ -567,7 +670,7 @@ def model_usage_scope(*, model: str, route: str = "", context_window: int | None
     collector = _CURRENT.get()
     parent = _MODEL.get()
     selected_route = route or (parent.route if parent is not None and parent.active else "")
-    generation = _Generation(collector, _identity(model, 120), selected_route,
+    generation = _Generation(collector, shown_model(model), selected_route,
                              context_window if type(context_window) is int
                              and 0 < context_window <= _MAX_TOKENS else None,
                              primary,
@@ -602,22 +705,57 @@ def wire_model_usage_scope(*, model: str, route: str):
 
 
 @contextmanager
+def part_usage_scope(*, model: str, route: str):
+    """One model of several that answer together: its calls stay on the turn's receipt, and the
+    collector this yields counts them apart. Unlike :func:`model_usage_scope`, a member nothing
+    was sent to (its server is down) leaves the receipt whole: see :func:`note_unseen_call`."""
+    collector, parent = _CURRENT.get(), _MODEL.get()
+    inherited = parent if parent is not None and parent.active and parent.collector is collector else None
+    generation = _Generation(collector, shown_model(model), route, None, False,
+                             inherited.agent_id if inherited else None, inherited) if collector else None
+    part = TurnUsage()
+    tokens = _MODEL.set(generation), _PART.set(part)
+    try:
+        yield part
+    finally:
+        part.close()
+        if generation is not None:
+            generation.active = False
+        _PART.reset(tokens[1])
+        _MODEL.reset(tokens[0])
+
+
+def note_unseen_call() -> None:
+    """A model answered and no request of it was observed: the turn's totals are not whole."""
+    collector = _CURRENT.get()
+    if collector is not None:
+        with collector._lock:
+            if not collector._closed:
+                collector._unattributed = True
+                collector._poison_cache()
+
+
+@contextmanager
 def detached_turn_usage():
     """Keep background work outside the active request's spend receipt."""
     from .turn_stops import detached_turn_stops
     current = _CURRENT.set(None)
     model = _MODEL.set(None)
+    part = _PART.set(None)
     try:
         with detached_turn_stops():
             yield
     finally:
+        _PART.reset(part)
         _MODEL.reset(model)
         _CURRENT.reset(current)
 
 
 def record_dispatch(provider: str, request: Any, *,
-                    entry: _TransportEntry | None = None) -> None:
-    """Observe accepted inference and refuse confident totals for unknown POSTs."""
+                    entry: _TransportEntry | None = None, price: dict | None = None) -> None:
+    """Observe accepted inference and refuse confident totals for unknown POSTs.
+
+    ``price`` is what the owner declared for a named endpoint (USD per million tokens)."""
     collector, generation = _CURRENT.get(), _MODEL.get()
     if collector is None or getattr(request, "method", "").upper() != "POST":
         return
@@ -648,11 +786,13 @@ def record_dispatch(provider: str, request: Any, *,
             started = entry.started
         else:
             started = float("nan")  # A mismatched bridge cannot publish a rate.
-    collector._dispatch(_identity(provider, 64), selected_model,
-                        generation.route if generation is not None else "",
-                        request, _owner(), generation.context_window if generation is not None else None,
-                        generation.primary if generation is not None else False,
-                        generation.agent_id if generation is not None else None, started)
+    for counted in (collector, _PART.get()):
+        if counted is not None:
+            counted._dispatch(_identity(provider, _MAX_PROVIDER), selected_model,
+                              generation.route if generation is not None else "",
+                              request, _owner(), generation.context_window if generation is not None else None,
+                              generation.primary if generation is not None else False,
+                              generation.agent_id if generation is not None else None, started, price)
 
 
 def invalidate_current_cache_epoch() -> None:
@@ -663,6 +803,12 @@ def invalidate_current_cache_epoch() -> None:
 
 def record_usage(usage: Any) -> None:
     """Publish one provider-certified response to this task's last dispatch."""
+    from .llm import cloud_ledger
+
+    cloud_ledger.settle(usage)             # H370: the day's ledger, also outside a turn
+    part = _PART.get()
+    if part is not None:
+        part._usage(usage, _owner())
     collector = _CURRENT.get()
     if collector is not None:
         collector._usage(usage, _owner())

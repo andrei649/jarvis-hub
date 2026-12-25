@@ -202,19 +202,42 @@ def plan_localization(base_lang: str, target_langs, cues) -> dict:
     return {"kind": "localization", "base_lang": base, "tracks": tracks, "generated": False}
 
 
+def _scene_cues(scenes, timeline: list[dict]) -> list[dict]:
+    """One cue per scene that has a ``caption``, timed by where the scene lies in *timeline*.
+
+    A transition starts the next scene before this one ends, so a cue stops where the first later
+    scene starts: two captions are never on screen together. A scene that a later one covers from
+    its start has no moment to show a caption in; it keeps a cue of zero length, so the text is
+    not lost without a trace.
+    """
+    cues: list[dict] = []
+    for i, (scene, slot) in enumerate(zip(_take(scenes, _MAX_SCENES), timeline, strict=True)):
+        text = _s(scene.get("caption"), 500) if isinstance(scene, dict) else ""
+        if not text:
+            continue
+        end = max(slot["start"], min([slot["end"], *(later["start"] for later in timeline[i + 1:])]))
+        cues.append({"start": slot["start"], "end": end, "text": text})
+    return cues
+
+
 def build_video_plan(brief: dict) -> dict:
     """Combine assembly + effects + localization into one production plan from a *brief*.
 
     ``brief`` = ``{title?, scenes?, effects?, base_lang?, target_langs?, cues?, default_transition?}``.
+    Without ``cues`` the captions of the scenes themselves become the cues.
     The result is a pure plan (``generated: False`` throughout); rendering/publishing is the
     owner-gated step, held by the Action Kernel via ``creative/pipeline.py``.
     """
     b = brief if isinstance(brief, dict) else {}
-    assembly = plan_assembly(b.get("scenes"), default_transition=_s(b.get("default_transition"), 40) or "cut")
+    scenes = _take(b.get("scenes"), _MAX_SCENES)
+    assembly = plan_assembly(scenes, default_transition=_s(b.get("default_transition"), 40) or "cut")
     effects = plan_effects(b.get("effects"))
-    loc = plan_localization(_s(b.get("base_lang"), 12) or "en", b.get("target_langs"), b.get("cues"))
+    cues = b.get("cues")
+    if cues is None:
+        cues = _scene_cues(scenes, assembly["scenes"])
+    loc = plan_localization(_s(b.get("base_lang"), 12) or "en", b.get("target_langs"), cues)
     return {
-        "title": _s(b.get("title"), 200),
+        "title": _s(b.get("title"), 500),
         "assembly": assembly,
         "effects": effects,
         "localization": loc,

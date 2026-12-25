@@ -5,7 +5,7 @@ All offline: InMemoryGraph + MemoryManager, no Neo4j/Qdrant.
 
 import json
 import sys
-from datetime import date, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -20,6 +20,7 @@ from _nerva_e6_1_checks import run_e6_1_checks  # noqa: E402
 
 from agents.core.autonomy.reflection import DailyReflector, ReflectionRunStore  # noqa: E402
 from agents.core.cognition.memory import LivingMemory  # noqa: E402
+from agents.core import owner_clock  # noqa: E402
 from agents.core.memory.manager import MemoryManager  # noqa: E402
 
 
@@ -84,7 +85,7 @@ async def test_reflection_runs_again_next_day():
 
     r = DailyReflector(m, _llm)
     await r.run()
-    r._last_run = date.today() - timedelta(days=1)  # simulate yesterday's run
+    r._last_run = owner_clock.at().date() - timedelta(days=1)  # simulate yesterday's run
     await r.run()
     assert len(calls) == 2
 
@@ -187,7 +188,7 @@ async def test_status_after_run():
     r = DailyReflector(m, _llm_returning({"entities": [], "relations": [], "lessons": []}))
     await r.run()
     s = r.status()
-    assert s["last_run"] == date.today().isoformat()
+    assert s["last_run"] == owner_clock.at().date().isoformat()
     assert s["last_result"] is not None
 
 
@@ -210,7 +211,7 @@ async def test_reflection_durable_store_skips_after_restart(tmp_path):
 
     assert result == {"skipped": True, "reason": "already_ran_today"}
     assert len(calls) == 1
-    assert restarted.status()["last_run"] == date.today().isoformat()
+    assert restarted.status()["last_run"] == owner_clock.at().date().isoformat()
 
 
 @pytest.mark.asyncio
@@ -227,7 +228,7 @@ async def test_reflection_force_bypasses_durable_store(tmp_path):
     restarted = DailyReflector(m, _llm, run_store=ReflectionRunStore(store_path))
     result = await restarted.run(force=True)
 
-    assert result["date"] == date.today().isoformat()
+    assert result["date"] == owner_clock.at().date().isoformat()
     assert len(calls) == 2
 
 
@@ -246,7 +247,7 @@ async def test_reflection_writes_lessons_to_living_memory_without_raw_context():
     result = await r.run()
 
     assert result["living_memory"]["encoded"] == 1
-    records = living.records(prefix=f"reflection:{date.today().isoformat()}:")
+    records = living.records(prefix=f"reflection:{owner_clock.at().date().isoformat()}:")
     assert len(records) == 1
     content = records[0]["content"]
     assert content["kind"] == "daily_reflection_lesson"

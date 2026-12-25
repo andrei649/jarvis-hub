@@ -178,7 +178,7 @@ def test_queue_edit_takes_a_message_back_into_the_draft(tmp_path, monkeypatch):
     assert [item.message for item in repl.queue] == ["first"] and repl._prefill == "secnod"
     repl.local("/queue edit 9")
     assert [item.message for item in repl.queue] == ["first"]
-    assert "/queue edit N" in R.LOCAL_COMMANDS["/queue"]
+    assert "/queue clear, drop N, edit N" in R.LOCAL_COMMANDS["/queue"]
 
 
 @pytest.mark.parametrize("flag,percent,line,expected", [

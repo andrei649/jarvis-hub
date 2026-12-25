@@ -34,6 +34,7 @@ from .checkpoint_windows_write import (
 )
 from .file_checkpoint_history import HISTORY_SUPPORTED, MAX_CAPTURE_BYTES, _locked
 from .file_tools import Snapshot, SnapshotStore
+from .security.store_seal import SealUnavailable, open_file, seal_file
 
 MAX_METADATA_BYTES = 64 * 1024
 MAX_INVENTORY_ASSETS = 10_000
@@ -322,6 +323,30 @@ def _install(parent: int, name: str, data: bytes, *, cap: int) -> os.stat_result
     return installed[1]
 
 
+def _read_blob(parent: int, sha: str) -> tuple[bytes, os.stat_result | WinStat] | None:
+    """The file bytes a blob stands for. H495: a copy that holds a credential is encrypted."""
+    found = _read_file(parent, sha, cap=MAX_CAPTURE_BYTES)
+    return None if found is None else (open_file(found[0]), found[1])
+
+
+def _install_blob(parent: int, sha: str, data: bytes) -> None:
+    if len(data) > MAX_CAPTURE_BYTES:
+        raise PayloadRefusal("asset_too_large")
+    found = _read_blob(parent, sha)
+    if found is None:
+        try:
+            _install(parent, sha, seal_file(data, cap=MAX_CAPTURE_BYTES), cap=MAX_CAPTURE_BYTES)
+            return
+        except SealUnavailable as exc:
+            raise PayloadRefusal("asset_write_failed") from exc
+        except PayloadRefusal:
+            found = _read_blob(parent, sha)     # another writer's ciphertext of the same bytes
+            if found is None or found[0] != data:
+                raise
+    if found[0] != data:
+        raise PayloadRefusal("asset_conflict")
+
+
 class CheckpointPayloadStore:
     """Versioned content-addressed payloads, never generic undo refs."""
 
@@ -474,7 +499,7 @@ class CheckpointPayloadStore:
         if len(record) > MAX_METADATA_BYTES:
             raise PayloadRefusal("record_too_large")
         with self._write() as (_generic, _namespace, records, blobs):
-            _install(blobs, snap.blob_sha, data, cap=MAX_CAPTURE_BYTES)
+            _install_blob(blobs, snap.blob_sha, data)
             _install(records, snap.ref + ".json", record, cap=MAX_METADATA_BYTES)
         return snap
 
@@ -483,7 +508,7 @@ class CheckpointPayloadStore:
             raise PayloadRefusal("invalid_blob")
         sha = _sha(data)
         with self._write() as (_generic, _namespace, _records, blobs):
-            _install(blobs, sha, data, cap=MAX_CAPTURE_BYTES)
+            _install_blob(blobs, sha, data)
         return sha
 
     @staticmethod
@@ -534,7 +559,7 @@ class CheckpointPayloadStore:
             if handles is None:
                 return None
             _generic, _namespace, _records, blobs = handles
-            found = _read_file(blobs, sha, cap=MAX_CAPTURE_BYTES)
+            found = _read_blob(blobs, sha)
             if found is None:
                 return None
             if len(found[0]) != size or _sha(found[0]) != sha:
@@ -596,7 +621,7 @@ class CheckpointPayloadStore:
                     blob_rows[name] = {"physical_size": info.st_size,
                                        "fingerprint": _fingerprint(info)}
                     continue
-                found = _read_file(blobs_dir, name, cap=MAX_CAPTURE_BYTES)
+                found = _read_blob(blobs_dir, name)
                 if found is None or _sha(found[0]) != name:
                     raise PayloadRefusal("blob_invalid")
                 hashed_bytes += found[1].st_size
@@ -686,7 +711,7 @@ class CheckpointPayloadStore:
                         raise PayloadRefusal("asset_changed")
                     if kind == "records":
                         self._record(found[0], ref)
-                    elif _sha(found[0]) != ref:
+                    elif _sha(open_file(found[0])) != ref:
                         raise PayloadRefusal("blob_invalid")
                     if not current_check():
                         raise PayloadRefusal("authority_changed")

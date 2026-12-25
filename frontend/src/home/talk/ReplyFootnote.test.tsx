@@ -33,6 +33,17 @@ describe('where it was sent', () => {
     expect(onProv).toHaveBeenCalledExactlyOnceWith(prov);
   });
 
+  it('tells two endpoints with one model name apart, with the cost at the price the owner set', () => {
+    const usage = { api_calls: 1, input_tokens: 1000, output_tokens: 500, cache_read_tokens: null,
+      estimated_cost_usd: 0.02, cost_basis: 'owner_price', price_verified_at: null } as const;
+    const message = (key: string) => reply({ prov: { models: [{ provider: `custom:${key}`, model: 'shared' }] }, replyUsage: usage });
+    const view = render(<ReplyFootnote message={message('alpha')} lang="en" />);
+    expect(where().textContent).toBe('Sent to your endpoint custom:alpha · shared');
+    expect(footnote().textContent).toContain('Estimated USD 0.02 · at the price you set for this endpoint');
+    view.rerender(<ReplyFootnote message={message('beta')} lang="ro" />);
+    expect(where().textContent).toBe('Trimis către endpointul tău custom:beta · shared');
+  });
+
   it('warns when a local runner\'s model id names a cloud model', () => {
     render(<ReplyFootnote message={reply({ prov: { models: [{ provider: 'ollama', model: 'gpt-oss:120b-cloud' }] } })} lang="en" />);
     expect(footnote().getAttribute('data-marker')).toBe('cloudName');

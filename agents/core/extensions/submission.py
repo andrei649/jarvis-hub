@@ -512,7 +512,7 @@ def _card(authored: AuthoredExtension, proposal, package, receipt_hash: str, rep
 
 async def submit(acquisition, authored: AuthoredExtension, *, orch, runner=None, clock=time.time) -> dict:
     """Static checks -> quarantine -> sandbox verification -> proposal -> the owner's card."""
-    from agents.core.acquisition.promotion import PromotionError
+    from agents.core.acquisition.promotion import PromotionError, score_ahead
     from agents.core.acquisition.quarantine import QuarantineError
     from agents.core.autonomy import irreversible
 
@@ -539,6 +539,7 @@ async def submit(acquisition, authored: AuthoredExtension, *, orch, runner=None,
                                                 contract=contract)
     if not outcome.verified or outcome.receipt is None:
         raise SubmissionError("verification_failed", outcome.reason)
+    await score_ahead(broker, package)
     try:
         proposal = broker.propose(package.artifact_id, contract=contract, version=authored.manifest.version)
     except PromotionError as exc:
@@ -568,7 +569,8 @@ async def submit(acquisition, authored: AuthoredExtension, *, orch, runner=None,
                                           title=f"Install extension {authored.manifest.id} {authored.manifest.version}",
                                           payload=payload, preview=preview)
             if "pending" not in queued:
-                raise SubmissionError(str(queued.get("refused") or "approval_queue_unavailable"))
+                raise SubmissionError(str(queued.get("refused") or "approval_queue_unavailable"),
+                                      queued.get("detail") or "")
             rows[proposal.proposal_id] = {"task_id": queued["pending"], "payload": payload, "status": "pending",
                                           "requested_at": float(clock())}
             _write_requests(path, rows)

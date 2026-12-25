@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import socket
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -162,6 +163,8 @@ class ServiceSpec:
     host: str = "127.0.0.1"
     restart_cmd: Optional[str] = None   # if set, a down service proposes a restart
     agent: str = "steve"
+    #: Where it is now, for a service whose address is a setting. It is restarted only at the address above.
+    where: Optional[Callable[[], "tuple[str, int]"]] = None
 
 
 class ServiceProbe:
@@ -185,13 +188,21 @@ class ServiceProbe:
     def __call__(self) -> list[Signal]:
         out: list[Signal] = []
         for svc in self.services:
-            up = self._is_listening(svc.host, svc.port)
+            usual = (svc.host, svc.port)
+            host, port = usual
+            if svc.where is not None:
+                try:
+                    host, port = svc.where()
+                except Exception:
+                    logger.warning("the address of %s could not be read; the usual one is asked", svc.name, exc_info=True)
+            here = host in ("127.0.0.1", "localhost", "::1")
+            up = self._is_listening(host, port)
             if up:
                 out.append(Signal(f"service.{svc.name}", healthy=True,
-                                  detail=f"{svc.name} up on :{svc.port}", agent=svc.agent))
+                                  detail=f"{svc.name} up on {'' if here else host}:{port}", agent=svc.agent))
                 continue
             remediation = None
-            if svc.restart_cmd:
+            if svc.restart_cmd and here and port == svc.port:
                 remediation = Remediation(
                     kind="restart_service",
                     title=f"Restart {svc.name}?",
@@ -199,10 +210,32 @@ class ServiceProbe:
                 )
             out.append(Signal(
                 f"service.{svc.name}", healthy=False, severity=Severity.CRITICAL,
-                detail=f"{svc.name} not responding on {svc.host}:{svc.port}",
+                detail=f"{svc.name} not responding on {host}:{port}",
                 agent=svc.agent, remediation=remediation,
             ))
         return out
+
+
+#: The longest title a signed receipt binds (``mediation._title``).
+_MAX_TITLE_CHARS = 512
+
+
+def storable_text(text: str) -> str:
+    """*text* with half of a cut emoji (a lone surrogate) replaced by ``?``; neither the queue
+    nor a receipt can hold one."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def notice_title(text: str, fallback: str = "", *, prefix: str = "") -> str:
+    """One line of *text* (or *fallback* when nothing is left of it) after *prefix*.
+
+    Mail subjects and page titles come from outside: a line break, an edge space or an
+    endless line would make the receipt, and with it the notice, impossible to issue."""
+    def line(value: str) -> str:
+        return re.sub(r"[\x00-\x1f\x7f]+", " ", storable_text(value)).strip()
+
+    title = (prefix + (line(text) or line(fallback))).strip()
+    return title if len(title) <= _MAX_TITLE_CHARS else title[:_MAX_TITLE_CHARS - 1].rstrip() + "…"
 
 
 # ── the observer ────────────────────────────────────────────────────
@@ -289,7 +322,7 @@ class ProactiveObserver:
         if finding.transition == "recovery":
             return await self.worker.submit(
                 agent=sig.agent, kind="monitor.recovery",
-                title=f"✓ {sig.detail}",
+                title=notice_title(sig.detail, sig.key, prefix="✓ "),
                 payload={"key": sig.key, "risk_tier": int(RiskTier.READ_ONLY),
                          "signal": _signal_payload(sig)},
                 origin="generated",
@@ -301,7 +334,7 @@ class ProactiveObserver:
             urgent = sig.severity >= Severity.CRITICAL
             return await self.worker.submit(
                 agent=sig.agent, kind=rem.kind,
-                title=f"⚠️ {sig.detail}. {rem.title}",
+                title=notice_title(f"{sig.detail}. {rem.title}", prefix="⚠️ "),
                 payload={
                     **rem.payload,
                     "key": sig.key,
@@ -317,7 +350,7 @@ class ProactiveObserver:
         prefix = "⚠️ " if sig.severity >= Severity.CRITICAL else ""
         return await self.worker.submit(
             agent=sig.agent, kind="monitor.alert",
-            title=f"{prefix}{sig.detail}",
+            title=notice_title(sig.detail, sig.key, prefix=prefix),
             payload={"key": sig.key, "severity": sig.severity.name,
                      "risk_tier": int(RiskTier.READ_ONLY), "signal": _signal_payload(sig)},
             origin="generated",
@@ -344,6 +377,16 @@ def _signal_payload(sig: Signal) -> dict:
             "detail": sig.detail, "value": sig.value}
 
 
+def _model_server(name: str) -> "tuple[str, int]":
+    """Host and port of one of the hub's own model servers, as the hub uses it now."""
+    from urllib.parse import urlsplit
+
+    from ..llm.local_model_inventory import hub_server_urls
+
+    parts = urlsplit(hub_server_urls()[name])
+    return parts.hostname or "127.0.0.1", parts.port or (443 if parts.scheme == "https" else 80)
+
+
 def default_probes(services: Optional["list[ServiceSpec]"] = None,
                    thresholds: Optional[dict] = None,
                    disk_path: str = "/") -> "list[Probe]":
@@ -351,8 +394,8 @@ def default_probes(services: Optional["list[ServiceSpec]"] = None,
     backing services (Qdrant, Neo4j, n8n, LM Studio, Ollama)."""
     if services is None:
         services = [
-            ServiceSpec("lmstudio", 1234),
-            ServiceSpec("ollama", 11434, restart_cmd="ollama serve"),
+            ServiceSpec("lmstudio", 1234, where=lambda: _model_server("lm-studio")),
+            ServiceSpec("ollama", 11434, restart_cmd="ollama serve", where=lambda: _model_server("ollama")),
             ServiceSpec("qdrant", 6333),
             ServiceSpec("neo4j", 7474),
             ServiceSpec("n8n", 5678),

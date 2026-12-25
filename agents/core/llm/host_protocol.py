@@ -28,7 +28,7 @@ admits both OpenAI dialects (chat completions and Responses): the
 ``openai-compatible`` profile has always defaulted to ``api.openai.com`` with chat
 completions, and both dialects carry the same OpenAI credential to the same vendor.
 
-Pure module: no I/O, no settings.
+No I/O, no settings.
 """
 
 from __future__ import annotations
@@ -57,6 +57,12 @@ BACKEND_PROTOCOLS: dict[str, str] = {
     "vlm": OPENAI,
     "gemini": GEMINI,
     "ollama": OLLAMA,
+}
+
+# The protocol of each dialect a provider declaration may name (``ProviderProfile.api_mode``).
+_DIALECTS: dict[str, str] = {
+    "chat_completions": OPENAI, "responses": OPENAI, "anthropic_messages": ANTHROPIC_MESSAGES,
+    "gemini_generate_content": GEMINI,
 }
 
 # Host → the one protocol it accepts. Exact hosts first, then whole-label patterns.
@@ -125,8 +131,17 @@ def host_mandated_protocol(url: object) -> str | None:
 
 
 def backend_protocol(backend: str) -> str | None:
-    """The protocol a backend speaks; ``None`` for a name this table does not know."""
-    return BACKEND_PROTOCOLS.get(str(backend or "").strip().lower())
+    """The protocol a backend speaks: this table's word, else the dialect the provider of that
+    name declares (H360); ``None`` for a name neither knows."""
+    name = str(backend or "").strip().lower()
+    if name in BACKEND_PROTOCOLS:
+        return BACKEND_PROTOCOLS[name]
+    from .providers import get_profile
+
+    try:
+        return _DIALECTS.get(get_profile(name).api_mode)
+    except KeyError:
+        return None
 
 
 def protocol_refusal(backend: str, url: object) -> str:

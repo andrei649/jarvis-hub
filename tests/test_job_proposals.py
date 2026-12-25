@@ -83,7 +83,7 @@ def test_reject_ambiguous_names_and_unreviewable_changes(tmp_path):
                                      action={"type": "remind", "message": "Read"})
         with pytest.raises(ValueError, match="ID"):
             owner.propose_change("pause", "Lunch", {}, agent="jarvis")
-        for op, patch in [("resume", {}), ("pause", {"message": "x"}), ("edit", {}),
+        for op, patch in [("resume", {}), ("remove", {"message": "x"}), ("start", {}), ("pause", {"message": "x"}), ("edit", {}),
                           ("edit", {"prompt": "x"}), ("edit", {"deliver": ["telegram"]}),
                           ("edit", {"name": "Lunch"}), ("edit", {"schedule_text": None})]:
             with pytest.raises(ValueError):

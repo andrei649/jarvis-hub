@@ -236,6 +236,9 @@ Choose checks from the touched surface. The common command is:
 python -m pytest tests/<targeted_test>.py -q
 ```
 
+A red CI group is replayed from its artifact with `python scripts/test_shard.py rerun <directory>`
+(same files, order and seed; see `tests/README.md`).
+
 Run broader suites only when the change calls for them. After JS/CSS changes, verify
 the relevant frontend tests and hard-refresh behavior; after Python changes, restart the server for
 manual checks.

@@ -29,7 +29,7 @@ import { PayloadEditor } from './PayloadEditor';
 import { FILLED_SIGN, OUTLINE_SIGN, SealWord, SignControl } from './SignLine';
 import { DOCKET_STRINGS } from './strings';
 import { agentOf, fillNodes, formatWhen, wholeDays } from './text';
-import type { DocketEntry, DocketPreview, DocketWhy } from './types';
+import type { DocketCommandRisk, DocketEntry, DocketPreview, DocketWhy, ModeSource } from './types';
 import './docket.css';
 
 type S = typeof DOCKET_STRINGS.en;
@@ -45,6 +45,10 @@ type PreviewState =
  *  click of a double-click is not a decision: by then another entry may sit under the pointer. */
 export const firstClick = (ev: React.MouseEvent): boolean => ev.detail <= 1;
 
+const sourceWords = (source: Exclude<ModeSource, 'global'>, s: S): string => ({
+  agent: s.whyAgentMode, floor: s.whyHubFloor, managed: s.whyManagedFloor, room: s.whyRoomFloor, unreadable: s.whyUnreadable,
+}[source]);
+
 /** Why it waits (H484), worded as approvalModeNote() reads it, plus "not sent to your phone". */
 export function whySentences(why: DocketWhy | null | undefined, pushed: boolean | null | undefined, s: S): string[] {
   const out: string[] = [];
@@ -56,10 +60,10 @@ export function whySentences(why: DocketWhy | null | undefined, pushed: boolean 
     out.push(held ? (mode === 'ask' ? s.whyHeldAsk : s.whyHeldOff)
       : mode === 'auto' ? s.whyQueuedAuto : mode === 'ask' ? s.whyQueuedAsk : s.whyQueuedOff);
     if (held && why.modeNow && why.modeNow !== mode) out.push(drift(why.modeNow));
-    if (source === 'agent') out.push(s.whyAgentMode);
+    if (source !== 'global') out.push(sourceWords(source, s));
   } else if (why?.modeNow) {
     out.push(now(why.modeNow));
-    if (why.modeNowSource === 'agent') out.push(s.whyAgentMode);
+    if (why.modeNowSource && why.modeNowSource !== 'global') out.push(sourceWords(why.modeNowSource, s));
   }
   if (pushed === false) out.push(s.notPushed);
   return out;
@@ -98,6 +102,15 @@ function IfYouSign({ entry, preview, lang, s }: { entry: DocketEntry; preview: D
       {onlyInAuto && <span className="n-entry__sentence" data-row="only-in-auto">{onlyInAuto}</span>}
     </>
   );
+}
+
+/** What the command would do, named before it is signed (H481): the hub's findings, verbatim. */
+export function commandRiskWords(risk: DocketCommandRisk, s: S): string {
+  if (risk.level === 'none') return s.riskNone;
+  const what = risk.findings.join('; ') || s.riskUnnamed;
+  if (risk.level === 'refused') return fmt(s.riskRefused, { what });
+  const undo = risk.reversible === true ? s.riskUndoYes : risk.reversible === false ? s.riskUndoNo : s.riskUndoUnknown;
+  return fmt(risk.level === 'caution' ? s.riskCaution : s.riskHigh, { what, undo });
 }
 
 function Opinion({ opinion, s }: { opinion: NonNullable<DocketEntry['opinion']>; s: S }) {
@@ -257,6 +270,10 @@ export function DocketEntryView({ entry, open, lang, mode, armed, busy, outcome,
     </p>
   );
 
+  const commandRisk = entry.commandRisk && (
+    <p className="n-entry__cmdrisk" data-command-risk={entry.commandRisk.level}>{commandRiskWords(entry.commandRisk, s)}</p>
+  );
+
   const liProps = {
     ref: root,
     id: docketAnchorId(entry.taskId),
@@ -292,6 +309,7 @@ export function DocketEntryView({ entry, open, lang, mode, armed, busy, outcome,
             <button type="button" className="n-entry__open" aria-expanded={false} aria-label={fmt(s.openEntry, { title })}
               title={title} onClick={() => onOpen()}>{title}</button>
           </h3>
+          {commandRisk}
           {doesLine}
           {outcomeLine}
         </div>
@@ -365,6 +383,7 @@ export function DocketEntryView({ entry, open, lang, mode, armed, busy, outcome,
       {risk}
       <div className="n-entry__main">
         <h3 className="n-entry__title" id={ids.title} tabIndex={-1}>{title}</h3>
+        {commandRisk}
         {why.length > 0 && <p className="n-entry__why">{why.join(' ')}</p>}
         {entry.kind !== 'single' && (
           <ul className="n-entry__members" aria-label={plural(lang, s.membersLabel, n)}>

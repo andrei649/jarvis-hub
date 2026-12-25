@@ -142,7 +142,7 @@ def test_cold_start_shape_is_honest(client):
     # wizard state rides along so the screen is one fetch
     assert [s["key"] for s in body["wizard"]["steps"]][0] == "intro"
     actions = {a["key"]: a for a in body["first_actions"]}
-    assert set(actions) == {"say_hello", "morning_brief", "index_docs"}
+    assert set(actions) == {"say_hello", "morning_brief", "index_docs", "connect_telegram"}
     for a in actions.values():
         assert a["ready"] is False  # nothing is pretended ready cold
         assert a.get("reason")  # and each says why
@@ -447,7 +447,9 @@ def test_model_block_names_why_the_route_is_or_is_not_runnable(client, monkeypat
     refused = []
     for verdict, ready in (("auth_failed", False), ("forbidden", False), ("refused", False),
                            ("not_configured", False), ("error", None), ("unreachable", None),
-                           ("no_listing", None), ("rate_limited", True)):
+                           ("no_listing", None), ("rate_limited", True), ("not_proven", True),
+                           ("listing_denied", True),
+                           ("malformed_key", False)):
         async def said(llm_router, provider, verdict=verdict):
             return {"provider": "gemini", "verdict": verdict, "status_code": None,
                     "checked_at": 1.0, "cached": True, "models": 3}

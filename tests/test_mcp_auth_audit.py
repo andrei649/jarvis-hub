@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 from starlette.requests import Request
 
+from agents.core.mcp.oauth import MCPResourceServer
 from agents.core.mcp.server import VerifiedMCPIdentity
 from agents.core.routers import mcp
 from agents.core.security import auth_audit
@@ -95,6 +96,18 @@ async def test_legacy_credential_decision_emits_one_mcp_row(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("outcome", "status", "reason"), [
+    ("ok", 200, "session"), ("ended", 401, "session_invalid"), ("unproven", 401, "origin"),
+    ("insecure", 401, "https_required"), ("csrf_failed", 401, "csrf"), ("none", 401, "missing")])
+async def test_an_owner_session_cookie_says_why_it_did_or_did_not_count(rig, outcome, status, reason):
+    rig.web._request_is_authed = lambda _req: outcome == "ok"
+    rig.web._owner_session = lambda _req: outcome
+    response = await mcp.mcp_server_rpc(_MESSAGE, _request())
+    assert response.status_code == status
+    assert [row.action_taken for row in _rows(rig)] == [f"user:{reason}"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("host", "status", "kind", "reason"),
     [
@@ -147,6 +160,16 @@ async def test_oauth_transport_decision_keeps_challenge_and_verified_identity(
     stored = rig.audit._db_path.read_bytes()
     for sentinel in (b"oauth-secret", b"oauth-subject-secret", b"rpc-body-secret", b"validation-error-secret"):
         assert sentinel not in stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bearer", ["caf\u00e9.signature", "claims.caf\u00e9", "caf\u00e9"])
+async def test_a_bearer_in_other_letters_is_a_wrong_one(rig, bearer):
+    rig.settings["mcp.oauth_required"] = True
+    rig.web._get_mcp_rs = lambda: MCPResourceServer("synthetic-signing-key")
+    response = await mcp.mcp_server_rpc(_MESSAGE, _request({"Authorization": f"Bearer {bearer}"}))
+    assert response.status_code == 401
+    assert [row.action_taken for row in _rows(rig)] == ["user:invalid"]
 
 
 @pytest.mark.asyncio
@@ -283,12 +306,13 @@ def test_surface_is_exact_literal_only_and_existing_events_omit_it(rig):
     rows = rig.audit.query(limit=100)
     previews = [json.loads(row.content_preview) for row in rows]
     assert len(previews) == 10
-    assert sum(item.get("surface") == "mcp" for item in previews) == 3
+    assert sum(item.get("surface") == "mcp" for item in previews) == 4
     issued = [json.loads(row.content_preview) for row in rows
               if row.event_type.value == "token_issued"]
     assert sum(item.get("surface") == "mcp" for item in issued) == 2
-    assert all("surface" not in item for item in previews
-               if item["reason"] in ("rotate", "revoke"))
+    # H618: MCP tokens can be revoked, so a revocation names the surface too; none are rotated.
+    assert [item.get("surface") for item in previews if item["reason"] == "revoke"] == ["mcp"]
+    assert all("surface" not in item for item in previews if item["reason"] == "rotate")
     assert rig.audit.verify_chain() == (True, None)
     stored = rig.audit._db_path.read_bytes()
     for secret in (b"queued-token-secret", b"queued-payload-secret", b"direct-token-secret"):

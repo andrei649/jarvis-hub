@@ -30,6 +30,10 @@ before editing anything under `frontend/src/theme/`, `frontend/src/styles.css`,
 | `src/theme/appearance-context.tsx` | `AppearanceProvider` / `useAppearanceContext()` (§7) | — |
 | `src/theme/type.ts` | Inline-style helpers: `fs()`, `stepFromPx()`, `LABEL`, `MONO`, `PROSE` (§4–5) | — |
 
+`GET /api/design-manifest` (Console → Observe → Design Manifest) reads these stylesheets and lists
+the tokens per look and scheme and the kit's classes. `tests/test_design_manifest.py` pins every
+token name of Ledger and `tokens.css`: change its lists in the commit that adds or drops one.
+
 Never define a `--n-*` colour role outside `tokens.css` and `themes/*.css` (and the Classic
 block in `bridge.css`). Components consume roles; they never set them.
 

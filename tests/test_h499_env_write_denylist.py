@@ -18,6 +18,8 @@ is refused before anything is stored or placed, the refusal names the variable a
 value, the HUD answers 409 before any consent is recorded, and a blocked entry already in a
 store is not applied at start.
 """
+import ast
+import io
 import logging
 import os
 import sys
@@ -290,9 +292,13 @@ def test_every_name_the_shipped_panels_write_is_still_accepted():
         f"{refused}: a name a shipped panel writes is on the shared denylist (agents/core/code_env.py). "
         "Either the panel must not write it, or (for one of the hub's own variables) it has to be "
         "added to code_env.WRITABLE_HUB_NAMES on purpose.")
-    # The only hub variables any surface may persist are the panel's two non-secret choices.
-    panel_choices = {integrations_catalog.WEB_BACKEND, integrations_catalog.VIDEO_CHOICE}
-    assert panel_choices == code_env.WRITABLE_HUB_NAMES
+    # The only hub variables any surface may persist are the panel's two non-secret choices and
+    # the two sign-in values that carry a hub prefix (H158): the Codex image sign-in, the Nous client id;
+    # and the keys of the hub's own two local model servers (H382).
+    panel = {integrations_catalog.WEB_BACKEND, integrations_catalog.VIDEO_CHOICE,
+             "NERVA_CODEX_IMAGE_OAUTH_TOKEN", "JARVIS_NOUS_CLIENT_ID",
+             "JARVIS_LM_STUDIO_API_KEY", "JARVIS_OLLAMA_API_KEY"}
+    assert panel == code_env.WRITABLE_HUB_NAMES
 
 
 def test_no_other_environment_boundary_refuses_a_name_this_list_lets_through():
@@ -342,3 +348,96 @@ def test_the_child_boundary_is_unchanged():
         assert code_env._passable_name(name) is True, name
     for name in ("LD_PRELOAD", "PATH", "OPENAI_API_KEY", "JARVIS_USER_TOKEN", "PYTHONPATH"):
         assert code_env._passable_name(name) is False, name
+
+
+# ── the .env file: the owner's edit path asks the same list (H268) ───────────────
+
+@pytest.fixture
+def widened(request, chub, tmp_path, monkeypatch):  # noqa: F811
+    """A build in which someone declared one more editable variable, without reviewing it: the
+    closed list of ``owner_config`` alone would now write it to the ``.env`` file."""
+    from agents.core import env_provenance, owner_config
+    from agents.core.routers import owner_config as route
+
+    home = tmp_path / "dotenv-home"
+    home.mkdir()
+    monkeypatch.setattr(env_provenance, "REPO_ENV_FILE", tmp_path / "no-repo" / ".env")
+    monkeypatch.setenv("JARVIS_USER_HOME", str(home))
+    monkeypatch.setattr(route, "get_orch", lambda: None)
+    key = owner_config.EnvKey(request.param, "text")
+    monkeypatch.setattr(owner_config, "ENV_KEYS", (*owner_config.ENV_KEYS, key))
+    monkeypatch.setattr(owner_config, "_ENV_BY_NAME", {**owner_config._ENV_BY_NAME, key.name: key})
+    monkeypatch.setenv(key.name, "x")
+    monkeypatch.delenv(key.name)
+    owner_config.reset_for_tests()
+    yield chub, request.param, home / ".env"
+    owner_config.reset_for_tests()
+
+
+@pytest.mark.parametrize("widened", ["LD_PRELOAD", "NODE_OPTIONS", "HTTPS_PROXY", "JARVIS_HARDENED", "DEV_MODE",
+                                     "FORWARDED_ALLOW_IPS", "JARVIS_A_LATER_SWITCH"], indirect=True)
+def test_a_declared_name_on_the_list_is_refused_before_the_env_file_is_written(widened):
+    from agents.cli.nerva import EXIT_FAILED, Context, main
+
+    running, name, env_file = widened
+    reply = running.client.put("/api/admin/config/value", json={"name": name, "value": CANARY}, headers=CHANNEL_ADMIN)
+    assert reply.status_code == 409, reply.text
+    assert reply.json()["error"] == "not_editable" and code_env.persistent_write_refusal(name) is not None
+    assert CANARY not in reply.text and not env_file.exists() and name not in os.environ
+    env_file.write_text("SEARXNG_URL=http://searx.lan:8888\n", encoding="utf-8")
+    out, err = io.StringIO(), io.StringIO()
+    code = main(["config", "set", name, CANARY], context=Context(environ=dict(os.environ), out=out, err=err))
+    assert code == EXIT_FAILED and CANARY not in out.getvalue() + err.getvalue()
+    assert name.removeprefix("JARVIS_") in err.getvalue()
+    assert env_file.read_text(encoding="utf-8") == "SEARXNG_URL=http://searx.lan:8888\n"
+    # a line the owner wrote by hand can still be taken out: the list judges a write only
+    env_file.write_text(f"{name}=1\nSEARXNG_URL=http://searx.lan:8888\n", encoding="utf-8")
+    assert main(["config", "unset", name], context=Context(environ=dict(os.environ), out=out, err=err)) == 0
+    assert env_file.read_text(encoding="utf-8") == "SEARXNG_URL=http://searx.lan:8888\n"
+
+
+def test_the_env_file_takes_exactly_the_reviewed_hub_names():
+    from agents.core import owner_config
+
+    refused = {key.name for key in owner_config.ENV_KEYS if code_env.persistent_write_refusal(key.name) is not None}
+    assert refused == code_env.ENV_FILE_HUB_NAMES
+    assert not {name for name in refused if code_env.env_file_write_refusal(name) is not None}
+    # none of them is a name that launches, loads or routes something
+    assert {code_env.persistent_write_refusal(name) for name in refused} == {"hub_configuration"}
+
+
+#: Every hub module that puts a value into its own process environment, and why it may.
+#: One that places a stored value must ask the shared list; a new module fails the test below.
+PLACES_IN_ENVIRON = {
+    "agents/core/integration_keys.py": "asks the list at the write and again at the start",
+    "agents/core/channel_config.py": "asks the list at the write and again at the start",
+    "agents/core/env_provenance.py": "loads the .env files and the administrator's pins, which are set outside the hub",
+    "agents/cli/nerva.py": "the profile this command was given, in its own process",
+    "agents/core/hermes_runtime/worker.py": "a constant, in the worker's own process",
+    "agents/core/observability/reality_harness.py": "a constant for one probe, put back after it",
+}
+
+
+def test_every_module_that_puts_a_value_in_the_environment_is_accounted_for():
+    def environ(node) -> bool:
+        return isinstance(node, ast.Attribute) and node.attr == "environ"
+
+    found = set()
+    for path in sorted((ROOT / "agents").rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if "environ" not in text and "putenv" not in text:
+            continue
+        for node in ast.walk(ast.parse(text)):
+            targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
+            placed = any(isinstance(target, ast.Subscript) and environ(target.value) for target in targets)
+            call = node.func if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) else None
+            if placed or (call is not None and (call.attr == "putenv" or (
+                    call.attr in ("update", "setdefault") and environ(call.value)))):
+                found.add(path.relative_to(ROOT).as_posix())
+    assert found == set(PLACES_IN_ENVIRON), "classify it here; a stored value must ask code_env first"
+
+
+@pytest.mark.parametrize("name", ["IMAGEIO_FFMPEG_EXE", "FFREPORT", "LADSPA_PATH", "OTEL_PYTHON_CONFIGURATOR",
+                                  "HF_ENDPOINT", "FORWARDED_ALLOW_IPS"])
+def test_the_list_holds_names_the_hubs_own_libraries_read(name):
+    assert code_env.persistent_write_refusal(name) is not None

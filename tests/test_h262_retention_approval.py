@@ -7,7 +7,8 @@ queue's irreversible tier (``agents/core/autonomy/irreversible.py``, kind
 ``settings.retention``, tier 3) and answers 202; an import or an undo that would do it is
 refused (409); a reset keeps those keys as they are; ``nerva config set`` refuses it. Only
 a human's accept applies it — the values, then the approved snapshot the sweep clamps to,
-then an audit row. A queue that cannot take the task (no autonomy, mediation enforce)
+then an audit row. A queue that cannot take the task (no autonomy, mediation enforce
+without a kernel)
 means 503 and nothing written.
 """
 from __future__ import annotations
@@ -286,7 +287,7 @@ def test_the_executor_handler_applies_through_the_helper(env, client, monkeypatc
 
 # ── 18. a queue that cannot take it ───────────────────────────────────────────────
 
-def test_mediation_enforce_refuses_a_widening_put_and_writes_nothing(env, client, monkeypatch):
+def test_mediation_enforce_without_a_kernel_refuses_a_widening_put_and_writes_nothing(env, client, monkeypatch):
     from agents.core.autonomy.mediation_head_store import resolve_task_mediation_mode
 
     monkeypatch.setenv("JARVIS_TASK_MEDIATION", "enforce")

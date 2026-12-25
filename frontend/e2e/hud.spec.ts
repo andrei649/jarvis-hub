@@ -21,7 +21,7 @@ function sse(events: object[]): string {
 // Since the cutover (PHASE_B_PLAN.md §8.2 row 31) /v2 is Home in the Ledger frame: the day, the
 // conversation and the docket. The Neural Mesh is drawn only in Cinema (`m`), so its paint proof
 // moved into the Cinema test below.
-test('HUD v2 boots into Home — the day, the conversation and the docket — with no uncaught errors', async ({ page }) => {
+test('HUD v2 boots into Home — the day, the conversation and the docket — with no uncaught errors', { tag: '@smoke:load' }, async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (e) => pageErrors.push(String(e?.stack || e)));
 
@@ -52,6 +52,26 @@ test('HUD v2 boots into Home — the day, the conversation and the docket — wi
 
   // 5) the app must not have thrown an uncaught exception (failed API fetches are
   //    expected to degrade gracefully — those are console-level, not page errors)
+  expect(pageErrors, `uncaught page errors:\n${pageErrors.join('\n')}`).toEqual([]);
+});
+
+test('Settings open from the masthead and show the values the hub holds', { tag: '@smoke:settings' }, async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (e) => pageErrors.push(String(e?.stack || e)));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/v2', { waitUntil: 'domcontentloaded' });
+  await page.locator('[data-frame="masthead"] a[data-area="settings"]').click();
+
+  const settings = page.locator('[data-frame="page"] [data-area="settings"][data-areapage]');
+  await expect(settings.locator('[data-mode="admin"]')).toBeVisible();
+  await expect(settings.getByText('MODELS & BACKENDS')).toBeVisible();
+
+  await settings.getByRole('link', { name: 'All settings', exact: true }).click();
+  const panel = settings.locator('[data-panel="settings"]');
+  // LIVE is drawn only over an answer from the hub, never over sample or missing data
+  await expect(panel.getByText('LIVE', { exact: true })).toBeVisible();
+  const row = panel.locator('.n-row').filter({ has: page.locator('[title="agent_timeout_seconds"]') });
+  await expect(row.locator('input')).toHaveValue(/^\d+$/);
   expect(pageErrors, `uncaught page errors:\n${pageErrors.join('\n')}`).toEqual([]);
 });
 
@@ -238,7 +258,7 @@ test('stopping one pending reply targets its wire ID and leaves the other reply 
     await expect(stop).toHaveCount(1);
     expect(ids.get('first')).toMatch(/^[a-f0-9]{32}$/);
     expect(ids.get('second')).not.toBe(ids.get('first'));
-    expect(interrupted).toEqual([{ turn_id: ids.get('first') }]);
+    expect(interrupted).toEqual([{ turn_id: ids.get('first'), hold: true }]);
   } finally {
     release();
   }

@@ -64,7 +64,7 @@ export function TalkRegister(props: TalkRegisterProps) {
       onArtifactSaved={talk.onArtifactSaved} exportAllowed={talk.exportAllowed} messageActionsAllowed={talk.messageActionsAllowed}
       messageScope={talk.messageScope} sessionId={talk.sessionId} agent={agent} lang={talk.lang} t={talk.t}
       variant={variant} turns={turns} agents={roster} outcome={talk.outcome ?? null} outcomeTurnId={talk.outcomeTurnId}
-      power={talk.power} awaitingAnswer={awaitingAnswer} />
+      power={talk.power} awaitingAnswer={awaitingAnswer} unanswered={talk.unanswered} onAskAgain={talk.onAskAgain} />
   );
   const composer = (<>
     {talk.historyRecovery}
@@ -79,11 +79,12 @@ export function TalkRegister(props: TalkRegisterProps) {
       recipientSwitch={talk.recipientSwitch} onRecipientSwitch={talk.onRecipientSwitch}
       recipientRefusal={talk.recipientRefusal} recipientHold={talk.recipientHold}
       recipientSwitchDropped={talk.recipientSwitchDropped} onRecipientSwitchDropped={talk.onRecipientSwitchDropped}
-      chatWindow={talk.chatWindow}
-      reconnectChat={talk.reconnectChat} reconnectingChat={talk.reconnectingChat} onReconnectChatChange={talk.onReconnectChatChange}
+      chatWindow={talk.chatWindow} composerDraft={talk.composerDraft} onReconnectNow={talk.onReconnectNow}
+      reconnectChat={talk.reconnectChat} reconnectingChat={talk.reconnectingChat} reconnectKept={talk.reconnectKept} onReconnectChatChange={talk.onReconnectChatChange}
       draftInstance={talk.draftInstance} saveInterruptedText={talk.saveInterruptedText} onSaveInterruptedTextChange={talk.onSaveInterruptedTextChange}
-      holdFollowups={talk.holdFollowups} heldFollowups={talk.heldFollowups} heldBusy={talk.heldBusy} holdAfterStop={talk.holdAfterStop} heldProblem={talk.heldProblem}
-      onHoldFollowupsChange={talk.onHoldFollowupsChange} onReleaseHeld={talk.onReleaseHeld} onDiscardHeld={talk.onDiscardHeld} />
+      holdFollowups={talk.holdFollowups} heldFollowups={talk.heldFollowups} heldBusy={talk.heldBusy} holdAfterStop={talk.holdAfterStop} stopUnanswered={talk.stopUnanswered} heldProblem={talk.heldProblem}
+      onHoldFollowupsChange={talk.onHoldFollowupsChange} onReleaseHeld={talk.onReleaseHeld} onDiscardHeld={talk.onDiscardHeld}
+      hubHeld={talk.hubHeld} onSendHubHeld={talk.onSendHubHeld} />
   </>);
 
   if (variant === 'floating') {

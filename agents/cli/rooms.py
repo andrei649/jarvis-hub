@@ -1,4 +1,5 @@
-"""`nerva rooms` — remote room members (H658) & surviving-host failover/fencing (H657).
+"""`nerva rooms` — remote room members (H658), copies of a room on another hub (H245), chats and conversations another hub
+answers (H085), and failover/fencing (H657).
 
 Online verbs over the same admin routes the HUD's Remote Members and Rooms panels use.
 A bundle carries a one-time invitation code, so `join` reads it from stdin, never from argv.
@@ -39,7 +40,10 @@ def register_parser(verbs):
     invite = ops.add_parser("invite", help="invite a member into a room (an approval card on this hub)")
     invite.add_argument("room_id")
     invite.add_argument("member_id")
-    invite.add_argument("--tools", required=True, help="comma-separated tools it may call")
+    invite.add_argument("--tools", default="", help="comma-separated tools it may call")
+    invite.add_argument("--allow", action="append", choices=("follow", "stand-in", "message", "sessions"), default=[],
+                        help="follow: its hub may keep a copy of the room; stand-in: and take the room over when this hub is gone; "
+                             "message: write in the room and get answers; sessions: hand conversations over to this hub")
     invite.add_argument("--url", required=True, help="this hub's address as the member hub reaches it")
     invite.add_argument("--status-only", action="store_true", help="it may read task status but not dispatch")
     invite.add_argument("--calls-per-hour", type=int, default=60)
@@ -53,6 +57,21 @@ def register_parser(verbs):
     revoke.add_argument("membership_id")
     join = ops.add_parser("join", help="redeem a bundle read from stdin (on the member's hub)")
     join.add_argument("--label", default="")
+    follow = ops.add_parser("follow", help="keep a copy of a link's room on this hub")
+    follow.add_argument("link_id")
+    follow.add_argument("--off", action="store_true", help="stop; the copy that is here stays")
+    sync = ops.add_parser("sync", help="bring that copy up to date now, and settle which hub holds the room")
+    sync.add_argument("link_id")
+    chats = ops.add_parser("chats", help="let the hub behind a link answer chats of this hub's bot")
+    chats.add_argument("link_id")
+    chats.add_argument("chats", nargs="*", metavar="CHANNEL:CHAT", help="all of them, such as telegram:1000; none ends it")
+    over = ops.add_parser("hand-over", help="let a conversation go on at the hub behind a link")
+    over.add_argument("link_id")
+    over.add_argument("session_id")
+    back = ops.add_parser("take-back", help="go on here with a conversation that went to another hub")
+    back.add_argument("session_id")
+    back.add_argument("--alone", action="store_true", help="that hub does not answer: go on from what is here")
+    ops.add_parser("conversations", help="the conversations that went to another hub or came from one")
     call = ops.add_parser("call", help="call a tool on the target hub through a link")
     call.add_argument("link_id")
     call.add_argument("tool")
@@ -75,8 +94,16 @@ def register_parser(verbs):
     replicate = ops.add_parser("replicate", help="ingest a verbatim room log page onto a replica")
     replicate.add_argument("room_id")
     replicate.add_argument("--json", dest="page_json", default="", help="log page JSON (or pass via stdin)")
+    rename = ops.add_parser("rename", help="give a room another name")
+    rename.add_argument("room_id")
+    rename.add_argument("name")
+    rename.add_argument("--description", default=None)
+    for verb, text in (("retry", "let an agent answer the last message once more"), ("stop", "end the answers being written now")):
+        ops.add_parser(verb, help=text).add_argument("room_id")
     promote = ops.add_parser("promote", help="promote this replica to authority at epoch+1")
     promote.add_argument("room_id")
+    promote.add_argument("--epoch", type=int, default=None, help="the epoch you saw: refused when the room has moved on since")
+    promote.add_argument("--force", action="store_true", help="go on from what is here although the copy is behind, or may only be a copy")
     promote.add_argument("--confirm", action="store_true", help="explicitly confirm authority claim")
     promote.add_argument("--host", default="", help="override host id recorded on the epoch claim")
     promote.add_argument("--reason", default="", help="lineage reason recorded on the claim")
@@ -97,8 +124,14 @@ def run(ns: argparse.Namespace, ctx) -> int:
             "tools": _tools(ns.tools),
             "target_url": ns.url,
             "max_calls_per_hour": ns.calls_per_hour,
-            "permissions": ["status"] if ns.status_only else ["dispatch", "status"],
+            "permissions": [*(["dispatch"] if _tools(ns.tools) and not ns.status_only else []),
+                            *(["status"] if _tools(ns.tools) or ns.status_only else []),
+                            *sorted({*(["follow"] if "stand-in" in ns.allow else []), *(word.replace("-", "_") for word in ns.allow)})],
         }
+        if not body["permissions"]:
+            raise argparse.ArgumentTypeError("say what it may do: --tools, --allow or --status-only")
+        if ns.status_only:
+            body["tools"] = []
     elif op == "bundle":
         method, path, body = "POST", f"{BASE}/invitations/{quote(ns.invite_id, safe='')}/bundle", {}
     elif op == "policy":
@@ -123,6 +156,19 @@ def run(ns: argparse.Namespace, ctx) -> int:
             body = {"op": "dispatch", "tool": ns.tool, "args": args}
         else:
             body = {"op": "status", "task_id": ns.task_id}
+    elif op == "follow":
+        method, path, body = "PUT", f"{BASE}/links/{quote(ns.link_id, safe='')}/follow", {"on": not ns.off}
+    elif op == "chats":
+        listed = [dict(zip(("channel", "chat"), text.partition(":")[::2], strict=True)) for text in ns.chats]
+        method, path, body = "PUT", f"{BASE}/links/{quote(ns.link_id, safe='')}/chats", {"chats": listed}
+    elif op == "hand-over":
+        method, path, body = "POST", f"{BASE}/conversations", {"session_id": ns.session_id, "link_id": ns.link_id}
+    elif op == "take-back":
+        method, path, body = "POST", f"{BASE}/conversations/{quote(ns.session_id, safe='')}/back", {"alone": ns.alone}
+    elif op == "conversations":
+        path = f"{BASE}/conversations"
+    elif op == "sync":
+        method, path, body = "POST", f"{BASE}/links/{quote(ns.link_id, safe='')}/sync", {}
     elif op == "renew":
         method, path, body = "POST", f"{BASE}/links/{quote(ns.link_id, safe='')}/renew", {}
     elif op == "leave":
@@ -141,7 +187,13 @@ def run(ns: argparse.Namespace, ctx) -> int:
     elif op == "promote":
         rid = quote(ns.room_id, safe="")
         method, path = "POST", f"{ROOMS_BASE}/{rid}/promote"
-        body = {"confirm": bool(ns.confirm), "new_host": ns.host, "reason": ns.reason}
+        body = {"confirm": bool(ns.confirm), "new_host": ns.host, "reason": ns.reason, "force": ns.force,
+                **({"expected_epoch": ns.epoch} if ns.epoch is not None else {})}
+    elif op == "rename":
+        method, path = "PATCH", f"{ROOMS_BASE}/{quote(ns.room_id, safe='')}"
+        body = {"name": ns.name, **({"description": ns.description} if ns.description is not None else {})}
+    elif op in ("retry", "stop"):
+        method, path, body = "POST", f"{ROOMS_BASE}/{quote(ns.room_id, safe='')}/{op}", {}
     elif op == "demote":
         rid = quote(ns.room_id, safe="")
         proof = _read_json_input(ns.proof_json, ctx, "fencing proof")

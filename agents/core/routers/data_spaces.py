@@ -21,10 +21,11 @@ from pydantic import BaseModel, Field
 
 from agents.core.routers._deps import user_guard, admin_guard
 
-from agents.core.web_helpers import nocache_json
+from agents.core.security.store_seal import MaskedEdit, named_as_shown, restore_edit
+from agents.core.web_helpers import MaskedRoute, nocache_json
 
 
-router = APIRouter(tags=["data_spaces"])
+router = APIRouter(tags=["data_spaces"], route_class=MaskedRoute)      # H495
 
 
 def _data_spaces_store():
@@ -59,6 +60,11 @@ class AssignSpaceBody(BaseModel):
     space: str = Field(..., max_length=128)
 
 
+def _space(store, name: str) -> str:
+    """The space a screen names, whose name it may have been shown with a mask in it (H495)."""
+    return named_as_shown(name, [row["space"] for row in store.list_spaces()])
+
+
 @router.get("/api/memory/spaces", dependencies=[Depends(admin_guard)])
 async def list_data_spaces():
     ds = _data_spaces_store()
@@ -67,26 +73,39 @@ async def list_data_spaces():
 
 @router.post("/api/memory/spaces", dependencies=[Depends(admin_guard)])
 async def define_data_space(body: DefineSpaceBody):
+    if "/" in body.name or body.name.strip() in (".", ".."):
+        # DELETE names the space in one path segment, so it could never be removed.
+        return nocache_json({"error": "a space name cannot contain / or be . or .."}, status_code=400)
     try:
-        return nocache_json(_data_spaces_store().define_space(body.name, body.sources))
+        ds = _data_spaces_store()
+        name = _space(ds, body.name)
+        kept = next((row["sources"] for row in ds.list_spaces() if row["space"] == name), [])
+        return nocache_json(ds.define_space(name, restore_edit(list(kept), list(body.sources))))
+    except MaskedEdit as exc:
+        return nocache_json({"error": str(exc)}, status_code=422)
     except ValueError:
         return nocache_json({"error": "space name is required"}, status_code=400)
 
 
 @router.delete("/api/memory/spaces/{name}", dependencies=[Depends(admin_guard)])
 async def delete_data_space(name: str):
-    ok = _data_spaces_store().delete_space(name)
-    return nocache_json({"ok": ok}, status_code=200 if ok else 404)
+    ds = _data_spaces_store()
+    ok = ds.delete_space(_space(ds, name))
+    if not ok:
+        return nocache_json({"ok": False, "error": "space not found"}, status_code=404)
+    return nocache_json({"ok": True})
 
 
 @router.post("/api/memory/spaces/assign", dependencies=[Depends(admin_guard)])
 async def assign_data_space(body: AssignSpaceBody):
     try:
-        return nocache_json(_data_spaces_store().assign(body.agent, body.space))
+        ds = _data_spaces_store()
+        return nocache_json(ds.assign(body.agent, _space(ds, body.space)))
     except ValueError:
         return nocache_json({"error": "unknown space or missing agent"}, status_code=400)
 
 
 @router.post("/api/memory/spaces/unassign", dependencies=[Depends(admin_guard)])
 async def unassign_data_space(body: AssignSpaceBody):
-    return nocache_json(_data_spaces_store().unassign(body.agent, body.space))
+    ds = _data_spaces_store()
+    return nocache_json(ds.unassign(body.agent, _space(ds, body.space)))

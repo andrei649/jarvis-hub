@@ -14,8 +14,10 @@ calls it).
 
 from __future__ import annotations
 
+import logging
 import re
 import time
+from contextlib import nullcontext
 from typing import Optional
 
 from .action_origin import DEFAULT_ACTION_ORIGIN, current_action_origin
@@ -23,7 +25,10 @@ from .automation_contracts import contract_denial
 from .autonomy.remediation import HOST_CONTROL_CONTRACT, HOST_CONTROL_CONTRACT_KIND
 from .kernel import Action, Verdict, kernel_enabled
 from .kernel.binding import make_action_kernel
+from .kernel.unattended import through_door
 from .security.types import SecurityEvent, SecurityEventType
+
+logger = logging.getLogger("jarvis.llm_control")
 
 _LLM_PREFIX_RE = re.compile(
     r"^\s*(?P<provider>llm|lm[\s\-]?studio|ollama)\b[:\s]+(?P<rest>.+)$",
@@ -82,6 +87,39 @@ def _action_for(provider: str, verb: str) -> str:
 
 def _provider_for_text(text: str) -> str:
     return "ollama" if re.search(r"\bollama\b", text, re.IGNORECASE) else "lmstudio"
+
+
+def wire_local_models(orch) -> None:
+    """Give *orch* its two local-model controllers and the residency manager on top of them.
+
+    Both controllers share the live router and the system-control permission gate; the chat
+    entry point additionally requires host contract, Action Kernel GRANT and durable audit
+    preflight. H382: both also share the one that measures this computer's memory, since a
+    model of either server takes it from the other."""
+    from .env_config import env_flag
+    from .llm.lmstudio_control import LMStudioController
+    from .llm.local_capacity import LocalCapacity
+    from .llm.ollama_control import OllamaController
+
+    # enabled is re-synced from live settings in load_runtime_settings(); the
+    # env var is the boot-time default and a hard kill-switch (see docs).
+    # The arguments are written out: the client check (H381) reads that no address is handed on.
+    capacity, enabled = LocalCapacity(), env_flag("JARVIS_LMSTUDIO_CONTROL", True)
+    orch.lmstudio = LMStudioController(
+        router=orch.llm_router, permission_gate=orch.permission_gate, capacity=capacity, enabled=enabled)
+    orch.ollama = OllamaController(
+        router=orch.llm_router, permission_gate=orch.permission_gate, capacity=capacity, enabled=enabled)
+    # H22.5 — attach the LRU residency manager, backed by the controller of the server in
+    # use. Default-off via JARVIS_MODEL_MANAGER: when off, the router's ensure_resident hook
+    # is a no-op. Best-effort, never raises into routing.
+    try:
+        from .llm.model_manager import LocalServerAdapter, ModelManager
+
+        orch.llm_router.attach_model_manager(ModelManager(
+            LocalServerAdapter(orch.llm_router, {"lm-studio": orch.lmstudio, "ollama": orch.ollama}),
+            capacity=capacity))
+    except Exception:
+        logger.warning("model_manager attach failed — residency tracking off", exc_info=True)
 
 
 def detect_llm_control(text: str) -> Optional[tuple[str, Optional[str]]]:
@@ -216,20 +254,23 @@ def authorize_local_model_lifecycle(
         return "Action Kernel is unavailable for local model lifecycle control"
     origin = DEFAULT_ACTION_ORIGIN if channel == "mcp" else current_action_origin()
     try:
-        decision = kernel(Action(
-            kind=HOST_CONTROL_CONTRACT_KIND,
-            agent="jarvis",
-            title=f"{contract_action} {model or ''}".strip(),
-            payload={
-                "provider": provider,
-                "action": contract_action,
-                "model": model or "",
-                "target": model or provider,
-                "risk_tier": 1,
-                "reversible": True,
-            },
-            origin=origin,
-        ))
+        # H676: over MCP the transport verified who asks for this one command, so the door the
+        # client came through does not hold it (the origin above says the same).
+        with through_door("") if channel == "mcp" else nullcontext():
+            decision = kernel(Action(
+                kind=HOST_CONTROL_CONTRACT_KIND,
+                agent="jarvis",
+                title=f"{contract_action} {model or ''}".strip(),
+                payload={
+                    "provider": provider,
+                    "action": contract_action,
+                    "model": model or "",
+                    "target": model or provider,
+                    "risk_tier": 1,
+                    "reversible": True,
+                },
+                origin=origin,
+            ))
     except Exception:
         return "Action Kernel is unavailable for local model lifecycle control"
     if decision.verdict is Verdict.QUEUE:
@@ -254,6 +295,12 @@ def authorize_local_model_lifecycle(
     except Exception:
         return "durable lifecycle audit rejected the authorization row"
     return None
+
+
+def _measured(result: dict) -> str:
+    """What the controller measured around a load or an unload (H382), after its first word."""
+    detail = str(result.get("detail") or "").replace("Loaded. ", "").replace("Unloaded. ", "")
+    return f" {detail}" if result.get("capacity") and detail else ""
 
 
 async def run_llm_control(
@@ -389,8 +436,8 @@ async def run_llm_control(
                       (getattr(router, "active_model", None) if provider == "lmstudio" else None)
                       or model)
             if res.get("resolved_from"):
-                return f"I matched '{res['resolved_from']}' to {active} and loaded it, sir."
-            return f"Loaded and running {active}, sir."
+                return f"I matched '{res['resolved_from']}' to {active} and loaded it, sir.{_measured(res)}"
+            return f"Loaded and running {active}, sir.{_measured(res)}"
         if status == "ambiguous":
             cands = res.get("candidates") or []
             shown = ", ".join(cands[:6])
@@ -403,7 +450,7 @@ async def run_llm_control(
     if verb == "unload":
         res = await ctrl.unload_model(model, agent="jarvis")
         if res.get("status") == "ok":
-            return "Unloaded, sir." if model else "All models unloaded, sir."
+            return ("Unloaded, sir." if model else "All models unloaded, sir.") + _measured(res)
         return f"I could not unload, sir — {res.get('reason') or 'the unload failed'}."
 
     return None

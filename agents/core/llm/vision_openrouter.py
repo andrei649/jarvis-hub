@@ -12,26 +12,27 @@ from collections.abc import Mapping
 from urllib.parse import urlsplit
 
 from ..env_config import env_str
-from .provider_routing import (
-    DEFAULT_DATA_COLLECTION,
-    SETTINGS_KEYS,
-    ProviderRoutingInvalid,
-    build_provider_block,
-)
+from .provider_routing import ProviderRoutingInvalid, build_provider_block, stored_provider_routing
 
 OPENROUTER_VISION_BASE = "https://openrouter.ai/api/v1"
-_DEFAULTS = {
-    "sort": "",
-    "only": [],
-    "ignore": [],
-    "order": [],
-    "require_parameters": False,
-    "data_collection": DEFAULT_DATA_COLLECTION,
-}
 
 
 def _read(env: Mapping[str, str] | None, name: str) -> str:
-    return str(env.get(name, "") or "") if env is not None else env_str(name, "")
+    if env is not None:
+        return str(env.get(name, "") or "")
+    from .auxiliary_routes import vision_env
+
+    return vision_env(name, env_str)
+
+
+def pool_key(env: Mapping[str, str] | None, provider: str, name: str) -> str:
+    """The provider's own key: a usable one of its pool (H372), so that a key the owner added
+    works for images and a removed one does not. A caller's own mapping is read as it is."""
+    if getattr(env, "env", env) is not None:
+        return _read(env, name).strip()
+    from .key_pools import ready_key
+
+    return ready_key(provider)
 
 
 def _loopback(host: str) -> bool:
@@ -94,7 +95,7 @@ def resolve_config(env: Mapping[str, str] | None = None):
         raise VLMNotConfigured("vlm_url_invalid") from None
     dedicated = _read(env, "JARVIS_ROLE_VISION_KEY").strip()
     canonical_origin = ("https", "openrouter.ai", 443)
-    key = dedicated or (_read(env, "OPENROUTER_API_KEY").strip()
+    key = dedicated or (pool_key(env, "openrouter", "OPENROUTER_API_KEY")
                         if origin == canonical_origin else "")
     if not key:
         raise VLMNotConfigured("vlm_key_unset")
@@ -112,35 +113,11 @@ def current_provider_block() -> dict:
     The returned block always states ``data_collection``, including the default
     ``deny``; callers can bind its canonical JSON to the approved destination.
     """
-    from .. import settings_db
-
-    knobs = {}
-    present = {}
     try:
-        for name, key in SETTINGS_KEYS.items():
-            found, raw = settings_db.read_setting("llm", key)
-            if not isinstance(found, bool):
-                raise ValueError("invalid setting presence")
-            present[name] = found
-            knobs[name] = raw if found else _DEFAULTS[name]
-    except Exception:
-        raise ValueError("openrouter_routing_unavailable") from None
-
-    # build_provider_block treats None/empty as an unset value for some knobs.
-    # That is appropriate for missing rows, but a present malformed row must
-    # never erase a privacy or provider constraint.
-    try:
-        if (knobs["sort"] is None or knobs["only"] is None or knobs["ignore"] is None
-                or knobs["order"] is None or knobs["data_collection"] in ("", None)):
-            raise ProviderRoutingInvalid("empty routing value")
-        if any(present[name] and knobs[name] == "" for name in ("only", "ignore", "order")):
-            raise ProviderRoutingInvalid("empty provider list value")
-        block = build_provider_block(**knobs)
-        if not block or "data_collection" not in block:
-            raise ProviderRoutingInvalid("data collection missing")
-        return block
-    except (ProviderRoutingInvalid, TypeError, ValueError):
-        raise ValueError("openrouter_routing_invalid") from None
+        return build_provider_block(**stored_provider_routing()) or {}
+    except ProviderRoutingInvalid as exc:
+        raise ValueError("openrouter_routing_invalid" if exc.row else
+                         "openrouter_routing_unavailable") from None
 
 
 def policy_for(model: str, block: dict) -> tuple[str, str]:

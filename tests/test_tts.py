@@ -1,4 +1,5 @@
 """Tests for the /tts endpoint."""
+import asyncio
 import json
 import pytest
 import os
@@ -185,3 +186,182 @@ def test_tts_stream_frames_per_sentence(mock_speak, _enabled, client):
         for p in paths:
             if os.path.exists(p):
                 os.remove(p)
+
+
+# ── Clips are temporary: unique, ordered, and gone after use ─────
+
+@pytest.fixture
+def clip_dir(tmp_path, monkeypatch):
+    """A clip folder of its own, with a fake edge-tts that writes one clip per synthesis."""
+    import agents.core.voice.tts as channel_module    # what the voice channel speaks with
+    import core.voice.tts as route_module             # what the routes import
+
+    class FakeEdge:
+        started: list[str] = []
+        fail_on: str | None = None
+        wait_on: str | None = None       # this sentence is never finished
+        together = 1                     # how many syntheses run at once before any ends
+
+        def __init__(self, text, _voice):
+            self.text = text
+
+        async def save(self, path):
+            cls = type(self)
+            cls.started.append(self.text)
+            turn = len(cls.started)
+            with open(path, "wb") as fh:
+                fh.write(b"half")
+            await asyncio.sleep(0.01)
+            while len(cls.started) < cls.together:
+                await asyncio.sleep(0.001)
+            if self.text == cls.fail_on:
+                raise RuntimeError("synthesis failed half way")
+            if self.text == cls.wait_on:
+                await asyncio.Event().wait()
+            with open(path, "wb") as fh:
+                fh.write(f"audio-{turn}-{self.text}".encode())
+
+    class FakeModule:
+        Communicate = FakeEdge
+
+    for tts_module in (route_module, channel_module):
+        monkeypatch.setattr(tts_module, "HAS_EDGE", True)
+        monkeypatch.setattr(tts_module, "edge_tts", FakeModule, raising=False)
+        monkeypatch.setattr(tts_module, "TEMP_DIR", tmp_path)
+    monkeypatch.setattr("agents.core.routers.voice._tts_stream_enabled", lambda: True)
+    return tmp_path, FakeEdge
+
+
+def _left(folder):
+    return sorted(p.name for p in folder.iterdir())
+
+
+async def _post_and_leave(path, payload, *, leave_when):
+    """POST *payload* to the hub as uvicorn does, and hang up once ``leave_when(body)`` is true."""
+    body, gone = bytearray(), asyncio.Event()
+    request = [{"type": "http.request", "body": json.dumps(payload).encode(), "more_body": False}]
+
+    async def receive():
+        if request:
+            return request.pop()
+        while not leave_when(bytes(body)):
+            await asyncio.sleep(0.001)
+        gone.set()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if not gone.is_set():            # uvicorn drops what is sent after a disconnect
+            body.extend(message.get("body", b""))
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1",
+        "method": "POST", "scheme": "http", "path": path, "raw_path": path.encode(), "root_path": "",
+        "query_string": b"", "headers": [(b"host", b"testserver"), (b"content-type", b"application/json")],
+        "client": ("testclient", 50000), "server": ("testserver", 80), "state": {},
+    }
+    await asyncio.wait_for(web.app(scope, receive, send), 10)
+    assert gone.is_set()
+    return bytes(body)
+
+
+def test_stream_sends_every_sentence_in_order_and_keeps_no_clip(client, clip_dir):
+    folder, edge = clip_dir
+    edge.started = []
+    resp = client.post("/tts/stream", json={"text": "One. Two? One.", "lang": "en"})
+    frames = _parse_tts_stream(resp.content)
+    assert [(h["idx"], h["text"], audio) for h, audio in frames[:-1]] == [
+        (0, "One.", b"audio-1-One."), (1, "Two?", b"audio-2-Two?"), (2, "One.", b"audio-3-One.")]
+    assert frames[-1][0]["done"] is True
+    assert _left(folder) == []
+
+
+def test_a_listener_who_leaves_part_way_stops_the_rest_and_leaves_no_clip(clip_dir):
+    folder, edge = clip_dir
+    edge.started, left_at = [], []
+
+    def heard_the_first(got):
+        if b"audio-1-" in got:
+            left_at.append(len(edge.started))
+        return bool(left_at)
+
+    text = " ".join(f"Sentence number {n}." for n in range(30))
+    body = asyncio.run(_post_and_leave("/tts/stream", {"text": text, "lang": "en"}, leave_when=heard_the_first))
+    assert b"audio-1-Sentence number 0." in body and b"audio-30-" not in body
+    # The sentence that ends as the client hangs up may let one more start; the rest never do.
+    assert len(edge.started) <= left_at[0] + 1 < 30
+    assert _left(folder) == []
+
+
+def test_a_listener_who_leaves_during_a_synthesis_cancels_it_and_leaves_no_half_clip(clip_dir):
+    folder, edge = clip_dir
+    edge.started, edge.wait_on = [], "Two."
+    body = asyncio.run(_post_and_leave("/tts/stream", {"text": "One. Two. Three.", "lang": "en"},
+                                       leave_when=lambda got: b"audio-1-One." in got and "Two." in edge.started))
+    assert edge.started == ["One.", "Two."] and b"Two." not in body
+    assert _left(folder) == []
+
+
+def test_a_sentence_that_fails_half_way_is_skipped_and_leaves_no_clip(client, clip_dir):
+    folder, edge = clip_dir
+    edge.started, edge.fail_on = [], "Two."
+    frames = _parse_tts_stream(client.post("/tts/stream", json={"text": "One. Two. Three.", "lang": "en"}).content)
+    assert [h["bytes"] > 0 for h, _ in frames] == [True, False, True, False]
+    assert _left(folder) == []
+    edge.fail_on = "Alone."
+    assert client.post("/tts", json={"text": "Alone.", "lang": "en"}).status_code == 500
+    assert _left(folder) == []
+
+
+def test_two_requests_for_the_same_sentence_never_share_or_delete_each_others_clip(clip_dir):
+    folder, edge = clip_dir
+    edge.started, edge.together = [], 2
+
+    async def both():
+        import httpx
+
+        transport = httpx.ASGITransport(app=web.app, client=("testclient", 50000))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
+            return await asyncio.gather(*(c.post("/tts", json={"text": "Same words.", "lang": "en"})
+                                          for _ in range(2)))
+
+    answers = asyncio.run(both())
+    assert [r.status_code for r in answers] == [200, 200]
+    assert sorted(r.content for r in answers) == [b"audio-1-Same words.", b"audio-2-Same words."]
+    assert _left(folder) == []
+
+
+@pytest.mark.parametrize("engine", ["xtts", "elevenlabs", "fish"])
+def test_cloned_voice_clips_have_their_own_names_too(engine, clip_dir, monkeypatch):
+    import httpx
+
+    from core.voice.tts import TTSEngine
+
+    folder, _ = clip_dir
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "x")
+    monkeypatch.setenv("FISH_AUDIO_API_KEY", "x")
+    monkeypatch.setattr(httpx.AsyncClient, "post", AsyncMock(return_value=httpx.Response(200, content=b"clip")))
+    speak = getattr(TTSEngine(), f"_speak_{engine}")
+    first, second = asyncio.run(speak("Same words.", engine)), asyncio.run(speak("Same words.", engine))
+    assert first != second and len(_left(folder)) == 2
+
+
+def test_the_voice_channel_deletes_the_clip_it_played(clip_dir, monkeypatch):
+    import sys
+    from unittest.mock import MagicMock
+
+    from agents.core.channels.voice import VoiceChannel
+    from agents.core.voice.pipeline import VoicePipeline
+    from agents.core.voice.tts import TTSEngine
+
+    folder, edge = clip_dir
+    edge.started = []
+    pygame, heard = MagicMock(), []
+    pygame.mixer.music.load.side_effect = lambda path: heard.append(open(path, "rb").read())
+    pygame.mixer.music.get_busy.return_value = False
+    monkeypatch.setitem(sys.modules, "pygame", pygame)
+    channel = VoiceChannel.__new__(VoiceChannel)
+    channel.pipeline = VoicePipeline.__new__(VoicePipeline)
+    channel.pipeline.tts = TTSEngine()
+    assert bool(asyncio.run(channel.send("Hello.", lang="en"))) is True
+    assert heard == [b"audio-1-Hello."]
+    assert _left(folder) == []

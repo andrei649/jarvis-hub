@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from agents.core.automation_contracts import ContractTemplate, predicate
+from agents.core.security.store_seal import open_text, seal_text, unopened
 
 logger = logging.getLogger("jarvis.hooks.store")
 
@@ -326,7 +327,7 @@ def _read() -> dict:
 
 def _read_file(path: Path) -> tuple[dict, int]:
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = open_text(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return _empty(), 0
     except OSError as exc:
@@ -338,7 +339,8 @@ def _read_file(path: Path) -> tuple[dict, int]:
     if not isinstance(data, dict) or not isinstance(data.get("hooks"), list):
         raise HookRefused("store_unavailable")
     # A hand-edited row that does not hold up is dropped, never run (and audited).
-    kept = [row for row in data["hooks"] if _row_ok(row)]
+    # So is one whose command holds a credential this hub can no longer open (H495).
+    kept = [row for row in data["hooks"] if _row_ok(row) and not unopened(row)]
     dropped = len(data["hooks"]) - len(kept)
     data["hooks"] = kept[:MAX_HOOKS]
     return data, dropped
@@ -403,7 +405,7 @@ def _write(data: dict) -> None:
     path = _store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     _harden_hooks_dir(path.parent)
-    payload = json.dumps(data, indent=1, sort_keys=True)
+    payload = seal_text(json.dumps(data, indent=1, sort_keys=True))
     atomic_private_write(path, lambda stage: stage.write_text(payload, encoding="utf-8"))
 
 
@@ -581,11 +583,12 @@ def _queue(orch: Any, row: dict, operation: str) -> int:
 
     payload = _payload(row)
     verb = {"enable": "Turn on", "reapprove": "Re-approve"}.get(operation, "Run")
-    title = f"{verb} hook on {row['event']}: {command_line(row['argv'])[:120]}"
+    command = command_line(row["argv"])
+    title = f"{verb} hook on {row['event']}: {command if len(command) <= 120 else command[:119] + '…'}"
     queued = irreversible.enqueue(orch, APPROVAL_KIND, title=title, payload=payload,
                                   preview=_preview(row, operation=operation))
     if "pending" not in queued:
-        raise HookRefused(str(queued.get("refused") or "approval_queue_unavailable"))
+        raise HookRefused(str(queued.get("refused") or "approval_queue_unavailable"), queued.get("detail") or "")
     row["task_id"] = queued["pending"]
     row["payload_sha256"] = payload_digest(payload)
     row["card_open"] = True

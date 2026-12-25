@@ -13,6 +13,7 @@ import { useState, useEffect } from 'react';
 import { apiGet } from './client';
 import type { LocalModelRow } from './types';
 import { V2 } from '../data';
+import { showHour } from '../clock';
 
 const arr = (x: any, ...keys: string[]) => {
   if (Array.isArray(x)) return x;
@@ -64,6 +65,34 @@ export function pluginIsConfigured(plugin: any): boolean {
 export function balancePayloadIsLive(payload: any): boolean {
   if (!payload || payload.mock === true) return false;
   return Object.entries(payload).some(([key, value]) => key !== 'mock' && Array.isArray(value) && value.length > 0);
+}
+
+/** What the Health page may say about its bridge, from the hub's own row for the plugin. Live
+ *  only after the bridge answered: an address alone is not a connection. */
+export function healthSource(plugin: any): { live: boolean; note: string } {
+  if (!plugin) return { live: false, note: 'Not connected: the hub did not say whether the Apple Health bridge answers.' };
+  if (plugin.enabled === false) return { live: false, note: 'Not connected: the Apple Health plugin is off.' };
+  if (!pluginIsConfigured(plugin)) return { live: false, note: 'Not connected: no Apple Health bridge is set (APPLE_HEALTH_BRIDGE_URL).' };
+  if (plugin.degraded !== false) return { live: false, note: 'Not connected: the Apple Health bridge did not answer.' };
+  return { live: true, note: '' };
+}
+
+/** The Finance page's accounts from GET /api/finance/accounts, or none and why. */
+export function bankToFinance(bank: any): { accounts: any[]; note: string } {
+  if (!bank) return { accounts: [], note: 'Bank accounts could not be loaded from the hub.' };
+  if (bank.read !== true) {
+    const reason = text(bank.reason, 'no reason was given');
+    return { accounts: [], note: bank.configured ? `Bank balances could not be read: ${reason}.` : `Bank balances are not connected: ${reason}.` };
+  }
+  return {
+    accounts: firstArr(bank, 'accounts').map((a: any) => ({
+      name: text(a.account, '—'),
+      delta: String(a.source || '').toUpperCase(),
+      bal: `${Number(a.balance).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${text(a.currency)}`.trim(),
+      kind: 'cash',
+    })),
+    note: text(bank.note),
+  };
 }
 
 function pluginById(plugins: any[] | null | undefined, id: string) {
@@ -297,7 +326,7 @@ function marketplaceSkills(raw: any[]) {
 
 function formatCommsTs(value: any): string {
   if (typeof value === 'number' && Number.isFinite(value)) {
-    return new Date(value * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return showHour(value * 1000);
   }
   return text(value, 'live');
 }
@@ -314,6 +343,7 @@ function roomsToComms(rooms: any[], inboxThreads: any[] = []) {
       subj: text(thread.subj, `${channel} thread`),
       preview: text(thread.preview, 'Live channel message'),
       ts: formatCommsTs(thread.ts),
+      newest_id: text(thread.newest_id, ''),   // a new one: the open thread is read again
       unread: thread.unread !== false,
       dir: 'in',
       local: true,
@@ -327,7 +357,7 @@ function roomsToComms(rooms: any[], inboxThreads: any[] = []) {
     agent: text(room.default_agent, 'jarvis'),
     subj: text(room.name, 'Room'),
     preview: text(room.description, 'Live multi-agent room'),
-    ts: room.created_at ? new Date(room.created_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'live',
+    ts: room.created_at ? showHour(room.created_at * 1000) : 'live',
     unread: false,
     dir: 'in',
     local: true,
@@ -415,6 +445,7 @@ export function useLiveModes(): LiveModes {
       const mark = (key: string) => { if (current(loadId)) setLive((p) => (p[key] ? p : { ...p, [key]: true })); };
       const clearMark = (key: string) => { if (current(loadId)) setLive((p) => (p[key] ? { ...p, [key]: false } : p)); };
       const set = (key: string, val: any) => { if (current(loadId) && val !== undefined && val !== null) { (V2 as any)[key] = val; changed = true; } };
+      const note = (mode: string, val: string) => { if (current(loadId)) { V2.MODE_NOTES[mode] = val; changed = true; } };
       // Model residency is current-cycle evidence. Clear seed/stale rows and
       // their proof before any request from this cycle can complete. Same rule
       // for the rest of the ADMIN corpus: plugins/keys/backups/channels/system
@@ -587,15 +618,24 @@ export function useLiveModes(): LiveModes {
       await Promise.all([
         apiGet('/api/market/watchlist/saved').catch(() => null),
         apiGet('/api/payments').catch(() => null),
-      ]).then(([saved, payments]: any[]) => {
+        apiGet('/api/finance/accounts', { admin: true }).catch(() => null),
+      ]).then(([saved, payments, bankReply]: any[]) => {
         const watches = firstArr(saved, 'watches');
         const pay = firstArr(payments, 'payments');
-        if (!watches.length && !pay.length && !pluginReady(pluginList, 'balance')) return;
+        const bank = bankToFinance(bankReply);
+        const isLive = !!(watches.length || pay.length || bank.accounts.length);
+        note('finance', isLive ? '' : bank.note);
+        if (!isLive) clearMark('FINANCE');
+        // Nothing connected: the demo sample stays what it is, and is never called live.
+        if (!isLive && !bankReply?.configured && !(V2.FINANCE as any).owner) return;
         set('FINANCE', {
-          ...(watches.length ? watchesToFinance(watches) : { ...V2.FINANCE, accounts: [], budgets: [], watches: [] }),
+          ...watchesToFinance(watches),
+          accounts: bank.accounts,
+          note: bank.note,
           pending: paymentsToFinancePending(pay),
+          owner: true,
         });
-        if (watches.length || pay.length) mark('FINANCE');
+        if (isLive) mark('FINANCE');
       }).catch(() => {});
       if (!current(loadId)) return;
 
@@ -605,9 +645,14 @@ export function useLiveModes(): LiveModes {
       }).catch(() => {});
       if (!current(loadId)) return;
 
-      if (pluginReady(pluginList, 'apple-health')) {
-        set('HEALTH', { ...V2.HEALTH, rings: [], metrics: [], week: [], plan: [], sync: 'Apple Health · configured LAN bridge' });
+      const health = healthSource(pluginById(pluginList, 'apple-health'));
+      note('health', health.note);
+      if (health.live) {
+        set('HEALTH', { ...V2.HEALTH, rings: [], metrics: [], week: [], plan: [], sync: 'Apple Health · the LAN bridge answers' });
         mark('HEALTH');
+      } else {
+        set('HEALTH', { ...V2.HEALTH, sync: health.note });
+        clearMark('HEALTH');
       }
 
       if (current(loadId) && changed) setVer((v) => v + 1);

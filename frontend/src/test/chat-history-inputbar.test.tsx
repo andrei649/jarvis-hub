@@ -17,7 +17,7 @@ it('makes saved-text search available from the shared EN/RO composer and keeps a
     calls.push(String(path));
     if (path === '/sessions/search') return Response.json({ hits: [{ session_id: 'past', turn: 25, role: 'user',
       timestamp: '2026-10-01', agent_id: null, snippet: 'old task' }], truncated: false, stopped_by: null });
-    if (path === '/sessions/past/transcript?references=true') return Response.json({ schema_version: 1, session_id: 'past',
+    if (path.startsWith('/sessions/past/transcript?references=true&from_turn=')) return Response.json({ schema_version: 1, session_id: 'past',
       scope: 'retained_current_history', redacted: true, turns: [{ turn: 25, role: 'user',
         timestamp: '2026-10-01', agent_id: null, content: 'Discuss the old task today.' }] });
     if (path === '/sessions/resume') return Response.json({ session: 'past', turns: [] });
@@ -62,7 +62,7 @@ it('stages a sourced passage for the current recipient and keeps it after a refu
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
     if (path === '/sessions/search') return Response.json({ hits: [{ session_id: 'past', turn: 2, role: 'assistant',
       timestamp: '2026-10-01', agent_id: 'frigga', snippet: 'old task' }], truncated: false, stopped_by: null });
-    if (path === '/sessions/past/transcript?references=true') return Response.json({ schema_version: 1, session_id: 'past',
+    if (path.startsWith('/sessions/past/transcript?references=true&from_turn=')) return Response.json({ schema_version: 1, session_id: 'past',
       scope: 'retained_current_history', redacted: true, turns: [{ turn: 2, role: 'assistant',
         timestamp: '2026-10-01', agent_id: 'frigga', content: 'The old task was approved.', reference_revision: 'a'.repeat(64) }] });
     return Response.json({});

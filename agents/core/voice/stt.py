@@ -2,6 +2,11 @@
 stt.py — Speech-to-text via faster-whisper (GPU-accelerated on CUDA).
 Falls back to a simple placeholder if not installed.
 
+``pip install faster-whisper`` is enough to transcribe on the CPU. The graphics card is used only when
+torch is installed and sees CUDA: torch brings the CUDA maths libraries, and without them CTranslate2
+finds the card, loads the model and fails at the first word. A card that turns out to be unusable is
+given up for the CPU once, with a line in the log.
+
 Tuned for the live browser-HUD loop (short, clear utterances), where latency
 matters more than squeezing out the last fraction of accuracy:
   * beam_size defaults to 1 (greedy) — beam search (the old default of 5) is the
@@ -20,25 +25,32 @@ H613 — the owner's approved STT command provider (``voice.stt_command``, see
 """
 
 import asyncio
-import io
 import logging
 import os
+import re
 import tempfile
+import threading
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Optional
 
 from agents.core.env_config import env_int
-from agents.core.voice import local_providers
+from agents.core.voice import local_providers, whisper_audio
 from agents.core.voice.hallucination import is_hallucination
 
 logger = logging.getLogger("jarvis.voice.stt")
 
+#: Set when faster-whisper is there but does not import: a sentence a person can read.
+IMPORT_ERROR: Optional[str] = None
 try:
     from faster_whisper import WhisperModel
     HAS_WHISPER = True
-except ImportError:
+except Exception as exc:  # noqa: BLE001 — a broken install (a library that does not load) is not a crash
     HAS_WHISPER = False
+    if not (isinstance(exc, ModuleNotFoundError) and exc.name == "faster_whisper"):
+        logger.warning("faster-whisper is installed but does not import: %s", exc)
+        IMPORT_ERROR = f"faster-whisper is installed but does not import ({type(exc).__name__}). The hub log says why."
+        local_providers.note_whisper_load(IMPORT_ERROR)
 
 # Greedy decode by default for the live loop; override with JARVIS_STT_BEAM_SIZE.
 DEFAULT_BEAM_SIZE = 1
@@ -46,6 +58,12 @@ DEFAULT_BEAM_SIZE = 1
 TEMP_DIR = Path(tempfile.gettempdir()) / "cabinet_tts"
 _UNPINNED_PROVIDER = object()
 _COMMAND_PROVIDER = ContextVar("stt_command_provider", default=_UNPINNED_PROVIDER)
+#: How CTranslate2 names a graphics card, or a CUDA library, that it cannot use.
+_CUDA_FAULT = re.compile(r"cuda|cublas|cudnn|cudart", re.IGNORECASE)
+#: Compute types CTranslate2 has only on the graphics card.
+_GPU_ONLY_COMPUTE = frozenset({"float16", "int8_float16", "bfloat16", "int8_bfloat16"})
+#: Two recordings that fail on the card together load one CPU model, not two.
+_SWITCH_LOCK = threading.Lock()
 
 
 def _resolve_beam_size(override: Optional[int]) -> int:
@@ -56,14 +74,31 @@ def _resolve_beam_size(override: Optional[int]) -> int:
 
 def _resolve_compute_type(device: str, override: Optional[str]) -> str:
     """Pick a CTranslate2 compute type. int8_float16 is a CUDA-only combo, so
-    fall back to plain int8 on CPU. Env/explicit override always wins."""
+    fall back to plain int8 on CPU. Env/explicit override wins, except a type the CPU
+    does not have: there it would only stop the model from loading."""
     env = override or os.environ.get("JARVIS_STT_COMPUTE_TYPE")
-    if env:
+    if env and not (device == "cpu" and env in _GPU_ONLY_COMPUTE):
         return env
     return "int8_float16" if device == "cuda" else "int8"
 
 
+def _auto_device() -> str:
+    """``cuda`` when torch is there and sees a card, else ``cpu``. CTranslate2's own count is not
+    asked: it counts a card whose CUDA libraries are missing."""
+    try:
+        import torch
+
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    except Exception as exc:  # noqa: BLE001 — torch is optional, and a broken one is no torch
+        if not isinstance(exc, ImportError):
+            logger.info("torch does not load (%s): Whisper uses the CPU", type(exc).__name__)
+        return "cpu"
+
+
 class STTEngine:
+    #: Why the model is not there, in a sentence a person can read, or None.
+    load_error: Optional[str] = None
+
     def __init__(
         self,
         model_size: str = "medium",
@@ -78,22 +113,71 @@ class STTEngine:
         self._model = None
         if HAS_WHISPER:
             self._init_model()
+        else:
+            self.load_error = IMPORT_ERROR
 
     def _init_model(self):
+        if self.device == "auto":
+            self.device = _auto_device()
         try:
-            if self.device == "auto":
-                import torch
-                self.device = "cuda" if torch.cuda.is_available() else "cpu"
-            compute = _resolve_compute_type(self.device, self._compute_type_override)
-            self.compute_type = compute
-            self._model = WhisperModel(self.model_size, device=self.device, compute_type=compute)
-            logger.info(
-                f"Whisper loaded: {self.model_size} on {self.device} "
-                f"(compute={compute}, beam_size={self.beam_size})"
-            )
+            self._open_model()
         except Exception as e:
-            logger.warning(f"Whisper init failed: {e}")
-            self._model = None
+            if self.device == "cuda" and _CUDA_FAULT.search(str(e)):
+                self._leave_the_card(e)
+            else:
+                self._load_failed(e)
+
+    def _open_model(self) -> None:
+        compute = _resolve_compute_type(self.device, self._compute_type_override)
+        self.compute_type = compute
+        self._model = WhisperModel(self.model_size, device=self.device, compute_type=compute)
+        self.load_error = None
+        local_providers.note_whisper_load(None)
+        logger.info(
+            f"Whisper loaded: {self.model_size} on {self.device} "
+            f"(compute={compute}, beam_size={self.beam_size})"
+        )
+
+    def _leave_the_card(self, why: Exception) -> None:
+        """Load the model on the CPU instead. It happens once: the engine stays on the CPU."""
+        logger.warning("Whisper cannot use the graphics card (%s); it uses the CPU until the hub restarts", why)
+        self.device = "cpu"
+        try:
+            self._open_model()
+        except Exception as e:
+            self._load_failed(e)
+
+    def _load_failed(self, why: Exception) -> None:
+        # The message can carry paths of this machine, and the capabilities report is open: it stays in the log.
+        logger.warning(f"Whisper init failed: {why}")
+        self._model = None
+        self.load_error = (f"faster-whisper is installed but its model did not load ({type(why).__name__}). "
+                           "The hub log says why; restart the hub to try again.")
+        local_providers.note_whisper_load(self.load_error)
+
+    def _heard(self, model, audio, language: str) -> tuple[str, object]:
+        segments, info = whisper_audio.transcribe(
+            model, audio, language=language, beam_size=self.beam_size, vad_filter=True)
+        return " ".join(seg.text for seg in segments).strip(), info      # the work happens in this loop
+
+    def _listen(self, audio, language: str) -> tuple[str, object]:
+        """The words and Whisper's info. A card that fails for want of a CUDA library is given up
+        here, at the first recording: that is when CTranslate2 opens the library."""
+        model, device = self._model, getattr(self, "device", "cpu")
+        try:
+            return self._heard(model, audio, language)
+        except Exception as e:
+            fault = str(e)
+            if (device != "cuda" or not _CUDA_FAULT.search(fault)
+                    or "out of memory" in fault.lower()):       # a full card is a passing state
+                raise
+            with _SWITCH_LOCK:
+                if self._model is model:
+                    self._leave_the_card(e)
+        if self._model is None:
+            raise RuntimeError(self.load_error)
+        whisper_audio.rewind(audio)
+        return self._heard(self._model, audio, language)
 
     def transcribe(self, audio, language: str = "ro") -> str:
         """Transcribe *audio* — a path, raw bytes, or any binary file object.
@@ -125,13 +209,7 @@ class STTEngine:
             return "[STT unavailable]"
 
         try:
-            segments, info = self._model.transcribe(
-                self._as_source(audio),
-                language=language,
-                beam_size=self.beam_size,
-                vad_filter=True,
-            )
-            text = " ".join(seg.text for seg in segments).strip()
+            text, info = self._listen(audio, language)
             if not text:
                 return "[silence]"
             # The duration comes from the decoded audio, not from whoever sent
@@ -146,13 +224,6 @@ class STTEngine:
         except Exception as e:
             logger.error(f"Transcription error: {e}")
             return f"[STT error: {e}]"
-
-    @staticmethod
-    def _as_source(audio):
-        """Bytes become an in-memory stream; a path or file object passes through."""
-        if isinstance(audio, (bytes, bytearray, memoryview)):
-            return io.BytesIO(bytes(audio))
-        return audio
 
     def _choice(self) -> Optional[str]:
         """Which engine transcribes now (H613): ``"whisper"``, ``"command"`` or None.

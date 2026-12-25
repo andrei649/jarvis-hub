@@ -1310,6 +1310,20 @@ def named_command_status(side: str) -> list[dict]:
     return result
 
 
+#: Why the last attempt to load faster-whisper failed. Here because ``stt.py`` can be imported under
+#: two names (``core.…`` and ``agents.core.…``), and both copies import this module under one.
+_WHISPER_LOAD: dict[str, str | None] = {"error": None}
+
+
+def note_whisper_load(error: str | None) -> None:
+    """Record how loading faster-whisper ended: a sentence, or None when it loaded."""
+    _WHISPER_LOAD["error"] = error
+
+
+def whisper_load_error() -> str | None:
+    return _WHISPER_LOAD["error"]
+
+
 def stt_available(has_whisper: bool) -> bool:
     """Whether speech can be transcribed as ``voice.stt_engine`` asks: ``whisper`` only
     Whisper, ``command`` only the approved command, ``auto`` either (a cheap probe: the
@@ -1337,5 +1351,5 @@ __all__ = [
     "resolve_piper_model", "run_bounded", "safe_lang", "shown_file", "sniff_audio", "speak_command",
     "speak_piper", "stored_command", "stt_available", "stt_mode", "transcribe_command", "trusted_program",
     "validate_command",
-    "named_command_status", "selected_stt_provider",
+    "named_command_status", "note_whisper_load", "selected_stt_provider", "whisper_load_error",
 ]

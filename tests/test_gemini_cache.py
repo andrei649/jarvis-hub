@@ -23,9 +23,9 @@ class RecordingPool(AuthProfilePool):
         self.successes.append(key)
         super().report_success(key)
 
-    def report_failure(self, key=None):
+    def report_failure(self, key=None, **kwargs):
         self.failures_reported.append(key)
-        return super().report_failure(key)
+        return super().report_failure(key, **kwargs)
 
 
 def _mock_response(data: dict, status: int = 200):

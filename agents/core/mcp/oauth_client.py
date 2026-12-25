@@ -11,9 +11,14 @@ shape of Hermes's ``tools/mcp_oauth*.py`` (a reference; nothing is adopted), nar
   the server's own origin is taken as the authorization server (the 2025-03-26 rule).
   Endpoints must be https (http only for a loopback or private-address literal, as the MCP
   transport allows). A server that advertises PKCE methods must offer ``S256``.
-* **Client identity.** A pinned ``client_id`` (manifest ``auth.oauth`` or the owner) wins;
-  otherwise RFC 7591 dynamic client registration when the server offers it (a public
-  client, ``token_endpoint_auth_method: none``), remembered per redirect URI. No CIMD.
+* **Client identity.** A pinned ``client_id`` (manifest ``auth.oauth`` or the owner) wins.
+  Next, a document the owner published about this hub (:func:`client_document`, setting
+  ``mcp.client_metadata_url``), when the server takes one: its address is the client id
+  (Client ID Metadata Document). It is read first, and one that does not name itself or the
+  return address is not used. Otherwise, and at the next try after the server told the hub
+  that it refuses the document (:func:`_identity_refused`), RFC 7591 dynamic client
+  registration when the server offers it (a public client,
+  ``token_endpoint_auth_method: none``), remembered per redirect URI.
 * **Flow.** PKCE S256, a random ``state``, RFC 8707 ``resource`` on the authorization and
   token requests. At most :data:`MAX_PENDING` flows wait at once, each for
   :data:`FLOW_TTL` seconds; a new start for a server replaces its older one.
@@ -39,6 +44,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -51,16 +57,29 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
+from agents.core.mcp.resources import clean_text
+
 logger = logging.getLogger("jarvis.mcp.oauth_client")
 
 FLOW_TTL = 300
 MAX_PENDING = 8
 REFRESH_MARGIN = 60
 MAX_METADATA_BYTES = 256 * 1024
+MAX_SCOPE_CHARS = 4096
+MAX_ID_TOKEN_CHARS = 64 * 1024
+#: Statuses and error codes with which an authorization server says "not now", not "no".
+_BUSY_STATUSES = frozenset({408, 425, 429})
+_BUSY_ERRORS = frozenset({"temporarily_unavailable", "server_error"})
+#: What a server answers when it does not take the client's document. The MCP specification names
+#: ``invalid_client`` and ``invalid_request`` for one that fails its check.
+_DOCUMENT_REFUSED = frozenset({"invalid_client", "unauthorized_client", "invalid_request", "invalid_client_metadata"})
 TOKEN_PREFIX = "mcp.oauth."  # nosec B105 - a secret-store name prefix, not a secret
 HUB_CALLBACK_PATH = "/api/oauth/mcp/callback"
 COOKIE_PREFIX = "nerva_mcp_oauth_"
 CLIENT_NAME = "Nerva"
+#: Where `nerva mcp login` listens for the browser when the hub's own document is its identity: the document
+#: names the return addresses, so the port is known before the first sign-in.
+DOCUMENT_PORT = 27891
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]", "::1"})
 _PATH_RE = re.compile(r"^/[A-Za-z0-9/_.-]{0,63}$")
 _SERVER_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -95,6 +114,11 @@ class Flow:
     scope: str | None
     hub_origin: str | None = None
     iss_required: bool = False
+    #: Whose client id this is: ``pinned``, ``document`` or ``registered``; and whether the server registers clients.
+    identity: str = ""
+    registers: bool = False
+    #: H549 — what was held for the server when the sign-in began (:func:`catalog.staging`).
+    staged: Any = None
     created: float = field(default_factory=time.time)
 
     def expired(self, now: float | None = None) -> bool:
@@ -104,6 +128,12 @@ class Flow:
 _FLOWS: dict[str, Flow] = {}
 _LOCKS: dict[str, asyncio.Lock] = {}
 _REJECTED: set[str] = set()
+
+
+def _lock(server: str) -> asyncio.Lock:
+    """Held by whatever writes or deletes *server*'s tokens, so that a refresh or a code
+    exchange in flight cannot store a token after a sign-out deleted them."""
+    return _LOCKS.setdefault(server, asyncio.Lock())
 
 
 def _http_factory(server: str):
@@ -401,6 +431,7 @@ async def discover(client, server_url: str, *, hub_origin: str | None = None) ->
         "resource": resource,
         "scopes": scopes,
         "iss_in_response": meta.get("authorization_response_iss_parameter_supported") is True,
+        "takes_document": meta.get("client_id_metadata_document_supported") is True,
     }
 
 
@@ -438,6 +469,18 @@ def has_tokens(server: str) -> bool:
     return bool(_read(server, "access") or _read(server, "refresh"))
 
 
+def uses_sign_in(srv: Any) -> bool:
+    """Whether *srv* connects with an OAuth sign-in: it asks for one, or one is held for it
+    that is its own (a test of other settings does not borrow the saved server's)."""
+    return getattr(srv, "auth", "none") == "oauth" or bool(
+        getattr(srv, "stored_sign_in", True) and _SERVER_RE.match(srv.name or "") and has_tokens(srv.name))
+
+
+def can_sign_in(srv: Any) -> bool:
+    """Whether an OAuth sign-in can be stored for *srv* (a remote server with a usable name)."""
+    return srv.transport == "streamable-http" and bool(_SERVER_RE.match(srv.name or ""))
+
+
 # ── client identity ──────────────────────────────────────────────────────────
 
 def _pinned_value(server: str, value: Any) -> str | None:
@@ -453,13 +496,78 @@ def _pinned_value(server: str, value: Any) -> str | None:
     return text
 
 
+def document_problem(url: Any) -> str:
+    """Why *url* cannot be the address of this hub's document, or "". Its address is the client's
+    name at every server that takes one, so it is one https page on the public web."""
+    parts = urlsplit(url) if isinstance(url, str) and len(url) <= 2048 else None
+    try:
+        fits = (parts is not None and parts.scheme == "https" and parts.hostname and parts.path.strip("/")
+                and not (parts.username or parts.password or parts.fragment or parts.query)
+                and "." in parts.hostname and not any(ch.isspace() for ch in url) and "/../" not in f"{parts.path}/")
+    except ValueError:
+        fits = False
+    return "" if fits else "it takes the https address of one page, such as https://example.org/nerva-client.json"
+
+
+def document_url() -> str:
+    """The address of the owner's document about this hub (``mcp.client_metadata_url``), or ""."""
+    from agents.core.settings_db import get_value
+
+    url = str(get_value("mcp", "client_metadata_url") or "").strip()
+    return "" if document_problem(url) else url
+
+
+def client_document(url: str, hub_base: str | None = None) -> dict:
+    """What belongs at *url*: who the client is, and every address a sign-in may return to. Nothing in it is
+    a secret."""
+    returns = [f"http://{host}:{DOCUMENT_PORT}/callback" for host in ("127.0.0.1", "localhost")]
+    if hub_base:
+        callback = hub_base.rstrip("/") + HUB_CALLBACK_PATH
+        with contextlib.suppress(OAuthError):           # plain http from another machine never carries a code
+            if validate_redirect(callback, hub_base=hub_base) is False:
+                returns.append(callback)
+    return {"client_id": url, "client_name": CLIENT_NAME, "redirect_uris": returns,
+            "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+            "token_endpoint_auth_method": "none"}  # nosec B105 - a public PKCE client, no secret
+
+
+async def _document_identity(client, server: str, meta: dict, redirect_uri: str) -> str | None:
+    """The address of the owner's document as the client id, or None: another identity is used then."""
+    url = document_url() if meta.get("takes_document") else ""
+    if not url:
+        return None
+    # Without registration nothing else can serve, so a refused document is offered again: it may be right by now.
+    if meta.get("registration_endpoint") and _read(server, "document_refused") == f"{meta['issuer']} {url}":
+        return None
+    try:
+        document = await _get_json(client, url)
+    except Exception as exc:  # noqa: BLE001 - whatever the page does, another identity may still serve
+        logger.info("the client document could not be read (type=%s)", type(exc).__name__)
+        document = None
+    returns = document.get("redirect_uris") if isinstance(document, dict) else None
+    if isinstance(document, dict) and document.get("client_id") == url and isinstance(returns, list) and redirect_uri in returns:
+        return url
+    if meta.get("registration_endpoint"):
+        logger.info("the client document does not serve this sign-in; registering instead (server=%s)", server)
+        return None
+    back = urlsplit(redirect_uri)
+    other_port = back.path == "/callback" and back.port != DOCUMENT_PORT
+    raise OAuthError("client_document_unusable",
+                     f"the document at {url} cannot be read, or does not name itself and {redirect_uri}: "
+                     "publish what `nerva mcp identity` prints" + (
+                         f", and sign in with `nerva mcp login {server} --port {DOCUMENT_PORT}`" if other_port else ""))
+
+
 async def _client_identity(client, server: str, meta: dict, redirect_uri: str,
                            pins: dict, *, hub_origin: str | None = None,
-                           server_url: str = "") -> tuple[str, str | None, str]:
+                           server_url: str = "") -> tuple[str, str | None, str, str]:
+    """``(client id, secret, auth method, identity)``; the last as in :attr:`Flow.identity`."""
     pinned = _pinned_value(server, pins.get("client_id"))
     if pinned:
         secret = _pinned_value(server, pins.get("client_secret"))
-        return pinned, secret, _auth_method(meta, secret)
+        return pinned, secret, _auth_method(meta, secret), "pinned"
+    if document := await _document_identity(client, server, meta, redirect_uri):
+        return document, None, "none", "document"
     # One registered client per server and issuer. A new return address re-registers it with
     # the addresses it already had (at most four), so a login does not mint a client each time.
     known = _read_json(server, "client")
@@ -467,8 +575,9 @@ async def _client_identity(client, server: str, meta: dict, redirect_uri: str,
         [known["redirect_uri"]] if known.get("redirect_uri") else [])
     if known.get("issuer") == meta["issuer"] and redirect_uri in redirects and known.get("client_id"):
         secret = known.get("client_secret") or None
-        return known["client_id"], secret, _auth_method(meta, secret)
+        return known["client_id"], secret, _auth_method(meta, secret), "registered"
     endpoint = meta.get("registration_endpoint")
+    staged = _staged(server)
     if not endpoint:
         raise OAuthError("client_registration_unavailable",
                          "the server offers no dynamic registration and no client id is pinned")
@@ -487,11 +596,12 @@ async def _client_identity(client, server: str, meta: dict, redirect_uri: str,
     if status not in (200, 201) or not client_id:
         raise OAuthError("registration_failed", f"dynamic client registration was refused ({status})", status=502)
     secret = body.get("client_secret") if isinstance(body.get("client_secret"), str) else None
+    _same_review(server, staged)
     _store().set(_name(server, "client"), json.dumps({
         "issuer": meta["issuer"], "redirect_uris": redirects, "client_id": client_id,
         **({"client_secret": secret} if secret else {}), "registered_at": int(time.time()),
     }))
-    return client_id, secret, _auth_method(meta, secret)
+    return client_id, secret, _auth_method(meta, secret), "registered"
 
 
 def _auth_method(meta: dict, secret: str | None) -> str:
@@ -504,6 +614,19 @@ def _auth_method(meta: dict, secret: str | None) -> str:
 
 
 # ── the flow ─────────────────────────────────────────────────────────────────
+
+def _staged(server: str) -> Any:
+    from agents.core.mcp.catalog import staging
+
+    return staging(server)
+
+
+def _same_review(server: str, staged: Any) -> None:
+    """A sign-in belongs to the server it was started for. When that server's review ended, or
+    it was installed meanwhile, nothing of the sign-in is kept."""
+    if _staged(server) is not staged:
+        raise OAuthError("review_closed", "this server's review ended meanwhile; start again", status=409)
+
 
 def _prune(now: float | None = None) -> None:
     for state in [s for s, f in _FLOWS.items() if f.expired(now)]:
@@ -526,6 +649,7 @@ async def start(server: str, server_url: str, *, redirect_uri: str, hub_base: st
                          f"this server accepts only {pinned_redirect} as the return address: "
                          "sign in with `nerva mcp login` on the machine with the browser")
     hub_origin = origin_of(hub_base) if hub_base else None
+    staged = _staged(server)
     problem = endpoint_problem(server_url, server_url=server_url, hub_origin=hub_origin)
     if problem:
         raise OAuthError("insecure_endpoint", f"the server: {problem}")
@@ -540,8 +664,9 @@ async def start(server: str, server_url: str, *, redirect_uri: str, hub_base: st
             raise OAuthError("issuer_changed",
                              f"this server signed in at {urlsplit(known).hostname} before and now names "
                              f"{urlsplit(meta['issuer']).hostname}; remove and add it again to trust that")
-        client_id, client_secret, method = await _client_identity(client, server, meta, redirect_uri, pins or {},
-                                                                  hub_origin=hub_origin, server_url=server_url)
+        client_id, client_secret, method, identity = await _client_identity(
+            client, server, meta, redirect_uri, pins or {}, hub_origin=hub_origin, server_url=server_url)
+        _same_review(server, staged)
     except OAuthError:
         raise
     except Exception as exc:
@@ -562,7 +687,8 @@ async def start(server: str, server_url: str, *, redirect_uri: str, hub_base: st
                 issuer=meta["issuer"], revocation_endpoint=meta.get("revocation_endpoint"),
                 client_id=client_id, client_secret=client_secret, auth_method=method,
                 resource=meta["resource"], scope=str(wanted_scope) if wanted_scope else None,
-                hub_origin=hub_origin, iss_required=meta["iss_in_response"])
+                hub_origin=hub_origin, iss_required=meta["iss_in_response"], staged=staged,
+                identity=identity, registers=bool(meta.get("registration_endpoint")))
     _FLOWS[state] = flow
     query = {"response_type": "code", "client_id": client_id, "redirect_uri": redirect_uri,
              "state": state, "code_challenge": challenge, "code_challenge_method": "S256",
@@ -618,7 +744,37 @@ async def complete(state: str, code: str, binding: str, *, server: str | None = 
         raise OAuthError("binding_mismatch", "this sign-in was not started from your session", status=403)
     if server is not None and server != flow.server:
         raise OAuthError("server_mismatch", "this sign-in belongs to another server", status=403)
-    _FLOWS.pop(flow.state, None)
+    async with _lock(flow.server):
+        if _FLOWS.pop(flow.state, None) is None:
+            # A sign-out (or the same callback again) came first.
+            raise OAuthError("unknown_state", "this sign-in is unknown or expired; start it again")
+        return await _redeem(flow, code, error, iss)
+
+
+def _identity_refused(flow: Flow, code: Any, *, status: int) -> None:
+    """Raise when *code*, from the sign-in page or the token endpoint, says that the server does not take who
+    the hub said it is, and do not say it again where the hub can register: the next try uses a new registration."""
+    if not isinstance(code, str):
+        return
+    if flow.identity == "document" and code in _DOCUMENT_REFUSED:
+        _same_review(flow.server, flow.staged)
+        _store().set(_name(flow.server, "document_refused"), f"{flow.issuer} {flow.client_id}")
+        raise OAuthError("client_document_refused",
+                         f"the authorization server answered {code} to the document that says who this hub is. " + (
+                             "Start again: Nerva registers itself there instead" if flow.registers else
+                             "It offers no registration, so check that anyone can open the document's address and that "
+                             "it holds what `nerva mcp identity` prints"),
+                         status=status)
+    if flow.identity == "registered" and flow.registers and code == "invalid_client":
+        _same_review(flow.server, flow.staged)
+        if _read_json(flow.server, "client").get("client_id") == flow.client_id:
+            _store().delete(_name(flow.server, "client"))
+        raise OAuthError("client_registration_refused",
+                         "the authorization server no longer takes the client that Nerva registered there. "
+                         "Start again: Nerva registers a new one", status=status)
+
+
+async def _redeem(flow: Flow, code: str, error: str | None, iss: str | None) -> dict:
     # RFC 9207: a response naming another issuer is refused always; one naming none is refused
     # when the authorization server said it names itself.
     if iss is not None and iss.rstrip("/") != flow.issuer:
@@ -626,7 +782,11 @@ async def complete(state: str, code: str, binding: str, *, server: str | None = 
     if iss is None and flow.iss_required:
         raise OAuthError("issuer_missing", "the authorization server did not say who answered")
     if error:
-        raise OAuthError("authorization_denied", "the sign-in was not approved")
+        _identity_refused(flow, error, status=400)
+        if error == "access_denied":
+            raise OAuthError("authorization_denied", "the sign-in was not approved")
+        said = f" ({error})" if re.fullmatch(r"[a-z_]{1,64}", error) else ""
+        raise OAuthError("authorization_failed", f"the authorization server ended the sign-in without approving it{said}")
     if not code or len(code) > 4096 or any(ch in code for ch in "\r\n\x00"):
         raise OAuthError("invalid_code", "the callback carried no usable code")
     _estop()
@@ -649,10 +809,41 @@ async def complete(state: str, code: str, binding: str, *, server: str | None = 
         raise OAuthError("token_exchange_failed", "the token exchange did not answer", status=502) from exc
     finally:
         await client.close()
+    if 400 <= status < 500:
+        _identity_refused(flow, body.get("error"), status=502)
     _save_tokens(flow, status, body)
-    return {"server": flow.server, "issuer": flow.issuer, "scope": body.get("scope") or flow.scope,
+    return {"server": flow.server, "issuer": flow.issuer, "scope": _scope_of(body) or flow.scope,
             "expires_at": _read_json(flow.server, "meta").get("expires_at"),
             "refreshable": bool(body.get("refresh_token")), "relay": flow.relay}
+
+
+def _scope_of(body: dict) -> str | None:
+    """The granted scopes a token answer names; None when it names none (RFC 6749 §5.1: then
+    they are the ones asked for)."""
+    scope = body.get("scope")
+    return " ".join(clean_text(scope).split())[:MAX_SCOPE_CHARS] or None if isinstance(scope, str) else None
+
+
+def _account_of(body: dict, *, issuer: str, client_id: str) -> str | None:
+    """D08 — whose account was signed in to, as the ``id_token`` beside the access token names it,
+    or None. It came straight from the token endpoint over TLS, which stands in for checking its
+    signature (OpenID Connect Core §3.1.3.7); one of another issuer or client is not read. Shown to
+    the owner, never used to decide anything."""
+    parts = str(body.get("id_token") or "")[:MAX_ID_TOKEN_CHARS].split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(claims, dict) or str(claims.get("iss") or "").rstrip("/") != issuer.rstrip("/"):
+        return None
+    aud = claims.get("aud")
+    if client_id not in (aud if isinstance(aud, list) else [aud]):
+        return None
+    names = (clean_text(claims[k]).strip()[:120] for k in ("email", "preferred_username", "name", "sub")
+             if isinstance(claims.get(k), str))
+    return next((name for name in names if name), None)
 
 
 def _save_tokens(flow: Flow, status: int, body: dict) -> None:
@@ -663,6 +854,7 @@ def _save_tokens(flow: Flow, status: int, body: dict) -> None:
     token_type = str(body.get("token_type") or "Bearer")
     if token_type.lower() != "bearer":
         raise OAuthError("unsupported_token_type", "the server issued a token type Nerva does not send")
+    _same_review(flow.server, flow.staged)
     store = _store()
     store.set(_name(flow.server, "access"), access)
     refresh = body.get("refresh_token")
@@ -674,7 +866,8 @@ def _save_tokens(flow: Flow, status: int, body: dict) -> None:
         "issuer": flow.issuer, "token_endpoint": flow.token_endpoint,
         "revocation_endpoint": flow.revocation_endpoint, "resource": flow.resource,
         "resource_origin": origin_of(flow.server_url), "client_id": flow.client_id,
-        "auth_method": flow.auth_method, "scope": body.get("scope") or flow.scope,
+        "auth_method": flow.auth_method, "scope": _scope_of(body) or flow.scope,
+        "account": _account_of(body, issuer=flow.issuer, client_id=flow.client_id),
         "expires_at": expires_at, "obtained_at": int(time.time()), "hub_origin": flow.hub_origin,
         "server_url": flow.server_url,
     }))
@@ -704,8 +897,7 @@ async def access_token(server: str, server_url: str, *, rejected: str | None = N
         return None, "oauth_required"
     if meta.get("resource_origin") != origin_of(server_url):
         return None, "token_origin_mismatch"
-    lock = _LOCKS.setdefault(server, asyncio.Lock())
-    async with lock:
+    async with _lock(server):
         meta = _read_json(server, "meta")
         token = _read(server, "access")
         expires_at = meta.get("expires_at")
@@ -728,7 +920,7 @@ async def access_token(server: str, server_url: str, *, rejected: str | None = N
             return None, "reauth_required"
         form = {"grant_type": "refresh_token", "refresh_token": refresh,
                 "client_id": meta.get("client_id") or "", "resource": meta.get("resource") or server_url}
-        secret = _client_secret(server, pins or {})
+        secret = _client_secret(server, pins or {}, str(meta.get("client_id") or ""))
         basic = None
         if secret and meta.get("auth_method") == "client_secret_basic":
             basic = (meta.get("client_id") or "", secret)
@@ -749,7 +941,8 @@ async def access_token(server: str, server_url: str, *, rejected: str | None = N
                 store.delete(_name(server, "access"))
                 store.delete(_name(server, "refresh"))
                 return None, "reauth_required"
-            return None, "refresh_failed"
+            # D41: an authorization server that says no is not asked again; the owner signs in.
+            return None, "reauth_required" if _renewal_refused(status, body) else "refresh_failed"
         store = _store()
         store.set(_name(server, "access"), new)
         if isinstance(body.get("refresh_token"), str) and body["refresh_token"]:
@@ -758,17 +951,29 @@ async def access_token(server: str, server_url: str, *, rejected: str | None = N
         meta["expires_at"] = (int(time.time() + float(expires))
                               if isinstance(expires, (int, float)) and expires > 0 else None)
         meta["refreshed_at"] = int(time.time())
+        meta["scope"] = _scope_of(body) or meta.get("scope")
         store.set(_name(server, "meta"), json.dumps(meta))
         _REJECTED.discard(server)
         return new, None
 
 
-def _client_secret(server: str, pins: dict) -> str | None:
+def _renewal_refused(status: int, body: dict) -> bool:
+    """Did the authorization server say no, whichever error code it has for that (RFC 6749 §5.2
+    names some, vendors add theirs)? A busy or broken one, and an answer that says nothing, did not."""
+    error = body.get("error")
+    if status in _BUSY_STATUSES or status >= 500 or (isinstance(error, str) and error in _BUSY_ERRORS):
+        return False
+    return bool(error) or status in (400, 401, 403)
+
+
+def _client_secret(server: str, pins: dict, client_id: str) -> str | None:
+    """The secret of *client_id*, which the tokens were issued to. A client registered before a sign-in with the
+    owner's document is another one: its secret is not sent beside the document."""
     pinned = _pinned_value(server, pins.get("client_secret"))
     if pinned:
         return pinned
     known = _read_json(server, "client")
-    return known.get("client_secret") or None
+    return known.get("client_secret") or None if known.get("client_id") == client_id else None
 
 
 async def connect_headers(srv) -> tuple[dict, str | None]:
@@ -780,14 +985,13 @@ async def connect_headers(srv) -> tuple[dict, str | None]:
     if templates:
         from agents.core.mcp.catalog import render_secret_headers
 
-        rendered = render_secret_headers(srv.name, templates)
+        rendered = render_secret_headers(srv.name, templates, read=getattr(srv, "secret_value", None))
         if rendered is None:
             return headers, "secret_missing"
         headers.update(rendered)
-    wants = getattr(srv, "auth", "none") == "oauth"
-    if not wants and not (_SERVER_RE.match(srv.name or "") and has_tokens(srv.name)):
+    if not uses_sign_in(srv):
         return headers, None
-    if not _SERVER_RE.match(srv.name or ""):
+    if not getattr(srv, "stored_sign_in", True) or not _SERVER_RE.match(srv.name or ""):
         return headers, "oauth_required"
     token, reason = await access_token(srv.name, srv.url, pins=getattr(srv, "oauth", None) or {})
     if token is None:
@@ -800,6 +1004,11 @@ async def connect_headers(srv) -> tuple[dict, str | None]:
 
 # ── status and sign-out ──────────────────────────────────────────────────────
 
+def _return_addresses(server: str) -> list:
+    known = _read_json(server, "client").get("redirect_uris")
+    return known or (client_document(url)["redirect_uris"] if (url := document_url()) else [])
+
+
 def status(server: str) -> dict:
     meta = _read_json(server, "meta") if _SERVER_RE.match(server or "") else {}
     signed_in = bool(meta) and has_tokens(server)
@@ -809,60 +1018,98 @@ def status(server: str) -> dict:
         "as_host": urlsplit(meta["issuer"]).hostname if meta.get("issuer") else None,
         "resource_origin": meta.get("resource_origin"),
         "scope": meta.get("scope"),
+        "account": meta.get("account"),
         "expires_at": meta.get("expires_at"),
         "refreshable": bool(_read(server, "refresh")) if signed_in else False,
         "pending": pending(server),
         "needs_sign_in": bool(meta) and not signed_in,
         "issuer_pin": _read(server, "issuer_pin") if _SERVER_RE.match(server or "") else None,
-        # A loopback address the registered client already accepts (the CLI reuses its port).
-        "loopback_redirects": [r for r in (_read_json(server, "client").get("redirect_uris") or [])
-                               if isinstance(r, str) and r.startswith("http://")
+        # A loopback address the registered client, or the owner's document, names (the CLI takes its port).
+        "loopback_redirects": [r for r in _return_addresses(server) if isinstance(r, str) and r.startswith("http://")
                                and (urlsplit(r).hostname or "") in ("127.0.0.1", "localhost")]
         if _SERVER_RE.match(server or "") else [],
     }
 
 
-async def sign_out(server: str, *, revoke: bool = True, forget: bool = False) -> dict:
-    """Revoke (RFC 7009, best effort) and delete every OAuth record of *server*. The issuer
-    pin stays unless *forget* (the server is being removed). Under the e-stop nothing is sent:
-    the tokens are deleted here and revocation is skipped (``revoked: "skipped_estop"``)."""
-    cancel(server)
+class SignOutFailed(OAuthError):
+    """The tokens could not be deleted from the store. ``revoked`` is what the authorization
+    server answered, as in :func:`sign_out`."""
+
+    def __init__(self, revoked: bool | str | None) -> None:
+        super().__init__("sign_out_failed", "the sign-in could not be deleted from the hub's secret store", status=503)
+        self.revoked = revoked
+
+
+async def sign_out(server: str, *, revoke: bool = True, forget: bool = False,
+                   change: Callable[[list[str]], Any] | None = None) -> dict:
+    """Delete every OAuth record of *server* and revoke its tokens (RFC 7009, best effort).
+    The issuer pin stays unless *forget* (the server is being removed). Under the e-stop
+    nothing is sent: the tokens are deleted here and revocation is skipped (``revoked:
+    "skipped_estop"``). ``held`` says whether there was a token to end.
+
+    When the store refuses the delete the tokens are revoked all the same, and
+    :class:`SignOutFailed` is raised: they are still stored. An edit passes *change*, which
+    deletes the given records in the same write as its own; when that fails its error is
+    raised with nothing deleted and nothing revoked."""
     _check_server(server)
-    meta = _read_json(server, "meta")
-    revoked = None
-    endpoint = meta.get("revocation_endpoint")
+    if change is None:
+        cancel(server)
+    async with _lock(server):
+        meta = _read_json(server, "meta")
+        tokens = {kind: _read(server, kind) for kind in ("refresh", "access")}
+        store = _store()
+        held = any(_name(server, kind) in store for kind in tokens)
+        records = [_name(server, part) for part in ("access", "refresh", "meta", "client", "document_refused", "issuer_pin")
+                   if forget or part != "issuer_pin"]
+        failed: Exception | None = None
+        removed: Any = 0
+        try:
+            if change is not None:
+                removed = await asyncio.to_thread(change, records)
+            else:
+                removed = len(await asyncio.to_thread(store.update, {}, records))
+        except Exception as exc:
+            if change is not None:
+                raise
+            failed = exc
+        cancel(server)
+        revoked = await _revoke(server, meta, tokens) if revoke else None
+        if failed is not None:
+            logger.warning("MCP OAuth sign-out: the store refused the delete (server=%s type=%s)",
+                           server, type(failed).__name__)
+            raise SignOutFailed(revoked) from failed
+        _REJECTED.discard(server)
+    return {"revoked": revoked, "removed": removed, "held": held}
+
+
+async def _revoke(server: str, meta: dict, tokens: dict[str, str | None]) -> bool | str | None:
+    """Ask the authorization server to end *tokens*: True when it confirmed every one, False when
+    it did not, None when it names no address to ask (or one that is refused)."""
     from agents.core import estop
 
-    allowed = bool(endpoint) and endpoint_problem(
-        endpoint, server_url=str(meta.get("server_url") or meta.get("resource") or ""),
-        hub_origin=meta.get("hub_origin")) is None and _on_issuer(endpoint, str(meta.get("issuer") or ""))
-    if revoke and endpoint and estop.is_engaged():
-        revoked = "skipped_estop"
-    elif revoke and allowed:
-        revoked = False
-        client = HTTP_FACTORY(server)
-        try:
-            for kind in ("refresh", "access"):
-                token = _read(server, kind)
-                if not token:
-                    continue
-                form = {"token": token, "token_type_hint": f"{kind}_token",
-                        "client_id": meta.get("client_id") or ""}
-                status_code, _ = await _post_form(client, endpoint, form)
-                revoked = revoked or status_code == 200
-        except Exception as exc:
-            logger.warning("MCP OAuth revocation failed (server=%s type=%s)", server, type(exc).__name__)
-        finally:
-            await client.close()
-    store = _store()
-    removed = 0
-    keep = set() if forget else {_name(server, "issuer_pin")}
-    for part in ("access", "refresh", "meta", "client", "issuer_pin"):
-        name = _name(server, part)
-        if name not in keep and store.delete(name):
-            removed += 1
-    _REJECTED.discard(server)
-    return {"revoked": revoked, "removed": removed}
+    endpoint = meta.get("revocation_endpoint")
+    if not endpoint:
+        return None
+    if estop.is_engaged():
+        return "skipped_estop"
+    if endpoint_problem(endpoint, server_url=str(meta.get("server_url") or meta.get("resource") or ""),
+                        hub_origin=meta.get("hub_origin")) is not None \
+            or not _on_issuer(endpoint, str(meta.get("issuer") or "")):
+        return None
+    held = {kind: token for kind, token in tokens.items() if token}
+    ended = 0
+    client = HTTP_FACTORY(server)
+    try:
+        for kind, token in held.items():
+            form = {"token": token, "token_type_hint": f"{kind}_token",
+                    "client_id": meta.get("client_id") or ""}
+            status_code, _ = await _post_form(client, endpoint, form)
+            ended += status_code == 200
+    except Exception as exc:
+        logger.warning("MCP OAuth revocation failed (server=%s type=%s)", server, type(exc).__name__)
+    finally:
+        await client.close()
+    return bool(held) and ended == len(held)
 
 
 def _redirect_pin(pins: dict) -> str | None:

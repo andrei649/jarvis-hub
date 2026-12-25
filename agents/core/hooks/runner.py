@@ -63,7 +63,9 @@ is audited with its outcome. A block reason is masked, and the model sees it fen
 untrusted text.
 
 **Audit.** Every run lands in the intent log (``hook.run``, actor ``hook:<id>``) and in a
-bounded in-memory list the HUD and ``nerva hooks list`` show.
+bounded in-memory list the HUD and ``nerva hooks list`` show. The intent-log row carries the
+run's receipt (:func:`_receipt`), so it names the approval behind the run by itself: with the
+kernel off no other row is written.
 """
 
 from __future__ import annotations
@@ -139,7 +141,8 @@ def transport_for(timeout_s: int):
     from agents.core.environments.local_transport import LocalHostTransport
 
     return LocalHostTransport([store.run_dir()], default_timeout=timeout_s,
-                              max_timeout=store.TIMEOUT_CEILING_S, max_output=OUTPUT_CAP_BYTES)
+                              max_timeout=store.TIMEOUT_CEILING_S, max_output=OUTPUT_CAP_BYTES,
+                              network_label="hooks")
 
 
 def _halted(orch: Any) -> bool:
@@ -481,6 +484,22 @@ async def _spawn(row: dict, stdin: bytes, timeout_s: int, orch: Any) -> dict:
         raise
 
 
+def _receipt(row: dict) -> dict:
+    """What the audit row of a run says about the ``hook.exec`` contract it was held to: the
+    approval the hook names, the digest of everything that approval covered, the fingerprint
+    of the argv, and whether the Action Kernel was on. For a run that was refused these are
+    what the row claimed; ``outcome`` and ``reason`` say it was not accepted."""
+    from agents.core.kernel.flags import kernel_enabled
+
+    try:
+        view = store.hook_exec_view(row, event=row["event"], timeout=row["timeout_s"])
+        return {"contract": store.HOOK_EXEC_KIND, "kernel": "on" if kernel_enabled() else "off",
+                **{k: view[k] for k in ("approved_task_id", "binding_sha256", "argv_sha256")}}
+    except Exception:  # noqa: BLE001 — a row too damaged to describe is still audited
+        logger.warning("hook receipt could not be described", exc_info=True)
+        return {"contract": store.HOOK_EXEC_KIND, "receipt": "unreadable"}
+
+
 def _record(orch: Any, row: dict, event: str, run: dict) -> None:
     entry = {"at": round(time.time(), 3), "hook": row["id"], "name": row.get("name") or "", "event": event,
              **{k: run.get(k) for k in ("outcome", "reason", "exit_code", "duration_ms", "blocked",
@@ -490,7 +509,7 @@ def _record(orch: Any, row: dict, event: str, run: dict) -> None:
     store._audit(orch, f"hook:{row['id']}", "hook.run",
                  f"hook {row['id']} on {event}: {run.get('outcome')}"
                  + (f" ({run.get('reason')})" if run.get("reason") else ""),
-                 {k: v for k, v in entry.items() if k != "at"})
+                 {**{k: v for k, v in entry.items() if k != "at"}, **_receipt(row)})
 
 
 def recent_runs(limit: int = 50, hook: str | None = None) -> list[dict]:

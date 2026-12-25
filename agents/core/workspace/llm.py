@@ -58,6 +58,7 @@ from typing import Any, Protocol
 import httpx
 
 from agents.core import app_state
+from agents.core.llm import local_keys
 from agents.core.llm.base import (
     THINKING_EXHAUSTED_REPLY,
     LMStudioBackend,
@@ -68,6 +69,7 @@ from agents.core.llm.data_handling import DataHandlingRefused, physical_request_
 from agents.core.llm.hybrid_router import ModelNotApprovedError
 from agents.core.llm.provider_errors import provider_failure_scope
 from agents.core.llm.request_context import primary_ollama_no_think
+from agents.core.outbound import client_options
 from agents.core.security.guardrails import SecurityBlockError, bind_guardrails
 from agents.core.web_helpers import BackendTimeout, bounded
 from agents.core.workspace import config
@@ -95,6 +97,8 @@ LIVENESS_TTL_SECONDS = 30.0
 UNREACHABLE = "model_unreachable"
 #: The degraded reply a local backend gives when it cannot connect (``base.py``).
 _UNREACHABLE_REPLY_PREFIX = "⚠️ I can't reach the local "
+#: The failures (``provider_errors``) of a server that is down or that dropped the connection mid-answer.
+_NOT_REACHED = ("unreachable", "idle_timeout")
 
 TokenSink = Callable[[str], Awaitable[None] | None]
 
@@ -328,7 +332,8 @@ async def _server_answers(backend: Any) -> bool | None:
     # TLS only matters for https; verify_for also announces an insecure target each time.
     verify = verify_for(provider, url) if url.startswith("https:") else True
     try:
-        async with httpx.AsyncClient(timeout=LIVENESS_TIMEOUT_SECONDS, verify=verify) as client:
+        async with httpx.AsyncClient(timeout=LIVENESS_TIMEOUT_SECONDS, event_hooks={"request": [local_keys.authorize]},
+                                     **client_options(verify=verify, base_url=url)) as client:
             await client.get(url)
         alive = True
     except (httpx.HTTPError, OSError):
@@ -341,7 +346,7 @@ async def _server_answers(backend: Any) -> bool | None:
 
 
 def _is_unreachable(text: str, failure_kind: str) -> bool:
-    return failure_kind == "unreachable" or text.startswith(_UNREACHABLE_REPLY_PREFIX)
+    return failure_kind in _NOT_REACHED or text.startswith(_UNREACHABLE_REPLY_PREFIX)
 
 
 class HubEngine:
@@ -365,7 +370,7 @@ class HubEngine:
                                         direct_report=report and locality == "local",
                                         timeout_seconds=timeout_seconds)
         latency_ms = int((time.monotonic() - started) * 1000)
-        failure_kind = next((note.kind for note in failures if note.kind == "unreachable"),
+        failure_kind = next((note.kind for note in failures if note.kind in _NOT_REACHED),
                             failures[-1].kind if failures else "")
         if isinstance(text, str) and is_backend_failure_reply(text.lstrip()):
             if _is_unreachable(text.lstrip(), failure_kind):

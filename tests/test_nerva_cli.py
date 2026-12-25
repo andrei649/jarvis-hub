@@ -91,7 +91,7 @@ class _FakeHub:
     def get(self, path):
         return self.request("GET", path)
 
-    def post(self, path, body=None):
+    def post(self, path, body=None, timeout=None):
         return self.request("POST", path, body if body is not None else {})
 
 
@@ -122,11 +122,22 @@ def test_the_command_tree_is_discoverable_and_complete():
     assert set(tree) == {
         "doctor", "extensions", "status", "config", "approvals", "kernel", "tools", "inspect", "logs", "estop", "jobs", "sessions", "chat", "acp", "send", "completion",
         "prompt-size", "desktop", "security", "todo", "skills", "company", "auth", "checkpoints", "kanban", "project", "secrets", "support",
-        "uninstall", "backup", "pairing", "hooks", "webhook", "provider", "model", "goal", "memory", "agents", "profile",
-        "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "sync", "pets", "skin", "import", "update", "service",
+        "uninstall", "backup", "channels", "pairing", "hooks", "webhook", "provider", "model", "goal", "memory", "agents", "profile",
+        "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "outside", "peers", "sync", "processes", "usage", "insights", "browser", "pets", "skin", "import", "update", "service", "trial",
     }
+    assert tree["channels"] == ["activate", "deactivate", "setup", "status", "test", "trial"]      # H017, H018, H151
+    assert tree["trial"] == ["list", "record", "remove", "report", "return-path"]
+    assert tree["processes"] == ["list", "restart", "show", "stop"]      # H302
+    assert tree["peers"] == ["add", "answer", "approve", "ask", "callback", "cancel", "connect", "inbox", "list", "refuse", "remove",
+                             "sent", "stop", "take"]      # H478
+    assert tree["outside"] == ["add", "list", "login", "remove", "run", "show", "stop"]      # H421
+    assert tree["browser"] == ["attach", "detach", "hand-back", "list", "stop", "take-over"]      # H246
     # H040: cross-device E2E config & skills sync.
-    assert tree["sync"] == ["label", "now", "peer-add", "peer-rm", "pull", "push", "skill", "status"]
+    # H345: the offers other hubs make, and an organisation's skill mirror.
+    assert tree["sync"] == [
+        "approve", "label", "now", "offers", "org-join", "org-leave", "peer-add", "peer-rm", "pull", "push",
+        "reconsider", "reject", "review", "skill", "status", "used",
+    ]
     # H214 + H238 + H590 + H052: Petdex, Hatch-a-Pet, terminal sprite renderer, install/list/show/off & doctor.
     assert tree["pets"] == [
         "cancel", "cells", "disable", "doctor", "enable", "export", "gallery",
@@ -145,31 +156,43 @@ def test_the_command_tree_is_discoverable_and_complete():
     # H027: owner-governed skill curation. Reads (status, usage, ledger, lists) change nothing;
     # every other verb previews or requests an owner-approved, recoverable change.
     assert tree["curator"] == ["adopt", "archive", "backup", "ledger", "list-archived", "list-unmanaged",
-                               "pause", "pin", "prune", "purge", "restore", "resume", "rollback",
+                               "pause", "pin", "prune", "purge", "reports", "restore", "resume", "rollback",
                                "run", "status", "unpin", "usage"]
     # H202: Hermes's profile create/rename/delete beside the SOUL editor; retire deletes
-    # nothing and restore brings an agent back.
-    assert tree["agents"] == ["create", "list", "rename", "restore", "retire"]
-    assert tree["profile"] == ["create", "list", "start", "status"]
+    # nothing and restore brings an agent back. H260: config shows and changes one agent's
+    # model and switch on every surface.
+    assert tree["agents"] == ["config", "create", "list", "rename", "restore", "retire"]
+    # H250 + H036: the management verbs for isolated named profiles beside create/list/start/status.
+    assert tree["profile"] == ["create", "delete", "describe", "export", "import", "list", "rename",
+                               "start", "status"]
     # H422: Hermes's `hermes memory status|reset|off` for the two core rings; reset is the
     # only verb that erases, after a typed `yes`.
-    assert tree["memory"] == ["off", "on", "reset", "status"]
+    # H488 + H424: what waits for the owner is read and decided here, and the approval switch.
+    # H045: the store behind search memory, checked before it is saved.
+    assert tree["memory"] == ["approval", "approve", "move", "off", "on", "pending", "provider", "reject", "reset", "status"]
     # H046: Hermes's `hermes journey` and its two aliases are one verb; edit and delete
     # change one learned entry and cross kg.write on the hub.
     assert tree["journey"] == tree["learning"] == tree["memory-graph"] == ["delete", "edit", "list", "show"]
     # H039: the Hermes `hermes webhook` verbs; `test` is dry (a signed sample, nothing runs).
     assert tree["webhook"] == ["list", "remove", "subscribe", "test"]
     # H658 + H657: remote room members + surviving-host room failover & fencing.
-    assert tree["rooms"] == ["bundle", "call", "demote", "invite", "join", "leave", "log-page",
-                             "policy", "promote", "renew", "replica-state", "replicate", "revoke",
-                             "status", "task"]
+    assert tree["rooms"] == ["bundle", "call", "chats", "conversations", "demote", "follow", "hand-over", "invite", "join",
+                             "leave", "log-page", "policy", "promote", "rename", "renew", "replica-state", "replicate", "retry",
+                             "revoke", "status", "stop", "sync", "take-back", "task"]
     # The owner-managed compatible endpoint is one explicit local CLI family.
-    assert tree["provider"] == ["custom"]
+    assert tree["provider"] == ["custom", "package"]
     # G9 (H549, H550, H692): the MCP catalog, a confirmed install, and a loopback-relayed sign-in.
-    assert tree["mcp"] == ["catalog", "install", "login"]
+    # H029 + H150 + H205: a server is added, tested, edited, reconnected, read (its log), refreshed
+    # and signed out here too; `ls` and `rm` are Hermes's short names for list and remove.
+    # H548: `choose` picks again which tools of an installed server are offered.
+    # H651: `inbound` lets other programs ask this hub over MCP. H550: `identity` prints who this hub is.
+    assert tree["mcp"] == ["add", "catalog", "choose", "configure", "connect", "disconnect", "edit", "identity", "inbound", "install", "list",
+                           "login", "logout", "logs", "ls", "reconnect", "refresh", "remove", "revoke", "rm",
+                           "test", "tools"]
     # H010: backup create/list/verify read the data root; restore asks the hub's approval queue;
-    # cancel withdraws a staged restore before it is applied.
-    assert tree["backup"] == ["cancel", "create", "list", "restore", "verify"]
+    # cancel withdraws a staged restore before it is applied. SW-05: restore-clone puts a backup
+    # in a new, paused profile and leaves this one alone.
+    assert tree["backup"] == ["cancel", "create", "list", "restore", "restore-clone", "verify"]
     # S2 added the two owner acts an extension needs: agree to what a descriptor
     # declares, and prove it in the sandbox. `doctor` and `list` stay read-only.
     assert tree["extensions"] == ["activate", "consent", "doctor", "install", "list", "pack"]
@@ -177,14 +200,18 @@ def test_the_command_tree_is_discoverable_and_complete():
     assert tree["security"] == ["audit"]
     # H006: edit opens $VISUAL/$EDITOR on the declared settings; path / env-path name the
     # files; migrate writes this build's defaults and retired-model rewrites into a store.
-    assert tree["config"] == ["check", "edit", "env", "env-path", "fallbacks", "get", "list", "managed", "migrate", "path", "retired", "set",
-                              "task-models", "unset"]
+    # H268: reload has the running hub take what a file or store holds now; H632: map and
+    # effective only read.
+    assert tree["config"] == ["check", "edit", "effective", "env", "env-path", "fallbacks", "get", "list", "managed", "map", "migrate", "path",
+                              "reload", "retired", "set", "task-models", "unset"]
     # H484: `mode` shows or sets the approval dial (auto|ask|off) through the admin route.
-    assert tree["approvals"] == ["accept", "consent", "defer", "edit", "list", "mode", "reject"]
+    assert tree["approvals"] == [
+        "accept", "allow", "consent", "defer", "edit", "list", "mode", "reject", "revoke", "rules", "suggest"]
     assert tree["checkpoints"] == [
         "clear", "clear-legacy", "diff", "list", "prune", "restore", "status",
     ]
-    assert tree["kernel"] == ["explain"]
+    # `evidence` reads what the hub kept day by day; `mark` stores the owner's verdict on a denial.
+    assert tree["kernel"] == ["evidence", "explain", "mark"]
     assert tree["estop"] == ["engage", "resume", "status"]
     # H350: the linter reads files and reports; it never writes a skill.
     # H354: `verify` runs one in-process reality probe on the hub and writes nothing durable.
@@ -192,9 +219,13 @@ def test_the_command_tree_is_discoverable_and_complete():
     # H349: `pin` and `unpin` are the owner's pin on one skill.
     # H025: `tap add` only queues the owner's card; `snapshot import` replays each install
     # through its own route; `diff` reads files offline.
+    # H346: `history` reads the skill ledger; `restore` undoes one recorded change after a yes.
+    # H343: `project` lists, trusts and approves the skills a project carries.
+    # H352: `publish`, `published --take-back` and `publish-target add` only queue the owner's card.
     # H024: search/inspect read; install/update/reset use the owner install routes.
-    assert tree["skills"] == ["bundles", "catalog", "check", "config", "diff", "inspect", "install", "lint",
-                              "list", "list-modified", "off", "on", "pin", "reset", "search", "snapshot",
+    assert tree["skills"] == ["bundles", "catalog", "check", "config", "diff", "document", "history", "inspect", "install", "learn", "lint",
+                              "list", "list-modified", "lock", "off", "on", "opt-in", "opt-out", "pin", "project",
+                              "publish", "publish-target", "published", "reset", "restore", "search", "snapshot",
                               "tap", "unpin", "update", "verify"]
     # H464: read the runs, and let a parked one go. Nothing here starts a run.
     assert tree["company"] == ["clear-wait", "list"]
@@ -515,6 +546,31 @@ def test_sessions_and_chat_use_the_user_routes():
     code, out, _err, hub = _run(["chat", "hello", "--agent", "friday"], hub)
     assert code == EXIT_OK and out.strip() == "echo:hello:friday"
     assert hub.calls[-1] == ("POST", "/chat", {"message": "hello", "agent": "friday"})
+
+
+def test_a_retry_from_a_script_says_on_stderr_where_the_conversation_is_now():
+    moved = "Sent your last message again; the earlier reply stays in the previous session. Session: session_new."
+    hub = _FakeHub({"POST /chat": {"reply": "answer", "session_id": "session_new", "notices": [
+        {"code": "session.retry", "text": moved}, {"code": "other", "text": "not for a script"}]}})
+    code, out, err, _hub = _run(["chat", "/retry", "--session", "s"], hub)
+    assert (code, out, err) == (EXIT_OK, "answer\n", moved + "\n")
+
+
+def test_a_script_reads_on_stderr_what_stood_in_for_a_summary_and_why_its_message_was_refused():
+    from agents.core.conversation_clock import CONTEXT_REFUSED_REPLY
+
+    def hub(reply, code):
+        return _FakeHub({"POST /chat": {"reply": reply, "notices": [
+            {"code": code, "text": "The reason."}, {"code": "other", "text": "not for a script"}]}})
+
+    for argv, reply, code, expected in (
+            (["chat", "hello"], "answer", "context_digest", (EXIT_OK, "answer\n")),
+            (["chat", "-z", "hello"], "answer", "context_digest", (EXIT_OK, "answer\n")),
+            (["chat", "hello"], CONTEXT_REFUSED_REPLY, "context_refused", (EXIT_OK, CONTEXT_REFUSED_REPLY + "\n")),
+            (["chat", "-z", "hello"], CONTEXT_REFUSED_REPLY, "context_refused", (EXIT_FAILED, ""))):
+        exit_code, out, err, _hub = _run(argv, hub(reply, code))
+        assert (exit_code, out) == expected, argv
+        assert err.endswith("The reason.\n") and "not for a script" not in err
 
 
 def test_sessions_show_each_title_after_the_start_time():
@@ -1053,7 +1109,7 @@ def test_jobs_verbs_ride_the_admin_routes():
 
 
 def test_jobs_is_in_the_tree_and_the_completion():
-    assert command_tree()["jobs"] == ["blueprints", "create", "delete", "deliveries", "doctor", "edit", "incidents", "list", "notepad", "pause", "remove", "resume", "run", "runs", "status", "tick"]
+    assert command_tree()["jobs"] == ["blueprints", "create", "delete", "deliveries", "doctor", "edit", "incidents", "list", "notepad", "pause", "remove", "resume", "run", "runs", "status", "suggestions", "tick", "wake"]
     assert "jobs) COMPREPLY" in completion_script("bash")
 
 

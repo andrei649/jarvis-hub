@@ -42,6 +42,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from agents.core import outbound
+
 from .hermes_provider_table import ADOPTED_MODEL_PROVIDERS
 from .host_protocol import HostProtocolRefused
 from .providers import OMIT_TEMPERATURE, ProviderProfile
@@ -295,14 +297,16 @@ class HermesAdoptedProfile(ProviderProfile):
 
     def auth_key(self, environ=None) -> str:
         """The first of this provider's own key names that is set (env registry)."""
+        names = _ROWS[self.id][2]
         if environ is None:
             from agents.core.env_config import env_str
+            from agents.core.security.secret_sources.leases import LEASES
 
-            read = env_str
+            read, names = env_str, LEASES.homes(names)
         else:
             def read(name, default=""):
                 return environ.get(name, default)
-        for name in _ROWS[self.id][2]:
+        for name in names:
             value = str(read(name, "") or "").strip()
             if value:
                 return value
@@ -374,8 +378,8 @@ def _resolve(host: str, *, mode: str = "public"):
     return resolve_and_validate(host, mode=mode)
 
 
-def _pin_hook(profile: ProviderProfile):
-    host, port = _origin(profile.default_base_url or "")
+def _pin_hook(profile: ProviderProfile, url: str | None = None):
+    host, port = _origin(url or profile.default_base_url or "")
 
     async def _pin(request: httpx.Request) -> None:
         import asyncio
@@ -388,6 +392,8 @@ def _pin_hook(profile: ProviderProfile):
             reason = f"llm:{profile.id} may only reach https://{host} — refused before the request or its key left"
         else:
             ips, error = await asyncio.to_thread(_resolve, target, mode="public")
+            if error and outbound.by_name(str(request.url), error):
+                return
             if error and error.startswith("DNS resolution failed"):
                 # Fail closed: the transport would resolve again on its own.
                 raise httpx.ConnectError(f"{host}: DNS resolution failed", request=request)
@@ -401,12 +407,14 @@ def _pin_hook(profile: ProviderProfile):
     return _pin
 
 
-def pin_hooks(profile: ProviderProfile) -> dict:
+def pin_hooks(profile: ProviderProfile, url: str | None = None) -> dict:
     """``event_hooks`` for ``llm_async_client`` that put this profile's destination pin first
-    (``provider_probe`` builds its own client; the ledger hook is appended after it)."""
+    (``provider_probe`` builds its own client; the ledger hook is appended after it). *url*
+    pins to the host of a fixed ``key_checks`` address instead: Hugging Face and NVIDIA say
+    who a key belongs to on another host of theirs than the one that runs models."""
     if not is_adopted_profile(profile):
         raise ValueError("not an adopted provider profile")
-    return {"request": [_pin_hook(profile)]}
+    return {"request": [_pin_hook(profile, url)]}
 
 
 #: Kimi Code keys (``sk-kimi-…``) belong to api.kimi.com/coding, which Hermes picks in core
@@ -449,10 +457,13 @@ def require_adopted_client(client: Any, profile: ProviderProfile):
     return client
 
 
-def build_backend(provider_id: str, *, settings=None, transport=None):
+def build_backend(provider_id: str, *, settings=None, transport=None, auth_pool=None, api_key=None):
     """The compatible-slot backend for an adopted provider, or None while it has no key.
 
     *settings* reads ``llm`` settings (``(name, default) -> value``), as the router passes.
+    *auth_pool* is the provider's key pool (H372); every key in it is checked, so one that
+    belongs to another endpoint refuses the route instead of being sent on a failover.
+    *api_key* is the one key to use where there is no pool.
     """
     from dataclasses import replace
 
@@ -465,16 +476,17 @@ def build_backend(provider_id: str, *, settings=None, transport=None):
     profile = DEFAULT_REGISTRY.get(provider_id)
     if not is_adopted_profile(profile):
         raise ValueError("not an adopted provider")
-    key = profile.auth_key()
+    key = auth_pool.current_key() if auth_pool is not None else profile.auth_key() if api_key is None else api_key
     if not key:
         return None
-    check_adopted_key(profile, key)
+    for one in [key] if auth_pool is None else [p.api_key for p in auth_pool._profiles]:
+        check_adopted_key(profile, one)
     caps = set(profile.capabilities)
     if setting("compatible_reasoning_enabled", False):
         caps.add("reasoning-effort")
     profile = replace(profile, capabilities=frozenset(caps))
     return OpenRouterBackend(
-        api_key=key, base_url=profile.default_base_url, profile=profile,
+        api_key=key, base_url=profile.default_base_url, profile=profile, auth_pool=auth_pool,
         client=adopted_client(profile, transport=transport),
         reasoning_effort=setting("reasoning_effort", ""),
         effort_declarations=setting("compatible_effort_declarations", ""),

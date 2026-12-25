@@ -1204,6 +1204,7 @@ def test_every_caller_that_starts_a_child_goes_through_the_manager():
         ("agents/core/review_command.py", "spawn"),          # G18: the owner's /review --wait
         ("agents/core/subagent_lifecycle_api.py", "spawn"),  # H650: plugin lifecycle API → manager
         ("agents/core/subagent_lifecycle_api.py", "spawn_batch"),
+        ("agents/core/webhook_review.py", "spawn"),          # H648: a signed pull request webhook
     }
 
 

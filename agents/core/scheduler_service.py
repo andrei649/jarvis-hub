@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 
 from agents.core.paths import data_path
 
 from .autonomy.digest import build_evening_retro, build_morning_brief
+from .autonomy.observer import notice_title
+from .channels.outbound import resolve_destination
 from .orchestrator_bindings import bind_external_orchestrator_attribute
 
 logger = logging.getLogger("jarvis.orchestrator")
@@ -44,9 +45,11 @@ class SchedulerService:
         self.schedule_memory_maintenance()
         self.schedule_tech_scout()
         self.schedule_llm_backend_refresh()
+        self.schedule_model_catalog_refresh()
         self.schedule_power_monitor()
         self.schedule_pressure_monitor()
         self.schedule_memory_trim()
+        self.schedule_session_sweep()
         self.schedule_company_mode()
         self.schedule_backups()
         self.schedule_owner_jobs()
@@ -67,6 +70,7 @@ class SchedulerService:
         try:
             registered = runner.register_all()
             logger.info("Owner jobs registered: %d", registered)
+            runner.watch_wake()
         except Exception as e:
             logger.warning(f"Failed to register owner jobs: {e}")
 
@@ -275,9 +279,9 @@ class SchedulerService:
         reason an automatic backup would have been a bad idea before there was a
         prune to pair it with.
 
-        Encryption follows whatever the owner configured (`$JARVIS_BACKUP_KEY`);
-        this never decides that for them, and `backup_health()` reports whether
-        the archives are encrypted rather than leaving it to be inferred.
+        The archive is encrypted (H253) with the key the owner configured, else a
+        generated key file; with no place to keep one the run fails and says so.
+        `backup_health()` reports whether the archives are encrypted.
         """
         from agents.core.env_config import env_flag
 
@@ -405,6 +409,18 @@ class SchedulerService:
         except Exception:
             logger.warning("Failed to schedule the LLM backend re-probe", exc_info=True)
 
+    def schedule_model_catalog_refresh(self):
+        """H369 — look every hour whether the model list is a day old. Nothing is read unless
+        the owner turned ``llm.model_catalog_refresh`` on, which takes effect without a restart."""
+        sched = getattr(self._orch.heartbeat_scheduler, "scheduler", None)
+        if sched is None:
+            return
+        try:
+            sched.add_job(self.run_model_catalog_refresh, "interval", hours=1,
+                          id="model-catalog-refresh", replace_existing=True)
+        except Exception:
+            logger.warning("Failed to schedule the model list refresh", exc_info=True)
+
     # ── job bodies (no external callers) ──────────────────────────
     def schedule_power_monitor(self):
         """H182 — read the power state every minute, so a resume from sleep is noticed
@@ -455,6 +471,27 @@ class SchedulerService:
         except Exception as e:
             logger.warning(f"Failed to schedule the heap trim: {e}")
 
+    def schedule_session_sweep(self):
+        """H061 — every minute: end turns that stopped moving, forget chats whose route was
+        ended elsewhere, and let idle conversations leave memory when it is short. Skipped
+        under JARVIS_TESTING (the tests drive the tick)."""
+        from agents.core.env_config import env_flag
+        if env_flag("JARVIS_TESTING"):
+            return
+        sched = getattr(self._orch.heartbeat_scheduler, "scheduler", None)
+        if sched is None:
+            return
+        try:
+            sched.add_job(self.run_session_sweep_tick, "interval", seconds=60,
+                          id="session-sweep", replace_existing=True)
+        except Exception as e:
+            logger.warning(f"Failed to schedule the session sweep: {e}")
+
+    async def run_session_sweep_tick(self):
+        from agents.core import turn_runtime
+
+        return await turn_runtime.sweep(self._orch)
+
     async def run_memory_trim_tick(self):
         """One housekeeping trim attempt; a tick with no trim due records nothing."""
         from agents.core import mem_trim
@@ -486,6 +523,14 @@ class SchedulerService:
         except Exception:
             logger.warning("Local LLM backend re-probe failed", exc_info=True)
             return {"skipped": True, "reason": "probe_failed"}
+
+    async def run_model_catalog_refresh(self):
+        """One look at the model list's age; one read of models.dev when it is due and allowed."""
+        from agents.core.llm import model_catalog
+
+        if not await asyncio.to_thread(model_catalog.automatic):
+            return {"skipped": True, "reason": "off"}
+        return await model_catalog.refresh_when_due()
 
     async def _deferred_on_battery(self) -> bool:
         """H182 — on battery below ``system.battery_defer_percent``: skip this heavy run."""
@@ -657,7 +702,7 @@ class SchedulerService:
             if issues:
                 title += f" [{issues}]"
             await self._orch.autonomy.submit(
-                agent="steve", kind="monitor.log_spike", title=title,
+                agent="steve", kind="monitor.log_spike", title=notice_title(title),
                 payload={"risk_tier": 0, "spike": result.spike_detected,
                          "new_codes": result.new_codes,
                          "total_errors": result.total_errors},
@@ -685,7 +730,8 @@ class SchedulerService:
                 parts.append(f"new codes: {', '.join(result.new_codes[:3])}")
             if parts:
                 await self._orch.autonomy.submit(
-                    agent="steve", kind="monitor.log_trend", title="Hourly log trend — " + "; ".join(parts),
+                    agent="steve", kind="monitor.log_trend",
+                    title=notice_title("; ".join(parts), prefix="Hourly log trend — "),
                     payload={"risk_tier": 0, "spike": result.spike_detected,
                              "new_codes": result.new_codes,
                              "total_errors": result.total_errors},
@@ -715,7 +761,7 @@ class SchedulerService:
             if result.new_codes:
                 title += f", {len(result.new_codes)} new codes"
             await self._orch.autonomy.submit(
-                agent="steve", kind="monitor.log_daily", title=title,
+                agent="steve", kind="monitor.log_daily", title=notice_title(title),
                 payload={"risk_tier": 0, "total_errors": result.total_errors,
                          "new_codes": result.new_codes, "top_issues": issues_summary,
                          "report_path": result.report_path},
@@ -740,18 +786,21 @@ class SchedulerService:
         except Exception as e:
             logger.warning(f"Digest build failed ({kind}): {e}")
             return {"_scheduler_status": "failed"}
-        owner = os.environ.get("AUTONOMY_OWNER_CHAT_ID", "") or str(
-            self._orch.get_setting("autonomy.owner_chat_id", "") or ""
-        )
+        from .channels.session_mirror import mirror_delivery
+
+        destination, reason = resolve_destination(self._orch, "telegram")
         tg = self._orch.channels.get("telegram")
-        if tg and owner:
+        if tg and destination is not None:
             try:
-                if not await tg.send(text, chat_id=int(owner)):
+                if not await tg.send(text, **destination):
                     return {"_scheduler_status": "failed"}
+                # Its titles and notes can come from outside, so the copy is quoted (H062).
+                mirror_delivery(self._orch, "telegram", destination, text, source=f"brief:{kind}")
             except Exception as e:
                 logger.warning(f"Digest send failed ({kind}): {e}")
                 return {"_scheduler_status": "failed"}
         else:
+            logger.warning("Digest not sent (%s): %s", kind, reason or "telegram is not connected")
             return {"_scheduler_status": "failed"}
         logger.info(f"Daily digest ready: {kind}")
 

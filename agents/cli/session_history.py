@@ -16,6 +16,11 @@ _BOOL_FIELDS = ("archived", "pinned", "earlier_part")
 _INT_FIELDS = ("turn_count", "continuations")
 SOURCES = ("native", "hermes", "claude", "codex", "nerva", "unknown")
 _INVALID = "Invalid session history page"
+DELIVERY = {"only": "telegram", "hide": "unknown"}
+
+
+class FilterUnsupported(ValueError):
+    """The hub answered without applying the Telegram filter it was asked for."""
 
 
 def valid_cursor(value: object) -> bool:
@@ -24,7 +29,7 @@ def valid_cursor(value: object) -> bool:
 
 def validate_options(*, archived=False, limit=100, max_pages=10, cursor=None, agent=None,
                      unassigned=False, older_than_days=None, query=None, source=None,
-                     min_tool_calls=None, max_tool_calls=None, include_activity=False, as_of=None):
+                     min_tool_calls=None, max_tool_calls=None, include_activity=False, as_of=None, telegram=None):
     """Validate caller input before constructing a client or requesting a page."""
     if (type(archived) is not bool or type(unassigned) is not bool or type(include_activity) is not bool
             or type(limit) is not int or not 1 <= limit <= 1000
@@ -38,6 +43,7 @@ def validate_options(*, archived=False, limit=100, max_pages=10, cursor=None, ag
             or (query is not None and (not isinstance(query, str) or not query.strip()
                                        or len(query) > 256))
             or (source is not None and source not in SOURCES)
+            or (telegram is not None and telegram not in DELIVERY)
             or (min_tool_calls is not None and (type(min_tool_calls) is not int or min_tool_calls < 0))
             or (max_tool_calls is not None and (type(max_tool_calls) is not int or max_tool_calls < 0))
             or (min_tool_calls is not None and max_tool_calls is not None
@@ -53,10 +59,14 @@ def _text(value):
     return value
 
 
-def project_page(raw, requested_limit, *, activity=False):
+def project_page(raw, requested_limit, *, activity=False, telegram=None):
     """Copy the public metadata contract; never inspect or expose raw metadata."""
     if (not isinstance(raw, dict) or not isinstance(raw.get("sessions"), list)
             or len(raw["sessions"]) > requested_limit or "next_cursor" not in raw):
+        raise ValueError(_INVALID)
+    if telegram is not None and "telegram" not in raw:
+        raise FilterUnsupported("the hub does not filter by Telegram")
+    if telegram is not None and raw["telegram"] != telegram:
         raise ValueError(_INVALID)
     cursor = raw["next_cursor"]
     if cursor is not None and not valid_cursor(cursor):
@@ -88,6 +98,11 @@ def project_page(raw, requested_limit, *, activity=False):
                 if type(raw_row[field]) is not int or not 0 <= raw_row[field] <= 2**63 - 1:
                     raise ValueError(_INVALID)
                 row[field] = raw_row[field]
+        if "delivery_channel" in raw_row or telegram is not None:
+            delivery = raw_row.get("delivery_channel")
+            if delivery not in DELIVERY.values() or (telegram is not None and delivery != DELIVERY[telegram]):
+                raise ValueError(_INVALID)
+            row["delivery_channel"] = delivery
         if activity:
             source, calls = raw_row.get("source"), raw_row.get("tool_calls")
             if (source not in SOURCES or "tool_calls" not in raw_row
@@ -120,11 +135,11 @@ def encode_history(document):
 def collect_history(client, *, archived=False, limit=100, max_pages=10, cursor=None,
                     agent=None, unassigned=False, older_than_days=None, query=None,
                     source=None, min_tool_calls=None, max_tool_calls=None,
-                    include_activity=False, as_of=None):
+                    include_activity=False, as_of=None, telegram=None):
     validate_options(archived=archived, limit=limit, max_pages=max_pages, cursor=cursor,
                      agent=agent, unassigned=unassigned, older_than_days=older_than_days,
                      query=query, source=source, min_tool_calls=min_tool_calls,
-                     max_tool_calls=max_tool_calls, include_activity=include_activity, as_of=as_of)
+                     max_tool_calls=max_tool_calls, include_activity=include_activity, as_of=as_of, telegram=telegram)
     activity = (include_activity or source is not None or min_tool_calls is not None
                 or max_tool_calls is not None)
     now = as_of or datetime.now(UTC)
@@ -139,10 +154,12 @@ def collect_history(client, *, archived=False, limit=100, max_pages=10, cursor=N
         params = {"archived": str(archived).lower(), "limit": requested}
         if activity:
             params["activity"] = "true"
+        if telegram is not None:
+            params["telegram"] = telegram
         if cursor is not None:
             params["cursor"] = cursor
         rows, next_cursor = project_page(client.get("/sessions/page?" + urlencode(params)),
-                                         requested, activity=activity)
+                                         requested, activity=activity, telegram=telegram)
         if next_cursor is not None and next_cursor in seen_cursors:
             raise ValueError(_INVALID)
         if next_cursor is not None:
@@ -171,7 +188,8 @@ def collect_history(client, *, archived=False, limit=100, max_pages=10, cursor=N
                 if stamp is None or stamp > cutoff:
                     continue
             if folded is not None and not any(folded in value.casefold()
-                                              for value in row.values() if isinstance(value, str)):
+                                              for name, value in row.items()
+                                              if name != "delivery_channel" and isinstance(value, str)):
                 continue
             matched_bytes += len(json.dumps(row, ensure_ascii=False, allow_nan=False,
                                             indent=2).encode("utf-8"))
@@ -195,6 +213,8 @@ def collect_history(client, *, archived=False, limit=100, max_pages=10, cursor=N
     if source is not None or min_tool_calls is not None or max_tool_calls is not None:
         result["filters"].update(source=source, min_tool_calls=min_tool_calls,
                                  max_tool_calls=max_tool_calls)
+    if telegram is not None:
+        result["filters"]["telegram"] = telegram
     encode_history(result)
     return result
 

@@ -38,8 +38,39 @@ boundaries currently enforced.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 from ..action_origin import bind_action_origin, current_action_origin
 from .taint import TAINTED_RECALL_ORIGIN, is_untrusted_source
+
+
+class TurnReads:
+    """Whether a turn was marked at any time while it ran."""
+
+    untrusted = False
+
+
+_READS: ContextVar[TurnReads | None] = ContextVar("jarvis_turn_reads", default=None)
+
+
+@contextmanager
+def turn_reads_scope() -> Iterator[TurnReads]:
+    """For a caller that keeps what the turn answers (a scheduled job, H457). The turn puts its own
+    origin back when it ends and may run in tasks of its own, so the mark itself never gets here."""
+    reads = TurnReads()
+    token = _READS.set(reads)
+    try:
+        yield reads
+    finally:
+        _READS.reset(token)
+
+
+def turn_has_read_untrusted() -> bool:
+    """Whether the turn inside the nearest :func:`turn_reads_scope` was marked so far."""
+    reads = _READS.get()
+    return reads is not None and reads.untrusted
 
 
 def mark_turn_recall_tainted() -> str:
@@ -48,6 +79,9 @@ def mark_turn_recall_tainted() -> str:
     Escalate-only: an already-untrusted origin (an inbound channel, a worldview feed)
     keeps its more specific label rather than being overwritten by this coarser one.
     """
+    reads = _READS.get()
+    if reads is not None:
+        reads.untrusted = True
     origin = current_action_origin()
     if is_untrusted_source(origin):
         return origin

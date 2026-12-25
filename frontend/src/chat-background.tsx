@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetchOnce, apiGet, getAdminToken, getToken } from './api/client';
 import { csrfToken, isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession } from './api/owner-session';
 import { selectableChatAgents, type ChatAgent } from './chat-routing-policy';
-import { openChatWindow } from './chat-window';
+import { popOutChat, popoutProblem } from './chat-popout';
 
 export type BackgroundItem = {
   session_id: string; session_instance: string; title: string | null;
@@ -18,7 +18,7 @@ const words = {
     newOne: 'new result', newMany: 'new results', activeOne: 'active task', activeMany: 'active tasks',
     extra: 'more elsewhere',
     unavailable: 'Background work is unavailable. Refresh to try again.', changed: 'This conversation changed elsewhere. Review the refreshed state before trying again.',
-    uncertain: 'The result could not be confirmed. Refresh before another change.', blocked: 'Allow pop-ups and local storage, then try again.',
+    uncertain: 'The result could not be confirmed. Refresh before another change.',
     prompt: 'Background instruction', agent: 'Agent', start: 'Start background task', cancel: 'Cancel background task', dismiss: 'Dismiss notice',
     open: 'Open conversation', saved: 'Refresh saved messages', waiting: 'Finish the active reply before refreshing saved messages.',
     needsSaved: 'Open a saved conversation to start background work.', scheduler: 'The background worker is unavailable.',
@@ -30,7 +30,7 @@ const words = {
     newOne: 'rezultat nou', newMany: 'rezultate noi', activeOne: 'sarcină activă', activeMany: 'sarcini active',
     extra: 'și altele',
     unavailable: 'Activitatea în fundal nu este disponibilă. Încearcă din nou după actualizare.', changed: 'Conversația s-a schimbat în altă parte. Verifică starea actualizată înainte de a încerca din nou.',
-    uncertain: 'Rezultatul nu a putut fi confirmat. Actualizează înainte de altă modificare.', blocked: 'Permite ferestrele noi și stocarea locală, apoi încearcă din nou.',
+    uncertain: 'Rezultatul nu a putut fi confirmat. Actualizează înainte de altă modificare.',
     prompt: 'Instrucțiune în fundal', agent: 'Agent', start: 'Pornește sarcina în fundal', cancel: 'Anulează sarcina în fundal', dismiss: 'Respinge notificarea',
     open: 'Deschide conversația', saved: 'Actualizează mesajele salvate', waiting: 'Așteaptă încheierea răspunsului activ înainte de actualizare.',
     needsSaved: 'Deschide o conversație salvată pentru a porni o sarcină în fundal.', scheduler: 'Procesul de fundal nu este disponibil.',
@@ -149,7 +149,9 @@ export function ChatBackground({ lang, sessionId, instance, agents, turnActive, 
       if (!turnActive) { setOpen(false); refreshSaved?.(); }
       return;
     }
-    if (!openChatWindow(item.session_id, item.session_instance, null, false)) setProblem({ scope, text: k.blocked });
+    void popOutChat(item.session_id, item.session_instance, null, false).then(result => {
+      if (result !== 'opened' && live(scope)) setProblem({ scope, text: popoutProblem(result, lang === 'ro') });
+    });
   }
 
   const items = selected?.items ?? [];

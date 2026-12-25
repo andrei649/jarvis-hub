@@ -9,20 +9,23 @@ Design:
 - Injectible memory + llm_call → fully offline-testable.
 - H443: the hub's reflection (``require_clean``) is held to the post-turn review's rule.
   It writes on its own only what it read from a conversation the review's ledger holds
-  clean (watched from its first turn, no untrusted turn since). Any other conversation's
-  lessons wait for the owner as one memory proposal in that durable ledger, with one
-  approval card, and nothing from it is promoted to the shared graph (which has no owner
-  review). A bare reflector built with no ledger writes as before.
+  clean (watched from its first turn, no untrusted turn since) while the owner's
+  ``memory.write_approval`` is off (H424). Otherwise its lessons, names and relations wait
+  for the owner as one memory proposal in that durable ledger, with one approval card, and
+  reach the core ring and the shared graph only once approved. A bare reflector built with
+  no ledger writes as before.
 """
 import asyncio
 import hashlib
 import json
 import logging
+import re
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from typing import Any, Optional
 
+from agents.core import owner_clock
 from agents.core.persistence import JsonStore
 
 logger = logging.getLogger("jarvis.reflection")
@@ -71,6 +74,11 @@ def _resolve(source: Any) -> Any:
             logger.debug("reflection: a provider failed", exc_info=True)
             return None
     return source
+
+
+def _undated(line: str) -> str:
+    """A core-ring lesson without the day :meth:`DailyReflector._core_fact` puts in front."""
+    return re.sub(r"^\d{4}-\d{2}-\d{2}: ", "", line)
 
 
 def _count(extracted: Any, key: str) -> int:
@@ -134,6 +142,7 @@ class DailyReflector:
         memory_proposals: Any = None,
         approvals: Any = None,
         require_clean: bool = False,
+        write_approval: Callable[[], bool] | None = None,
     ):
         self._memory = memory      # MemoryManager
         self._llm_call = llm_call  # async (prompt: str) -> str
@@ -153,6 +162,9 @@ class DailyReflector:
         #: H443 — the hub's reflection writes on its own only from a conversation the ledger
         #: holds clean (no ledger: none is). A bare reflector (False) writes as before.
         self._require_clean = bool(require_clean)
+        #: H424 — whether ``memory.write_approval`` is on (blocking; read off the event
+        #: loop after the model answered). One that cannot be read is on.
+        self._write_approval = write_approval
         self._last_run: Optional[date] = None
         self._last_result: Optional[dict] = None
         self._restore_latest_run()
@@ -165,7 +177,7 @@ class DailyReflector:
         """Full nightly reflection cycle.  Idempotent per calendar day."""
         if not enabled:
             return {"skipped": True, "reason": "disabled"}
-        today = date.today()
+        today = owner_clock.at().date()
         if not force and self._last_run == today:
             return {"skipped": True, "reason": "already_ran_today"}
         if not force:
@@ -185,7 +197,7 @@ class DailyReflector:
         extracted = await self._reflect(context)
         # H443: asked after the model answered, so a conversation that left the clean list
         # meanwhile is held too.
-        held = self._hold_reason(context)
+        held = self._hold_reason(context) or await asyncio.to_thread(self._approval_reason)
         if held is None:
             promoted = await self._consolidate(extracted, today)
             # H423: a core-ring put waits for the ring file's lock, so the handoff runs in a
@@ -193,10 +205,10 @@ class DailyReflector:
             living_promoted = await asyncio.to_thread(self._consolidate_living_memory, extracted, today)
         else:
             # Nothing this conversation taught goes to the shared graph or the core ring on
-            # its own: the lessons wait for the owner, the graph has no owner review.
+            # its own: lessons, names and relations wait for the owner.
             promoted = {"entities": 0, "relations": 0}
             living_promoted = await asyncio.to_thread(
-                self._hold_lessons, extracted, today, str(getattr(context, "session_id", "") or ""), held)
+                self._hold_findings, extracted, today, str(getattr(context, "session_id", "") or ""), held)
 
         self._last_run = today
         self._last_result = {
@@ -230,6 +242,10 @@ class DailyReflector:
         from agents.core.foreign_history import status
         manager = getattr(self._memory, "_checkpoint_mgr", None)
         if manager is not None and status(manager, session_id).tainted:
+            return ""
+        # H435: what only a guest or a visitor said is not the owner's to learn from.
+        from agents.core.session_access import strangers_only
+        if manager is not None and await asyncio.to_thread(strangers_only, manager, session_id):
             return ""
         turns = await self._memory.get_history(session_id, last_n=60)
         if not turns:
@@ -426,39 +442,54 @@ class DailyReflector:
                            "for the owner", exc_info=True)
             return HELD_REASON
 
-    def _hold_lessons(self, extracted: dict, today: date, session_id: str, why: str) -> dict:
-        """H443 — the lessons of a conversation that is not proven clean wait for the owner
-        instead of going to the core ring: one memory proposal in the review's durable
-        ledger (the dated core-ring lines they would have been), one approval card bound to
-        it (counts only), applied by the ledger's one gate (``MemoryProposalStore.settle``)
-        once the owner approves, and nothing encoded into the tiers meanwhile. Checked first
-        as a write is (the owner's memory switch, the injection scan, a line the ring
-        already holds or that already waits), so the owner is not asked about a write that
-        would be refused. No ledger, no queue to wait in, or a proposal that cannot be saved:
-        nothing is kept (``not_kept``). Blocking (the ring's read, the ledger's and the
-        queue's saves): run it off the event loop."""
+    def _approval_reason(self) -> Optional[str]:
+        """H424 — ``write_approval`` while the owner's gate is on, else None. Blocking."""
+        gate = getattr(self, "_write_approval", None)
+        if gate is None:
+            return None
+        try:
+            return "write_approval" if gate() is not False else None
+        except Exception:
+            logger.warning("reflection: memory.write_approval could not be read; what it found is held",
+                           exc_info=True)
+            return "write_approval"
+
+    def _hold_findings(self, extracted: dict, today: date, session_id: str, why: str) -> dict:
+        """H443 — the lessons, names and relations of a conversation that is not proven
+        clean wait for the owner instead of going to the core ring and the graph: one memory
+        proposal in the review's durable ledger, or as many as they need (the lessons as the
+        dated core-ring lines they would have been), an approval card bound to each (counts
+        only), applied by the
+        ledger's one gate (``MemoryProposalStore.settle``) once the owner approves, and
+        nothing encoded into the tiers meanwhile. Checked first as a write is (for a lesson
+        the owner's memory switch, the injection scan, a line the ring already holds or that
+        already waits), so the owner is not asked about a write that would be refused; nor
+        about what they rejected before. A lesson is compared without its date. No
+        ledger, no queue to wait in, or a proposal that cannot be saved: nothing is kept
+        (``not_kept``). Blocking (the ring's read, the ledger's and the queue's saves): run
+        it off the event loop."""
+        from ..learning.held_writes import graph_rows
         from ..security.quarantine import detect_injection
 
         living = self._resolve_living_memory()
-        if living is None:
-            return {"available": False, "encoded": 0, "core": 0}
-        result = {"available": True, "encoded": 0, "core": 0, "held": 0}
-        if not self._core_on():
-            result["core_switched_off"] = True
-            return result
-        core_memory = getattr(living, "core", None)
-        if core_memory is None or not hasattr(core_memory, "put"):
-            return result
+        result = {"available": living is not None, "encoded": 0, "core": 0, "held": 0}
         lessons = extracted.get("lessons", []) if isinstance(extracted, dict) else []
+        core_memory = getattr(living, "core", None)
+        if living is not None and not self._core_on():
+            result["core_switched_off"] = True
+            lessons = []
+        elif core_memory is None or not hasattr(core_memory, "put"):
+            lessons = []
         store = _resolve(getattr(self, "_memory_proposals", None))
         try:
-            kept = set(core_memory.list())
+            kept = {_undated(fact) for fact in core_memory.list()} if lessons else set()
         except Exception:
             kept = set()
         try:
-            waiting = store.pending_texts() if store is not None else set()
+            waiting = store.pending_texts() | store.rejected_texts() if store is not None else set()
         except Exception:
             waiting = set()
+        kept |= {_undated(text) for target, text in waiting if target == "memory"}
         day = today.isoformat()
         operations: list[dict] = []
         blocked = 0
@@ -474,44 +505,38 @@ class DailyReflector:
             if flagged:
                 blocked += 1
                 continue
-            op = {"target": "memory", "text": text}
-            if text in kept or ("memory", text) in waiting or op in operations:
-                continue                  # already kept, or already waiting
-            operations.append(op)
+            if _undated(text) in kept:
+                continue                  # already kept, already waiting, or refused
+            kept.add(_undated(text))
+            operations.append({"target": "memory", "text": text})
+        for op in graph_rows(extracted):
+            if detect_injection(op["text"]):
+                blocked += 1
+            elif (op["target"], op["text"]) not in waiting and op not in operations:
+                operations.append(op)
         if blocked:
             result["blocked"] = blocked
-            logger.warning("reflection: %d lesson(s) flagged as a prompt injection were neither written nor held",
+            logger.warning("reflection: %d finding(s) flagged as a prompt injection were neither written nor held",
                            blocked)
         if not operations:
             return result
         queue = _resolve(getattr(self, "_approvals", None))
-        record = None
+        records, lost = [], len(operations)
         if store is not None and queue is not None:
-            try:
-                record = store.propose(operations, origin=HELD_ORIGIN, session_id=session_id, reason=why,
-                                       tainted=True)
-            except Exception:
-                logger.warning("reflection: the held lessons could not be saved; nothing was kept", exc_info=True)
-        if record is None:
+            records, lost = store.propose_all(operations, queue, origin=HELD_ORIGIN, session_id=session_id,
+                                              reason=why, tainted=why == HELD_REASON)
+        if lost:
             # No ledger or no queue to wait in, the waiting list is full, or it could not
-            # be saved: the lessons are not kept, and never written without the owner.
-            result["not_kept"] = len(operations)
-            logger.warning("reflection: %d lesson(s) need the owner's approval and could not be held; "
-                           "nothing was kept", len(operations))
-            return result
-        try:
-            store.queue_card(record["id"], queue, agent=HELD_ORIGIN)
-        except Exception:
-            # The proposal is saved; the ledger's next settle gives it its card.
-            logger.warning("reflection: the approval card for %s could not be queued yet", record["id"],
-                           exc_info=True)
-        held = len(record.get("operations") or [])
-        result["held"] = held
-        result["proposal_id"] = record["id"]
-        if len(operations) > held:
-            result["not_kept"] = len(operations) - held      # past the ledger's cap per proposal
-        logger.info("reflection: %d lesson(s) from a conversation that is not proven clean wait for the "
-                    "owner's approval (%s)", held, record["id"])
+            # be saved: these findings are not kept, and never written without the owner.
+            result["not_kept"] = lost
+            logger.warning("reflection: %d finding(s) need the owner's approval and could not be held; "
+                           "they were not kept", lost)
+        if records:
+            result["held"] = sum(len(record["operations"]) for record in records)
+            result["proposal_id"] = records[0]["id"]
+            result["proposal_ids"] = [record["id"] for record in records]
+            logger.info("reflection: %d finding(s) wait for the owner's approval (%s)", result["held"],
+                        ", ".join(result["proposal_ids"]))
         return result
 
     def _resolve_living_memory(self):

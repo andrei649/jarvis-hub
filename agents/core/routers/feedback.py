@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from agents.core.routers._deps import admin_guard, user_guard
-from agents.core.web_helpers import nocache_json
+from agents.core.web_helpers import shown_json
 
 router = APIRouter(tags=["feedback"])
 
@@ -27,11 +27,11 @@ async def submit_feedback(body: FeedbackBody):
     fid = feedback_store.record(
         body.kind, score=body.score, message=body.message, session_id=body.session_id
     )
-    return nocache_json({"ok": True, "id": fid})
+    return shown_json({"ok": True, "id": fid})
 
 
 @router.get("/api/feedback/summary", dependencies=[Depends(admin_guard)])
 async def feedback_summary():
     """Owner review: NPS + per-kind counts + the most recent items."""
     from agents.core import feedback_store
-    return nocache_json(feedback_store.summary())
+    return shown_json(feedback_store.summary())

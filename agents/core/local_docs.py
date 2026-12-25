@@ -14,6 +14,8 @@ never fatal). The ``remember`` callable is injected so this is offline-testable.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import re
 import time
@@ -591,8 +593,24 @@ class LocalDocsIndexer:
         self.remember = remember
         self.chunk_words = chunk_words
 
-    async def index(self, folder: str | Path) -> dict:
-        """Index every supported document under *folder* (recursively).
+    async def survey(self, folder: str | Path) -> dict:
+        """What :meth:`index` would store from *folder* now, storing nothing: ``{folder,
+        files, chunks, digest}``. *digest* covers every file name and passage."""
+        root = Path(folder).expanduser()
+        if not root.exists() or not root.is_dir():
+            return {"error": f"not a folder: {folder}"}
+        parsed, _skipped_count, _skipped = await asyncio.to_thread(self._collect, root)
+        return {"folder": str(root), "files": [rel for rel, _chunks in parsed],
+                "chunks": sum(len(chunks) for _rel, chunks in parsed), "digest": self._digest(parsed)}
+
+    @staticmethod
+    def _digest(parsed) -> str:
+        return hashlib.sha256(json.dumps(parsed, ensure_ascii=False).encode("utf-8", "replace")).hexdigest()
+
+    async def index(self, folder: str | Path, *, expected: str | None = None) -> dict:
+        """Index every supported document under *folder* (recursively). With *expected* (a
+        :meth:`survey` digest) a folder that no longer reads the same is refused with
+        ``reason: changed`` and nothing is stored.
 
         *folder* is a **trusted** path: it comes from owner configuration, not
         from a request (the endpoint selects a pre-configured folder by key), so
@@ -607,6 +625,8 @@ class LocalDocsIndexer:
         # loop (this is awaited directly by the onboarding route). Only the async
         # remember() writes stay on the loop.
         parsed, files_skipped, skipped = await asyncio.to_thread(self._collect, root)
+        if expected is not None and self._digest(parsed) != expected:
+            return {"error": "the folder changed since it was reviewed", "reason": "changed"}
 
         files_indexed = 0
         chunks_total = 0

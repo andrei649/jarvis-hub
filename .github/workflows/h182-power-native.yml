@@ -1,0 +1,67 @@
+name: H182 keep awake (macOS, Linux and Windows native)
+
+# agents/core/power.py asks the operating system to stay awake while an answer is written. Only that system
+# can say whether it does: pmset on macOS, logind on Linux, powercfg on Windows. The test asks a question
+# through the hub, reads the system's own list during the answer, stops the answer and reads it again.
+# A skipped case is not a pass, so this job fails on any.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "agents/core/power.py"
+      - "tests/test_h182_power_native.py"
+      - ".github/workflows/h182-power-native.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: h182-power-native-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  keep-awake:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-beta.lock
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install --require-hashes -r requirements-beta.lock
+      - run: pip install --require-hashes -r requirements-dev.lock
+      - name: A real answer, its hold in the system's own list, and the list after Stop
+        # logind lets a person who is logged in at the machine block sleep, and root. The runner's user is neither.
+        run: |
+          run=()
+          if [ "$RUNNER_OS" = Linux ]; then
+            run=(sudo env "PATH=$PATH" "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" "JARVIS_TESTING=$JARVIS_TESTING"
+                 "NERVA_POWER_NATIVE=$NERVA_POWER_NATIVE")
+          fi
+          "${run[@]}" python -m pytest tests/test_h182_power_native.py -v --tb=short -s \
+            --junitxml=h182-native-junit.xml
+        env:
+          JARVIS_TESTING: "1"
+          NERVA_POWER_NATIVE: "1"
+      - name: Require that every case ran here
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('h182-native-junit.xml').getroot()
+          suite = root if root.tag == 'testsuite' else root.find('testsuite')
+          counts = {key: int(suite.get(key, '-1')) for key in ('tests', 'failures', 'errors', 'skipped')}
+          print('H182 native JUnit:', counts)
+          assert counts['tests'] >= 5 and all(counts[key] == 0 for key in ('failures', 'errors', 'skipped'))
+          PY

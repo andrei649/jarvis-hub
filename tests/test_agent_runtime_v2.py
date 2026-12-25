@@ -1702,10 +1702,9 @@ async def test_streamed_orchestrator_uses_agent_generation_seam_and_persists_onc
 
     orchestrator, backend, completion_calls, turns = _streamed_orchestrator_for(_SeamAgent(), monkeypatch=monkeypatch)
     emitted = []
-    on_token = emitted.append
 
     answer = await orchestrator.handle_input_stream(
-        "question", channel="web", on_token=on_token, session_id="seam-session"
+        "question", channel="web", on_token=emitted.append, session_id="seam-session"
     )
 
     assert answer == "seam answer"
@@ -1717,6 +1716,8 @@ async def test_streamed_orchestrator_uses_agent_generation_seam_and_persists_onc
     call = dict(seam_calls[0])
     meter = call.pop("usage_sink")
     assert callable(meter)
+    # What the turn shows goes through the turn's own watch (`emitted` above is what came out).
+    assert callable(call.pop("on_token"))
     window = call.pop("effective_window")
     assert window.valid and window.tokens is None
     # H671: the system prompt now carries the conversation's clock, whose second
@@ -1738,7 +1739,6 @@ async def test_streamed_orchestrator_uses_agent_generation_seam_and_persists_onc
         "wall_seconds": 120.0,
         "max_tokens": 777,
         "temperature": 0.15,
-        "on_token": on_token,
     }
     from agents.core.llm.tool_protocol import TokenUsage
 
@@ -1814,11 +1814,7 @@ async def test_streamed_orchestrator_replaces_blank_tool_answer_once_and_awaits_
         "question", channel="web", on_token=on_token, session_id="blank-seam-session"
     )
 
-    fallback = (
-        "My reply was cut short before I finished, sir — the model ran out of context "
-        "while thinking. Try again, simplify the request, or load a larger-context model "
-        "in LM Studio."
-    )
+    from agents.core.channels.outbound_safety import EMPTY_TURN_REPLY as fallback
     assert answer == fallback
     assert on_token.values == [fallback]
     assert len(completion_calls) == 1
@@ -1838,13 +1834,9 @@ async def test_streamed_orchestrator_preserves_falsey_callback_for_blank_legacy_
         "question", channel="web", on_token=on_token, session_id="legacy-blank-session"
     )
 
-    fallback = (
-        "My reply was cut short before I finished, sir — the model ran out of context "
-        "while thinking. Try again, simplify the request, or load a larger-context model "
-        "in LM Studio."
-    )
+    from agents.core.channels.outbound_safety import EMPTY_TURN_REPLY as fallback
     assert answer == fallback
-    assert backend.generate_calls == 1
+    assert backend.generate_calls == 2      # H392: a silent model is asked once more
     assert backend.stream_calls == 0
     assert on_token.values == []
     assert len(completion_calls) == 1
@@ -1902,11 +1894,12 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
     assert orch.tool_rpc._audit is intent_log
     assert orch.tool_rpc._kernel is action_kernel
     from agents.core import pointer_tool
-    from agents.core.creative.video_generation import DESCRIPTION as VIDEO_TOOL_DESCRIPTION
     from agents.core.creative.video_generation import INPUT_SCHEMA as VIDEO_INPUT_SCHEMA
-    from agents.core.image_tool_dispatcher import INPUT_SCHEMA
+    from agents.core.image_tool_dispatcher import INPUT_SCHEMA, NOT_SET_UP
     from agents.core.memory_tool import INPUT_SCHEMA as MEMORY_SCHEMA
     from agents.core.memory_tool import OFF_DESCRIPTION as MEMORY_OFF_DESCRIPTION
+    from agents.core.skills.isolated_run import DESCRIPTION as SKILL_RUN_DESCRIPTION
+    from agents.core.skills.isolated_run import INPUT_SCHEMA as SKILL_RUN_SCHEMA
     from agents.core.skills.tools import LIST_DESCRIPTION as SKILLS_LIST_DESCRIPTION
     from agents.core.skills.tools import LIST_SCHEMA as SKILLS_LIST_SCHEMA
     from agents.core.skills.tools import PROPOSE_DESCRIPTION as SKILL_PROPOSE_DESCRIPTION
@@ -1939,7 +1932,7 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
             "name": "desktop_plan",
             "gated": False,
             "description": (
-                "Plan an allowlisted desktop launch/OS action/recording; never executes it."
+                "Plan an allowlisted app launch or screenshot as a step for desktop_run; never executes it."
             ),
             "input_schema": {
                 "type": "object",
@@ -2004,8 +1997,9 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
         {
             "name": "image_generate",
             "gated": True,
-            "description": "Propose one image: local ComfyUI by default, or explicit paid OpenAI cloud generation; human approval required.",
-            "input_schema": INPUT_SCHEMA,
+            # H296: no backend is set up here, so it says so and asks for no option.
+            "description": NOT_SET_UP,
+            "input_schema": {**INPUT_SCHEMA, "properties": {"prompt": INPUT_SCHEMA["properties"]["prompt"]}},
             "capability_id": "tool:image_generate",
         },
         {
@@ -2013,7 +2007,7 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
             "name": "memory",
             "gated": False,
             "description": MEMORY_OFF_DESCRIPTION,
-            "input_schema": MEMORY_SCHEMA,
+            "input_schema": {**MEMORY_SCHEMA, "properties": {}},
             "capability_id": "tool:memory",
         },
         {
@@ -2061,10 +2055,12 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
             "name": "session_search",
             "gated": False,
             "description": (
-                "Search saved conversation text for all query words in one turn. In a strictly local "
-                "owner web chat, this includes unopened imports and returns a private, unsaved reply. "
+                "Find and read past conversations. With query, search saved text for all its words in "
+                "one turn. With session_id alone, read that conversation from the start; add around_turn "
+                "and around_timestamp (a hit's turn and timestamp) to read the messages around it. With no arguments, list conversations. "
                 "Pass next_cursor as cursor with the same query and filters to continue. Restart on "
-                "search_changed. Other allowed callers search snapshots only."
+                "search_changed. In a strictly local owner web chat, this includes unopened imports and "
+                "returns a private, unsaved reply. Other allowed callers reach saved snapshots only."
             ),
             "input_schema": {
                 "type": "object",
@@ -2072,10 +2068,11 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
                     "query": {"type": "string", "minLength": 1, "maxLength": 256},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 20},
                     "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "around_turn": {"type": "integer", "minimum": 0, "maximum": 1000000},
+                    "around_timestamp": {"type": "string", "minLength": 1, "maxLength": 64},
                     "cursor": {"type": "string", "maxLength": 74},
                     "role": {"type": "string", "enum": ["user", "assistant"]},
                 },
-                "required": ["query"],
                 "additionalProperties": False,
             },
             "capability_id": "tool:session_search",
@@ -2086,6 +2083,15 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
             "description": SKILL_PROPOSE_DESCRIPTION,
             "input_schema": SKILL_PROPOSE_SCHEMA,
             "capability_id": "tool:skill_propose",
+        },
+        {
+            # H342: a skill's own script in the closed container, a card for every run.
+            "name": "skill_run",
+            "gated": True,
+            "description": SKILL_RUN_DESCRIPTION,
+            "input_schema": SKILL_RUN_SCHEMA,
+            "capability_id": "tool:skill_run",
+            "untrusted_output": True,
         },
         {
             "name": "skill_view",
@@ -2119,6 +2125,17 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
                     # it arrives out of band so a model cannot forge one.
                     "cwd": {"type": "string", "maxLength": 1024},
                     "timeout": {"type": "integer", "minimum": 1, "maximum": 600},
+                    # H302: a program that goes on once the owner approved it.
+                    "background_minutes": {
+                        "type": "integer", "minimum": 1, "maximum": 1440,
+                        "description": "Keep it running in the background, on this computer only, for at most this long."},
+                    "ready_port": {
+                        "type": "integer", "minimum": 1, "maximum": 65535,
+                        "description": "With background_minutes: the local port the program serves HTTP on. "
+                                       "The hub says when it answers."},
+                    "ready_path": {
+                        "type": "string", "maxLength": 201, "pattern": "^/[!-~]{0,200}$",
+                        "description": "With ready_port: the page that answers once the program is ready (/ when absent)."},
                 },
                 "required": ["target", "command"],
                 "additionalProperties": False,
@@ -2148,8 +2165,9 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
             # G19 (H516): one paid video per approval card with its cost.
             "name": "video_generate",
             "gated": True,
-            "description": VIDEO_TOOL_DESCRIPTION,
-            "input_schema": VIDEO_INPUT_SCHEMA,
+            "description": "No video can be made now: video generation is not available on this hub. "
+                           "Every call is refused.",
+            "input_schema": {**VIDEO_INPUT_SCHEMA, "properties": {"prompt": VIDEO_INPUT_SCHEMA["properties"]["prompt"]}},
             "capability_id": "tool:video_generate",
         },
         {
@@ -2553,7 +2571,7 @@ async def test_build_executor_uses_specific_trusted_desktop_toolrpc_handler():
     result = await executor.execute(task)
 
     assert executor.resolve("toolrpc.desktop_run") is coordinator._approved_desktop_tool_rpc_execute
-    assert executor.resolve("toolrpc.other").__self__ is orch.tool_rpc
+    assert executor.resolve("toolrpc.other") is coordinator._tool_call_execute
     assert result == {
         "status": "failed",
         "reason": "trusted_execution_required",

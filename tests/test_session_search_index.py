@@ -280,7 +280,7 @@ def test_delete_session_end_to_end_drops_the_rows(root, tmp_path):
         def session_rows_for_backup(self, sid):
             return {"session": {"id": sid}}
 
-        def delete_session_rows(self, sid):
+        def delete_session_rows(self, sid, **conditions):
             return {"sessions": 1}
 
     result = asyncio.run(session_archive.delete_session(

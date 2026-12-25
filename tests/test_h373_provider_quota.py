@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from agents.core import owner_clock
 from agents.core.llm import quota as q
 from agents.core.llm.quota import QuotaStore
 
@@ -306,7 +307,7 @@ async def test_turn_shows_the_same_hold_deadline_on_refusal_and_early_retry(stor
             assert (await send()).status_code == 429
         finally:
             reset_turn_notices(token)
-        deadline = datetime.fromtimestamp(1_800_000_031, UTC).astimezone().isoformat(" ")
+        deadline = owner_clock.shown(1_800_000_031, "%Y-%m-%d %H:%M:%S")       # on the owner's clock (H284)
         assert len(first) == 1 and first[0]["code"] == "provider.rate_limit"
         assert deadline in first[0]["text"]
         assert "fixture-only" not in str(first) and "private-model" not in str(first)
@@ -604,7 +605,7 @@ def test_every_backend_client_carries_both_hooks():
     try:
         names = [h.__qualname__ for h in client.event_hooks["request"]]
         assert names[0].startswith("request_hook") and names[1].startswith("_recorder")
-        assert [h.__qualname__.split(".")[0] for h in client.event_hooks["response"]] == ["response_hook"]
+        assert [h.__qualname__.split(".")[0] for h in client.event_hooks["response"]] == ["_answered", "response_hook"]
     finally:
         asyncio.run(client.aclose())
 

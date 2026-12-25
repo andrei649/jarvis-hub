@@ -6,8 +6,10 @@ knowledge graph — but only under hard privacy guarantees:
 
 * **STRICT opt-in.** Off unless the master switch (``JARVIS_PASSIVE_CAPTURE``) is
   set *and* the specific surface is enabled. Disabled surfaces capture nothing.
-* **Local only.** No network — captures go to the local KG + a bounded, on-disk
-  record. Nothing leaves the machine.
+* **Local only.** No network — captures go to a bounded, on-disk record. Nothing leaves
+  the machine.
+* **The graph is asked first.** What a capture says about people and places waits for the
+  owner (H443) and reaches the local KG only once approved.
 * **Secrets redacted before storage.** Every capture is run through the secret
   scanner first, so an API key copied to the clipboard is never persisted.
 * **Inspectable & forgettable.** Captures are listable and individually
@@ -28,6 +30,7 @@ from pathlib import Path
 from typing import Optional
 
 from agents.core.paths import data_path
+from agents.core.security.log_redaction import scrub_record
 
 from .persistence import JsonStore
 
@@ -49,7 +52,7 @@ class PassiveCapture(JsonStore):
     """Opt-in, redacted, inspectable capture sink feeding the local KG."""
 
     def __init__(self, path: "str | Path | None" = DEFAULT_PATH,
-                 scanner=None, kg_updater=None) -> None:
+                 scanner=None, kg_updater=None, hold=None) -> None:
         if scanner is None:
             try:
                 from .security.scanner import SecretScanner
@@ -58,6 +61,10 @@ class PassiveCapture(JsonStore):
                 scanner = None
         self._scanner = scanner
         self._kg = kg_updater
+        #: H443 — ``text -> {held, not_kept, blocked}``: captured text is somebody else's
+        #: until the owner says otherwise, so the hub holds what it says for the owner's
+        #: approval instead of writing it to the graph (``held_writes.hold_capture``).
+        self._hold = hold
         super().__init__(path)
 
     def _serialize(self):
@@ -85,6 +92,19 @@ class PassiveCapture(JsonStore):
         return {"enabled": capture_enabled(), "surfaces": dict(self._surfaces),
                 "records": len(self._records)}
 
+    def _graph(self, redacted: str, source: str) -> dict:
+        """What a capture says goes to the owner's review, or (no review wired) the graph."""
+        if self._hold is not None:
+            held = self._hold(redacted)
+            return {"triples": 0, "held": held["held"], "not_kept": held["not_kept"] + held["blocked"]}
+        triples = 0
+        if self._kg is not None:
+            try:
+                triples = self._kg.ingest(redacted, source=source)
+            except Exception:
+                logger.warning("capture KG ingest failed", exc_info=True)
+        return {"triples": triples}
+
     # ── ingest (gate → redact → KG → store) ───────────────────────────────────
 
     def ingest(self, surface: str, content: str, source: str = "") -> dict:
@@ -99,12 +119,7 @@ class PassiveCapture(JsonStore):
         redacted = self._scanner.redact(text) if self._scanner else text
         was_redacted = redacted != text
 
-        triples = 0
-        if self._kg is not None:
-            try:
-                triples = self._kg.ingest(redacted, source=f"capture:{surface}")
-            except Exception:
-                logger.warning("capture KG ingest failed", exc_info=True)
+        found = self._graph(redacted, f"capture:{surface}")
 
         rec = {
             "id": secrets.token_urlsafe(8),
@@ -112,14 +127,14 @@ class PassiveCapture(JsonStore):
             "source": source[:200],
             "preview": redacted[:_PREVIEW_LEN],
             "redacted": was_redacted,
-            "triples": triples,
+            "triples": found["triples"],
             "created_at": time.time(),
         }
         with self._lock:
             self._records.append(rec)
             del self._records[:-_MAX_RECORDS]      # bound the store
             self._save()
-        return {"captured": True, "id": rec["id"], "redacted": was_redacted, "triples": triples}
+        return {"captured": True, "id": rec["id"], "redacted": was_redacted, **found}
 
     def sync_transcript(
         self,
@@ -146,12 +161,7 @@ class PassiveCapture(JsonStore):
         was_redacted = redacted != text
         label = (source or "transcript").strip()[:200]
 
-        triples = 0
-        if self._kg is not None:
-            try:
-                triples = self._kg.ingest(redacted, source="capture:transcript")
-            except Exception:
-                logger.warning("capture transcript KG ingest failed", exc_info=True)
+        found = self._graph(redacted, "capture:transcript")
 
         rec = {
             "id": secrets.token_urlsafe(8),
@@ -160,7 +170,7 @@ class PassiveCapture(JsonStore):
             "source": label,
             "preview": redacted[:_PREVIEW_LEN],
             "redacted": was_redacted,
-            "triples": triples,
+            "triples": found["triples"],
             "created_at": time.time(),
         }
         with self._lock:
@@ -173,7 +183,7 @@ class PassiveCapture(JsonStore):
             "surface": surface,
             "kind": "transcript",
             "redacted": was_redacted,
-            "triples": triples,
+            **found,
         }
 
     # ── inspect / forget ──────────────────────────────────────────────────────
@@ -234,5 +244,5 @@ class PassiveCapture(JsonStore):
         payload = self.export(surface=surface, now=now)
         dest = Path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        dest.write_text(json.dumps(scrub_record(payload), ensure_ascii=False, indent=2), encoding="utf-8")
         return {"path": str(dest), "count": payload["count"]}

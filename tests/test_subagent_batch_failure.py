@@ -285,7 +285,7 @@ def _status_error(status, body, url="https://api.test/v1/chat/completions"):
     (403, "forbidden", "auth"),
     (429, "slow down", "rate_limited"),
     (500, "model runner crashed", "server_error"),
-    (400, '{"error":"context length exceeded"}', "rejected"),
+    (400, '{"error":"context length exceeded"}', "context_overflow"),   # H394
 ])
 def test_a_failure_is_classified_without_keeping_the_providers_text(status, body, kind):
     with pe.provider_failure_scope() as notes:
@@ -300,7 +300,7 @@ def test_a_connection_failure_is_unreachable():
         pe.note_provider_failure("lm-studio", "m", httpx.ConnectError("refused"))
         pe.note_provider_failure("lm-studio", "m", httpx.ReadTimeout("slow"))
         pe.note_provider_failure("lm-studio", "m", ValueError("odd"))
-    assert [n.kind for n in notes] == ["unreachable", "unreachable", "error"]
+    assert [n.kind for n in notes] == ["unreachable", "idle_timeout", "error"]    # H415: silence is no lost connection
     assert notes[2].status is None
 
 
@@ -390,7 +390,7 @@ async def test_the_claude_backend_notes_its_failure():
                               request=request)
 
     backend = ClaudeBackend.__new__(ClaudeBackend)
-    backend.profile = DEFAULT_REGISTRY.get("anthropic")
+    backend.provider, backend.profile = "anthropic", DEFAULT_REGISTRY.get("anthropic")
     backend._signed_base = ANTHROPIC_API_BASE
     backend.api_key, backend.model, backend.auth_pool = "sk-ant-test", "claude-nope", None
     backend.reasoning_effort, backend.effort_overrides = "", {}

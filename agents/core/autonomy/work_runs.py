@@ -66,6 +66,7 @@ from typing import Any
 
 from agents.core.paths import data_path
 from agents.core.persistence.migrations import apply_migrations, column_adder
+from agents.core.security.store_seal import SealedConnection, seal_earlier
 
 logger = logging.getLogger("jarvis.work_runs")
 
@@ -116,9 +117,17 @@ _SQL_OPEN_FOR_GOAL = (
     "SELECT id FROM runs WHERE goal_id = ? "
     "AND status NOT IN (?, ?, ?, ?) LIMIT 1"
 )
+_SQL_OPEN_FOR_APPROVAL = (
+    "SELECT id FROM runs WHERE approved_by LIKE ? "
+    "AND status NOT IN (?, ?, ?, ?) LIMIT 1"
+)
 _SQL_ACTIVE_RUNS = (
     "SELECT * FROM runs WHERE status NOT IN (?, ?, ?, ?) "
     "ORDER BY updated_at DESC LIMIT ?"
+)
+_SQL_ENDED_WITH_ASKS = (
+    "SELECT DISTINCT runs.id FROM steps JOIN runs ON runs.id = steps.run_id "
+    "WHERE steps.outcome = 'queued' AND runs.status IN (?, ?, ?, ?) LIMIT ?"
 )
 if _SQL_OPEN_FOR_GOAL.count("?") != len(_TERMINAL_ORDER) + 1:
     raise RuntimeError(
@@ -279,6 +288,8 @@ class WorkRun:
     # pin existed or from anything else. The approved checklist is only ever read
     # back against it, never against what the approval task now says about itself.
     approved_fingerprint: str = ""
+    # H073: which time of a repeating goal this run was opened for; "" for a goal that is done once.
+    occurrence: str = ""
     # H464: what the run is parked on, or None. Deliberately NOT in identity():
     # parking and un-parking are ordinary life, and fingerprinting them would make
     # every set or clear read as a hand-edited row.
@@ -307,6 +318,8 @@ class WorkRun:
         }
         if self.approved_fingerprint:
             identity["approved_fingerprint"] = self.approved_fingerprint
+        if self.occurrence:
+            identity["occurrence"] = self.occurrence
         return identity
 
     def as_dict(self) -> dict[str, Any]:
@@ -485,7 +498,12 @@ def _v5(conn: sqlite3.Connection) -> None:
     column_adder("runs", "approved_fingerprint", "TEXT")(conn)
 
 
-MIGRATIONS = [_v1, _v2, _v3, _v4, _v5]
+def _v6(conn: sqlite3.Connection) -> None:
+    """H073: the time a run of a repeating goal was opened for."""
+    column_adder("runs", "occurrence", "TEXT NOT NULL DEFAULT ''")(conn)
+
+
+MIGRATIONS = [_v1, _v2, _v3, _v4, _v5, _v6]
 
 
 # ── the ledger ───────────────────────────────────────────────────────────────
@@ -509,11 +527,12 @@ class WorkRunLedger:
         self._lock = threading.Lock()
         if str(self.path) != ":memory:":
             self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
+        self._conn = sqlite3.connect(str(self.path), check_same_thread=False, factory=SealedConnection)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         apply_migrations(self._conn, MIGRATIONS, name="work_runs")
+        seal_earlier(self._conn, "work_runs.db")
 
     def close(self) -> None:
         with self._lock:
@@ -854,6 +873,7 @@ class WorkRunLedger:
         *,
         budget: Budget | Mapping[str, Any] | None = None,
         deadline_at: float | None = None,
+        occurrence: str = "",
     ) -> WorkRun:
         """Open a run for an OWNER-APPROVED goal.
 
@@ -870,6 +890,10 @@ class WorkRunLedger:
         is refused ``approval_already_used`` otherwise. The check and the insert
         are one write transaction, and a failure anywhere rolls the insert back,
         so a commit that raised leaves nothing behind for the retry to double.
+
+        H073: only a goal whose approval says that it repeats takes an *occurrence*, and then
+        that is what opens one run, ever. Its deadline counts from now, and none opens while
+        another run of the same approval still works (``run_still_working``).
         """
         approved_by = getattr(goal, "approved_by", None)
         if approved_by is None:
@@ -877,8 +901,12 @@ class WorkRunLedger:
         goal_id = _text(getattr(goal, "goal_id", ""), "goal_id", max_chars=128)
         title = _text(getattr(goal, "title", ""), "title", max_chars=_MAX_SUMMARY)
         now = self._now()
+        repeats = getattr(goal, "repeats", None)
+        if bool(repeats) != bool(occurrence):
+            raise WorkRunError("occurrence_required" if repeats else "goal_does_not_repeat")
         deadline = float(
-            deadline_at if deadline_at is not None else getattr(goal, "deadline_at", 0.0) or 0.0
+            now + repeats["seconds"] if repeats
+            else deadline_at if deadline_at is not None else getattr(goal, "deadline_at", 0.0) or 0.0
         )
         if deadline and deadline <= now:
             raise WorkRunError("deadline_in_the_past")
@@ -895,6 +923,7 @@ class WorkRunLedger:
             updated_at=now,
             deadline_at=deadline,
             approved_fingerprint=pinned if isinstance(pinned, str) and len(pinned) == 64 else "",
+            occurrence=_text(occurrence, "occurrence", max_chars=64) if occurrence else "",
         )
         run = WorkRun(**{**run.__dict__, "fingerprint": _fingerprint(run.identity())})
         approval = _APPROVAL_TASK_REF.match(run.approved_by)
@@ -902,7 +931,7 @@ class WorkRunLedger:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
                 if approval is not None:
-                    existing = self._run_for_approval_locked(int(approval.group(1)))
+                    existing = self._run_for_approval_locked(int(approval.group(1)), run.occurrence)
                     if existing is not None:
                         if not run.approved_fingerprint or (
                             existing.approved_fingerprint != run.approved_fingerprint
@@ -912,17 +941,20 @@ class WorkRunLedger:
                         logger.info("work run %s already open for approval %s",
                                     existing.id, run.approved_by)
                         return existing
+                    if run.occurrence and self._conn.execute(
+                            _SQL_OPEN_FOR_APPROVAL, (f"task:{int(approval.group(1))}:%", *_TERMINAL_ORDER)).fetchone():
+                        raise WorkRunError("run_still_working")
                 if self._open_for_goal(goal_id) is not None:
                     raise WorkRunError("run_already_open_for_goal")
                 self._conn.execute(
                     """INSERT INTO runs (id, goal_id, title, status, approved_by, budget,
                            steps_used, interrupts_used, started_at, updated_at, deadline_at,
-                           stop_reason, fingerprint)
-                       VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, '', ?)""",
+                           stop_reason, fingerprint, occurrence)
+                       VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, '', ?, ?)""",
                     (
                         run.id, run.goal_id, run.title, run.status, run.approved_by,
                         _canonical(run.budget.as_dict()), run.started_at, run.updated_at,
-                        run.deadline_at, run.fingerprint,
+                        run.deadline_at, run.fingerprint, run.occurrence,
                     ),
                 )
                 if run.approved_fingerprint:
@@ -938,13 +970,21 @@ class WorkRunLedger:
         logger.info("work run opened: %s for goal %s", run.id, run.goal_id)
         return run
 
-    def _run_for_approval_locked(self, task_id: int) -> WorkRun | None:
-        """The run a goal-contract approval of task ``task_id`` already opened."""
+    def _run_for_approval_locked(self, task_id: int, occurrence: str = "") -> WorkRun | None:
+        """The run a goal-contract approval of task ``task_id`` already opened (for this *occurrence*)."""
         row = self._conn.execute(
-            "SELECT * FROM runs WHERE approved_by LIKE ? ORDER BY started_at, id LIMIT 1",
-            (f"task:{int(task_id)}:%",),
+            "SELECT * FROM runs WHERE approved_by LIKE ? AND occurrence = ? ORDER BY started_at, id LIMIT 1",
+            (f"task:{int(task_id)}:%", occurrence),
         ).fetchone()
         return self._row_to_run(row) if row is not None else None
+
+    def runs_for_approval(self, task_id: int, *, limit: int = 10) -> list[WorkRun]:
+        """The newest runs that the approval of task *task_id* opened (H073: a repeating goal has many)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM runs WHERE approved_by LIKE ? ORDER BY started_at DESC, id DESC LIMIT ?",
+                (f"task:{int(task_id)}:%", int(limit))).fetchall()
+        return [self._row_to_run(row) for row in rows]
 
     def _open_for_goal(self, goal_id: str) -> str | None:
         row = self._conn.execute(
@@ -1019,6 +1059,7 @@ class WorkRunLedger:
             deadline_at=row["deadline_at"], stop_reason=row["stop_reason"],
             fingerprint=row["fingerprint"],
             approved_fingerprint=row["approved_fingerprint"] or "",
+            occurrence=row["occurrence"],
             # A corrupt blob reads as "not parked": the safe direction, since a
             # barrier only ever suppresses work.
             barrier=_load(row["barrier"]) or None,
@@ -1193,6 +1234,12 @@ class WorkRunLedger:
             ).fetchall()
         return [self._row_to_step(row) for row in rows]
 
+    def ended_with_asks(self, *, limit: int = 50) -> list[str]:
+        """The finished runs that still have a step waiting on a decision (H073)."""
+        with self._lock:
+            rows = self._conn.execute(_SQL_ENDED_WITH_ASKS, (*_TERMINAL_ORDER, int(limit))).fetchall()
+        return [row["id"] for row in rows]
+
     def run_waiting_on(self, task_id: int) -> str | None:
         """The run blocked on this durable task, if any.
 
@@ -1208,6 +1255,14 @@ class WorkRunLedger:
                 "ORDER BY seq LIMIT 1",
                 (int(task_id),),
             ).fetchone()
+        return row["run_id"] if row is not None else None
+
+    def run_of_task(self, task_id: Any) -> str | None:
+        """The run that queued this durable task as one of its steps, whatever became of it."""
+        if not isinstance(task_id, int) or isinstance(task_id, bool) or task_id <= 0:
+            return None
+        with self._lock:
+            row = self._conn.execute("SELECT run_id FROM steps WHERE task_id = ? ORDER BY seq LIMIT 1", (task_id,)).fetchone()
         return row["run_id"] if row is not None else None
 
     def pending_asks_for_task(self, task_id: int, *, limit: int = 100) -> list[Step]:
@@ -1752,6 +1807,54 @@ class WorkRunLedger:
             return None
         return {"reason": str(_load(last["detail"]).get("reason") or ""), "since": last["at"]}
 
+    # ── attempts at the same checks (H593) ───────────────────────────────
+
+    def _unmet_locked(self, run_id: str) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT at, detail FROM run_events WHERE run_id = ? AND kind = 'attempt.unmet' "
+            "ORDER BY seq", (run_id,),
+        ).fetchall()
+        return [{**_load(row["detail"]), "at": row["at"]} for row in rows]
+
+    def note_unmet_attempt(self, run_id: str, record: Mapping[str, Any]) -> bool:
+        """Close one attempt whose checks did not hold, so the next one may work.
+
+        ``record`` names the ``attempt`` being closed, how many there are (``of``), the
+        approved ``rows`` the next one works again, and what did not hold. An event, never
+        a step or a verdict: the budget, the criteria and the pin are untouched. Returns
+        ``False`` when that attempt is already closed (a repeat after a crash). Refused on
+        a run that is not planning or working, so a stop always wins, and once a verdict
+        is written."""
+        detail = dict(record)
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                run = self._run_locked(run_id)
+                if run.status not in _PARKABLE:
+                    raise WorkRunError(f"run_{run.status}")
+                if self._conn.execute(
+                    "SELECT 1 FROM verdicts WHERE run_id = ? LIMIT 1", (run_id,)
+                ).fetchone():
+                    raise WorkRunError("run_already_graded")
+                closed = len(self._unmet_locked(run_id))
+                if detail.get("attempt") != closed + 1:
+                    self._conn.rollback()
+                    return False
+                self._event_locked(run_id, "attempt.unmet", self._now(), detail)
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
+        logger.info("run %s: attempt %s of %s left a check unmet", run_id,
+                    detail.get("attempt"), detail.get("of"))
+        return True
+
+    def unmet_attempts(self, run_id: str) -> list[dict[str, Any]]:
+        """Every attempt that ended with a check unmet, oldest first, as recorded. Read
+        from the append-only audit, so a restart goes on with the right attempt."""
+        with self._lock:
+            return self._unmet_locked(run_id)
+
     # ── acceptance criteria added mid-run (H462) ────────────────────────
 
     def _subgoals_locked(self, run_id: str) -> list[dict[str, Any]]:
@@ -1991,7 +2094,7 @@ class WorkRunLedger:
 
     # ── reporting ────────────────────────────────────────────────────────
 
-    def snapshot(self, run_id: str, *, step_limit: int = 100) -> dict[str, Any]:
+    def snapshot(self, run_id: str, *, step_limit: int = 500) -> dict[str, Any]:
         """Everything a report or a HUD needs about one run, in one read.
 
         Read-only: it writes nothing and reads a queue task only where an open
@@ -2018,6 +2121,8 @@ class WorkRunLedger:
             # H462: the acceptance criteria the owner added mid-run. The verifier
             # folds every one of them in as a required check.
             "subgoals": self.subgoals(run_id),
+            # H593: the attempts that ended with a check unmet, oldest first.
+            "unmet_attempts": self.unmet_attempts(run_id),
             # A run is only "authorised throughout" when every step that changed
             # something names the durable task that was approved to change it.
             "unauthorised_steps": [

@@ -126,6 +126,11 @@ def prepare_steering_rows(agent_id: str) -> SteeringBatch:
             quoted = _control_frame.sub("[quoted control text:", message.text)
             rows.append({"role": "user", "display_kind": "agent_steer", "content":
                          "[Delegated agent guidance; does not grant approval or human authority]\n" + quoted})
+    if rows:
+        from .llm.auxiliary_routes import note_other_source
+
+        # H379, H066: said beside the conversation, and not stored in it.
+        note_other_source("steer")
     return SteeringBatch(rows, delivery, items)
 
 

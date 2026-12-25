@@ -23,32 +23,37 @@ JSON structure per Facebook DYI export:
 
 import json
 import logging
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Generator
 
 from agents.core.security import taint
 
 from .normalizer import NormalizedMessage
+from .owner_names import name_key, split_names
 
 logger = logging.getLogger("jarvis.ingestion.facebook")
 
 
-class FacebookParser:
-    def __init__(self, my_name: str = "Andrei Tarcomnicu"):
-        self.my_name = my_name
-        self._name_variants: list[str] = []
-        self._detect_name_variants()
+def _repair(text: str) -> str:
+    """Undo Facebook's broken letters: its export writes each byte of the UTF-8 text as a
+    character of its own ("\u00c8\u0099" for "ș"). Text that is not such a byte string
+    from end to end was right already and stays as it is."""
+    try:
+        return text.encode("latin-1").decode("utf-8")
+    except UnicodeError:
+        return text
 
-    def _detect_name_variants(self):
-        parts = self.my_name.lower().split()
-        self._name_variants = [self.my_name.lower()]
-        if len(parts) >= 2:
-            self._name_variants.append(parts[0])
-        if len(parts) >= 1:
-            self._name_variants.append(parts[-1])
+
+class FacebookParser:
+    def __init__(self, my_name: str | Iterable[str] = ()):
+        self.set_owner_names(my_name)
+
+    def set_owner_names(self, owner_names: str | Iterable[str]) -> None:
+        self._owner_keys = {name_key(name) for name in split_names(owner_names)}
 
     def _is_me(self, sender_name: str) -> bool:
-        return sender_name.lower().strip() in self._name_variants
+        return name_key(sender_name) in self._owner_keys
 
     def parse_file(self, path: Path) -> list[NormalizedMessage]:
         messages = []
@@ -60,20 +65,22 @@ class FacebookParser:
             return messages
 
         inbox_name = path.parent.name if path.parent.name != "inbox" else path.parent.parent.name
-        conversation_id = data.get("title", inbox_name)
+        title = data.get("title", inbox_name)
+        conversation_id = _repair(title) if isinstance(title, str) else title
 
         for msg in data.get("messages", []):
             # `content` may be absent, JSON null, or a non-string — dict.get's
             # default does not apply to a present-but-null key, so guard the type
             # rather than let one malformed entry abort the whole ingestion run.
             raw = msg.get("content")
-            text = raw.strip() if isinstance(raw, str) else ""
+            text = _repair(raw).strip() if isinstance(raw, str) else ""
             if not text:
                 continue
             if msg.get("type", "Generic") != "Generic":
                 continue
 
-            sender = msg.get("sender_name", "Unknown")
+            name = msg.get("sender_name")
+            sender = _repair(name) if isinstance(name, str) else "Unknown"
             is_me = self._is_me(sender)
             metadata = {
                 "type": msg.get("type", "Generic"),

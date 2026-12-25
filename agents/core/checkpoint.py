@@ -10,10 +10,15 @@ import logging
 import re
 import sqlite3
 import threading
+from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Optional
 
 from agents.core.paths import data_path
+from agents.core.persistence.shared_file import one_writer, reading, use_wal
+from agents.core.security.store_seal import SealedConnection, seal_earlier
+from agents.core.session_access import PUBLIC_ROWS_SQL, unplaced
 
 logger = logging.getLogger("jarvis.checkpoint")
 
@@ -83,6 +88,16 @@ class CheckpointManager:
         "COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.startup_placeholder') END, 0) != 1 OR "
         "COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.title') END, '') != '')"
     )
+    #: D45 — a chat known to hold a person's Telegram message: one was recorded in it
+    #: (``note_telegram``), or its id is one ``channels.session.build_session_key`` makes for a
+    #: Telegram chat, which also covers chats from before that was recorded. Everything else
+    #: is unknown, not "never on Telegram": an older shared or continued chat says nothing of
+    #: it. Where a chat was imported from is a separate fact (``session_imports``).
+    TELEGRAM_SQL = (
+        "(COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.delivery_channel') END, '')"
+        " = 'telegram' OR " + " OR ".join(
+            f"id GLOB 'ch_telegram_{kind}_{'[0-9a-f]' * 20}*'" for kind in ("thread", "sender", "client")) + ")"
+    )
     _IS_EXPIRED_SQL = (
         "SELECT 1 FROM sessions WHERE id = ? AND (CASE WHEN json_valid(metadata) THEN "
         "json_extract(metadata, '$.archived_at') END) IS NOT NULL AND (CASE WHEN json_valid(metadata) "
@@ -130,6 +145,7 @@ class CheckpointManager:
     #: H262 review — how long another process waits for the database's write lock (a
     #: VACUUM holds it for its whole run) before a write fails.
     BUSY_TIMEOUT_S = 30
+    CLOSE_WAIT_S = 5
 
     def __init__(self, db_path: str = None):
         if db_path is None:
@@ -139,18 +155,34 @@ class CheckpointManager:
         self._conn: Optional[sqlite3.Connection] = None
         # Guard concurrent access when called via asyncio.to_thread (H7.2)
         self._lock = threading.Lock()
+        #: H426 — a second connection that only reads (``reading``), and the one it belongs to.
+        self._read_lock = threading.Lock()
+        self._reader: tuple[sqlite3.Connection, sqlite3.Connection | None] | None = None
 
     def initialize(self):
         # check_same_thread=False: save/load run via asyncio.to_thread (H7.2),
         # so the connection is touched from pool worker threads; a threading.Lock
         # serializes access. WAL + synchronous=NORMAL keeps the per-turn commit
         # cheap (~36x faster in-bench) without losing durability.
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=self.BUSY_TIMEOUT_S)
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=self.BUSY_TIMEOUT_S,
+                                     factory=SealedConnection)
         # H262 review: the hub and the coordinator share this file; a write from the one
         # that is not vacuuming waits for the VACUUM instead of being dropped after 5 s.
         self._conn.execute(f"PRAGMA busy_timeout={int(self.BUSY_TIMEOUT_S * 1000)}")
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA synchronous=NORMAL")
+        try:
+            use_wal(self._conn, self.BUSY_TIMEOUT_S)
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+            with one_writer(self._conn):
+                self._create_tables()
+        except BaseException:
+            self._conn.close()
+            self._conn = None
+            raise
+        seal_earlier(self._conn, "checkpoints.db")
+        logger.info(f"Checkpoint DB initialized: {self.db_path}")
+
+    def _create_tables(self):
+        """Create or upgrade every table; ``initialize`` holds the write lock."""
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS checkpoints (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -226,6 +258,14 @@ class CheckpointManager:
         initialize(self._conn)
         from .memory.interrupted import initialize as initialize_fragments
         initialize_fragments(self._conn)
+        from .held_input import initialize as initialize_held_input
+        initialize_held_input(self._conn)
+        from .own_messages import initialize as initialize_own_messages
+        initialize_own_messages(self._conn)
+        from .session_checkouts import initialize as initialize_checkouts
+        initialize_checkouts(self._conn)
+        from .session_access import initialize as initialize_access
+        initialize_access(self._conn)
         from .session_titles import initialize_title_index
         initialize_title_index(self._conn)
         # list_sessions() orders by started_at and the table grows one row per
@@ -234,15 +274,18 @@ class CheckpointManager:
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at)"
         )
-        self._conn.commit()
-        logger.info(f"Checkpoint DB initialized: {self.db_path}")
 
-    def save(self, orchestrator) -> bool:
+    def save(self, orchestrator, session_id: str | None = None) -> bool:
+        """*session_id*: the conversation that ends, when the hub may be on the next one already."""
         if not self._conn:
             return False
         try:
+            # H435: the conversation the hub is on, never the one of the turn that happened to
+            # trigger the save: a restart would put the owner's HUD on a visitor's.
+            sid = session_id or getattr(orchestrator, "_session_id_default", None)
+            sid = sid if isinstance(sid, str) and sid else orchestrator.session_id
             state = {
-                "session_id": orchestrator.session_id,
+                "session_id": sid,
                 "agent_ids": list(orchestrator.agents.keys()),
                 "channel_ids": list(orchestrator.channels.keys()),
                 "llm_backend": orchestrator.llm_router.name,
@@ -251,7 +294,7 @@ class CheckpointManager:
             with self._lock:
                 self._conn.execute(
                     "INSERT OR REPLACE INTO checkpoints (agent_id, session_id, state, data, created_at) VALUES (?, ?, ?, ?, ?)",
-                    ("orchestrator", orchestrator.session_id, "running",
+                    ("orchestrator", sid, "running",
                      json.dumps(state, ensure_ascii=False), state["timestamp"]),
                 )
                 self._conn.commit()
@@ -264,8 +307,8 @@ class CheckpointManager:
         if not self._conn:
             return None
         try:
-            with self._lock:
-                cursor = self._conn.execute(
+            with reading(self) as conn:
+                cursor = conn.execute(
                     "SELECT state, data FROM checkpoints WHERE agent_id=? AND session_id=?",
                     (agent_id, session_id),
                 )
@@ -280,8 +323,8 @@ class CheckpointManager:
         if not self._conn:
             return False
         try:
-            with self._lock:
-                cursor = self._conn.execute(
+            with reading(self) as conn:
+                cursor = conn.execute(
                     "SELECT data FROM checkpoints WHERE agent_id='orchestrator' ORDER BY rowid DESC LIMIT 1"
                 )
                 row = cursor.fetchone()
@@ -352,8 +395,8 @@ class CheckpointManager:
         if not self._conn:
             return {}
         try:
-            with self._lock:
-                cursor = self._conn.execute(
+            with reading(self) as conn:
+                cursor = conn.execute(
                     "SELECT * FROM agent_stats WHERE agent_id=?", (agent_id,)
                 )
                 columns = [d[0] for d in cursor.description]
@@ -368,8 +411,8 @@ class CheckpointManager:
         if not self._conn:
             return {}
         try:
-            with self._lock:
-                cursor = self._conn.execute("SELECT * FROM agent_stats")
+            with reading(self) as conn:
+                cursor = conn.execute("SELECT * FROM agent_stats")
                 columns = [d[0] for d in cursor.description]
                 rows = cursor.fetchall()
             return {row[0]: dict(zip(columns, row)) for row in rows}
@@ -381,12 +424,16 @@ class CheckpointManager:
         if not self._conn:
             return
         try:
+            with reading(self) as conn:         # asked for on every turn, needed on the first
+                if conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone():
+                    return
             with self._lock:
                 self._conn.execute("""
                     INSERT OR IGNORE INTO sessions (id, agent_id, started_at, turn_count, metadata)
                     VALUES (?, ?, ?, 0, ?)
                 """, (session_id, agent_id, datetime.now(timezone.utc).isoformat(),
                       json.dumps(metadata or {}, ensure_ascii=False)))
+                self._seed_clock_locked(session_id)
                 self._conn.commit()
         except Exception as e:
             logger.warning(f"Failed to create session record: {e}")
@@ -398,8 +445,8 @@ class CheckpointManager:
         if not self._conn:
             return empty
         try:
-            with self._lock:
-                row = self._conn.execute("SELECT metadata FROM sessions WHERE id=?", (session_id,)).fetchone()
+            with reading(self) as conn:
+                row = conn.execute("SELECT metadata FROM sessions WHERE id=?", (session_id,)).fetchone()
             meta = json.loads(row[0] or "{}") if row else {}
         except Exception:
             return empty
@@ -416,10 +463,14 @@ class CheckpointManager:
         between stays deleted."""
         if not self._conn or not isinstance(title, str) or not title:
             return False
+        from .security.store_scrub import scrub_stored_text
+
+        title = scrub_stored_text(title)        # H495: a title is shown in every list
         from .session_titles import (
             FIRST_WORDS,
             MAX_MODEL_TITLE_CHARS,
             MAX_TITLE_CHARS,
+            OPEN_TITLE,
             sync_title_keys,
         )
 
@@ -451,6 +502,10 @@ class CheckpointManager:
                 previous = meta["title"] if isinstance(meta.get("title"), str) else ""
                 if previous and str(meta.get("title_source") or "") not in replace:
                     return False
+                if replace and not previous:
+                    return False        # H064: the message it was named after has been undone
+                if not previous:
+                    meta.pop(OPEN_TITLE, None)      # said again once this question is answered
                 if automatic:
                     # Two chats opened with the same words would share a name and neither
                     # could be resumed by it: the later one is "<words> (2)". Never "#2" —
@@ -468,6 +523,23 @@ class CheckpointManager:
         except Exception as e:
             logger.warning(f"Failed to set session title: {e}")
             return False
+
+    def open_session_title(self, session_id: str) -> None:
+        """Record that the question this session's title was made from is open
+        (``memory.local_hold``). Best effort: without the record the title stays held."""
+        from .session_titles import FIRST_WORDS, MODEL, OPEN_TITLE
+
+        if not self._conn:
+            return
+        try:
+            with self._lock, self._conn:
+                self._conn.execute(
+                    "UPDATE sessions SET metadata=json_set(metadata, ?, json('true')) "
+                    "WHERE id=? AND json_valid(metadata) AND json_extract(metadata, '$.title') IS NOT NULL "
+                    "AND json_extract(metadata, '$.title_source') IN (?, ?)",     # not a name typed meanwhile
+                    (f"$.{OPEN_TITLE}", session_id, FIRST_WORDS, MODEL))
+        except Exception as e:
+            logger.warning(f"Failed to record an open session title: {e}")
 
     def set_import_title_locked(self, session_id: str, meta: dict, title: str) -> None:
         """Name a new imported row inside its receipt transaction. Never rename an existing chat."""
@@ -562,21 +634,22 @@ class CheckpointManager:
             meta["title"] = renamed
             self._write_title_locked(member, meta)
 
-    def _lineage_locked(self, session_id: str) -> list[str]:
+    def _lineage_locked(self, session_id: str, conn=None) -> list[str]:
         """The conversation ``session_id`` belongs to: its lineage's root, then every
         continuation, each after the session it continues (oldest first where that leaves
-        a choice). ``[]`` for a session with no row. Lock held.
+        a choice). ``[]`` for a session with no row. Lock held, or *conn* a reading's own.
 
         Third review: the order follows the parent links, not ``created_at`` alone — a
         clock that stepped back between a chat and its continuation must not put the
         child first (a whole-conversation delete walks this list backwards and a parent's
         delete is refused while a child exists)."""
-        if self._conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is None:
+        conn = conn or self._conn
+        if conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is None:
             return []
-        row = self._conn.execute("SELECT root_id FROM session_continuations WHERE session_id=?",
+        row = conn.execute("SELECT root_id FROM session_continuations WHERE session_id=?",
                                  (session_id,)).fetchone()
         root = row[0] if row else session_id
-        links = self._conn.execute(
+        links = conn.execute(
             "SELECT session_id, parent_id FROM session_continuations WHERE root_id=? ORDER BY created_at, rowid",
             (root,)).fetchall()
         known = {member for member, _parent in links}
@@ -598,7 +671,7 @@ class CheckpointManager:
         members.extend(m for late in waiting.values() for m in late if m not in placed)   # a loop: never written here
         if session_id != root and session_id not in known:
             members.append(session_id)
-        has_root = self._conn.execute("SELECT 1 FROM sessions WHERE id=?", (root,)).fetchone() is not None
+        has_root = conn.execute("SELECT 1 FROM sessions WHERE id=?", (root,)).fetchone() is not None
         return ([root] if has_root else []) + members
 
     def lineage_members(self, session_id: str) -> list[str]:
@@ -609,21 +682,22 @@ class CheckpointManager:
         if not self._conn or not isinstance(session_id, str):
             return []
         try:
-            with self._lock:
-                return self._lineage_locked(session_id)
+            with reading(self) as conn:
+                return self._lineage_locked(session_id, conn)
         except Exception as e:
             logger.warning(f"Failed to read session lineage: {e}")
             return []
 
-    def _lineage_size_locked(self, session_id: str) -> int:
+    def _lineage_size_locked(self, session_id: str, conn=None) -> int:
         """How many sessions ``_lineage_locked`` would name, by two index counts."""
-        if self._conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is None:
+        conn = conn or self._conn
+        if conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is None:
             return 0
-        row = self._conn.execute("SELECT root_id FROM session_continuations WHERE session_id=?",
+        row = conn.execute("SELECT root_id FROM session_continuations WHERE session_id=?",
                                  (session_id,)).fetchone()
         root = row[0] if row else session_id
-        size = self._conn.execute("SELECT COUNT(*) FROM session_continuations WHERE root_id=?", (root,)).fetchone()[0]
-        return size + (self._conn.execute("SELECT 1 FROM sessions WHERE id=?", (root,)).fetchone() is not None)
+        size = conn.execute("SELECT COUNT(*) FROM session_continuations WHERE root_id=?", (root,)).fetchone()[0]
+        return size + (conn.execute("SELECT 1 FROM sessions WHERE id=?", (root,)).fetchone() is not None)
 
     def lineage_others(self, session_ids) -> dict[str, int]:
         """H440 review — for each of ``session_ids`` that belongs to a continued
@@ -634,8 +708,8 @@ class CheckpointManager:
         if not self._conn or not ids:
             return {}
         try:
-            with self._lock:
-                sizes = {sid: self._lineage_size_locked(sid) - 1 for sid in ids}
+            with reading(self) as conn:
+                sizes = {sid: self._lineage_size_locked(sid, conn) - 1 for sid in ids}
         except Exception as e:
             logger.warning(f"Failed to read session lineage: {e}")
             return {}
@@ -649,8 +723,8 @@ class CheckpointManager:
         if not self._conn or not ids:
             return set()
         try:
-            with self._lock:
-                return {sid for sid in ids if self._conn.execute(
+            with reading(self) as conn:
+                return {sid for sid in ids if conn.execute(
                     "SELECT 1 FROM session_continuations WHERE parent_id=? LIMIT 1", (sid,)).fetchone()}
         except Exception as e:
             logger.warning(f"Failed to read session lineage: {e}")
@@ -692,7 +766,13 @@ class CheckpointManager:
         (``session_titles.human_title``, applied here so no caller can store more); ``None``
         when the store is unavailable. Raises :class:`session_titles.TitleRefused` for a
         reserved or already used name (``_title_refusal_locked``)."""
-        from .session_titles import TitleRefused, human_title, sync_title_keys
+        from .session_titles import (
+            OPEN_TITLE,
+            TITLE_ORIGIN,
+            TitleRefused,
+            human_title,
+            sync_title_keys,
+        )
 
         if not self._conn:
             return None
@@ -717,6 +797,8 @@ class CheckpointManager:
                 if not isinstance(meta, dict):
                     meta = {}
                 meta.update({"title": title, "title_source": "human"})
+                for key in (OPEN_TITLE, TITLE_ORIGIN):      # they spoke of the name this one replaces
+                    meta.pop(key, None)
                 self._write_title_locked(session_id, meta)
             return True
         except TitleRefused:
@@ -729,8 +811,8 @@ class CheckpointManager:
         """H218 — one session's row, or None."""
         if not self._conn:
             return None
-        with self._lock:
-            cursor = self._conn.execute("SELECT * FROM sessions WHERE id=?", (session_id,))
+        with reading(self) as conn:
+            cursor = conn.execute("SELECT * FROM sessions WHERE id=?", (session_id,))
             columns = [d[0] for d in cursor.description]
             row = cursor.fetchone()
         return dict(zip(columns, row)) if row else None
@@ -820,6 +902,17 @@ class CheckpointManager:
             "kept_at": at or datetime.now(timezone.utc).isoformat(),
         })
 
+    def reopen_idle(self, session_id: str) -> bool | None:
+        """H435 — somebody writes again in a conversation that was archived for lying idle: it
+        is back in its list. One the owner archived by hand stays where the owner put it."""
+        if not self._conn:
+            return None
+        with reading(self) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM sessions WHERE id=? AND json_valid(metadata) "
+                "AND json_extract(metadata, '$.archived_reason')='auto_idle'", (session_id,)).fetchone()
+        return self.unarchive(session_id) if row else False
+
     def set_session_project(self, session_id: str, project_id: str | None) -> bool | None:
         """Attach a conversation lineage to a local project/board id, or detach with None."""
         if project_id is not None and (
@@ -840,9 +933,9 @@ class CheckpointManager:
         conversation — no member of its lineage is pinned or was active since ``before``."""
         if not self._conn:
             return []
-        with self._lock:
-            rows = self._conn.execute(self._STALE_SQL, (before,)).fetchall()
-            blocked = {r[0] for r in self._conn.execute(self._STALE_BLOCKED_SQL, (before,)).fetchall()}
+        with reading(self) as conn:
+            rows = conn.execute(self._STALE_SQL, (before,)).fetchall()
+            blocked = {r[0] for r in conn.execute(self._STALE_BLOCKED_SQL, (before,)).fetchall()}
         return [sid for sid, root in rows if root not in blocked][:max(0, limit)]
 
     def active_session_count(self, since: str) -> int | None:
@@ -854,10 +947,11 @@ class CheckpointManager:
         if not self._conn:
             return None
         try:
-            with self._lock:
-                row = self._conn.execute(
+            with reading(self) as conn:
+                row = conn.execute(
                     f"SELECT COUNT(*) FROM sessions WHERE {self._ARCHIVED_SQL} IS NULL"  # nosec B608 - fixed SQL fragments
-                    f" AND {self._ACTIVITY_SQL} >= ? AND {self._LISTED_SQL}", (since,)).fetchone()
+                    f" AND {self._ACTIVITY_SQL} >= ? AND {self._LISTED_SQL} AND NOT {PUBLIC_ROWS_SQL}",
+                    (since,)).fetchone()
             return int(row[0])
         except Exception as e:
             logger.warning(f"Failed to count active sessions: {e}")
@@ -890,13 +984,13 @@ class CheckpointManager:
         continuation does not put the parent first."""
         if not self._conn:
             return []
-        with self._lock:
-            rows = self._conn.execute(self._EXPIRED_SQL, (self._grace_cutoff(archived_before), before)).fetchall()
+        with reading(self) as conn:
+            rows = conn.execute(self._EXPIRED_SQL, (self._grace_cutoff(archived_before), before)).fetchall()
             if not rows:
                 return []
-            blocked = {r[0] for r in self._conn.execute(self._EXPIRED_BLOCKED_SQL, (before,)).fetchall()}
+            blocked = {r[0] for r in conn.execute(self._EXPIRED_BLOCKED_SQL, (before,)).fetchall()}
             rows = [row for row in rows if row[1] not in blocked]
-            parents = (dict(self._conn.execute("SELECT session_id, parent_id FROM session_continuations").fetchall())
+            parents = (dict(conn.execute("SELECT session_id, parent_id FROM session_continuations").fetchall())
                        if any(row[2] for row in rows) else {})
         depths: dict[str, int] = {}
 
@@ -924,8 +1018,8 @@ class CheckpointManager:
         (``delete_session_rows(expired=…)``)."""
         if not self._conn:
             return False
-        with self._lock:
-            row = self._conn.execute(
+        with reading(self) as conn:
+            row = conn.execute(
                 self._IS_EXPIRED_SQL,
                 (session_id, self._grace_cutoff(archived_before), before, before, before)).fetchone()
         return row is not None
@@ -935,8 +1029,8 @@ class CheckpointManager:
         """H262 — every session id this store has a row for."""
         if not self._conn:
             return set()
-        with self._lock:
-            return {r[0] for r in self._conn.execute("SELECT id FROM sessions").fetchall()}
+        with reading(self) as conn:
+            return {r[0] for r in conn.execute("SELECT id FROM sessions").fetchall()}
 
     # ── H262 — the maintenance state rows ────────────────────────
     def claim_sweep(self, name: str, now: float, min_interval_s: float) -> bool | None:
@@ -968,8 +1062,8 @@ class CheckpointManager:
         if not self._conn:
             return None
         try:
-            with self._lock:
-                row = self._conn.execute("SELECT last_run_at, value FROM maintenance_state WHERE name=?",
+            with reading(self) as conn:
+                row = conn.execute("SELECT last_run_at, value FROM maintenance_state WHERE name=?",
                                          (name,)).fetchone()
         except sqlite3.Error:
             return None
@@ -1032,26 +1126,161 @@ class CheckpointManager:
                        ("session_history_rewinds", "rewind", "session_id", False),
                        ("session_imports", "import", "session_id", False),
                        ("session_heartbeats", "heartbeat", "session_id", False),
+                       ("session_speakers", "speakers", "session_id", True),
                        ("sessions", "session", "id", False))
 
     def session_rows_for_backup(self, session_id: str) -> dict:
         """H218 — everything this store keeps about one session, for the backup a
         permanent delete takes first, and the chats continued from it (``continued_by``)."""
+        with self._lock:
+            return self._session_rows_locked(session_id)
+
+    def _session_rows_locked(self, session_id: str) -> dict:
         out: dict = {name: [] if many else None for _table, name, _key, many in self._SESSION_TABLES}
         out["continued_by"] = []
         if not self._conn:
             return out
-        with self._lock:
-            for table, name, key, many in self._SESSION_TABLES:
-                cursor = self._conn.execute(f"SELECT * FROM {table} WHERE {key}=?", (session_id,))  # nosec B608 - fixed table names
-                columns = [d[0] for d in cursor.description]
-                rows = [dict(zip(columns, r)) for r in cursor.fetchall()]
-                out[name] = rows if many else (rows[0] if rows else None)
-            out["continued_by"] = [r[0] for r in self._conn.execute(
-                "SELECT session_id FROM session_continuations WHERE parent_id=?", (session_id,)).fetchall()]
+        for table, name, key, many in self._SESSION_TABLES:
+            cursor = self._conn.execute(f"SELECT * FROM {table} WHERE {key}=?", (session_id,))  # nosec B608 - fixed table names
+            columns = [d[0] for d in cursor.description]
+            rows = [dict(zip(columns, r)) for r in cursor.fetchall()]
+            out[name] = rows if many else (rows[0] if rows else None)
+        out["continued_by"] = [r[0] for r in self._conn.execute(
+            "SELECT session_id FROM session_continuations WHERE parent_id=?", (session_id,)).fetchall()]
         return out
 
-    def delete_session_rows(self, session_id: str, *, expired: tuple[str, str] | None = None) -> dict | None:
+    # H141 — rows the delete of a session removes through triggers. Copied beside the rows
+    # above so an undo brings them back (which words were the owner's, a cut-off reply, what
+    # tools were started). The micro view is left out: it is rebuilt from the transcript.
+    _SESSION_EXTRAS = ("session_own_messages", "session_reply_fragments", "session_tool_attempts",
+                       "hermes_import_parts", "session_checkouts", "held_inputs", "held_pauses")
+
+    def session_extras_for_backup(self, session_id: str) -> dict:
+        """H141 — the rows of ``_SESSION_EXTRAS`` for one session, by table name."""
+        if not self._conn:
+            return {}
+        with self._lock:
+            return self._session_extras_locked(session_id)
+
+    def _session_extras_locked(self, session_id: str) -> dict:
+        return {table: self._rows_locked(table, session_id) for table in self._existing_extras_locked()}
+
+    def _existing_extras_locked(self) -> list[str]:
+        have = {row[0] for row in self._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        return [table for table in self._SESSION_EXTRAS if table in have]
+
+    def _rows_locked(self, table: str, session_id: str) -> list[dict]:
+        cursor = self._conn.execute(f"SELECT * FROM {table} WHERE session_id=?", (session_id,))  # nosec B608 - fixed table names
+        columns = [d[0] for d in cursor.description]
+        return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+    def _insert_row_locked(self, table: str, row: dict) -> None:
+        """Insert a backed-up row, with the columns this version of the table has."""
+        known = [r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")]  # nosec B608 - fixed table names
+        columns = [name for name in known if name in row]
+        self._conn.execute(
+            f"INSERT INTO {table}({','.join(columns)}) VALUES({','.join('?' * len(columns))})",  # nosec B608 - names from the schema
+            [row[name] for name in columns])
+
+    def restore_session_rows(self, records: list[dict], *, at: str) -> dict[str, dict]:
+        """H141 — put one deleted conversation's rows back from its backups (the session
+        others continue first), all in one transaction: ``{id: {title, existing}}``.
+
+        A session that is already back is left as it is. Raises ``ValueError`` with the
+        reason, and writes nothing, when an id now names another chat (``id_in_use``), when
+        the same import was made again (``imported_again``), or when the chat this one
+        continues is gone (``parent_missing``). ``at`` is stamped as ``kept_at``, so neither
+        retention nor an old confirmation deletes the chat again; the record's ``copy`` is added to
+        ``restored_copies``. Unattended work does not
+        start by itself: a schedule comes back paused and a running task is left out."""
+        if not self._conn:
+            raise sqlite3.OperationalError("no connection")
+        from .session_titles import MAX_HUMAN_TITLE_CHARS, sync_title_keys, title_fields
+
+        out: dict[str, dict] = {}
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            for record in records:
+                sid, session = record["session_id"], record.get("session")
+                if not isinstance(session, dict) or session.get("id") != sid:
+                    raise ValueError("copy_unreadable")
+                row = self._conn.execute("SELECT instance_id FROM sessions WHERE id=?", (sid,)).fetchone()
+                if row is not None:
+                    if row[0] != session.get("instance_id"):
+                        raise ValueError("id_in_use")
+                    out[sid] = {"existing": True}
+                    continue
+                self._restore_one_locked(sid, record, at)
+                out[sid] = {"existing": False}
+            sync_title_keys(self._conn)
+            for sid, state in out.items():
+                raw = self._conn.execute("SELECT metadata FROM sessions WHERE id=?", (sid,)).fetchone()[0]
+                title = title_fields(raw)["title"]
+                if title and not state["existing"]:
+                    distinct = self._distinct_locked(sid, title, MAX_HUMAN_TITLE_CHARS)
+                    if distinct != title:
+                        title = distinct
+                        self._write_title_locked(sid, {**json.loads(raw), "title": title})
+                state["title"] = title
+        return out
+
+    def _restore_one_locked(self, sid: str, record: dict, at: str) -> None:
+        import secrets
+
+        def taken(table: str, column: str, value) -> bool:
+            return value is not None and self._conn.execute(
+                f"SELECT 1 FROM {table} WHERE {column}=?", (value,)).fetchone() is not None  # nosec B608 - fixed names
+
+        for table, name, key, many in self._SESSION_TABLES:
+            if name != "session" and not many and taken(table, key, sid):
+                raise ValueError("id_in_use")
+        imported, continued = record.get("import"), record.get("continuation")
+        if imported and (taken("session_imports", "request_id", imported.get("request_id"))):
+            raise ValueError("imported_again")
+        if continued:
+            parent = self._conn.execute("SELECT instance_id FROM sessions WHERE id=?",
+                                        (continued.get("parent_id"),)).fetchone()
+            if parent is None or parent[0] != continued.get("parent_instance_id"):
+                raise ValueError("parent_missing")
+            if taken("session_continuations", "request_id", continued.get("request_id")):
+                raise ValueError("id_in_use")
+        binding = record.get("history_instance")
+        if binding:                              # before the session: its insert trigger makes a blank one
+            task = json.loads(binding.get("background_task") or "null")
+            if isinstance(task, dict) and task.get("status") in ("queued", "running"):
+                binding = {**binding, "background_task": None}
+            self._insert_row_locked("session_history_instances", binding)
+        session = dict(record["session"])
+        try:
+            meta = json.loads(session.get("metadata") or "{}")
+        except ValueError:
+            meta = {}
+        meta = {**meta, "kept_at": at} if isinstance(meta, dict) else {"kept_at": at}
+        if record.get("copy"):                   # which copies this chat has come back from
+            before = meta.get("restored_copies")
+            meta["restored_copies"] = [*(before if isinstance(before, list) else []), record["copy"]][-100:]
+        self._insert_row_locked("sessions", {**session, "metadata": json.dumps(meta, ensure_ascii=False),
+                                             "title_key": None})
+        for table, name, _key, many in self._SESSION_TABLES:
+            if name in ("session", "history_instance"):
+                continue
+            for row in (record.get(name) or []) if many else filter(None, [record.get(name)]):
+                row = {column: value for column, value in row.items() if not (many and column == "id")}
+                if name == "heartbeat":
+                    state = json.loads(row["state"])
+                    if state.get("status") in ("active", "running"):
+                        state.update(status="paused", next_at=None, reason="Conversation was deleted and restored")
+                    state["revision"] = secrets.token_hex(16)
+                    row["state"] = json.dumps(state)
+                self._insert_row_locked(table, row)
+        extras = record.get("extras") or {}
+        for table in self._existing_extras_locked():
+            for row in extras.get(table) or []:
+                if row.get("session_id") == sid:
+                    self._insert_row_locked(table, row)
+
+    def delete_session_rows(self, session_id: str, *, expired: tuple[str, str] | None = None,
+                            unchanged: Callable[[dict], bool] | None = None) -> dict | None:
         """H218 — remove one session's rows (see ``_SESSION_TABLES``). The freed pages are
         zeroed and the write-ahead log emptied, so the rows are not left readable in the
         database files — the same erasure ``data_purge._purge_db`` does for a forget.
@@ -1059,11 +1288,17 @@ class CheckpointManager:
         H262 review — ``expired`` (``(before, archived_before)``, retention's delete): the
         session row goes first, and only while it is still expired (``_DELETE_EXPIRED_SQL``), in
         the same transaction as the rest. A pin, an unarchive or a resume that landed since
-        any earlier check matches nothing: everything is rolled back and None returned."""
-        with self._lock:
-            return self._delete_session_rows_locked(session_id, expired=expired)
+        any earlier check matches nothing: everything is rolled back and None returned.
 
-    def _delete_session_rows_locked(self, session_id: str, *, expired: tuple[str, str] | None = None) -> dict | None:
+        H141 — ``unchanged`` is asked about the rows as they are inside that transaction (the
+        shape of :meth:`session_rows_for_backup`, plus ``extras``): when it says no, nothing is
+        deleted and None is returned. No other thread or process can write them between its
+        answer and the delete. It must not call this store: the lock is held."""
+        with self._lock:
+            return self._delete_session_rows_locked(session_id, expired=expired, unchanged=unchanged)
+
+    def _delete_session_rows_locked(self, session_id: str, *, expired: tuple[str, str] | None = None,
+                                    unchanged: Callable[[dict], bool] | None = None) -> dict | None:
         """Caller holds the checkpoint lock. Commit the deletion and clean the local database files."""
         counts = {table: 0 for table, _name, _key, _many in self._SESSION_TABLES}
         if not self._conn:
@@ -1071,7 +1306,11 @@ class CheckpointManager:
         secure = self._conn.execute("PRAGMA secure_delete").fetchone()[0]
         self._conn.execute("PRAGMA secure_delete = ON")
         try:
-            tables = self._SESSION_TABLES
+            tables, now = self._SESSION_TABLES, None
+            if unchanged is not None:
+                if not self._conn.in_transaction:
+                    self._conn.execute("BEGIN IMMEDIATE")        # what is read now is what goes
+                now = {**self._session_rows_locked(session_id), "extras": self._session_extras_locked(session_id)}
             if expired is not None:
                 before, archived_before = expired
                 counts["sessions"] = self._conn.execute(
@@ -1080,6 +1319,9 @@ class CheckpointManager:
                     self._conn.rollback()
                     return None
                 tables = tuple(t for t in tables if t[0] != "sessions")
+            if now is not None and not unchanged(now):
+                self._conn.rollback()
+                return None
             for table, _name, key, _many in tables:
                 counts[table] = self._conn.execute(f"DELETE FROM {table} WHERE {key}=?", (session_id,)).rowcount  # nosec B608 - fixed table names
             self._conn.commit()
@@ -1087,6 +1329,9 @@ class CheckpointManager:
                 self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             except sqlite3.Error:
                 logger.warning("session rows deleted, but the write-ahead log could not be emptied", exc_info=True)
+        except BaseException:
+            self._conn.rollback()                                # a stop in the middle deletes nothing
+            raise
         finally:
             if not secure:
                 self._conn.execute("PRAGMA secure_delete = OFF")
@@ -1096,41 +1341,61 @@ class CheckpointManager:
         """Read the durable birth date; old/missing rows remain unknown."""
         if not self._conn:
             return None
-        with self._lock:
-            row = self._conn.execute(
+        with reading(self) as conn:
+            row = conn.execute(
                 "SELECT started_at FROM sessions WHERE id=?", (session_id,)
             ).fetchone()
         return row[0] if row else None
 
     def clock_snapshot(self, session_id: str):
         """Read/seed an immutable clock from an existing durable session birth."""
-        from .conversation_clock import ClockSnapshot, parse_started_at
         if not self._conn:
             return None
         try:
+            with reading(self) as conn:         # H426: seeded with its session, so only read here
+                seeded, snapshot = self._clock_of(conn, session_id)
+            if seeded:
+                return snapshot
             with self._lock, self._conn:
-                from .session_continuation import identity
-                current = identity(self._conn, session_id)
-                if current is None:
-                    return None
-                birth, instance = current
-                self._conn.execute(
-                    "INSERT INTO session_clock(session_id, birth_at, rebuilt_at, instance_id) VALUES (?, ?, ?, ?) "
-                    "ON CONFLICT(session_id) DO UPDATE SET birth_at=excluded.birth_at, "
-                    "rebuilt_at=excluded.rebuilt_at, revision=0, compaction_sha256='', instance_id=excluded.instance_id "
-                    "WHERE session_clock.birth_at != excluded.birth_at OR session_clock.instance_id != excluded.instance_id",
-                    (session_id, birth.isoformat(), birth.isoformat(), instance),
-                )
-                revision, rebuilt = self._conn.execute(
-                    "SELECT revision, rebuilt_at FROM session_clock WHERE session_id=?", (session_id,),
-                ).fetchone()
-                rebuilt = parse_started_at(rebuilt)
-                if rebuilt is None or type(revision) is not int or revision < 0:
-                    return None
-                return ClockSnapshot(session_id, birth, rebuilt, revision, instance)
+                self._seed_clock_locked(session_id)
+                return self._clock_of(self._conn, session_id)[1]
         except Exception:
             logger.warning("session clock unavailable", exc_info=True)
             return None
+
+    @staticmethod
+    def _clock_of(conn, session_id: str) -> tuple:
+        """``(whether nothing has to be seeded, the snapshot or None)``."""
+        from .conversation_clock import ClockSnapshot, parse_started_at
+        from .session_continuation import identity
+
+        current = identity(conn, session_id)
+        if current is None:
+            return True, None
+        birth, instance = current
+        row = conn.execute("SELECT revision, rebuilt_at, birth_at, instance_id FROM session_clock WHERE session_id=?",
+                           (session_id,)).fetchone()
+        if row is None or row[2:] != (birth.isoformat(), instance):
+            return False, None
+        revision, rebuilt = row[0], parse_started_at(row[1])
+        if rebuilt is None or type(revision) is not int or revision < 0:
+            return True, None
+        return True, ClockSnapshot(session_id, birth, rebuilt, revision, instance)
+
+    def _seed_clock_locked(self, session_id: str) -> None:
+        from .session_continuation import identity
+
+        current = identity(self._conn, session_id)
+        if current is None:
+            return
+        birth, instance = current
+        self._conn.execute(
+            "INSERT INTO session_clock(session_id, birth_at, rebuilt_at, instance_id) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(session_id) DO UPDATE SET birth_at=excluded.birth_at, "
+            "rebuilt_at=excluded.rebuilt_at, revision=0, compaction_sha256='', instance_id=excluded.instance_id "
+            "WHERE session_clock.birth_at != excluded.birth_at OR session_clock.instance_id != excluded.instance_id",
+            (session_id, birth.isoformat(), birth.isoformat(), instance),
+        )
 
     def commit_clock(self, snapshot, compaction: str, *, now=None):
         """CAS accepted compaction identity and clock together; no async publication gap."""
@@ -1165,17 +1430,39 @@ class CheckpointManager:
             logger.warning("compaction clock commit refused", exc_info=True)
             return None
 
+    def holds_compaction(self, snapshot, sha256: str) -> bool:
+        """Whether the store has the compaction *sha256* as the one *snapshot* was accepted with. A
+        later one was accepted on top of it, so then the revision alone answers."""
+        if not self._conn or snapshot is None:
+            return False
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT revision, compaction_sha256 FROM session_clock WHERE session_id=? AND instance_id=?",
+                (snapshot.session_id, snapshot.instance_id)).fetchone()
+        return row is not None and (row[0] > snapshot.revision or tuple(row) == (snapshot.revision, sha256))
+
+    def compaction_identity(self, session_id: str) -> tuple[int | None, str]:
+        """The revision and hash of the last compaction the store accepted for *session_id*."""
+        if not self._conn:
+            return None, ""
+        with self._lock:
+            row = self._conn.execute("SELECT revision, compaction_sha256 FROM session_clock WHERE session_id=?",
+                                     (session_id,)).fetchone()
+        return (row[0], row[1]) if row is not None else (None, "")
+
     def commit_micro_view(self, snapshot, *, history_revision: int,
                           history_digest: str, covered_count: int, summary: str,
                           protected_count: int = 0, lifetime=None,
                           tier: str = "local-digest",
-                          append_revision: int | None = None) -> bool:
+                          append_revision: int | None = None,
+                          fallback: str = "", prior_summary: str = "") -> bool:
         from .memory.compaction_state import commit
 
         return commit(self, snapshot, history_revision=history_revision,
                       history_digest=history_digest, covered_count=covered_count,
                       summary=summary, protected_count=protected_count,
-                      lifetime=lifetime, tier=tier, append_revision=append_revision)
+                      lifetime=lifetime, tier=tier, append_revision=append_revision,
+                      fallback=fallback, prior_summary=prior_summary)
 
     def load_micro_view(self, session_id: str) -> dict | None:
         from .memory.compaction_state import load
@@ -1196,32 +1483,57 @@ class CheckpointManager:
                 params.append(summary)
             params.append(session_id)
             with self._lock:
-                self._conn.execute(f"UPDATE sessions SET {', '.join(updates)} WHERE id=?", params)
+                self._conn.execute(f"UPDATE sessions SET {', '.join(updates)} WHERE id=?", params)  # nosec B608 - fixed columns
                 self._conn.commit()
         except Exception as e:
             logger.warning(f"Failed to update session: {e}")
 
 
-    def _sessions_sql(self, *, archived: bool | None, native_only: bool, hide_continuations: bool) -> str:
+    def note_telegram(self, session_id: str) -> None:
+        """D45 — remember that a Telegram message was recorded in this chat. Written once."""
+        if not self._conn:
+            return
+        try:
+            with self._lock, self._conn:
+                self._conn.execute(
+                    "UPDATE sessions SET metadata=json_set(CASE WHEN json_valid(metadata) AND "  # nosec B608 - fixed SQL
+                    "json_type(metadata)='object' THEN metadata ELSE '{}' END, '$.delivery_channel', 'telegram') "
+                    f"WHERE id=? AND NOT {self.TELEGRAM_SQL}", (session_id,))
+        except Exception as e:
+            logger.warning(f"Failed to note the channel of a session: {e}")
+
+    def _sessions_sql(self, *, archived: bool | None, native_only: bool, hide_continuations: bool,
+                      guest_only: bool = False, visitors: bool = False) -> str:
         """The list statement for one view: fixed clauses joined, one ``?`` (the limit)."""
         clauses = []
         if hide_continuations:
-            clauses.extend((self._LISTED_SQL, self._HISTORY_SQL))
+            clauses.extend((self._LISTED_SQL, self._HISTORY_SQL, self._door_sql(visitors)))
         if archived is True:
             clauses.append(f"{self._ARCHIVED_SQL} IS NOT NULL")
         elif archived is False:
             clauses.append(f"{self._ARCHIVED_SQL} IS NULL")
         if native_only:
             clauses.append("id NOT IN (SELECT session_id FROM session_imports)")
+        if guest_only:
+            from .session_access import GUEST_ROWS_SQL
+            clauses.append(GUEST_ROWS_SQL)
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         return f"SELECT * FROM sessions{where} ORDER BY started_at DESC LIMIT ?"  # nosec B608 - fixed SQL fragments
 
+    @staticmethod
+    def _door_sql(visitors: bool) -> str:
+        """H435 — the public doors' conversations, or everything but them: any number of
+        strangers can start one, so they never share a list, or its limit, with the owner's."""
+        return PUBLIC_ROWS_SQL if visitors else f"NOT {PUBLIC_ROWS_SQL}"
+
     def get_sessions(self, limit: int = 20, *, archived: bool | None = None,
-                     native_only: bool = False, hide_continuations: bool = False) -> list[dict]:
+                     native_only: bool = False, hide_continuations: bool = False,
+                     guest_only: bool = False, visitors: bool = False) -> list[dict]:
         """The newest sessions; ``archived`` True lists only archived ones, False only
         the others, None (the default, for existing callers) all of them. ``native_only``
         drops rows with a foreign-lineage receipt before the limit, so a window of
-        newer imported/derived rows never empties a guest's list.
+        newer imported/derived rows never empties a guest's list. ``guest_only`` (H435)
+        keeps only the conversations a person on the user token may read, before the limit.
 
         H440: ``hide_continuations`` is the pickers' view — one row per place a
         conversation can be picked up. A session that was continued and not used since is
@@ -1231,30 +1543,40 @@ class CheckpointManager:
         after its newest continuation was made: its later turns are in no continuation,
         so it stays a row of its own (``continued_sessions`` tells which rows those are).
         No session is unreachable: a hidden one always has a listed descendant that
-        carries everything it held."""
+        carries everything it held. That view leaves the public doors' conversations out;
+        ``visitors`` lists those instead (H435)."""
         if not self._conn:
             return []
         try:
-            with self._lock:
-                cursor = self._conn.execute(self._sessions_sql(
-                    archived=archived, native_only=native_only, hide_continuations=hide_continuations), (limit,))
+            with reading(self) as conn:
+                cursor = conn.execute(self._sessions_sql(
+                    archived=archived, native_only=native_only, hide_continuations=hide_continuations,
+                    guest_only=guest_only, visitors=visitors), (limit,))
                 columns = [d[0] for d in cursor.description]
                 rows = cursor.fetchall()
+            # H435: a session whose speaker could not be recorded is the owner's until proven otherwise
+            held = unplaced(self) if guest_only else ()
             # ``title_key`` is the store's own lookup column, never part of a row's shape
-            return [{name: value for name, value in zip(columns, row) if name != "title_key"} for row in rows]
+            return [{name: value for name, value in zip(columns, row) if name != "title_key"} for row in rows
+                    if row[0] not in held]
         except Exception as e:
             logger.warning(f"Failed to get sessions: {e}")
         return []
 
     def get_sessions_page(self, limit: int = 20, *, archived: bool = False,
                           before: tuple[str | None, str] | None = None,
-                          project_id: str | None = None) -> tuple[list[dict], bool]:
+                          project_id: str | None = None, telegram: str | None = None,
+                          visitors: bool = False) -> tuple[list[dict], bool]:
         """Return one bounded, deterministic page of listed sessions for owner UI.
 
         This deliberately leaves ``get_sessions`` and its callers unchanged. The
         cursor boundary is ``(started_at, id)`` in descending order; null timestamps
         follow dated rows and are ordered by id descending. Existing archive and
         continuation predicates run before the page limit.
+
+        D45: each row says ``delivery_channel``, ``"telegram"`` or ``"unknown"``
+        (``TELEGRAM_SQL``); ``telegram`` ``"only"`` or ``"hide"`` keeps or drops the first
+        kind, also before the limit.
 
         Unlike the compatibility list helper, failures are raised so an API caller
         cannot mistake an unavailable page for the end of history.
@@ -1272,7 +1594,7 @@ class CheckpointManager:
             if len(session_id) > 128 or not session_id or len(started_at or "") > 128:
                 raise ValueError("invalid session page boundary")
 
-        clauses = [self._LISTED_SQL, self._HISTORY_SQL]
+        clauses = [self._LISTED_SQL, self._HISTORY_SQL, self._door_sql(visitors)]
         clauses.append(f"{self._ARCHIVED_SQL} IS NOT NULL" if archived
                        else f"{self._ARCHIVED_SQL} IS NULL")
         params: list[object] = []
@@ -1281,6 +1603,10 @@ class CheckpointManager:
                 raise ValueError("invalid project ID")
             clauses.append("(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.project_id') END) = ?")
             params.append(project_id)
+        if telegram is not None:
+            if telegram not in ("only", "hide"):
+                raise ValueError("invalid telegram filter")
+            clauses.append(self.TELEGRAM_SQL if telegram == "only" else f"NOT {self.TELEGRAM_SQL}")
         if before is not None:
             started_at, session_id = before
             if started_at is None:
@@ -1289,11 +1615,12 @@ class CheckpointManager:
             else:
                 clauses.append("(started_at IS NULL OR started_at < ? OR (started_at = ? AND id < ?))")
                 params.extend((started_at, started_at, session_id))
-        sql = (f"SELECT * FROM sessions WHERE {' AND '.join(clauses)} "
+        sql = (f"SELECT *, CASE WHEN {self.TELEGRAM_SQL} THEN 'telegram' ELSE 'unknown' END AS delivery_channel "
+               f"FROM sessions WHERE {' AND '.join(clauses)} "
                "ORDER BY started_at DESC, id DESC LIMIT ?")  # nosec B608 - fixed clauses only; values are bound
         params.append(limit + 1)
-        with self._lock:
-            cursor = self._conn.execute(sql, params)
+        with reading(self) as conn:
+            cursor = conn.execute(sql, params)
             columns = [d[0] for d in cursor.description]
             rows = cursor.fetchall()
         has_more = len(rows) > limit
@@ -1306,10 +1633,10 @@ class CheckpointManager:
         if not self._conn:
             return {"status": "unavailable"}
         try:
-            with self._lock:
-                cp_count = self._conn.execute("SELECT COUNT(*) FROM checkpoints").fetchone()[0]
-                agent_count = self._conn.execute("SELECT COUNT(*) FROM agent_stats").fetchone()[0]
-                session_count = self._conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+            with reading(self) as conn:
+                cp_count = conn.execute("SELECT COUNT(*) FROM checkpoints").fetchone()[0]
+                agent_count = conn.execute("SELECT COUNT(*) FROM agent_stats").fetchone()[0]
+                session_count = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
             return {
                 "status": "active",
                 "checkpoints": cp_count,
@@ -1319,7 +1646,66 @@ class CheckpointManager:
         except Exception:
             return {"status": "error"}
 
+    @contextmanager
+    def _reading(self):
+        if self._lock.acquire(blocking=False):
+            try:
+                if getattr(self._conn, "in_transaction", False):    # begun here and not committed yet: ours to see
+                    yield self._conn
+                    return
+            finally:
+                self._lock.release()
+        with self._read_lock:
+            conn = self._read_only()
+            if conn is not None:
+                conn.execute("BEGIN")           # one state of the file for all the body asks
+                try:
+                    yield conn
+                finally:
+                    conn.rollback()
+                return
+        with self._lock:                        # the file is not in WAL mode: a read waits its turn
+            yield self._conn
+
+    def _read_only(self) -> sqlite3.Connection | None:
+        """The reading connection beside today's ``_conn``, or None when there can be none."""
+        if self._reader is not None and self._reader[0] is self._conn:
+            return self._reader[1]
+        self._close_reader()
+        if type(self._conn) is not SealedConnection:
+            return None
+        conn = None
+        try:
+            conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=self.BUSY_TIMEOUT_S,
+                                   factory=SealedConnection)
+            conn.execute("PRAGMA query_only=ON")
+            if conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
+                self._reader = (self._conn, conn)
+                return conn
+        except sqlite3.Error:
+            logger.warning("the checkpoint store has no second reader; reads wait for its writes", exc_info=True)
+        if conn is not None:
+            conn.close()
+        self._reader = (self._conn, None)
+        return None
+
+    def _close_reader(self) -> None:
+        reader, self._reader = self._reader, None
+        if reader is not None and reader[1] is not None:
+            reader[1].close()
+
     def close(self):
-        if self._conn:
-            self._conn.close()
-            self._conn = None
+        """Closing a connection that another thread is executing on ends the process, and the save
+        lane (H426) may still be at it. One that a disk holds longer than this stays open: it is
+        the process's end that closes it."""
+        with self._read_lock:
+            self._close_reader()
+        if not self._lock.acquire(timeout=self.CLOSE_WAIT_S):
+            logger.warning("the session database was still being written when it was to be closed")
+            return
+        try:
+            if self._conn:
+                self._conn.close()
+                self._conn = None
+        finally:
+            self._lock.release()

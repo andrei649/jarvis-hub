@@ -7,7 +7,8 @@
   project's HEAD (or the named local branch). From the next turn the session reads the
   project from there and its file tools resolve inside it; nothing else moves.
 * ``/worktree off`` moves the conversation back; the tree is kept.
-* ``/worktree list`` classifies every tree of the project: age, size, verdict and why.
+* ``/worktree list`` classifies every tree of the project: age, size, verdict and why, and
+  names the conversation that holds it, or held it and no longer exists (``abandoned``).
 * ``/worktree prune [--apply] [--max-age <hours>]`` shows what a reclaim would remove
   (default) or removes it: only trees that are clean and pushed, never a protected branch,
   a locked tree or one in use; untracked scratch is archived first, never deleted.
@@ -20,7 +21,9 @@ and while this conversation is in plan mode.
 With ``autonomy.worktree_auto_reclaim`` on, :func:`opportunistic_reclaim` runs the same prune on
 the autonomy tick, at most hourly, for trees older than ``autonomy.worktree_reclaim_max_age_hours``
 — only when the approval mode is not ``off`` and, with the Action Kernel on, only with a
-``file.write`` grant (the reversible tier: clean, pushed, scratch archived).
+``file.write`` grant. It takes less than ``--apply`` does (D23): only a tree Nerva made that is
+clean, pushed and free of untracked files, and that no conversation holds; an abandoned one
+waits for the owner.
 
 ``/delegations`` lists the durable delegation rows (H401) and ``/delegations collect``
 receives the finished results nobody has received yet — each exactly once, whichever
@@ -30,16 +33,20 @@ consumer (this command, the model's ``delegate_task`` collect, the HTTP claim) a
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import shlex
 import time
 from pathlib import Path
 from typing import Any
 
+from . import worktrees
+from .commands import note_outside_words
+
 logger = logging.getLogger("jarvis.worktree_commands")
 
 WORKTREE_USAGE = ("Usage: /worktree new [name] [--from <branch>] · /worktree off · /worktree status · "
-                  "/worktree list · /worktree prune [--apply] [--max-age <hours>]")
+                  "/worktree list · /worktree prune [--apply] [--max-age <hours>] [--branches]")
 DELEGATIONS_USAGE = "Usage: /delegations [list] · /delegations collect"
 RECLAIM_INTERVAL_SECONDS = 3600.0
 DEFAULT_RECLAIM_MAX_AGE_HOURS = 72
@@ -52,7 +59,6 @@ def _session(orch: Any) -> str:
 
 def _project(orch: Any) -> tuple[Path | None, str]:
     """``(the project's primary checkout, "")`` or ``(None, why not)``."""
-    from . import worktrees
     from .file_tools import FileScope
 
     getter = getattr(orch, "get_setting", None)
@@ -72,6 +78,100 @@ def _project(orch: Any) -> tuple[Path | None, str]:
     except Exception:  # noqa: BLE001
         return None, "the owner's file roots could not be read"
     return repo, ""
+
+
+def _inside(tree: Path, place: Any) -> bool:
+    """Whether *place* (a folder or file) is *tree* or lies in it."""
+    if not place:
+        return False
+    found = Path(place).expanduser().resolve()
+    return found == tree or tree in found.parents
+
+
+class HubOwners(worktrees.Owners):
+    """What this hub knows about who holds a tree (D23): its saved conversations, its
+    sub-agents, the calls waiting for an answer, the editors' folders, the owner's project
+    folder and the checkout the hub itself runs from. A read that fails raises, and the
+    tree is then kept."""
+
+    def __init__(self, orch: Any) -> None:
+        self._orch = orch
+        self._children: list[dict] = []
+        self._waiting: set[Path] = set()
+        self._failed = True                      # nothing is known before the first refresh
+
+    def refresh(self) -> None:
+        self._children, self._waiting = [], set()
+        self._failed = False
+        queue = getattr(self._orch, "autonomy_queue", None)
+        try:
+            if callable(getattr(queue, "delegation_trees", None)):
+                self._children = queue.delegation_trees()
+            self._waiting = worktrees.waiting_paths(queue)
+        except Exception:  # noqa: BLE001 - held() raises on it
+            logger.warning("the queue could not be read for its worktrees", exc_info=True)
+            self._failed = True
+
+    def state(self, session_id: str, record: dict) -> str:
+        store = getattr(self._orch, "checkpoints", None)
+        if getattr(store, "_conn", None) is None:
+            return "unknown"
+        if session_id == getattr(self._orch, "session_id", None):
+            return "open"
+        try:
+            row = store.session_row(session_id)
+        except Exception:  # noqa: BLE001 - not known is not deleted
+            logger.warning("whether a worktree's conversation still exists could not be read", exc_info=True)
+            return "unknown"
+        if row is None:
+            # A tree bound before its chat was first saved says so: absence proves nothing then.
+            return "unknown" if record.get("saved") is False else "deleted"
+        try:
+            meta = json.loads(row.get("metadata") or "{}")
+        except ValueError:
+            meta = {}
+        return "archived" if isinstance(meta, dict) and meta.get("archived_at") else "open"
+
+    def made_for(self, path: Path) -> str | None:
+        parents = {row["child_session"]: row["parent_session"] for row in self._children}
+        session = next((row["parent_session"] for row in self._children
+                        if Path(row["path"]).resolve() == path), None)
+        for _ in range(16):                      # a sub-agent's own sub-agent belongs to its parent's chat
+            if session not in parents:
+                break
+            session = parents[session]
+        return session or None
+
+    def held(self, path: Path) -> str | None:
+        if self._failed:
+            raise RuntimeError("the approval queue could not be read")
+        users = {row["status"] for row in self._children if Path(row["path"]).resolve() == path}
+        if "running" in users:
+            return "in_use"
+        # H491: a sub-agent that waits for the owner goes on in this same tree.
+        if "waiting" in users or worktrees.waits_for(path, self._waiting):
+            return "waiting_for_approval"
+        getter = getattr(self._orch, "get_setting", None)
+        if _inside(path, getter("llm.project_dir", "") if callable(getter) else ""):
+            return "project_folder"
+        from .acp.sessions import open_folders
+
+        if any(_inside(path, folder) for folder in open_folders()):
+            return "in_use"
+        return "hub_checkout" if _inside(path, __file__) or _inside(path, Path.cwd()) else None
+
+
+def _who(row: dict) -> str:
+    """Who a tree belongs to, for its line; ids only (a title is a model's text)."""
+    sessions = row.get("sessions") or []
+    if row.get("abandoned"):
+        gone = ", ".join(s["id"] for s in sessions) or f"{row['made_for']['id']} (its sub-agent made it)"
+        return f" — abandoned: conversation {gone} no longer exists"
+    holders = [s["id"] + (" (archived)" if s["state"] == "archived" else "")
+               for s in sessions if s["state"] != "deleted"]
+    if holders:
+        return f" — held by conversation {', '.join(holders)}"
+    return f" — made by a sub-agent of conversation {row['made_for']['id']}" if row.get("made_for") else ""
 
 
 def _age(seconds: Any) -> str:
@@ -94,6 +194,24 @@ def _size(value: Any) -> str:
     return f"{value}TB"
 
 
+def _landed(row: dict) -> str:
+    """Whether the branch's work is in the trunk, for its line (H053)."""
+    trunk = row.get("trunk") or "the main branch"
+    said = {worktrees.MERGED: f" — merged into {trunk}",
+            worktrees.SQUASH_MERGED: f" — merged into {trunk} as one commit",
+            worktrees.NOT_MERGED: f" — not merged into {trunk}"}.get(row.get("merged"), "")
+    if row.get("merged") == worktrees.NOT_MERGED and row.get("unpushed") == 0:
+        said += "; its commits are on the remote, as last fetched"
+    if row.get("removed") and row.get("branch_deleted") is False:
+        said += f"; the branch {row['branch']} is kept"
+    return said
+
+
+def _branch_row(row: dict) -> str:
+    done = " — removed" if row["removed"] else ""
+    return f"- branch {row['branch']}: {row['verdict']}{_landed(row)}{done}"
+
+
 def _row(row: dict, repo: Path) -> str:
     try:
         shown = str(Path(row["path"]).relative_to(repo)) or "."
@@ -106,13 +224,12 @@ def _row(row: dict, repo: Path) -> str:
         # H053: the preview says what --apply would keep: these files go to an archive first.
         planned = f" — {row.get('untracked')} untracked file(s) would be archived first"
     return (f"- {shown} [{row.get('branch') or 'detached'}] age {_age(row.get('age_seconds'))}, "
-            f"{_size(row.get('size_bytes'))}: {row.get('verdict')} ({row.get('reason')}){removed}{archive}"
+            f"{_size(row.get('size_bytes'))}: {row.get('verdict')} ({row.get('reason')}){_who(row)}{_landed(row)}"
+            f"{removed}{archive}"
             f"{planned}")
 
 
 async def worktree_command(ctx: Any) -> str:
-    from . import worktrees
-
     orch = ctx.orch
     try:
         argv = shlex.split(ctx.args or "")
@@ -130,7 +247,7 @@ async def worktree_command(ctx: Any) -> str:
         return f"No worktree: {why}."
     if action == "list":
         try:
-            rows = await asyncio.to_thread(worktrees.classify_all, repo)
+            rows = await asyncio.to_thread(worktrees.classify_all, repo, owners=HubOwners(orch))
         except worktrees.WorktreeRefused as exc:
             return str(exc)
         return "\n".join([f"Worktrees of {repo}:", *(_row(r, repo) for r in rows)])
@@ -148,11 +265,13 @@ async def worktree_command(ctx: Any) -> str:
     if action == "new":
         return await _new(orch, session, repo, argv)
     if action == "prune":
-        apply, max_age = False, 0.0
+        apply, max_age, branches = False, 0.0, False
         while argv:
             word = argv.pop(0)
             if word == "--apply":
                 apply = True
+            elif word == "--branches":
+                branches = True
             elif word == "--max-age" and argv:
                 try:
                     max_age = max(0.0, float(argv.pop(0)))
@@ -162,18 +281,31 @@ async def worktree_command(ctx: Any) -> str:
                 return WORKTREE_USAGE
         try:
             report = await asyncio.to_thread(worktrees.prune, repo, min_age_seconds=max_age * 3600,
-                                             apply=apply)
+                                             apply=apply, owners=HubOwners(orch))
+            loose = await asyncio.to_thread(worktrees.merged_branches, repo, apply=apply) if branches else []
         except worktrees.WorktreeRefused as exc:
             return str(exc)
         head = (f"Reclaimed {report['removed']} tree(s):" if apply
                 else "What /worktree prune --apply would do (nothing was removed):")
-        return "\n".join([head, *(_row(r, repo) for r in report["trees"])])
+        return "\n".join([head, *(_row(r, repo) for r in report["trees"]), *map(_branch_row, loose)])
     return WORKTREE_USAGE
 
 
-async def _new(orch: Any, session: str, repo: Path, argv: list[str]) -> str:
-    from . import worktrees
+def _is_saved(orch: Any, session: str) -> bool:
+    """Save the conversation that takes a tree (a new chat may have no row yet), so that its
+    absence later means it was deleted (D23). False when the store could not."""
+    store = getattr(orch, "checkpoints", None)
+    if getattr(store, "_conn", None) is None:
+        return False
+    try:
+        store.create_session_record(session)
+        return store.session_row(session) is not None
+    except Exception:  # noqa: BLE001 - not known: the tree stays held
+        logger.warning("whether this conversation is saved could not be read", exc_info=True)
+        return False
 
+
+async def _new(orch: Any, session: str, repo: Path, argv: list[str]) -> str:
     name, base = None, "HEAD"
     while argv:
         word = argv.pop(0)
@@ -196,7 +328,7 @@ async def _new(orch: Any, session: str, repo: Path, argv: list[str]) -> str:
         return f"No worktree was made: {exc}"
     await asyncio.to_thread(worktrees.set_session_tree, session, {
         "path": tree.path, "repo": str(repo), "branch": branch, "base": tree.head,
-        "created_at": time.time()})
+        "created_at": time.time(), "saved": await asyncio.to_thread(_is_saved, orch, session)})
     logger.info("session %s moved into worktree %s", session[:80], tree.path)
     return (f"This conversation now works in its own tree: {tree.path} on {branch} "
             f"(from {base}). From the next message its file tools and project context are there. "
@@ -209,8 +341,6 @@ async def opportunistic_reclaim(orch: Any, *, authorizer: Any = None, now: float
     ``autonomy.worktree_auto_reclaim`` on, the approval mode not off, no e-stop, and — kernel on —
     a ``file.write`` grant. Returns the prune report, or None when it did not run."""
     global _last_reclaim
-    from . import worktrees
-
     getter = getattr(orch, "get_setting", None)
     if not callable(getter) or getter("autonomy.worktree_auto_reclaim", False) is not True:
         return None
@@ -249,7 +379,7 @@ async def opportunistic_reclaim(orch: Any, *, authorizer: Any = None, now: float
         hours = float(DEFAULT_RECLAIM_MAX_AGE_HOURS)
     try:
         report = await asyncio.to_thread(worktrees.prune, repo, min_age_seconds=max(1.0, hours) * 3600,
-                                         apply=True)
+                                         apply=True, owners=HubOwners(orch), automatic=True)
     except Exception:  # noqa: BLE001
         logger.warning("worktree reclaim failed", exc_info=True)
         return None
@@ -259,17 +389,22 @@ async def opportunistic_reclaim(orch: Any, *, authorizer: Any = None, now: float
 
 
 def _delegation_line(row: dict) -> str:
+    note_outside_words()               # H443: the goal is what a model asked for
     goal = " ".join(str(row.get("goal") or "").split())[:90]
     flags = []
     if row.get("stalled_at") and row.get("status") == "running":
         flags.append("stalled")
     if row.get("background"):
         flags.append("background")
+    if row.get("status") == "waiting":         # H491: the requests it waits for
+        asked = (row.get("result") or {}).get("pending_approvals") or []
+        flags.append("your answer to " + ", ".join(f"#{a.get('task_id')}" for a in asked if isinstance(a, dict)))
     tail = f" [{', '.join(flags)}]" if flags else ""
     return f"- {row.get('spawn_id')} ({row.get('kind')}) {row.get('status')}{tail}: {goal}"
 
 
 def _delivery(row: dict) -> str:
+    note_outside_words()               # H443: a sub-agent's own account
     result = row.get("result") if isinstance(row.get("result"), dict) else {}
     lines = [f"{row.get('spawn_id')} — {row.get('kind')} — {row.get('status')}: "
              + " ".join(str(row.get("goal") or "").split())[:120]]
@@ -277,6 +412,10 @@ def _delivery(row: dict) -> str:
         lines.append(str(result.get("output") or "").strip()[:4000] or "(no text)")
     else:
         lines.append(f"error: {result.get('error') or 'failed'} {str(result.get('detail') or '')[:300]}".strip())
+    decided = [d for d in result.get("decisions") or [] if isinstance(d, dict)]
+    if decided:                        # H491: what it went on from
+        lines.append("It went on after: " + "; ".join(
+            f"#{d.get('task_id')} {str(d.get('outcome') or '?')}" for d in decided) + ".")
     tree = result.get("worktree") if isinstance(result.get("worktree"), dict) else row.get("worktree")
     if isinstance(tree, dict) and tree.get("branch") and tree.get("kept"):
         files = ", ".join(tree.get("changed_files") or [])[:300]
@@ -296,7 +435,8 @@ async def delegations_command(ctx: Any) -> str:
         rows = await asyncio.to_thread(queue.delegation_list, limit=15)
         if not rows:
             return "No sub-agent has run yet."
-        undelivered = sum(1 for r in rows if r.get("delivered_at") is None and r.get("status") != "running")
+        undelivered = sum(1 for r in rows if r.get("delivered_at") is None
+                          and r.get("status") not in ("running", "waiting", "resumed"))
         tail = f"\n{undelivered} finished result(s) not received yet: /delegations collect." if undelivered else ""
         return "\n".join(["Recent sub-agents (newest first):", *(_delegation_line(r) for r in rows)]) + tail
     if action == "collect":

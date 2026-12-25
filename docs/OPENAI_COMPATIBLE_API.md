@@ -105,8 +105,8 @@ another key's.
 **Instructions.** The app's system prompt is given to Nerva when a conversation starts and
 again only when it changes, so it is not stored with every message.
 
-**Commands.** `/new`, `/reset`, `/undo`, `/retry`, `/rollback` and `/resume` act on the HUD's
-own conversation, so the API refuses them (`400 unsupported_command`); start a new conversation
+**Commands.** `/new`, `/reset`, `/undo`, `/retry`, `/rollback`, `/resume`, `/branch`, `/open`,
+`/compress` and `/topic` act on the HUD's own conversation, so the API refuses them (`400 unsupported_command`); start a new conversation
 in the app instead. A guest key may run only `/help`, `/whoami` and the commands
 `commands.user_allowed_commands` lists under `"openai_api"` (a `"*"` entry does not cover it).
 
@@ -137,7 +137,7 @@ Errors use OpenAI's format, `{"error": {"message", "type", "param", "code"}}`:
 | 404 | `model_not_found` | Use `nerva` or a name from `/v1/models`. |
 | 409 | `conversation_busy` | Nerva is still answering the previous message in this conversation. |
 | 502 | `agent_incomplete` | The turn failed. Nerva reports it as an error, not as the answer. |
-| 503 | `model_unavailable` | No language model is loaded in Nerva. |
+| 503 | `model_unavailable` | No language model is loaded in Nerva, or the model set for the turn cannot answer. The message says which. |
 
 ## Not supported yet
 

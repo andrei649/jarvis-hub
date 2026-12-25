@@ -7,6 +7,8 @@ orchestrator (`orch.jobs`); a hub without one answers 503 honestly.
 
 from __future__ import annotations
 
+import asyncio
+import sqlite3
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -17,7 +19,7 @@ from agents.core.app_state import get_orch
 from agents.core.autonomy.jobs_dispatch import IdempotencyKeyReused
 from agents.core.routers._component import require_component
 from agents.core.routers._deps import admin_guard
-from agents.core.web_helpers import nocache_json
+from agents.core.web_helpers import shown_json
 
 router = APIRouter(tags=["jobs"])
 
@@ -82,11 +84,13 @@ async def _guard_pin(options: Any, body, before: Any = None) -> JSONResponse | N
     job already has. The response to send instead (409 / 503), or None to go on."""
     import asyncio
 
+    from agents.core.llm import local_fitness
     from agents.core.llm import selection_guards as sg
 
     choices = sg.choices_from_job(options)
     if not choices or choices == sg.choices_from_job(before):
         return None
+    await local_fitness.prepare(choices)
     try:
         findings = sg.enforce(choices, confirm_expensive=body.confirm_expensive,
                               acknowledge_training=body.acknowledge_training)
@@ -113,9 +117,12 @@ async def jobs_list():
                 if (receipt := runner.store.dispatch.get(row["id"])) is not None]
     pending = runner.store.proposals.list()
     # Older clients label every item in proposals as a new, local-only job.
-    return nocache_json({"jobs": [_job_view(runner, job) for job in runner.store.list()], "scheduler": runner.snapshot(),
+    return shown_json({"jobs": [_job_view(runner, job) for job in runner.store.list()], "scheduler": runner.snapshot(),
                          "requests": requests, "proposals": [p for p in pending if "operation" not in p],
-                         "change_proposals": [p for p in pending if "operation" in p],
+                         "change_proposals": [p for p in pending if p.get("operation") in ("edit", "pause")],
+                         # A page loaded before these existed would show them as a new job to accept.
+                         "operation_proposals": [p for p in pending
+                                                 if p.get("operation") not in (None, "edit", "pause")],
                          "unread_inbox_count": runner.store.outputs.unread_count()})
 
 
@@ -123,7 +130,7 @@ async def jobs_list():
 async def jobs_blueprints():
     from agents.core.autonomy.jobs import blueprint_catalog
 
-    return nocache_json({"blueprints": blueprint_catalog()})
+    return shown_json({"blueprints": blueprint_catalog()})
 
 
 def _replay_creation(runner, bound, payload_hash):
@@ -146,14 +153,14 @@ def _replay_creation(runner, bound, payload_hash):
     confirmation = f"Job already created; current schedule: {job.schedule_text} ({job.cron})"
     if first:
         confirmation += f"; first run {first['status'].replace('_', ' ')}"
-    result = nocache_json({"ok": True, "replayed": True, "job": _job_view(runner, job),
+    result = shown_json({"ok": True, "replayed": True, "job": _job_view(runner, job),
                            "first_run": first, "confirmation": confirmation})
     result.headers["Idempotent-Replayed"] = "true"
     return result
 
 def _created(runner, job, first_run, confirmation):
     # H687 — the first-run receipt (queued now) or null when the job waits for its cadence.
-    return nocache_json({"ok": True, "job": _job_view(runner, job), "first_run": first_run,
+    return shown_json({"ok": True, "job": _job_view(runner, job), "first_run": first_run,
                          "confirmation": confirmation}, status_code=201)
 
 
@@ -187,9 +194,13 @@ async def jobs_create(body: JobCreateBody, request: Request):
         return _replay_creation(runner, bound, payload_hash)
     try:
         if body.blueprint:
-            name, schedule_text, action = instantiate_blueprint(body.blueprint, body.params)
+            params = dict(body.params or {})
+            if body.schedule_text is not None:
+                if params.get("schedule_text") is not None:
+                    return _refused("schedule_text is given twice: beside params and inside them")
+                params["schedule_text"] = body.schedule_text
+            name, schedule_text, action = instantiate_blueprint(body.blueprint, params)
             name = body.name or name
-            schedule_text = body.schedule_text or schedule_text
         else:
             if not body.name or not body.schedule_text or body.action is None:
                 return _refused("name, schedule_text and action are required (or a blueprint)")
@@ -214,7 +225,7 @@ async def jobs_create(body: JobCreateBody, request: Request):
 class ProposalDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    decision: Literal["accept", "dismiss", "edit", "pause"]
+    decision: Literal["accept", "dismiss", "edit", "pause", "resume", "remove", "run"]
 
 
 @router.post("/api/jobs/proposals/{proposal_id}", dependencies=[Depends(admin_guard)])
@@ -229,13 +240,14 @@ async def decide_job_proposal(proposal_id: str, body: ProposalDecision):
     try:
         if body.decision == "dismiss":
             if runner.store.proposals.dismiss(proposal_id):
-                return nocache_json({"ok": True, "dismissed": True})
+                return shown_json({"ok": True, "dismissed": True})
         elif body.decision == "accept":
             return _created(runner, *runner.accept_proposal(proposal_id))
         else:
             job, operation, replayed = runner.apply_change(proposal_id, body.decision)
-            return nocache_json({"ok": True, "operation": operation, "replayed": replayed,
-                                 "job": _job_view(runner, job)})
+            # A removed job has no view left; its id says which one the decision was about.
+            return shown_json({"ok": True, "operation": operation, "replayed": replayed,
+                                 "job": _job_view(runner, job) if job is not None else None})
     except JobCreateReplay as exc:
         return _replay_creation(runner, exc.receipt, proposal_id)
     except ProposalConflict as exc:
@@ -247,10 +259,52 @@ async def decide_job_proposal(proposal_id: str, body: ProposalDecision):
     return JSONResponse({"error": "proposal is no longer pending"}, status_code=404)
 
 
+class SuggestionDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["accept", "dismiss"]
+    #: The ``revision`` of the suggestion on screen; required to accept it.
+    revision: str | None = Field(default=None, max_length=64)
+
+
+@router.get("/api/jobs/suggestions", dependencies=[Depends(admin_guard)])
+async def jobs_suggestions():
+    """Filled-in blueprints Nerva offers. Reading them schedules nothing."""
+    runner = _runner()
+    return shown_json({"suggestions": runner.suggestions()}) if runner else _unavailable()
+
+
+@router.post("/api/jobs/suggestions/{key}", dependencies=[Depends(admin_guard)])
+async def decide_job_suggestion(key: str, body: SuggestionDecision):
+    """Accept once, or dismiss for good. The caller cannot change what is scheduled."""
+    from agents.core.autonomy.jobs_suggestions import SuggestionConflict
+
+    runner = _runner()
+    if runner is None:
+        return _unavailable()
+    try:
+        if body.decision == "dismiss":
+            runner.store.suggestions.dismiss(key)
+            return shown_json({"ok": True, "dismissed": True})
+        if not body.revision:
+            return _refused("send the revision of the suggestion you reviewed")
+        job, replayed, confirmation = runner.accept_suggestion(key, body.revision)
+    except KeyError:
+        return JSONResponse({"error": "no such suggestion"}, status_code=404)
+    except SuggestionConflict as exc:
+        return JSONResponse({"error": "suggestion_conflict", "detail": str(exc)}, status_code=409)
+    except ValueError as exc:
+        return _refused(str(exc))
+    if not replayed:
+        return _created(runner, job, None, confirmation)
+    return shown_json({"ok": True, "replayed": True, "job": _job_view(runner, job), "first_run": None,
+                         "confirmation": confirmation})
+
+
 @router.get("/api/jobs/doctor", dependencies=[Depends(admin_guard)])
 async def jobs_doctor():
     runner = _runner()
-    return nocache_json(runner.doctor()) if runner else _unavailable()
+    return shown_json(runner.doctor()) if runner else _unavailable()
 
 
 @router.get("/api/jobs/incidents", dependencies=[Depends(admin_guard)])
@@ -260,7 +314,7 @@ async def jobs_incidents(job_id: str | None = None,
     runner = _runner()
     if runner is None:
         return _unavailable()
-    return nocache_json({"incidents": runner.store.incidents.list(job_id=job_id, state=state,
+    return shown_json({"incidents": runner.store.incidents.list(job_id=job_id, state=state,
                                                                    limit=limit)})
 
 
@@ -272,7 +326,20 @@ async def jobs_incident_ack(incident_id: int):
     incident = runner.store.incidents.ack(incident_id)
     if incident is None:
         return JSONResponse({"error": "no such incident"}, status_code=404)
-    return nocache_json({"ok": True, "incident": incident})
+    return shown_json({"ok": True, "incident": incident})
+
+
+async def _with_files(rows: list[dict], run_key: str) -> list[dict]:
+    """H580: *rows* of runs, each with the files its reply handed over."""
+    from agents.core import reply_attachments
+
+    sources = [reply_attachments.run_source(row["job_id"], row[run_key]) for row in rows]
+    try:
+        kept = await asyncio.to_thread(reply_attachments.Store().of_sources, sources)
+    except (OSError, sqlite3.Error):
+        return rows                     # the runs are read all the same
+    return [{**row, "attachments": kept[source]["files"]} if kept.get(source, {}).get("files") else row
+            for row, source in zip(rows, sources, strict=True)]
 
 
 @router.get("/api/jobs/runs", dependencies=[Depends(admin_guard)])
@@ -282,7 +349,7 @@ async def jobs_runs_recent(job_id: str | None = None, limit: int = Query(default
     if runner is None:
         return _unavailable()
     runs, next_before = runner.store.runs_page(limit=limit, job_id=job_id, before=before)
-    return nocache_json({"runs": [run.as_dict() for run in runs], "next_before": next_before})
+    return shown_json({"runs": await _with_files([run.as_dict() for run in runs], "id"), "next_before": next_before})
 
 
 class JobDeliveryReview(BaseModel):
@@ -300,7 +367,7 @@ async def jobs_deliveries(job_id: str | None = None, open_only: bool = True,
     if runner is None:
         return _unavailable()
     rows = runner.store.deliveries.list(job_id=job_id, open_only=open_only, before=before, limit=limit + 1)
-    return nocache_json({"deliveries": [runner.text_delivery.public(row) for row in rows[:limit]],
+    return shown_json({"deliveries": [runner.text_delivery.public(row) for row in rows[:limit]],
                          "next_before": rows[limit - 1]["id"] if len(rows) > limit else None})
 
 
@@ -312,8 +379,8 @@ async def jobs_delivery_preview(delivery_id: int):
         return _unavailable()
     row = runner.store.deliveries.preview(delivery_id) if 0 < delivery_id < 2**63 else None
     if row is None:
-        return nocache_json({"error": "Pending text unavailable. Refresh deliveries."}, 409)
-    return nocache_json(row)
+        return shown_json({"error": "Pending text unavailable. Refresh deliveries."}, 409)
+    return shown_json(row)
 
 
 @router.post("/api/jobs/deliveries/{delivery_id}", dependencies=[Depends(admin_guard)])
@@ -323,12 +390,12 @@ async def jobs_review_delivery(delivery_id: int, body: JobDeliveryReview):
     if runner is None:
         return _unavailable()
     if not 0 < delivery_id < 2**63:
-        return nocache_json({"error": "Invalid delivery ID"}, 422)
+        return shown_json({"error": "Invalid delivery ID"}, 422)
     try:
         row = await runner.text_delivery.review(delivery_id, body.revision, body.action)
     except ValueError as exc:
-        return nocache_json({"error": str(exc)}, 409)
-    return nocache_json({"delivery": row})
+        return shown_json({"error": str(exc)}, 409)
+    return shown_json({"delivery": row})
 
 
 class JobInboxReadBody(BaseModel):
@@ -350,9 +417,9 @@ async def jobs_inbox_list(
         job_id=job_id,
         limit=limit,
     )
-    return nocache_json({
+    return shown_json({
         "unread_count": runner.store.outputs.unread_count(),
-        "items": items,
+        "items": await _with_files(items, "run_id"),
     })
 
 
@@ -365,7 +432,7 @@ async def jobs_inbox_mark_read(run_id: int, body: JobInboxReadBody | None = None
     updated = runner.store.outputs.mark_read(run_id, read=read_flag)
     if updated is None:
         return JSONResponse({"error": "no such inbox run"}, status_code=404)
-    return nocache_json({
+    return shown_json({
         "ok": True,
         "item": updated,
         "unread_count": runner.store.outputs.unread_count(),
@@ -414,7 +481,7 @@ async def jobs_inbox_continue(run_id: int, request: Request):
         if resumed:
             orch.session_id = existing_sid
             updated = runner.store.outputs.record_continuation(run_id, existing_sid) or item
-            return nocache_json({
+            return shown_json({
                 "ok": True,
                 "reused": True,
                 "session_id": existing_sid,
@@ -447,12 +514,15 @@ async def jobs_inbox_continue(run_id: int, request: Request):
             agent_id=str(item["agent_id"]),
             channel="web",
         )
+        note = getattr(orch, "_note_turn_taint", None)
+        if item["tainted"] and callable(note):
+            await note(sid, "web_or_file_or_image")     # H457: nothing is learned from it without the owner
         orch.session_id = sid
     finally:
         reset_turn_principal(token)
 
     updated = runner.store.outputs.record_continuation(run_id, sid) or item
-    return nocache_json({
+    return shown_json({
         "ok": True,
         "reused": False,
         "session_id": sid,
@@ -470,7 +540,7 @@ async def jobs_tick():
     if runner is None:
         return _unavailable()
     try:
-        return nocache_json({"runs":[r.as_dict() for r in await runner.tick()]})
+        return shown_json({"runs":[r.as_dict() for r in await runner.tick()]})
     except ValueError as exc:
         return JSONResponse({"error":str(exc)}, status_code=409)
 
@@ -494,7 +564,7 @@ async def jobs_notepad_keys(job_id: str, key: str | None = None):
         return _unavailable()
     try:
         if key is None:
-            return nocache_json({"entries": runner.store.notepad_kv.list(job_id)})
+            return shown_json({"entries": runner.store.notepad_kv.list(job_id)})
         value = runner.store.notepad_kv.get(job_id, key)
     except KeyError:
         return JSONResponse({"error": "no such job"}, status_code=404)
@@ -502,7 +572,7 @@ async def jobs_notepad_keys(job_id: str, key: str | None = None):
         return _refused(str(exc))
     if value is None:
         return JSONResponse({"error": "no such key"}, status_code=404)
-    return nocache_json({"entry": {"key": key, "value": value}})
+    return shown_json({"entry": {"key": key, "value": value}})
 
 
 @router.put("/api/jobs/{job_id}/notepad/keys", dependencies=[Depends(admin_guard)])
@@ -516,7 +586,7 @@ async def jobs_notepad_key_set(job_id: str, body: JobNotepadKeyBody):
         return JSONResponse({"error": "no such job"}, status_code=404)
     except ValueError as exc:
         return _refused(str(exc))
-    return nocache_json({"ok": True, "entry": {"key": body.key, "value": body.value}})
+    return shown_json({"ok": True, "entry": {"key": body.key, "value": body.value}})
 
 
 @router.delete("/api/jobs/{job_id}/notepad/keys", dependencies=[Depends(admin_guard)])
@@ -532,16 +602,22 @@ async def jobs_notepad_key_delete(job_id: str, key: str = Query(...)):
         return _refused(str(exc))
     if not removed:
         return JSONResponse({"error": "no such key"}, status_code=404)
-    return nocache_json({"ok": True, "key": key})
+    return shown_json({"ok": True, "key": key})
 
 
 @router.put("/api/jobs/{job_id}/notepad", dependencies=[Depends(admin_guard)])
 async def jobs_notepad(job_id: str, body: JobNotepadBody):
+    from agents.core.security.store_seal import MaskedEdit, restore_edit
+
     runner = _runner()
     if runner is None:
         return _unavailable()
     try:
-        return nocache_json({"ok":True,"job":runner.store.update(job_id, notepad=body.text).as_dict()})
+        before = runner.store.get(job_id)
+        text = restore_edit(before.notepad, body.text) if before is not None else body.text      # H495
+        return shown_json({"ok":True,"job":runner.store.update(job_id, notepad=text).as_dict()})
+    except MaskedEdit:
+        return _refused("the notes have [REDACTED:...] where there was no credential")
     except KeyError:
         return JSONResponse({"error":"no such job"},status_code=404)
 
@@ -554,7 +630,7 @@ async def jobs_get(job_id: str):
     job = runner.store.get(job_id)
     if job is None:
         return JSONResponse({"error": "no such job"}, status_code=404)
-    return nocache_json({"job": _job_view(runner, job), "runs": [run.as_dict() for run in runner.store.runs(job_id)]})
+    return shown_json({"job": _job_view(runner, job), "runs": [run.as_dict() for run in runner.store.runs(job_id)]})
 
 
 @router.patch("/api/jobs/{job_id}", dependencies=[Depends(admin_guard)])
@@ -575,16 +651,25 @@ async def jobs_edit(job_id: str, body: JobEditBody):
         guarded = await _guard_pin(body.options, body, getattr(current, "options", None))
         if guarded is not None:
             return guarded
+    from agents.core.security.store_seal import MaskedEdit, restore_edit
+
     try:
+        before = runner.store.get(job_id)
+        # H495: the screen that edits a job was shown it with its credentials masked.
+        name, action, options = (restore_edit((before.name, before.action, before.options), (
+            body.name, body.action, body.options)) if before is not None else (body.name, body.action, body.options))
         job = runner.edit(
-            job_id, name=body.name, schedule_text=body.schedule_text, action=body.action,
-            options=body.options, continuity=body.continuity, context_from=body.context_from,
+            job_id, name=name, schedule_text=body.schedule_text, action=action,
+            options=options, continuity=body.continuity, context_from=body.context_from,
         )
+    except MaskedEdit:
+        return _refused("the edit has [REDACTED:...] where there was no credential; write the credential "
+                        "itself there, or leave that field as it was")
     except KeyError:
         return JSONResponse({"error": "no such job"}, status_code=404)
     except ValueError as exc:
         return _refused(str(exc))
-    return nocache_json({"ok": True, "job": _job_view(runner, job)})
+    return shown_json({"ok": True, "job": _job_view(runner, job)})
 
 
 @router.get("/api/jobs/{job_id}/runs", dependencies=[Depends(admin_guard)])
@@ -596,7 +681,7 @@ async def jobs_runs(job_id: str, limit: int = 20,
     if not 1 <= limit <= 100:
         return _refused("run limit must be 1-100")
     runs, next_before = runner.store.runs_page(limit=limit, job_id=job_id, before=before)
-    return nocache_json({"runs": [run.as_dict() for run in runs], "next_before": next_before})
+    return shown_json({"runs": await _with_files([run.as_dict() for run in runs], "id"), "next_before": next_before})
 
 
 @router.post("/api/jobs/{job_id}/pause", dependencies=[Depends(admin_guard)])
@@ -608,7 +693,7 @@ async def jobs_pause(job_id: str, body: JobPauseBody | None = None):
         job = runner.pause(job_id, (body.reason if body and body.reason else "paused by the owner"))
     except KeyError:
         return JSONResponse({"error": "no such job"}, status_code=404)
-    return nocache_json({"ok": True, "job": _job_view(runner, job)})
+    return shown_json({"ok": True, "job": _job_view(runner, job)})
 
 
 @router.post("/api/jobs/{job_id}/resume", dependencies=[Depends(admin_guard)])
@@ -620,7 +705,7 @@ async def jobs_resume(job_id: str):
         job = runner.resume(job_id)
     except KeyError:
         return JSONResponse({"error": "no such job"}, status_code=404)
-    return nocache_json({"ok": True, "job": _job_view(runner, job)})
+    return shown_json({"ok": True, "job": _job_view(runner, job)})
 
 
 @router.post("/api/jobs/{job_id}/run", dependencies=[Depends(admin_guard)])
@@ -651,7 +736,7 @@ async def jobs_run(job_id: str, req: Request = None):
         return JSONResponse({"error": "idempotency_key_reused"}, status_code=409)
     except ValueError as exc:
         return _refused(str(exc))
-    return nocache_json({"ok": True, "pending": True, "request": receipt}, status_code=202)
+    return shown_json({"ok": True, "pending": True, "request": receipt}, status_code=202)
 
 
 @router.get("/api/jobs/{job_id}/requests/{request_id}", dependencies=[Depends(admin_guard)])
@@ -662,7 +747,7 @@ async def jobs_request(job_id: str, request_id: str):
     receipt = runner.store.dispatch.get(request_id)
     if receipt is None or receipt["job_id"] != job_id:
         return JSONResponse({"error": "no such request"}, status_code=404)
-    return nocache_json({"request": receipt})
+    return shown_json({"request": receipt})
 
 
 @router.delete("/api/jobs/{job_id}", dependencies=[Depends(admin_guard)])
@@ -672,4 +757,4 @@ async def jobs_delete(job_id: str):
         return _unavailable()
     if not runner.delete(job_id):
         return JSONResponse({"error": "no such job"}, status_code=404)
-    return nocache_json({"ok": True})
+    return shown_json({"ok": True})

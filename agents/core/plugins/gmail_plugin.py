@@ -11,13 +11,21 @@ import base64
 from email.mime.text import MIMEText
 from typing import Optional
 
+from ..connector_failures import OTHER, ConnectorRefused, clear_failures, connector_io
 from ..http_client import PluginHTTPClient
+from ..secret_refs import Configured
 from .oauth import (
     NotAuthenticated,
+    ask_google,
+    check_google_answer,
     clear_not_authenticated,
+    follow_google_sign_in,
     load_token,
     log_not_authenticated,
+    may_ask_again,
     refresh_google_token,
+    report_google_failure,
+    require_google_permission,
 )
 from ..resilience import resilient_call
 
@@ -25,6 +33,13 @@ logger = logging.getLogger("jarvis.plugins.gmail")
 
 
 class GmailPlugin:
+    # H272: written as a reference to a stored secret, it is read there at each use.
+    access_token = Configured(env="GMAIL_ACCESS_TOKEN")
+
+    # What follow_google_sign_in took from the stored sign-in, and when.
+    from_sign_in = ""
+    sign_in_mark: Optional[tuple] = None
+
     def __init__(self, access_token: str = ""):
         self.access_token = access_token
         self.api_base = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -40,21 +55,21 @@ class GmailPlugin:
         return {"Authorization": f"Bearer {self.access_token}"}
 
     async def _ensure_token(self):
-        if self.access_token:
-            return
-        token_data = load_token("google")
-        if token_data and token_data.get("access_token"):
-            self.access_token = token_data["access_token"]
+        if follow_google_sign_in(self, "gmail"):
             clear_not_authenticated("Gmail")
-            logger.info("Gmail: token restored from persistent store")
+            logger.info("Gmail: using the stored sign-in")
 
     async def _request(self, method: str, path: str, **kwargs):
         await self._ensure_token()
         if not self.access_token:
+            require_google_permission("gmail", "gmail", load_token("google"))
             raise NotAuthenticated(
                 "Gmail not authenticated — connect your Google account in Settings"
             )
-        return await self._do_request(method, path, **kwargs)
+        with connector_io():
+            resp = await self._do_request(method, path, **kwargs)
+        clear_failures("gmail")
+        return resp
 
     @resilient_call(
         max_retries=2,
@@ -65,20 +80,22 @@ class GmailPlugin:
         circuit_breaker_threshold=3,
         metrics_agent_id="gmail",
         metrics_backend="google-api",
+        final=(ConnectorRefused,),
+        may_repeat=may_ask_again,
     )
     async def _do_request(self, method: str, path: str, **kwargs):
         url = f"{self.api_base}{path}"
         headers = kwargs.pop("headers", {})
         headers.update(self._headers())
         for attempt in range(2):
-            resp = await self.client.request(method, url, headers=headers, **kwargs)
+            resp = await ask_google(self.client, method, url, "gmail", headers=headers, **kwargs)
             if resp.status_code == 401 and attempt == 0:
-                new_token = await refresh_google_token()
+                new_token = await refresh_google_token(asked_by="gmail")
                 if new_token:
-                    self.access_token = new_token
+                    self.access_token = self.from_sign_in = new_token
                     headers.update(self._headers())
                     continue
-            resp.raise_for_status()
+            check_google_answer(resp, "gmail", method)
             return resp
         return resp
 
@@ -102,11 +119,12 @@ class GmailPlugin:
             # is not a fault and must not be logged as one on every pass.
             log_not_authenticated(logger, "Gmail", e)
             return [{"error": f"Gmail error: {e}"}]
-        except Exception as e:
-            logger.error(f"Gmail list error: {e}")
-            return [{"error": f"Gmail error: {e}"}]
+        except Exception as e:  # noqa: BLE001 - every fault becomes a class (D24)
+            failure = report_google_failure(logger, e, "gmail")
+            return [{"error": str(failure), "failure": failure.public()}]
 
     async def get_message(self, message_id: str) -> Optional[dict]:
+        """The message's headers, None when Gmail no longer has it; other faults are raised."""
         try:
             resp = await self._request(
                 "GET", f"/messages/{message_id}",
@@ -121,12 +139,17 @@ class GmailPlugin:
                 "date": headers.get("Date", ""),
                 "snippet": data.get("snippet", ""),
             }
-        except Exception as e:
-            logger.error(f"Gmail get error: {e}")
-            return None
+        except NotAuthenticated:
+            raise
+        except Exception as e:  # noqa: BLE001 - every fault becomes a class (D24)
+            failure = report_google_failure(logger, e, "gmail")
+            if failure.failure_class == OTHER:
+                return None              # this one message is gone; the others can still be read
+            raise failure from None
 
     async def send_email(self, to: str, subject: str,
                          body: str, cc: str = "") -> bool:
+        """True when Gmail took the message; raises :class:`ConnectorFailure` when it did not."""
         try:
             msg = MIMEText(body)
             msg["To"] = to
@@ -135,11 +158,12 @@ class GmailPlugin:
                 msg["Cc"] = cc
             raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
             await self._request("POST", "/messages/send", json={"raw": raw})
-            logger.info(f"Email sent to {to}: {subject}")
+            logger.info("Gmail: message sent")
             return True
-        except Exception as e:
-            logger.error(f"Gmail send error: {e}")
-            return False
+        except NotAuthenticated:
+            raise
+        except Exception as e:  # noqa: BLE001 - every fault becomes a class (D24)
+            raise report_google_failure(logger, e, "gmail", writes=True) from None
 
     async def close(self):
         await self.client.close()

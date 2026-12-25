@@ -1,12 +1,13 @@
 """H496 — keep one identity's credentials out of another identity's turn.
 
-Every credential the hub holds belongs to one identity. Today there are two kinds of
+Every credential the hub holds belongs to one identity. There are three kinds of
 holder: **the owner** (provider keys, the Integrations panel's keys, MCP servers' OAuth
 tokens and secrets, a skill's setup values, the secret broker's handles, the configured
-web-search backends) and **the Workspace organisation** (its SMTP password, in its own
-store under ``<data>/business/secrets.enc``, never read by a hub turn). Guests — a
-non-admin HUD token, a paired chat-channel sender who is not the owner, a non-owner
-OpenAI-API key, the embedded widget — hold none.
+web-search backends), **the Workspace organisation** (its SMTP password, in its own
+store under ``<data>/business/secrets.enc``, never read by a hub turn) and **one guest**
+(a key of its own for a model provider, a cloud voice or a web-search backend:
+``guest_credentials``). A guest is a non-admin HUD token, a paired chat-channel sender who
+is not the owner, a non-owner OpenAI-API key or the embedded widget.
 
 A turn's credentials are resolved through the turn's principal, never through the
 process: :func:`turn_identity` places the bound principal and action origin with the
@@ -24,6 +25,13 @@ that is about to put an owner credential on the wire asks :func:`check` first:
 ``skill:<name>``           a skill command run with its stored setup values (H342)
 ``secret:<name>``          a ``{{secret:NAME}}`` handle the broker would inject
 =========================  ===========================================================
+
+:func:`resolve` answers whose credential a turn runs on: the guest's own first
+(:func:`own_value`), then the owner's when it was shared, else it refuses. The seams that
+can send a guest's own key are the key pool every provider adapter takes its key from
+(``llm/key_pools.turn_key``), ``plugins/websearch`` and ``voice/tts``; the others know the
+owner's credential alone and ask :func:`check`. Work the hub does for itself while a guest's
+turn runs (a title, a summary) is the hub's: :func:`hub_work` keeps it off the guest's key.
 
 The rule is the Hermes one made principal-shaped: the scope is **authoritative**. A
 guest turn's miss never falls through to the owner's store — it is refused with
@@ -57,7 +65,9 @@ import logging
 import re
 import threading
 import time
-from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -120,6 +130,39 @@ class TurnIdentity:
             return guest_key(key)
         except ValueError:
             return None
+
+
+@dataclass(frozen=True)
+class Resolved:
+    """Whose credential a turn runs on. ``value`` is set for a guest's own key only: the
+    owner's stays where its reader finds it (the pool, the environment, a store)."""
+
+    source: str        # owner | shared | guest
+    value: str | None = field(default=None, repr=False)
+
+
+SOURCE_OWNER = "owner"
+SOURCE_SHARED = "shared"
+SOURCE_GUEST = "guest"
+
+#: True while the hub does work of its own inside a turn (:func:`hub_work`).
+_HUB_WORK: ContextVar[bool] = ContextVar("credential_scope_hub_work", default=False)
+
+
+@contextmanager
+def hub_work():
+    """Within it the running turn's guest has no key of its own in use: a background call of the
+    hub is authorized as the hub's (``data_handling.auxiliary_request_scope``) and must not
+    spend, or be billed to, the account of the guest whose message it follows."""
+    token = _HUB_WORK.set(True)
+    try:
+        yield
+    finally:
+        _HUB_WORK.reset(token)
+
+
+def in_hub_work() -> bool:
+    return _HUB_WORK.get()
 
 
 def integration_key(kind: str, name: str) -> str:
@@ -383,8 +426,32 @@ def allowed(kind: str, name: str, *, principal: Any = None, origin: str | None =
     return guest is not None and f"{integration}{GUEST_SEPARATOR}{guest}" in shares
 
 
+def own_value(kind: str, name: str, *, principal: Any = None, origin: str | None = None) -> str | None:
+    """The key this turn's guest holds for the integration itself, or None: for the owner, the
+    hub's own work, a guest its channel names no sender for and one that holds none. Raises
+    (a :class:`CredentialNotShared`) when the hub's record of it cannot be read."""
+    if in_hub_work():
+        return None
+    guest = turn_identity(principal, origin).guest
+    if guest is None:
+        return None
+    from .guest_credentials import value
+
+    return value(kind, name, guest)
+
+
+def resolve(kind: str, name: str, *, principal: Any = None, origin: str | None = None) -> Resolved:
+    """Whose credential this turn uses for the integration: a guest's own first, then the
+    owner's when shared with it. Raises :class:`CredentialNotShared` when it has neither."""
+    own = own_value(kind, name, principal=principal, origin=origin)
+    if own is not None:
+        return Resolved(SOURCE_GUEST, own)
+    check(kind, name, principal=principal, origin=origin)
+    return Resolved(SOURCE_SHARED if turn_identity(principal, origin).is_guest else SOURCE_OWNER)
+
+
 def check(kind: str, name: str, *, principal: Any = None, origin: str | None = None) -> None:
-    """Raise :class:`CredentialNotShared` when this turn may not use the credential."""
+    """Raise :class:`CredentialNotShared` when this turn may not use the owner's credential."""
     if allowed(kind, name, principal=principal, origin=origin):
         return
     try:
@@ -401,15 +468,18 @@ def check(kind: str, name: str, *, principal: Any = None, origin: str | None = N
 
 def describe() -> dict:
     """The posture the security page and support bundles show."""
-    return {"kinds": list(KINDS), "shares": list_shares(),
-            "rule": "guest turns use no owner credential unless the owner shares that integration "
-                    "with every guest or with that one guest"}
+    from . import guest_credentials
+
+    return {"kinds": list(KINDS), "shares": list_shares(), "guest_keys": guest_credentials.describe(),
+            "rule": "a guest's turn uses the key that guest holds itself; it uses no owner credential "
+                    "unless the owner shares that integration with every guest or with that one guest"}
 
 
 __all__ = [
     "CredentialNotShared", "GUEST_SEPARATOR", "IDENTITY_GUEST", "IDENTITY_OWNER",
     "IDENTITY_SYSTEM", "KINDS", "KIND_MCP", "KIND_PROVIDER", "KIND_SECRET", "KIND_SKILL",
-    "KIND_WEB_SEARCH", "REASON", "TurnIdentity", "allowed", "check", "describe", "grant_key",
-    "guest_key", "integration_key", "is_shared", "list_shares", "parse_grant",
-    "parse_integration", "share", "turn_identity", "unshare",
+    "KIND_WEB_SEARCH", "REASON", "Resolved", "SOURCE_GUEST", "SOURCE_OWNER", "SOURCE_SHARED",
+    "TurnIdentity", "allowed", "check", "describe", "grant_key", "guest_key", "hub_work",
+    "in_hub_work", "integration_key", "is_shared", "list_shares", "own_value", "parse_grant",
+    "parse_integration", "resolve", "share", "turn_identity", "unshare",
 ]

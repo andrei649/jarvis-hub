@@ -36,7 +36,7 @@ from agents.core.env_config import env_flag, env_float, env_int, env_list, env_s
 from . import confine
 from .client import LspClient, LspError, kill_group
 from .diff import clean, introduced
-from .profiles import ProfileRefused, profile
+from .profiles import END_MARKS, ProfileRefused, profile
 from .registry import SERVERS, ServerSpec, candidates_for, spec
 from .trust import TrustStore, git_root
 
@@ -247,7 +247,8 @@ class LspManager:
                 raise LspError(exc.reason) from None
             new = LspClient(row.id, argv, root=root, env=env, isolation=isolation,
                             preexec=confine.preexec(), timeout=self.timeout, cwd=state,
-                            init_options=init_options, settings=settings)
+                            init_options=init_options, settings=settings,
+                            end_mark=state / END_MARKS[row.id] if row.id in END_MARKS else None)
             try:
                 await asyncio.wait_for(new.start(), self.timeout * INIT_TIMEOUT_FACTOR)
             except (TimeoutError, LspError, OSError) as exc:

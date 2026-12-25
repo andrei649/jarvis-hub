@@ -96,7 +96,7 @@ DEFAULT_RESULT_WAIT = 120.0
 DEFAULT_LEASE_INTERVAL = 60.0
 #: Hub commands an editor thread does not offer: they move the hub's conversation, and in
 #: an editor a fresh conversation is a fresh thread.
-_SESSION_COMMANDS = frozenset({"new", "reset", "undo"})
+_SESSION_COMMANDS = frozenset({"new", "reset", "undo", "retry", "branch", "open", "topic"})
 _COMMAND_RE = re.compile(r"^/([A-Za-z][A-Za-z0-9_]*)(?:\s|$)")
 _MCP_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,32}\Z")
 _ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
@@ -338,6 +338,11 @@ class AcpServer:
                 continue
             kind = "user_message_chunk" if row.get("role") == "user" else "agent_message_chunk"
             await self._notify(session, {"sessionUpdate": kind, "content": {"type": "text", "text": text}})
+            cut = row.get("interrupted_reply")
+            if isinstance(cut, dict):           # H678
+                words = render.safe_block(cut.get("text"), MAX_REPLAY_CHARS)
+                await self._say(session, f"{words}\n\n(This reply was cut off here.)\n\n" if words
+                                else "(The reply to this message was cut off. None of its text is kept.)\n\n")
 
     async def _list_sessions(self, params: Any) -> dict[str, Any]:
         params = params if isinstance(params, dict) else {}
@@ -561,8 +566,20 @@ class AcpServer:
                     continue
                 await self._say(session, _hub_refusal("The hub refused this turn", exc))
                 return None
+        if end is None and not session.cancel.is_set():
+            # H177: the connection was lost for good, or the hub that ran the turn is gone.
+            await self._say(session, ("\n\n" if streamed["any"] else "")
+                            + "The hub's reply stopped before its end, so it may be incomplete. The request was "
+                              "not sent again; check what it did before you repeat it.")
         if end and not streamed["any"] and isinstance(end.get("text"), str) and end["text"]:
             await self._say(session, end["text"])
+        names = [render.safe_line(row.get("name"), 120) for row in (end or {}).get("attachments") or []
+                 if isinstance(row, dict)]
+        if names:       # H580: an editor gets text only
+            await self._say(session, f"\n\nAttached: {', '.join(names)}. Open this conversation in Nerva to see or save it.")
+        for notice in (end or {}).get("notices") or []:
+            if isinstance(notice, dict) and notice.get("code") == "attachment_refused":
+                await self._say(session, "\n\n" + render.safe_line(notice.get("text"), 1000))
         for call_id, state in list(session.tool_calls.items()):
             if state in ("pending", "in_progress"):
                 # The turn ended (or was cancelled) with this call unfinished.

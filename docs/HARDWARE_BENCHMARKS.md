@@ -12,10 +12,40 @@
 
 ## How to measure (reproducible)
 
-Load the model in LM Studio/Ollama, then run one deterministic chat turn and read the reported
-tokens/sec (or use `scripts/install_smoke.py` for a boot+turn baseline). Record: model + quant,
-context length, first-token latency, steady tokens/sec, and whether the deep-think slot was on.
-Keep the prompt fixed across tiers so the numbers compare.
+Install the model in Ollama or LM Studio, close games and other programs that use the card, then run
+this from the Nerva folder:
+
+```
+python scripts/bench_local_model.py --model qwen2.5:7b
+```
+
+It prints the finished row for the table below and writes `nerva-bench-qwen2.5-7b.json`. Send back both.
+The script needs only Python. It talks only to Ollama or LM Studio on this computer, downloads nothing
+and writes down no user name, computer name or folder.
+
+- **What it asks:** one fixed question, answered in at most 200 tokens. The first answer loads the
+  model and is not counted; the next 10 are. The question is short and stays the same, so a long
+  conversation waits longer for its first token than this number says.
+- **First-token:** the middle and the 95th percentile of the counted answers. A model that thinks first
+  is timed to its first thought. For Ollama it is the script's clock, for LM Studio the server's own.
+- **Tokens/sec:** the middle of the server's own rates, thoughts included.
+- **Deep slot:** `off` when no other model was loaded, otherwise how many were.
+- **Verdict:** where the model ran, then `comfortable to chat` (at least 15 tokens a second and at most
+  2 seconds to the first), `usable, slow` (at least 5, and at most 10 seconds) or `too slow to chat`.
+  `split` means that part of the model ran on the processor, which is much slower than the card.
+
+**LM Studio** does not report how much of the model is on the card. Add the layers from its load
+settings, for example `--gpu-layers 28/28`. If the card holds clearly less than the size of the model file,
+the row never says `100% GPU`, whatever was typed. Turn LM Link off first: it can run the model on another computer.
+
+**A card that is not detected** (for example AMD on Windows) is named with
+`--card "Radeon RX 7800 XT" --vram-gb 16`. A server on another port needs `--url http://127.0.0.1:<port>`;
+an address that is not this computer is refused, and so is a model that Ollama runs in its cloud.
+
+The same script says whether a draft model helps (`--compare`) and whether Ollama serves two requests at once
+(`--overlap`); both are explained in [GPU_RUNBOOK.md](GPU_RUNBOOK.md).
+
+`scripts/install_smoke.py` answers another question: whether a fresh install starts and replies.
 
 ## Local model throughput by VRAM
 

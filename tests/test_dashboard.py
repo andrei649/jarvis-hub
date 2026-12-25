@@ -42,7 +42,7 @@ class _QueueTask:
         for key, value in raw_fields.items():
             setattr(self, key, value)
 
-    def to_dict(self) -> dict:
+    def to_view(self) -> dict:
         return dict(self._data)
 
 
@@ -324,7 +324,7 @@ def test_tasks_have_required_react_fields(monkeypatch):
     """When real tasks exist, they must include the required React HUD fields."""
     m = _simple_orch()
     real_task = MagicMock()
-    real_task.to_dict.return_value = {
+    real_task.to_view.return_value = {
         "id": "t-1", "agent_id": "jarvis", "kind": "analysis",
         "title": "Test task", "status": "done", "state": "done",
         "owner": "jarvis", "label": "Test task", "project": "Autonomy",
@@ -343,7 +343,7 @@ def test_tasks_user_tier_never_ships_payload_or_result(monkeypatch):
     never reach this surface. Titles/decisions/status only."""
     m = _simple_orch()
     real_task = MagicMock()
-    real_task.to_dict.return_value = {
+    real_task.to_view.return_value = {
         "id": "t-9", "agent_id": "jarvis", "kind": "channel.reply",
         "title": "Reply to Bob", "status": "done", "decision": "accept",
         "payload": {"to": "bob@x.com", "text": "the merger closes Friday"},
@@ -363,7 +363,7 @@ def test_tasks_real_tasks_have_valid_state(monkeypatch):
     """When real tasks exist, their state field must be a valid state value."""
     m = _simple_orch()
     real_task = MagicMock()
-    real_task.to_dict.return_value = {
+    real_task.to_view.return_value = {
         "id": "t-2", "agent_id": "friday", "kind": "report",
         "title": "Security scan", "status": "running", "state": "running",
         "owner": "friday", "label": "Security scan", "project": "Security",
@@ -378,7 +378,7 @@ def test_tasks_real_tasks_have_valid_state(monkeypatch):
 
 def test_tasks_real_queue_items_are_returned(monkeypatch):
     fake_task = MagicMock()
-    fake_task.to_dict.return_value = {
+    fake_task.to_view.return_value = {
         "id": "real-1", "agent_id": "jarvis", "kind": "analysis",
         "title": "Analyse logs", "status": "done",
     }
@@ -500,7 +500,7 @@ def test_tasks_legacy_view_does_not_format_excluded_history(monkeypatch):
     excluded_history = MagicMock()
     excluded_history.status = "done"
     excluded_history.state = "done"
-    excluded_history.to_dict.side_effect = AssertionError("legacy history row was formatted")
+    excluded_history.to_view.side_effect = AssertionError("legacy history row was formatted")
     mock = _simple_orch()
     mock.autonomy_queue.list.return_value = [running, excluded_history]
     monkeypatch.setattr(web, "orch", mock)
@@ -509,7 +509,7 @@ def test_tasks_legacy_view_does_not_format_excluded_history(monkeypatch):
 
     assert response.status_code == 200
     assert [task["id"] for task in response.json()["tasks"]] == ["running"]
-    excluded_history.to_dict.assert_not_called()
+    excluded_history.to_view.assert_not_called()
 
 
 def test_tasks_legacy_view_keeps_no_running_history_fallback(monkeypatch):

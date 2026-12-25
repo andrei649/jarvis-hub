@@ -23,6 +23,7 @@ _RESULTS = frozenset({"verified", "failed", "refused", "rollback_incomplete",
 _PHASES = frozenset({"started", "backed_up", "fast_forwarded", "dependencies_installed",
                      "restarting", "verifying", "rolling_back", "rolled_back_restarting",
                      *_RESULTS})
+_HELD = frozenset({"estop_engaged", "kill_switch_engaged"})
 _REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
 
 
@@ -36,6 +37,7 @@ class ProgressRecord:
     task_id: int | None
     phase: str | None
     result: str | None
+    held: str | None = None        # the stop that holds an automatic rollback (H084)
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +139,10 @@ def _json_record(data: bytes) -> ProgressRecord:
     task_id = value.get("task_id")
     phase = value.get("phase")
     result = value.get("result")
+    held = value.get("rollback_held")
+    if (held is not None and (type(held) is not str or held not in _HELD or value["kind"] != "update"
+                              or phase not in {"restarting", "verifying"})):
+        raise UpdateProgressUnavailable("update progress record unavailable")
     if ((task_id is not None and (type(task_id) is not int or not 0 < task_id <= (1 << 63) - 1))
             or (phase is not None and (type(phase) is not str or phase not in _PHASES))
             or (result is not None and (type(result) is not str or result not in _RESULTS))
@@ -146,7 +152,7 @@ def _json_record(data: bytes) -> ProgressRecord:
                 "backed_up", "fast_forwarded", "dependencies_installed", "restarting",
                 "verifying", "rolling_back", "verified"} or result == "verified"))):
         raise UpdateProgressUnavailable("update progress record unavailable")
-    return ProgressRecord(value["kind"], task_id, phase, result)
+    return ProgressRecord(value["kind"], task_id, phase, result, held)
 
 
 def _last_line(data: bytes, *, prefix_omitted: bool) -> bytes:

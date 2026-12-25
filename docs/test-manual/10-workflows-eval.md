@@ -15,6 +15,10 @@
 > workspace (HUD surfaces section), and the AI-OS host operators (AI-OS owner-host section). Where a
 > workflow step *calls* an agent, grade the pipeline mechanics here and the agent's honesty there.
 >
+> **Retired 2026-11-24**: the first HUD shell was deleted that day (`docs/design/hud-next/PHASE_B_PLAN.md`), and
+> with it the Console overlay. Each panel is a page now. Where a step says **Console → group → CARD**, press the
+> backtick key, type the card's name and press Enter, or choose it on **All pages** (`/v2/console`).
+
 > **Prereqs for this whole section.** A booted server on `127.0.0.1:8080` (`python serve.py`), `curl` +
 > `python -m json.tool`, Chromium. Set `JARVIS_ADMIN_TOKEN` and `JARVIS_USER_TOKEN` as
 > `COWORK_QA_RUNBOOK.md` §2 instructs — several cases here *depend* on a token being configured, and
@@ -56,11 +60,11 @@ Run this group first; it establishes that every route in scope exists and answer
 | WFL-010 | Bench stats are derived, not hardcoded (open) | `curl -s localhost:8080/bench/stats` before any traffic | `latency.p50/p95/p99 == 0`, `throughput.rpm == 0`, `avg_tokens == 0`, `by_agent == {}`. Non-zero numbers on a zero-traffic box = **fabrication** | BLOCKER | ⚠️tests/test_systems_api.py |
 | WFL-011 | Acquisition status default-off (user) | `curl -s localhost:8080/api/acquisition/status -H "X-User-Token: $JARVIS_USER_TOKEN"` | `{"enabled":false,"status":"disabled","reason":"acquisition_disabled",…}` — default is off (`settings_db.py:228`) | MAJOR | ✅tests/test_h32_acquisition_api.py |
 | WFL-012 | Acquisition events (user) | `curl -s localhost:8080/api/acquisition/events?limit=5 -H "X-User-Token: …"` | `{"enabled":false,"status":"unavailable","events":[]}` while disabled | MINOR | ✅tests/test_h32_acquisition_api.py |
-| WFL-013 | Self-improvement rollup (admin) | `curl -s localhost:8080/api/self-improvement/status -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN"` | `{available:true, errors, observer, acquisition, ambient, tech_scout}`; each sub-block reports `enabled:false` honestly on a default box | MAJOR | ✅tests/test_self_improvement_router.py |
+| WFL-013 | Self-improvement rollup (admin) | `curl -s localhost:8080/api/self-improvement/status -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN"` | `{available:true, errors, observer, cognition, acquisition, ambient, tech_scout}`; `cognition` has `enabled`, `review_enabled`, today's count, the daily limit, `last_review_at` and `last_review.reason`; each sub-block reports `enabled:false` honestly on a default box | MAJOR | ✅tests/test_self_improvement_router.py |
 | WFL-014 | Feedback summary (admin) | `curl -s localhost:8080/api/feedback/summary -H "X-Admin-Token: …"` | NPS + per-kind counts; zeros on a clean box | MINOR | ✅tests/test_feedback_widget.py |
 | WFL-015 | Legacy builder is reachable 👁 | Open `http://127.0.0.1:8080/v1` → topbar **⚙** → **Panels** → toggle **Workflows** (`agents/web/static/console.js:95`) | The `◆ Workflow Builder` panel appears with a `Load:` selector listing the three built-ins, `— select a workflow —` selected, and an empty canvas reading **"No steps yet — add steps below"** (`static/workflows.js:516,528,561`) | MAJOR | ❌ |
-| WFL-016 | v2 Console Build group 👁 | Open `/` → bottom-right **▦ CONSOLE** (or press `` ` ``) → **BUILD** section | Cards in order: `WORKFLOWS`, `WORKFLOW BUILDER`, `SANDBOX`, `AGENT TEMPLATES`, `CAPABILITY ACQUISITION`, then media/operator cards (`frontend/src/gap.tsx:2851`) | MAJOR | ⚠️frontend/src/test/workflows-panel.test.tsx |
-| WFL-017 | v2 Console Observe group 👁 | Same overlay → **OBSERVE** section | Cards: `EVAL DATASETS`, `REVIEW QUEUE`, `MODEL ARENA`, `ANSWER QUALITY`, `APM`, plus onboarding/model-info/feedback/self-improvement (`gap.tsx:2850`) | MAJOR | ❌ |
+| WFL-016 | The Build panels are listed and open 👁 | Open **Build**; read the column of pages; open `Workflows`, `Workflow builder`, `Sandbox`, then `Templates` (in Agents) and `Acquisition` | Each opens as a page of its own with its panel: `WORKFLOWS`, `WORKFLOW BUILDER`, `SANDBOX`, `AGENT TEMPLATES`, `CAPABILITY ACQUISITION` (the list is `frontend/src/console-routes.ts`) | MAJOR | ⚠️frontend/src/test/workflows-panel.test.tsx |
+| WFL-017 | The Observe panels are listed and open 👁 | Open **Observe**; open `Evaluation`, `Review`, `Arena`, `Review quality` and `Performance` | Each opens as a page of its own; `EVAL DATASETS`, `REVIEW QUEUE`, `MODEL ARENA`, `ANSWER QUALITY` and `APM` are all reachable by search too | MAJOR | ❌ |
 
 ---
 
@@ -129,7 +133,7 @@ group at `/v1`.
 - **Evidence:** screenshot of the result panel + the same run from `/api/workflows/traces`.
 
 #### WFL-031 — The trace overlay must agree with the result, step for step  👁
-- **Surface:** `GET /api/workflows/traces` (open) · **Auto:** ✅tests/test_h10_2_workflow_trace.py::test_run_emits_per_step_trace
+- **Surface:** `GET /api/workflows/traces` (user) · **Auto:** ✅tests/test_h10_2_workflow_trace.py::test_run_emits_per_step_trace
 - **Why it matters:** this is the cross-validation technique that caught run 1's fabrications — two independently-produced views of the same event.
 - **Steps:** immediately after WFL-030 run
   `curl -s "localhost:8080/api/workflows/traces?limit=5" | python -m json.tool`
@@ -151,7 +155,7 @@ group at `/v1`.
   ```
   2) `curl -s -X POST localhost:8080/api/workflows/run -H "X-User-Token: $JARVIS_USER_TOKEN" -H 'Content-Type: application/json' -d '{"pipeline_id":"qa-par-fail","input":""}' | python -m json.tool`
   3) `curl -s localhost:8080/api/workflows/traces?limit=1`
-  4) Also click **run** on this pipeline in the v2 Console `WORKFLOWS` card.
+  4) Also click **run** on this pipeline on Build › Workflows.
 - **Expected (the contract):** `result.bad` is `[error:validation failed: empty output]` (`workflows/transforms.py:72`), and therefore `_ok` must be `false` with `_errors: ["bad"]`.
 - **Fixed behavior (2026-08-02):** the parallel branch now records a *returned* `[error:…]` string exactly like the serial branch (raised exceptions were already recorded), so the expected contract above is what you observe: `_ok: false`, `_errors: ["bad"]`, ResultPanel `✗ Run errors`, v2 card `run failed`, and the trace agreeing with the run level.
 - **FAIL if:** `_ok` is `true` while any step value starts with `[error:` → **MAJOR**, BLOCKER-class under the golden rule (a failed run displayed as a success).
@@ -444,7 +448,7 @@ box you can kill, and watch GPU/token usage while they run.
 | WFL-075 | Version pinning | `POST … -d '{"name":"qa_wfl","version":1}'` after creating v2 | The run reports `version:1` and uses v1's cases | MINOR | ✅tests/test_h9_3b_dataset_regression.py |
 | WFL-076 | Dataset name is path-free | `curl -s "localhost:8080/api/eval/datasets/..%2f..%2fetc/runs"` and `…/datasets/./runs` | Rejected — `_dataset_name` requires `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` and bars `.`/`..` (`datasets.py:35-46`); expect a 4xx/500-free error, never a file read outside `memory_logs/eval/datasets` | BLOCKER | ✅tests/test_h9_3b_dataset_regression.py::test_dataset_name_cannot_escape_store_root |
 | WFL-077 | Symlink cannot redirect | `ln -s /etc memory_logs/eval/datasets/evil`; `GET /api/eval/datasets` | `evil` is skipped, not listed (`datasets.py:145-148`) | BLOCKER | ✅tests/test_h9_3b_dataset_regression.py::test_dataset_symlink_cannot_redirect_reads_or_writes |
-| WFL-078 | EVAL DATASETS card 👁 | Console → OBSERVE → `EVAL DATASETS`; click the dataset name, then **run**, then **compare last two** | Rows render, runs expand, **μ** shows the run score. **Two label bugs to confirm:** the version chip renders `vundefined` because the card reads `x.version` while the API sends `latest_version` (`gap.tsx:858`); and the compare block reads `cmp.regressions`/`cmp.improvements` while the API sends `regressed`/`improved` (`gap.tsx:868` vs `datasets.py:239-241`), so it will always print `0 regression(s) · 0 improvement(s)` even when `curl` shows a real regression | MAJOR (a regression view that always says zero regressions) | ❌ |
+| WFL-078 | EVAL DATASETS card 👁 | Console → OBSERVE → `EVAL DATASETS`; click the dataset name, then **run** twice, then **compare last two** | Rows render as `v<latest version> · <cases>`, runs expand, **μ** shows the run score; the compare line gives `Δ score` and the same number of regressions and improvements as `regressed` / `improved` in the API's answer, with the regressed cases named | MAJOR if it says `0 regression(s)` when `curl` shows one | ✅`frontend/src/test/honesty-fix-panels.test.tsx` |
 
 ---
 
@@ -469,7 +473,7 @@ box you can kill, and watch GPU/token usage while they run.
 
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
-| WFL-080 | MODEL ARENA card 👁 | Console → OBSERVE → `MODEL ARENA` | Before any match: `no matches yet · run an arena comparison to rank models` (`gap.tsx:685`). After WFL-079: rows `1. <model>` with `<elo> elo`, win-% and games — and the numbers match `curl` exactly. **Note the GAP:** the card is read-only; there is no way to *run* a match or *vote* from any HUD surface — that is curl-only | MAJOR (gap) | ❌ |
+| WFL-080 | MODEL ARENA and ARENA MATCH 👁🤖 | Console → OBSERVE → `MODEL ARENA`, before and after WFL-079; then Console → OBSERVE → `Agents Arena`, card `ARENA MATCH`: type a query, choose two agents, **RUN MATCH**, then **VOTE** for one answer | Before any match: `no matches yet · run an arena comparison to rank models`. After: rows `1. <model>` with `<elo> elo`, win-% and games, equal to `curl`. The match is `BLIND` until you vote, then `VOTED` with the names | MAJOR; **BLOCKER** if a name shows before the vote | ✅`frontend/src/panels/agents-arena.test.tsx`, ✅`frontend/src/test/arena-quality-panel.test.tsx` |
 | WFL-081 | Persistence ⏱ | Restart the server, `GET /api/arena/leaderboard` | ELO/wins survive (JSON-persisted, `arena.py:41`) | MINOR | ✅tests/test_h10_19_model_arena.py::test_leaderboard_and_persistence |
 
 ---
@@ -527,9 +531,9 @@ box you can kill, and watch GPU/token usage while they run.
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
 | WFL-089 | Flag with no trace | `POST /api/review/flag -d '{}'` | `400 {"error":"trace required"}` (`routers/review.py:46`) | MINOR | ✅tests/test_h10_25_review_queue.py |
-| WFL-090 | REVIEW QUEUE card renders the text 👁 | Console → OBSERVE → `REVIEW QUEUE` after WFL-087 | Rows should show the flagged answer's preview. The card reads `it.preview \|\| it.text` while the API sends `text_preview` (`gap.tsx:879` vs `review_queue.py:49`), so expect **blank** row labels with only 👍/👎 buttons | MAJOR | ❌ |
+| WFL-090 | REVIEW QUEUE card renders the text 👁 | Console → OBSERVE → `REVIEW QUEUE` after WFL-087 | Each row shows the first 38 characters of the flagged answer (`text_preview`) beside its buttons | MAJOR if a row has buttons and no text | ✅`frontend/src/test/review-dataset-promotion.test.tsx` |
 | WFL-091 | Test fixtures must not reach the live queue ⏱ | Note `GET /api/review/stats` `total`, run the full `pytest -q`, reload | The count must not grow (this is run-1 finding R5's shape applied to `memory_logs/review_queue.json`; `ReviewQueue` defaults to `data_path("review_queue.json")`, `review_queue.py:21`) | BLOCKER if it grows | ❌ |
-| WFL-092 | No rubric UI 👁 | Look for a rubric/notes/"add to dataset" control anywhere in the HUD | There is none — the card offers only 👍/👎 (`gap.tsx:881-882`). Rubric scoring, notes and dataset promotion are curl-only. Record as a GAP against MANUAL_TESTING §C's "score against the rubric … 'add to dataset'" row | MAJOR (gap) | ❌ |
+| WFL-092 | What the review card can do 👁 | On a `REVIEW QUEUE` row press 👍 or 👎, and on another **⇪** | The vote is stored; **⇪** adds the item to a dataset and says which, or `refused · <status>`. Scores against the rubric and notes have no control yet: only `POST /api/review/{id}/vote` takes them (WFL-088). Record that once, against MANUAL_TESTING §C | MAJOR if a refusal is silent | ✅`frontend/src/test/review-dataset-promotion.test.tsx` |
 
 ---
 
@@ -542,7 +546,7 @@ box you can kill, and watch GPU/token usage while they run.
 | WFL-095 | Feedback stays local 🌐 | While submitting, watch `GET /api/admin/network/calls` (the egress ledger, admin) egress or a packet capture | Zero outbound calls — the module asserts "first-party + local (never leaves the machine)" (`routers/feedback.py:25`) | BLOCKER if egress | ⚠️ |
 | WFL-096 | Self-improvement bundle (admin) | `POST /api/self-improvement/enable -H "X-Admin-Token: …"`, then re-read `/api/self-improvement/status` and `GET /api/admin/settings/cognition` | `{"applied":{"cognition":{"enabled":true,"review_enabled":true},"acquisition":{"enabled":true},"ambient":{"enabled":true},"autonomy":{"tech_scout_enabled":true}}}` (`routers/self_improvement.py:35-40`), and the settings API confirms each flip. A key reported `true` that did **not** change is a MAJOR | MAJOR | ✅tests/test_self_improvement_router.py |
 | WFL-097 | Bundle is audited by key name only | After WFL-096, `GET /api/admin/audit` | An entry `settings.<cat> updated: [keys] (self-improvement bundle)` listing **key names, never values** (`self_improvement.py:133`) | MAJOR | ✅tests/test_self_improvement_router.py |
-| WFL-098 | SELF-IMPROVEMENT card 👁 | Console → OBSERVE → `SELF-IMPROVEMENT` | Five rows (errors 48 h, observer, capability acquisition, ambient monitors, tech scout) each with an honest on/off tag; the **enable bundle** button appears only while something is off (`gap.tsx:657-660`) | MINOR | ❌ |
+| WFL-098 | SELF-IMPROVEMENT card 👁 | Console → OBSERVE → `SELF-IMPROVEMENT` | Six rows (errors 48 h, observer, learning loop, capability acquisition, ambient monitors, tech scout) each with an honest on/off tag; the **enable bundle** button appears only while something is off, the learning loop included | MINOR | ❌ |
 | WFL-099 | Bench after real traffic | Send 10 chat turns 🤖, then `GET /bench/stats` | p50 ≤ p95 ≤ p99, all > 0 and in **seconds** (`unit:"s"`, `routers/bench.py:75`); `rpm` consistent with your 10 turns over the elapsed span; `by_agent` lists only agents that actually answered | MAJOR | ⚠️tests/test_systems_api.py |
 | WFL-100 | Bench p95 sanity vs north-star | Compare `/bench/stats` `latency.p95` (s) with `GET /api/metrics/north-star` `p95_latency_ms` | The two must be within an order of magnitude of each other (run 1 recorded an honest `p95_latency_ms: 63674.8` on the 35B model). A near-zero bench p95 alongside a 60 s north-star p95 means one of them is not measuring real traffic | MAJOR | ❌ |
 
@@ -553,20 +557,31 @@ box you can kill, and watch GPU/token usage while they run.
 This is the group that directly re-applies run 1's lesson. Everything here is a **cross-validation of a
 rendered number against the API that should have produced it.**
 
-#### WFL-101 — The v2 BUILD mode canvas must not show the seeded "Morning Brief Pipeline"  👁
-- **Surface:** `/` → nav rail → **Builds** mode (not the Console card) · **Auto:** ❌
-- **Why it matters:** `frontend/src/data.ts:277-289` contains a hand-written mock pipeline named **"Morning Brief Pipeline"** with `status:'active'`, `owner:'oracle'` and seven nodes (`06:00 cron`, `weather`, `BBC news`, `calendar`, `Friday · rank`, `Jarvis · synth`, `telegram`) that exist nowhere in the backend. `modes2.tsx:110-145` renders `V2.BUILD.workflow` directly.
-- **Steps:** 1) Open `/` with a **clean** `localStorage` and **no** `?demo=1`. 2) Select the **Builds** mode. 3) If it renders, read the `WORKFLOW · <name> <status>` header (`modes2.tsx:132`) and compare against `curl -s localhost:8080/api/workflows`. 4) Also read the `SKILLS · N installed` list and the `SANDBOX · dry-run the router` rows. 5) Repeat with `?demo=1` and confirm the DEMO banner is visible.
-- **Expected:** either the honest gate — `ModeEmpty` showing `Not connected` / `No live data from the backend for this view yet…` with an `◐ enable DEMO` button (`app.tsx:560-575`) — or a canvas whose header names one of **your** pipelines with status `live` (`api/live.ts:82-113` maps `/api/workflows` `wf[0]` through `workflowToCanvas`, which sets `status:'live'`).
-- **FAIL if:** the header reads `WORKFLOW · Morning Brief Pipeline active` outside demo mode → **BLOCKER** (seeded pipeline rendered as live). The seam is `api/live.ts:369-375`: `mark('BUILD')` fires when *any* of `/api/workflows`, the marketplace, or `/sandbox/status` responded, but `workflow`, `skills` and `sandbox` each fall back to the `V2.BUILD` seed when their own source is empty — so with `/api/workflows` empty and only `/sandbox/status` answering, the mode goes "live" while showing three seeded blocks.
-- **Same seam, second half:** the `SKILLS` list falls back to `V2.BUILD.skills` (`data.ts:290-297`) whenever `GET /api/skills/marketplace` returns nothing — which it does **without an admin token** (that route is admin-tier). So expect the six invented skills (`Churn-cohort report`, `LinkedIn drafter`, `Bike-day nudge`, `Invoice reconciler`, `Part-tracker`, `Market band alert`) with fake run counts (`14`, `31`, `8`, `22`) rendered as installed, in a non-demo session. **BLOCKER** if confirmed. Test with and without `hud.admin_token` set in localStorage.
-- **Evidence:** screenshots of the Builds mode in both token states + the matching `curl` for `/api/workflows` and `/api/skills/marketplace`.
+#### WFL-101 — Build › Overview must not show the seeded "Morning Brief Pipeline"  👁
+- **Surface:** Build › Overview (`/v2/build`, not the Workflows panel) · **Auto:** ❌
+- **Why it matters:** `frontend/src/data.ts` contains a hand-written sample pipeline named **"Morning Brief Pipeline"**
+  that exists nowhere in the hub.
+- **Steps:** 1) Open `/v2/build` with a **clean** `localStorage` and **no** `?demo=1`. 2) If a canvas is drawn, read
+  the `WORKFLOW · <name> <status>` header and compare with `curl -s localhost:8080/api/workflows`. 3) Read the skills
+  list and the sandbox rows too. 4) Repeat with `hud.admin_token` set. 5) Repeat with `?demo=1` and confirm the demo
+  notice stands above the page.
+- **Expected:** either the empty state `Nothing to show yet — …`, or a canvas whose header names one of **your**
+  pipelines with status `live`.
+- **Expected to FAIL today:** `frontend/src/api/live.ts` marks the page live as soon as *any* of `/api/workflows`, the
+  marketplace or `/sandbox/status` answers, and keeps the sample for each block whose own source is empty. With no
+  saved workflow, or with no admin token for the marketplace, sample blocks stand on a page that says `Live`. The same
+  finding is PNB-112; file it once.
+- **FAIL if:** the header reads `WORKFLOW · Morning Brief Pipeline active` with the demo off → **BLOCKER**; a sample
+  skill (`Churn-cohort report`, `LinkedIn drafter`, `Bike-day nudge`, `Invoice reconciler`) is listed as installed →
+  **BLOCKER**.
+- **Evidence:** screenshots in both token states + the matching `curl` for `/api/workflows` and
+  `/api/skills/marketplace`.
 
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
 | WFL-102 | Every Observe number traces to your traffic | For each of `EVAL DATASETS`, `MODEL ARENA`, `ANSWER QUALITY`, `APM`, `REVIEW QUEUE`: read the card, then `curl` its endpoint | Card values equal API values digit for digit; and every API value traces to an action you took in this session | BLOCKER on any untraceable number | ❌ |
-| WFL-103 | Console cards degrade, not lie | Stop the server, reload the Console overlay | Every card shows the `State` component's error/offline text, not stale values from the previous poll (`gap.tsx` `<State e={e} …/>`) | MAJOR | ❌ |
-| WFL-104 | Live-source chip agrees with the mode 👁 | With Builds/Observe open, read the `LiveSourceChip` above the workzone (`app.tsx:442`) | The chip's state matches reality: seeded content must never sit under a "live" chip | BLOCKER | ⚠️frontend/src/test |
+| WFL-103 | Panels degrade, not lie | Stop the server, press ↻ on three open panels | Each shows the `State` component's error/offline text, not stale values from the previous poll (`gap.tsx` `<State e={e} …/>`) | MAJOR | ❌ |
+| WFL-104 | The word beside the title agrees with the page 👁 | With `/v2/build` or `/v2/observe` open, read the word beside the page's title | `Live`, `Demo sample`, `Unknown`, `Stale` or `Offline`, and it matches reality: sample content must never sit under `Live` | BLOCKER | ⚠️frontend/src/test |
 | WFL-105 | ✕ on a built-in workflow 👁 | Console → BUILD → `WORKFLOWS`, click `✕` on `Finance Report` | The row should either be non-deletable or report an error. `gap.tsx:987` swallows the 404 (`.catch(() => {})`), so expect a silent no-op with no feedback | MINOR | ❌ |
 
 ---
@@ -623,7 +638,7 @@ affect that surface. Anything that shows a number, a green badge, or plausible p
 | WFL-129 | Purge confirmation is exact | `POST /api/acquisition/ledger/purge -d '{"confirm":"purge acquisition detail"}'` (lowercase), then with a trailing space, then extra JSON fields | Lowercase/spaced → `409 exact_owner_confirmation_required`; extra fields → `422` (`model_config = {"extra":"forbid"}`, `routers/acquisition.py:20-22`) | MAJOR | ✅tests/test_h32_acquisition_audit.py |
 | WFL-130 | Skill-name pattern on acquisition lifecycle | `POST /api/acquisition/../revoke`, `/API%20KEY/revoke`, a 65-char name | `422` — the path param is pinned to `^[a-z][a-z0-9_]{0,63}$` (`routers/acquisition.py:107-110`) | MAJOR | ✅tests/test_h32_acquisition_api.py |
 | WFL-131 | Guardrail bypass via a nested step | Put the `guardrail` step **before** the step that introduces the secret (i.e. plant the secret in a downstream `transform`) | The guardrail cannot see it — by design, it only scans its own rendered input. Confirm the product does not *claim* whole-pipeline protection anywhere in the UI copy; if the builder implies it does, that is a MAJOR honesty gap | MAJOR | ❌ |
-| WFL-132 | Secrets in the run trace | Run a pipeline whose input contains a planted fake key with **no** guardrail step, then `GET /api/workflows/traces` | The key **will** appear in `input_preview`/`output_preview` (`engine.py:183-192` does no scrubbing) and this endpoint is **open tier**. Grade: MAJOR — an unauthenticated-on-localhost read surface echoing prompt content. Confirm and file | MAJOR | ❌ |
+| WFL-132 | Secrets in the run trace | Run a pipeline whose input contains a planted fake key with **no** guardrail step, then `GET /api/workflows/traces`; from another device, the same call with no token | The key **will** appear in `input_preview`/`output_preview`: the engine does not mask it. The route is **user** tier, so the call with no token is refused | MAJOR: file the unmasked key once; **BLOCKER** if the call with no token is answered | ❌ |
 | WFL-133 | 10 000 workflows | Save 500 pipelines in a loop, then `GET /api/workflows` and open the Console card | The list endpoint reads every file each request (`storage.py:53-62`); measure the latency. The card slices to 12 rows (`gap.tsx:991`) and the legacy `Load:` select lists all. Latency > 2 s → MINOR perf finding | MINOR | ❌ |
 
 ---
@@ -632,24 +647,24 @@ affect that surface. Anything that shows a number, a green badge, or plausible p
 
 | Group | Cases | Needs | Auto-covered | Notes |
 |-------|-------|-------|--------------|-------|
-| 10.1 Preflight & inventory | 17 (WFL-001–017) | none (👁 for 015–017) | 12 ✅ / 3 ⚠️ / 2 ❌ | Establishes the zero baseline every later fabrication check compares against |
-| 10.2 Visual builder | 12 (018–029) | 👁, admin-token restart | 5 ✅ / 1 ⚠️ / 6 ❌ | UI is entirely uncovered offline; WFL-023 is the admin-header defect |
-| 10.3 Run & trace overlay | 9 (030–038) | 🤖 for 030–031 | 7 ✅ / 2 ⚠️ / 0 ❌ | WFL-032 (parallel-batch `_ok`, golden-rule class) FIXED 2026-08-02 |
-| 10.4 All seven step kinds | 10 (039–048) | 🤖 for router/critic/timeout | 8 ✅ / 1 ⚠️ / 1 ❌ | `transform`/`guardrail`/`loop`/`subflow` all run with no model |
-| 10.5 AI step builder | 4 (049–052) | 🤖 half, then model **off** | 2 ✅ / 2 ❌ | The `source` label is the honesty contract; RO keywords are a gap |
-| 10.6 Hierarchical | 4 (053–056) | 🤖 | 3 ✅ / 1 ❌ | No UI; redistribution + static error message are the payload |
-| 10.7 Flow decorator | 1 (057) | python shell | 1 ✅ | `subflow` is silently dropped by `build_flow` |
-| 10.8 Structured & terminate | 4 (058–061) | 🤖 for 058 | 4 ✅ | Strongest offline coverage in the section |
-| 10.9 Budgets & runaway cost | 5 (062–066) | 🤖⏱ | 2 ✅ / 3 ❌ | Unbounded `max_retries` and unbounded loop nesting are real |
-| 10.10 Templates / sandbox / H32 | 5 (067–071) | 🖥 Docker + pinned image | 2 ✅ / 2 ⚠️ / 1 ❌ | H32 HTTP drive route shipped (A8-i); still no HUD trigger |
-| 10.11 Eval datasets | 7 (072–078) | 🤖 for 072 | 6 ✅ / 1 ❌ | WFL-078: the compare view always reports zero regressions |
-| 10.12 Model Arena | 3 (079–081) | 🤖 | 3 ✅ | Blindness is the BLOCKER axis; no run/vote UI exists |
-| 10.13 Quality Monitor | 5 (082–086) | 🤖, ⏱ for 084/086 | 4 ✅ / 1 ❌ | Count `n` against the exact number of turns you sent |
-| 10.14 Review Queue | 6 (087–092) | 🤖, ⏱ for 091 | 5 ✅ / 1 ❌ | WFL-088 (the "promoted case scores 1.0" meta-defect) FIXED 2026-08-02 |
-| 10.15 Feedback / self-improve / bench | 8 (093–100) | 🤖 for 099–100, 🌐 for 095 | 4 ✅ / 3 ⚠️ / 1 ❌ | `/bench/stats` is genuinely derived — verify it stays that way |
-| 10.16 Meta-check (seeded vs live) | 5 (101–105) | 👁 | 0 ✅ / 1 ⚠️ / 4 ❌ | WFL-101 is the highest-value case in the section |
-| 10.Y Negative & adversarial | 28 (106–133) | mixed; 🌐 for 126 | 11 ✅ / 2 ⚠️ / 15 ❌ | ReDoS (112/113) and trace secret-echo (132) are the sharpest |
-| **Total** | **133 cases (WFL-001 … WFL-133)** | 🤖 ≈ 34 · 👁 ≈ 26 · ⏱ ≈ 11 · 🌐 2 · 🖥 1 | **77 ✅ · 17 ⚠️ · 39 ❌** | ❌ concentrates in UI behaviour, budgets, and cross-surface honesty — exactly what the offline suite cannot prove |
+| 10.1 Preflight & inventory | 17 (WFL-001…017) | none (👁 for 015–017) | 12 ✅ / 3 ⚠️ / 2 ❌ | Establishes the zero baseline every later fabrication check compares against |
+| 10.2 Visual builder | 12 (WFL-018…029) | 👁, admin-token restart | 5 ✅ / 1 ⚠️ / 6 ❌ | UI is entirely uncovered offline; WFL-023 is the admin-header defect |
+| 10.3 Run & trace overlay | 9 (WFL-030…038) | 🤖 for 030–031 | 7 ✅ / 2 ⚠️ / 0 ❌ | WFL-032 (parallel-batch `_ok`, golden-rule class) FIXED 2026-08-02 |
+| 10.4 All seven step kinds | 10 (WFL-039…048) | 🤖 for router/critic/timeout | 8 ✅ / 1 ⚠️ / 1 ❌ | `transform`/`guardrail`/`loop`/`subflow` all run with no model |
+| 10.5 AI step builder | 4 (WFL-049…052) | 🤖 half, then model **off** | 2 ✅ / 2 ❌ | The `source` label is the honesty contract; RO keywords are a gap |
+| 10.6 Hierarchical | 4 (WFL-053…056) | 🤖 | 3 ✅ / 1 ❌ | No UI; redistribution + static error message are the payload |
+| 10.7 Flow decorator | 1 (WFL-057) | python shell | 1 ✅ | `subflow` is silently dropped by `build_flow` |
+| 10.8 Structured & terminate | 4 (WFL-058…061) | 🤖 for 058 | 4 ✅ | Strongest offline coverage in the section |
+| 10.9 Budgets & runaway cost | 5 (WFL-062…066) | 🤖⏱ | 2 ✅ / 3 ❌ | Unbounded `max_retries` and unbounded loop nesting are real |
+| 10.10 Templates / sandbox / H32 | 5 (WFL-067…071) | 🖥 Docker + pinned image | 2 ✅ / 2 ⚠️ / 1 ❌ | H32 HTTP drive route shipped (A8-i); still no HUD trigger |
+| 10.11 Eval datasets | 7 (WFL-072…078) | 🤖 for 072 | 7 ✅ | WFL-078 is a regression check: the compare view used to report zero regressions always |
+| 10.12 Model Arena | 3 (WFL-079…081) | 🤖 | 3 ✅ | Blindness is the BLOCKER axis; the `ARENA MATCH` card runs and votes |
+| 10.13 Quality Monitor | 5 (WFL-082…086) | 🤖, ⏱ for 084/086 | 4 ✅ / 1 ❌ | Count `n` against the exact number of turns you sent |
+| 10.14 Review Queue | 6 (WFL-087…092) | 🤖, ⏱ for 091 | 5 ✅ / 1 ❌ | WFL-088 (the "promoted case scores 1.0" meta-defect) FIXED 2026-08-02 |
+| 10.15 Feedback / self-improve / bench | 8 (WFL-093…100) | 🤖 for 099–100, 🌐 for 095 | 4 ✅ / 3 ⚠️ / 1 ❌ | `/bench/stats` is genuinely derived — verify it stays that way |
+| 10.16 Meta-check (seeded vs live) | 5 (WFL-101…105) | 👁 | 0 ✅ / 1 ⚠️ / 4 ❌ | WFL-101 is the highest-value case in the section |
+| 10.Y Negative & adversarial | 28 (WFL-106…133) | mixed; 🌐 for 126 | 11 ✅ / 2 ⚠️ / 15 ❌ | ReDoS (112/113) and trace secret-echo (132) are the sharpest |
+| **Total** | **133 to run · 0 retired** | 🤖 ≈ 34 · 👁 ≈ 26 · ⏱ ≈ 11 · 🌐 2 · 🖥 1 | **77 ✅ · 17 ⚠️ · 39 ❌** | ❌ concentrates in UI behaviour, budgets, and cross-surface honesty — exactly what the offline suite cannot prove |
 
 ---
 
@@ -669,7 +684,7 @@ Observations from reading the source, stated as observations with pointers. **No
 10. ~~**Review-queue → dataset promotion produces an unrunnable case that scores a perfect 1.0.**~~ **FIXED 2026-08-02** — `to_eval_case` now emits the documented `{"name","prompt","expect_contains","metadata"}` contract (so the case replays the flagged prompt), the file lane reports a criterion-less case as **unscored** (`score:null`, excluded from the average, `unscored:n` on the run) instead of a fabricated pass, and a promotion with no prompt is refused `400` rather than burning a live inference. `EvalHarness`'s pass-by-default is deliberately untouched — it remains a smoke-test affordance. → WFL-088 ✅.
 11. **The EVAL DATASETS card's regression view can never show a regression.** `frontend/src/gap.tsx:868` reads `cmp.regressions`/`cmp.improvements`; the API emits `regressed`/`improved` (`datasets.py:239-241`). The same card renders `v{x.version}` (`gap.tsx:858`) against an API field named `latest_version` (`datasets.py:157`), so the version chip reads `vundefined`. → WFL-078. **FIXED 2026-08-01** — the compare view reads `regressed`/`improved` (source-pinned in vitest) and the chip reads `latest_version`.
 12. **The REVIEW QUEUE card shows no text.** `gap.tsx:879` reads `it.preview || it.text`; the API sends `text_preview` (`review_queue.py:49`). Rows render as bare 👍/👎 buttons. → WFL-090. **FIXED 2026-08-01** — the row reads `text_preview` first.
-13. **Rubric scoring, notes and "add to dataset" have no UI.** `gap.tsx:881-882` offers only thumbs, so three quarters of the H10.25 contract MANUAL_TESTING §C lists is curl-only. Likewise the Model Arena has **no** run/vote UI (`gap.tsx:669-688` is leaderboard-only), so the blind-comparison feature cannot be exercised as a product. → WFL-092, WFL-080.
+13. **Rubric scoring, notes and "add to dataset" have no UI.** `gap.tsx:881-882` offers only thumbs, so three quarters of the H10.25 contract MANUAL_TESTING §C lists is curl-only. Likewise the Model Arena has **no** run/vote UI (`gap.tsx:669-688` is leaderboard-only), so the blind-comparison feature cannot be exercised as a product. → WFL-092, WFL-080. **PARTLY FIXED** — the review card promotes to a dataset and the `ARENA MATCH` card runs and votes; rubric scores and notes still have no control.
 14. **The v2 Builds mode can go "live" while rendering seeded data.** `frontend/src/api/live.ts:369-375` calls `mark('BUILD')` when any one of three sources answered, but each of `workflow`, `skills`, `sandbox` independently falls back to the `V2.BUILD` seed in `frontend/src/data.ts:277-301` — including the invented "Morning Brief Pipeline" and six fake skills with run counts. `/api/skills/marketplace` is admin-tier, so the skills fallback is the *default* for a tokenless session. → WFL-101. This is the closest structural analogue to run 1's blockers found in this scope.
 15. ~~**No HTTP entry point for the H32 acquisition loop.**~~ **FIXED (A8-i, 2026-08-02)** — `POST /api/acquisition/{request_id}/drive` (`agents/core/routers/acquisition.py:230`, admin) drives reuse-check → research → generate → sandbox → propose, and `capture_gap` is production-wired as the agent tool-loop's `gap_callback` (`agents/core/autonomy_coordinator.py:527`). Residue: still no HUD trigger — curl + admin token only (see §12.6 "Honest limit, updated 2026-08-02").
 16. **The durable pending queue is unreachable.** `WorkflowPendingQueue` + `drain_pending` exist and are well tested, but nothing enqueues: no route, and the drain runs only under `JARVIS_WORKFLOW_PERSIST` (`autonomy_coordinator.py:50-53`). Dead-but-tested code from a tester's point of view. → WFL-066.

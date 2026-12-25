@@ -12,10 +12,13 @@ import json
 import os
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
+from .. import judge, wakes
 from ..cli_parser import build_parser  # noqa: F401  (re-exported: hermes_cli.main, run_slash)
 from ..context import require_context
+from ..diagnostic_actions import on_board
 from ..upstream import kanban_db as kb
 from ..upstream import kanban_db_connect as kbc
 from ..upstream import kanban_db_dispatch as kbd
@@ -29,7 +32,6 @@ from .ops import (
     _cmd_gc,
     _cmd_tail,
     _cmd_watch,
-    _kanban_config,
 )
 from .output import (
     _ATTACHMENT_FIELDS,
@@ -316,8 +318,9 @@ def _cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
-def _print_diagnostics(diags, indent: str, *, with_kind: bool) -> None:
-    """Shared human rendering for ``show`` and ``diagnostics`` (suggested actions only)."""
+def _print_diagnostics(diags, indent: str, *, with_kind: bool, board: str | None = None) -> None:
+    """Shared human rendering for ``show`` and ``diagnostics``: every way out and its command,
+    the suggested ones first."""
     sev_marker = {"warning": "⚠", "error": "!!", "critical": "!!!"}
     for d in diags:
         head = f"{d.kind}: {d.title}" if with_kind else d.title
@@ -327,9 +330,9 @@ def _print_diagnostics(diags, indent: str, *, with_kind: bool) -> None:
                     for k, v in d.data.items()]
             if bits:
                 print(f"{indent}   data: {' | '.join(bits)}")
-        for a in d.actions:
-            if a.suggested:
-                print(f"{indent}   → {a.label}")
+        for a in sorted(d.actions, key=lambda a: not a.suggested):
+            way = on_board(a.payload["command"], board) if a.payload.get("command") else "on the card's page"
+            print(f"{indent}   {'→' if a.suggested else '·'} {a.label}: {way}")
 
 
 def _print_section(title: str, lines) -> None:
@@ -351,18 +354,19 @@ def _cmd_show(args: argparse.Namespace) -> int:
         if not task:
             return _err(f"no such task: {args.task_id}")
         comments = kb.list_comments(conn, args.task_id)
-        events = kb.list_events(conn, args.task_id)
+        events = [replace(e, payload=judge.shown(e.payload)) for e in kb.list_events(conn, args.task_id)]
         parents = kb.parent_ids(conn, args.task_id)
         children = kb.child_ids(conn, args.task_id)
         runs = kb.list_runs(conn, args.task_id, **rsk)
         # Workers hand off via task_runs.summary; tasks.result stays NULL unless set.
         latest_summary = kb.latest_summary(conn, args.task_id)
+        wake_at = wakes.dates(conn, args.task_id).get(args.task_id)
         if not want_json:
             graph = kb.task_graph_context(conn, task.id)
 
     if want_json:
         _print_json({
-            "task": _task_to_dict(task), "latest_summary": latest_summary, "parents": parents, "children": children,
+            "task": {**_task_to_dict(task), "wake_at": wake_at}, "latest_summary": latest_summary, "parents": parents, "children": children,
             "comments": [_obj_dict(c, ("author", "body", "created_at")) for c in comments],
             "events": [_obj_dict(e, ("kind", "payload", "created_at", "run_id")) for e in events],
             "runs": [_obj_dict(r, _SHOW_RUN_FIELDS) for r in runs],
@@ -389,22 +393,25 @@ def _cmd_show(args: argparse.Namespace) -> int:
     if task.max_retries is not None:
         print(f"  max-retries: {task.max_retries} (task)")
     else:
-        cfg_val = _kanban_config().get("failure_limit")
+        cfg_val = getattr(args, "_nerva_config", {}).get("kanban", {}).get("failure_limit")
         if cfg_val is not None and int(cfg_val) != kb.DEFAULT_FAILURE_LIMIT:
-            print(f"  max-retries: {int(cfg_val)} (config kanban.failure_limit)")
+            print(f"  max-retries: {int(cfg_val)} (setting llm.kanban_failure_limit)")
         else:
             print(f"  max-retries: {kb.DEFAULT_FAILURE_LIMIT} (default)")
     field("created", f"{_fmt_ts(task.created_at)} by {task.created_by or '-'}")
 
     # Diagnostics up top so CLI users see distress signals before scrolling.
-    diags = kd.compute_task_diagnostics(task, events, runs, graph=graph)
+    diags = kd.compute_task_diagnostics(task, events, runs, graph=graph,
+                                        config=kd.config_from_runtime_config(getattr(args, "_nerva_config", {})))
     if diags:
         print(f"\n  Diagnostics ({len(diags)}):")
-        _print_diagnostics(diags, "    ", with_kind=False)
+        _print_diagnostics(diags, "    ", with_kind=False, board=getattr(args, "board", None))
     if task.started_at:
         field("started", _fmt_ts(task.started_at))
     if task.completed_at:
         field("completed", _fmt_ts(task.completed_at))
+    if wake_at is not None:
+        field("wakes", wakes.shown(wake_at))
     if parents:
         field("parents", ", ".join(parents))
     if children:
@@ -466,22 +473,16 @@ def _cmd_set_model(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_reclaim(args: argparse.Namespace) -> int:
-    with kbc.connect_closing() as conn:
-        ok = kb.reclaim_task(conn, args.task_id, reason=getattr(args, "reason", None))
-    return _ok_or_err(ok, f"cannot reclaim {args.task_id} (not running or unknown id)",
-                      f"Reclaimed {args.task_id}")
-
-
 def _cmd_reassign(args: argparse.Namespace) -> int:
+    # ``--reclaim`` was carried out before this, through the dispatcher's fence (H467): the
+    # pinned reclaim sends signals by process id and puts the card back to work by itself.
     profile = _none_profile(args.profile)
-    reclaim = bool(getattr(args, "reclaim", False))
     with kbc.connect_closing() as conn:
-        ok = kb.reassign_task(conn, args.task_id, profile, reclaim_first=reclaim, reason=getattr(args, "reason", None))
+        ok = kb.reassign_task(conn, args.task_id, profile, reason=getattr(args, "reason", None))
     return _ok_or_err(
         ok,
         f"cannot reassign {args.task_id} (unknown id, or still running — pass --reclaim to release first)",
-        f"Reassigned {args.task_id} to {profile or '(unassigned)'}" + (" (claim reclaimed)" if reclaim else ""),
+        f"Reassigned {args.task_id} to {profile or '(unassigned)'}",
     )
 
 
@@ -561,7 +562,7 @@ def _cmd_diagnostics(args: argparse.Namespace) -> int:
         m = meta.get(tid, {})
         print(f"  {tid}  {m.get('status') or '?':8s}  @{m.get('assignee') or '(unassigned)':18s}  "
               f"{m.get('title') or '(untitled)'}")
-        _print_diagnostics(dl, "    ", with_kind=True)
+        _print_diagnostics(dl, "    ", with_kind=True, board=getattr(args, "board", None))
         print()
     return 0
 
@@ -687,26 +688,6 @@ def _worker_run_id_for(task_id: str) -> int | None:
         return None
 
 
-def _goal_mode_handoff_rejection(task: kb.Task | None, evidence: str):
-    if task is not None and task.goal_mode:
-        raise NotImplementedError("Kanban goal judge adapter is not bound")
-    return ("done", None)
-
-
-def _goal_gate_error(conn, tid: str, evidence: str, handoff: str, blocked_hint: str,
-                     continue_hint: str) -> str | None:
-    """Goal-mode judge gate shared by ``complete`` / ``request-review`` (mirrors tools/kanban_tools.py);
-    applied to every terminal handoff so request-review can't bypass it. Returns the error line, or
-    None to allow."""
-    verdict, rejection = _goal_mode_handoff_rejection(kb.get_task(conn, tid), evidence)
-    if verdict == "blocked":
-        return (f"kanban: goal {handoff} of {tid} rejected: judge ruled "
-                f"the goal unachievable — {rejection}. {blocked_hint}")
-    if rejection is not None:
-        return f"kanban: goal {handoff} of {tid} rejected by judge: {rejection}. {continue_hint}"
-    return None
-
-
 def _cmd_complete(args: argparse.Namespace) -> int:
     """Mark one or more tasks done. Supports a single id or a list."""
     ids, rc = _require_ids(args)
@@ -725,22 +706,15 @@ def _cmd_complete(args: argparse.Namespace) -> int:
     fail_msg: dict[str, str] = {}
     with kbc.connect_closing() as conn:
         def op(tid):
-            gate_err = _goal_gate_error(
-                conn, tid, (summary or args.result or "").strip(), "completion",
-                "Re-scope with kanban edit, or record the block with kanban block instead of completing.",
-                "Provide evidence matching the task's acceptance criteria.")
-            if gate_err:
-                fail_msg[tid] = gate_err
-                return False
             fail_msg[tid] = f"cannot complete {tid} (unknown id or terminal state)"
             try:
                 done = kb.complete_task(conn, tid, result=args.result, summary=summary, metadata=metadata,
                                         expected_run_id=_worker_run_id_for(tid),
-                                        force=bool(getattr(args, "force", False)))
+                                        force=bool(getattr(args, "force", False)),
+                                        goal=getattr(args, "_nerva_goal", None), keep_workspace=True)
             except kb.LiveClaimError:
                 fail_msg[tid] = (f"cannot complete {tid}: a live worker is running it. Wait for the "
-                                 f"worker, `nerva kanban reclaim {tid}` to release it, or re-run with "
-                                 f"--force to close its run and complete anyway.")
+                                 f"worker, or `nerva kanban reclaim {tid}` to take the card back.")
                 return False
             except kb.EmptyCompletionError as empty_err:
                 fail_msg[tid] = (f"cannot complete {tid}: {empty_err}. Pass --result/--summary "
@@ -756,7 +730,11 @@ def _cmd_complete(args: argparse.Namespace) -> int:
                                      f"complete the parents first, or `nerva kanban unlink <parent> {tid}`.")
             return done
 
-        return _bulk_apply(ids, op, lambda tid: f"Completed {tid}", fail_msg.__getitem__)
+        def said(tid):
+            folder = kb.get_task(conn, tid).workspace_path
+            return f"Completed {tid}" + (f"; its folder {folder} is left as it is" if folder else "")
+
+        return _bulk_apply(ids, op, said, fail_msg.__getitem__)
 
 
 def _cmd_edit(args: argparse.Namespace) -> int:
@@ -825,11 +803,22 @@ def _cmd_schedule(args: argparse.Namespace) -> int:
     reason = _joined_words(args.reason)
     author = _profile_author()
     ids = _bulk_ids(args)
-    suffix = f": {reason}" if reason else ""
+    try:
+        wake_at = None if args.at is None else wakes.parse_date(args.at)
+    except ValueError as exc:
+        return _err(f"kanban schedule: {exc}")
+    suffix = (f" until {wakes.shown(wake_at)}" if wake_at is not None else "") + (f": {reason}" if reason else "")
     with kbc.connect_closing() as conn:
         op = _commented(conn, reason, author, "SCHEDULED", lambda tid: kb.schedule_task(
-            conn, tid, reason=reason, expected_run_id=_worker_run_id_for(tid)))
-        return _bulk_apply(ids, op, lambda tid: f"Scheduled {tid}{suffix}", lambda tid: f"cannot schedule {tid}")
+            conn, tid, reason=reason, expected_run_id=_worker_run_id_for(tid), wake_at=wake_at))
+
+        def refused(tid):
+            task = kb.get_task(conn, tid)
+            if task is not None and task.status == "scheduled":
+                return f"{tid} is parked already; `--at` gives it a new date, `nerva kanban unblock {tid}` lets it go on now"
+            return f"cannot schedule {tid}" + (f" (it is {task.status})" if task else "")
+
+        return _bulk_apply(ids, op, lambda tid: f"Scheduled {tid}{suffix}", refused)
 
 
 def _cmd_unblock(args: argparse.Namespace) -> int:
@@ -854,15 +843,10 @@ def _cmd_request_review(args: argparse.Namespace) -> int:
     if rc:
         return rc
     with kbc.connect_closing() as conn:
-        gate_err = _goal_gate_error(
-            conn, tid, summary or "", "review handoff",
-            "Record the block with kanban block instead of requesting review.",
-            "Provide acceptance evidence matching the task.")
-        if gate_err:
-            return _err(gate_err)
         ok, reason = kb.request_review(
             conn, tid, summary=summary, metadata=metadata, reviewer=getattr(args, "reviewer", None),
-            expected_run_id=_worker_run_id_for(tid), force=bool(getattr(args, "force", False)), with_reason=True)
+            expected_run_id=_worker_run_id_for(tid), force=bool(getattr(args, "force", False)), with_reason=True,
+            goal=getattr(args, "_nerva_goal", None))
         if not ok:
             return _err(f"cannot request review for {tid}: {reason or 'not running/ready?'}")
         persisted_run = kb.latest_run(conn, tid)
@@ -875,7 +859,8 @@ def _cmd_request_changes(args: argparse.Namespace) -> int:
     tid = args.task_id
     reason = " ".join(args.reason).strip()
     with kbc.connect_closing() as conn:
-        ok, detail = kb.request_changes(conn, tid, reason=reason, expected_run_id=_worker_run_id_for(tid))
+        # The commands belong to the owner (`cli.execute_command` refuses a worker), so this is the owner's verdict.
+        ok, detail = kb.request_changes(conn, tid, reason=reason, owner=_profile_author())
         if not ok:
             return _err(f"cannot request changes for {tid}: {detail or 'invalid review state'}")
         print(f"Requested changes for {tid}" + (f"; routed to {detail}" if detail else ""))
@@ -889,18 +874,11 @@ def _cmd_reopen_review(args: argparse.Namespace) -> int:
     reason = getattr(args, "reason", None)
     if reason is not None:
         reason = str(kb.redact_review_value(reason.strip())).strip() or None
-    author = _profile_author() if reason else None
+    author = _profile_author()
     suffix = f": {reason}" if reason else ""
     with kbc.connect_closing() as conn:
-        def op(tid):
-            if not kb.reopen_review_task(conn, tid):
-                return False
-            if reason:
-                kb.add_comment(conn, tid, author or "operator", f"CHANGES REQUESTED: {reason}")
-            return True
-
-        return _bulk_apply(ids, op, lambda tid: f"Reopened {tid}{suffix}",
-                           lambda tid: f"cannot reopen {tid} (not in review?)")
+        return _bulk_apply(ids, lambda tid: kb.reopen_review_task(conn, tid, reason=reason, author=author),
+                           lambda tid: f"Reopened {tid}{suffix}", lambda tid: f"cannot reopen {tid}: it is not in review")
 
 
 def _cmd_promote(args: argparse.Namespace) -> int:
@@ -1127,7 +1105,7 @@ _HANDLERS = {
     "init": _cmd_init, "create": _cmd_create, "swarm": _cmd_swarm,
     "list": _cmd_list, "ls": _cmd_list, "show": _cmd_show,
     "assign": _cmd_assign, "set-model": _cmd_set_model,
-    "reclaim": _cmd_reclaim, "reassign": _cmd_reassign,
+    "reassign": _cmd_reassign,
     "diagnostics": _cmd_diagnostics, "diag": _cmd_diagnostics,
     "link": _cmd_link, "unlink": _cmd_unlink, "claim": _cmd_claim,
     "comment": _cmd_comment, "attach": _cmd_attach,

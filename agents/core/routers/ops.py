@@ -19,7 +19,7 @@ web. Behavior is unchanged from the inline versions.
 import time
 
 from fastapi import APIRouter, Depends, Path, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
 from agents.core.app_state import get_orch
@@ -344,12 +344,63 @@ async def ops_update_fetch():
     return nocache_json(record, status_code=202)
 
 
+#: H160 — the live action log. Reading it costs a counter until something changes; a
+#: connection is let go after FOLLOW_MAX_S, so the page comes back through the guard.
+FOLLOW_EVERY_S = 0.25
+FOLLOW_KEEPALIVE_S = 15.0
+FOLLOW_MAX_S = 600.0
+
+
+async def _follow_actions():
+    """SSE frames ``{"type": "ops_action", "action": …, "from": n, "lines": […]}``: the action
+    under way (or the one that just ended), first whole, then only its new lines. ``from`` is
+    the number of the first line sent; lines the bounded log already dropped are not resent."""
+    import asyncio
+    import json
+
+    from agents.core import hub_update
+
+    seen, shown, sent = None, None, 0
+    began = quiet = time.monotonic()
+    while True:
+        leaving = hub_update.stopping()     # read first: the last lines still go out
+        version = hub_update.version()
+        if version != seen:
+            seen = version
+            action = hub_update.snapshot()
+            frame = {"type": "ops_action", "action": None, "from": 0, "lines": []}
+            if action is not None:
+                lines, dropped = action.pop("lines"), action.get("dropped", 0)
+                if action["id"] != shown or sent < dropped:
+                    shown, sent = action["id"], dropped
+                frame.update(action=action, lines=lines[sent - dropped:])
+                frame["from"] = sent
+                sent = dropped + len(lines)
+            quiet = time.monotonic()
+            yield f"data: {json.dumps(frame, default=str)}\n\n"
+        elif time.monotonic() - quiet >= FOLLOW_KEEPALIVE_S:
+            quiet = time.monotonic()
+            yield ": keepalive\n\n"
+        if leaving or time.monotonic() - began >= FOLLOW_MAX_S:
+            return
+        await asyncio.sleep(FOLLOW_EVERY_S)
+
+
+@router.get("/api/admin/ops/actions/stream", dependencies=[Depends(admin_guard)])
+async def ops_action_stream():
+    """The running ops action's log, live, as server-sent events (a restart, an update, a
+    rollback, a fetch). The connection ends when the hub stops; connect again, and the hub
+    that starts next goes on with the same action until it is over."""
+    return StreamingResponse(_follow_actions(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
 @router.get("/api/admin/ops/actions/{action_id}", dependencies=[Depends(admin_guard)])
 async def ops_action(action_id: str = Path(..., pattern=r"^[0-9a-f]{16}$")):
     """One ops action's status and its log lines (a fetch, a restart)."""
     from agents.core import hub_update
 
-    record = hub_update.action(action_id)
+    record = hub_update.view(action_id)
     if record is None:
         return nocache_json({"error": "unknown_action"}, status_code=404)
     return nocache_json(record)
@@ -372,11 +423,27 @@ _RESTART_HELD = {
 }
 
 
+_BY_HAND = "restart it the way it was started"
+#: H160 — what the panel prints when the control gate, not a stop, refuses the restart.
+_GATE_REFUSED = {
+    "kernel_denied": (403, "the control gate refused it ({why}); " + _BY_HAND),
+    "kernel_unavailable": (503, "the control gate could not decide ({why}); " + _BY_HAND),
+    "approval_queue_unavailable": (503, "your approval mode asks first ({why}) and there is no approval queue to ask "
+                                        "in; " + _BY_HAND),
+    "approval_queue_refused": (503, "your approval mode asks first ({why}) and the approval queue refused the "
+                                    "card; " + _BY_HAND),
+}
+
+
 @router.post("/api/admin/ops/restart", dependencies=_OPS_WRITE)
 async def ops_restart(body: RestartBody):
-    """Restart the hub (``{"confirm": "restart"}``). 202 when this process will restart
-    itself in a moment; 409 ``manual`` when it was started some other way."""
-    from agents.core import hub_update
+    """Restart the hub (``{"confirm": "restart"}``), through the control gate. 202 when this
+    process will restart itself in a moment, or ``pending_approval`` when the owner's approval
+    mode asks first; 403 when the gate denies it; 409 ``manual`` when it was started some
+    other way."""
+    import asyncio
+
+    from agents.core import hub_restart_request, hub_update
 
     if body.confirm != hub_update.RESTART_CONFIRM:
         return nocache_json({"error": "confirm_required", "detail": 'send {"confirm": "restart"}'},
@@ -385,10 +452,20 @@ async def ops_restart(body: RestartBody):
     # stop and the live kill switch itself and refuses while either holds it, also when one
     # cannot be read: 409 ``estop_engaged`` or ``kill_switch_engaged`` with the words of
     # _RESTART_HELD. (Kept out of the docstring above, which is the published OpenAPI text.)
-    record, refused = hub_update.restart(kill_switch=getattr(get_orch(), "kill_switch", None))
+    # H160: the same request also crosses the Action Kernel as ``host.control``.
+    asked = await asyncio.to_thread(hub_restart_request.request, get_orch())
+    if "pending" in asked:
+        await _ops_audit(f"hub restart queued for approval (task {asked['pending']})", "ops_restart")
+        return nocache_json({"status": "pending_approval", "task_id": asked["pending"], "restart": "pending_approval",
+                             "detail": asked["detail"]}, status_code=202)
+    record, refused = asked.get("action"), asked.get("refused")
     if record is None:
-        if refused in _RESTART_HELD:
+        if refused not in ("manual", "action_running"):
             await _ops_audit(f"hub restart refused: {refused}", "ops_restart_refused")
+        if refused in _GATE_REFUSED:
+            status, words = _GATE_REFUSED[refused]
+            return nocache_json({"error": refused, "restart": hub_update.restart_mode(),
+                                 "detail": words.format(why=asked["detail"] or "no reason given")}, status_code=status)
         detail = _RESTART_HELD.get(refused) or (
             "this hub was not started by serve.py, so it cannot restart itself; restart it the "
             "way it was started (systemd, START.bat, the service manager)"

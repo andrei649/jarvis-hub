@@ -130,7 +130,7 @@ class FileBrowserError(Exception):
 DENIED_NAMES = frozenset({
     "security", "tokens", "token", "vault", "vaults", "secrets", "secret", "keys", "keyring",
     "keyrings", "ssh", "gnupg", "gpg", "credentials", "pairing", "mcp-tokens", "auth.json",
-    "config.yaml", "settings.db",
+    "config.yaml", "settings.db", "skill_ledger",
 })
 _STORE_SUFFIX = re.compile(r"(\.(db|sqlite|sqlite3|db3|enc|kdbx|wal)|-(wal|shm|journal))$")
 
@@ -232,9 +232,11 @@ def _code_locations() -> list[Path]:
     import sys
 
     from agents.core.paths import data_path
+    from agents.core.skills.loader import _writable_skills_dir
 
     places = [Path(__file__).resolve().parents[2], Path(sys.prefix), Path(sys.exec_prefix),
-              Path(sys.base_prefix), data_path("skills"), data_path("plugins"),
+              Path(sys.base_prefix), data_path("skills"), _writable_skills_dir(),
+              data_path("plugins"),
               data_path("hooks")]   # G17: the owner's hook definitions and their run folder
     with contextlib.suppress(Exception):      # a virtualenv without the helper
         places += [Path(p) for p in site.getsitepackages()]
@@ -704,8 +706,14 @@ class Upload:
 
 # ── rename / delete: an approval card, applied from a human's accept ───────────
 
+def card_id(value: Any) -> Any:
+    """An inode or volume number as a card carries it: text above 63 bits (a Windows volume
+    serial, a network share's inode), which a signed card cannot hold as a number."""
+    return str(value) if isinstance(value, int) and value >= 1 << 63 else value
+
+
 def _identity(st: os.stat_result) -> dict:
-    return {"ino": st.st_ino, "dev": st.st_dev, "size": st.st_size, "mtime_ns": st.st_mtime_ns,
+    return {"ino": card_id(st.st_ino), "dev": card_id(st.st_dev), "size": st.st_size, "mtime_ns": st.st_mtime_ns,
             "kind": _kind(st.st_mode)}
 
 
@@ -827,7 +835,7 @@ def _refused(reason: str) -> dict:
 def _same(st: os.stat_result, target: dict) -> bool:
     now = _identity(st)
     keys = ("ino", "dev", "kind", "mtime_ns") + (("size",) if now["kind"] == "file" else ())
-    return all(now[k] == target.get(k) for k in keys)
+    return all(now[k] == card_id(target.get(k)) for k in keys)
 
 
 def apply_payload(payload: object, *, kind: str) -> dict:

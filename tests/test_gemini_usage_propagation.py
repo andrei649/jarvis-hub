@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from agents.core.agent_runtime import AgentToolRuntime
+from agents.core.llm.base import CONTENT_REFUSED_REPLY
 from agents.core.orchestrator import _billable_from_usage, _sum_usage
 from agents.core.tool_rpc import ToolRPCServer
 from tests.test_gemini_stream_usage import invoke, terminal
@@ -126,9 +127,11 @@ async def test_accepted_terminal_stream_preserves_availability(metadata, expecte
     row["usageMetadata"] = metadata
     answer, events, tokens, sent = await invoke([row])
     assert answer == "".join(tokens) == ("" if empty else "answer")
-    assert len(sent) == len(events) == 1
-    assert (events[0].input_tokens, events[0].output_tokens) == expected
-    assert events[0].counts_complete is complete
+    # H392: a model that stopped without a word is asked once more, and both calls are counted.
+    assert len(sent) == len(events) == (2 if empty else 1)
+    for event in events:
+        assert (event.input_tokens, event.output_tokens) == expected
+        assert event.counts_complete is complete
 
 
 @pytest.mark.asyncio
@@ -147,7 +150,7 @@ async def test_blocked_prompt_keeps_partial_observation_without_claiming_complet
     events = []
     try:
         turn = await backend.generate_tool_turn("model", [{"role": "user", "content": "hello"}], [])
-        assert turn.content == "" and turn.finish_reason == "content_filter"
+        assert turn.content == CONTENT_REFUSED_REPLY and turn.finish_reason == "content_filter"
         assert len(sent) == 1 and "generateContent" in sent[0][0]
         AgentToolRuntime._report_usage(events.append, turn)
         assert len(events) == 1

@@ -27,16 +27,20 @@ import time
 import uuid
 from collections import Counter
 from contextvars import ContextVar
-from datetime import UTC, date
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 from typing import Awaitable, Callable, Optional
 
 from ..action_origin import current_action_origin
 from ..ambient.policy import AttentionDeliveryBroker, AttentionLedger
-from ..security import taint
+from ..first_action import note_decision
+from ..security import store_seal, taint
 from . import irreversible
 from .mediation import (
+    CANNOT_BE_SIGNED,
     DetachedHMACSigner,
     ReceiptExpectation,
+    canonical_digest,
     issue_intake_evidence,
     issue_receipt,
 )
@@ -45,11 +49,14 @@ from .owner_once_execution import _worker_scope, owner_once_current
 from .policy import ACT, ASK, NOTIFY, AutonomyPolicy, RiskTier
 from .queue import (
     MAX_ATTEMPTS,
+    EditHoldsMask,
     MediationStateUnavailable,
     Task,
+    TaskNotSignable,
     TaskQueue,
     TaskQueueError,
     TaskStatus,
+    UnattendedRefused,
 )
 
 logger = logging.getLogger("jarvis.autonomy.worker")
@@ -231,7 +238,7 @@ class decision_push_loop:  # noqa: N801 - a context manager used like a function
 #     Still open: the ledger recognises a key only within
 #     ``delivery_ledger.IDEMPOTENCY_WINDOW_S`` (24 h) of the first send, so a later retry
 #     sends the reply again; and a task that went back to the decision inbox (e.g.
-#     ``_recalled_by_off``) and that the owner approves again, edited or not, runs under
+#     ``_recalled_by_mode``) and that the owner approves again, edited or not, runs under
 #     a new key, so a reply that already went out is sent and recorded again.
 # Each needs its handler to key the write to the task (or roll back before raising).
 #
@@ -240,16 +247,13 @@ class decision_push_loop:  # noqa: N801 - a context manager used like a function
 #     (``media_backends/registry.py:134``, ``ComfyImageProvider.generate``): a
 #     governance change during a ComfyUI generation is not rechecked after the request,
 #     so the image is published and a success recorded.
-#   * skill.install: a task reaped mid-install and reconciled reads as
-#     ``promotion_refused`` (``acquisition/runtime.py``), whichever way the reconcile
-#     went.
 #   * A task whose DONE transition failed is retried, so its handler runs again (only
 #     the record is kept right: round 5, item 3); with a duplicate-effect gap above that
 #     is not closed, that retry can repeat the effect.
 #
 # Collected by reading the executor of every ACTION_CAPABILITY_MANIFESTS kind the
-# worker runs. The kinds with an empty entry (kg.write, media.*, model.pull,
-# report.export, terminal.exec, file.write, browser.step, desktop.step, host.control,
+# worker runs. The kinds with an empty entry (kg.write, media.image/thumbnail/video,
+# terminal.exec, file.write, browser.step, desktop.step, host.control,
 # repo.sync, admin.*, payment, mcp.mutating) have no worker executor
 # of their own that returns a refusal as ``failed``; their implementations run at a
 # route or the unified action API.
@@ -305,9 +309,14 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
                       "cloud image execution claim required",
                       "cloud_image_unavailable", "enforced_mediation_unavailable",
                       "credential_not_configured", "configuration_changed",
-                      "approved_payload_changed", "prompt_screening_refused"),
+                      "approved_payload_changed", "prompt_screening_refused",
+                      "provider_routing_changed", "provider_routing_invalid"),
     "mcp.mutating": (),
-    "host.control": (),
+    # host.control — the hub's own restart asked for in the HUD (H160): its card, the stops and
+    # the control gate are read before anything stops. Model control and keep-awake run at
+    # their own callers.
+    "host.control": ("edit_not_supported", "not_requested", "payload_changed", "hub_applies_restart",
+                     "estop_engaged", "kill_switch_engaged", "kernel_denied", "action_running", "manual"),
     # tool.rpc — the coordinator's image-only gate, ToolRPCServer.execute (allowlist,
     # H506 class binding, trusted execution, kernel), the image dispatcher's cloud
     # routing guard and the local image runtime's own guard BEFORE the backend request
@@ -337,6 +346,9 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     # admin.agent_roster — H202's roster changes run only from admin routes and the CLI,
     # never as an autonomy task, so no handler here returns a refusal for it.
     "admin.agent_roster": (),
+    # admin.provider_key_pool — H372's key pool changes run only from admin routes, the HUD and
+    # the CLI, never as an autonomy task.
+    "admin.provider_key_pool": (),
     # skill.generation — H330's gate on every write of a skill's bytes runs inline in the
     # batch, proposal and loader paths (they answer ``kernel_denied`` themselves), never as
     # an autonomy task, so no handler here returns a refusal for it.
@@ -344,7 +356,8 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "kg.write": (),
     # channel.reply — ChannelReplyBroker.execute (its contract denial is ``blocked``).
     "channel.reply": ("channel_manager_unavailable", "reply_transport_unavailable"),
-    # skill.install — AcquisitionRuntime.execute_install_task and
+    # skill.install — approval.apply_approved (which answers ``refused`` for what it
+    # declined itself; H353), AcquisitionRuntime.execute_install_task and
     # PromotionBroker.execute_task. ``promotion_refused`` is only a check that declined
     # before any install work (disabled, no approved proposal, the quarantine's package
     # hash check, receipt tamper); once the journal began — whatever raised — it is
@@ -352,6 +365,8 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     # the journal inside ``begin``) is ``promotion_store_unavailable``: both failures
     # (round 3, item 1; round 4, item 2).
     "skill.install": ("acquisition_unavailable", "promotion_refused"),
+    # media.present / media.restore — media_approval.apply_approved answers ``refused`` for
+    # what declined before the device was driven; a device that failed is ``failed``.
     "media.present": (),
     "media.restore": (),
     "desktop.step": (),
@@ -369,8 +384,15 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "checkpoint.restore": (),
     "checkpoint.maintenance": (),
     "file.write": (),
+    # model_setup.apply_approved returns ``refused`` for what declined before a download
+    # started; an Ollama that does not answer is ``failed``, a failure.
     "model.pull": (),
+    # session_save.apply_approved returns ``refused`` for what declined before a write; a
+    # write that broke is ``failed`` / ``write_failed``, a failure.
     "report.export": (),
+    # session_prune.apply_approved returns ``refused`` for what declined before a copy was
+    # erased; a copy that could not be removed is ``failed`` / ``copies_left``, a failure.
+    "session.purge": (),
     "memory.forget": (
         "human_decision_required", "decision_not_approval", "payload_required",
         "unchanged_human_approval_required", "payload_changed", "removal_not_allowed",
@@ -434,6 +456,50 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "message": (),
     "channel_send": (),
     "skill_install": (),
+    # The recorded notices — record_notice always returns ``noop``.
+    "monitor.alert": (),
+    "monitor.recovery": (),
+    "monitor.log_spike": (),
+    "monitor.log_trend": (),
+    "monitor.log_daily": (),
+    "tech_scout.finding": (),
+    # What an ambient monitor proposes: its handlers never return ``failed``.
+    "ambient.decision": (),
+    "ambient.action": (),
+    # create_task — WriteBackBroker.execute, as for ``writeback.*``.
+    "create_task": ("credential_not_configured", "writeback_credential_not_configured"),
+    # media.* — refuse_without_a_maker always answers ``refused``.
+    "media.image": (),
+    "media.thumbnail": (),
+    "media.video": (),
+    # a2a.task — A2ATasks.execute reads the task, its peer and its state before an agent begins.
+    "a2a.task": ("unknown_task", "peer_not_allowed", "already_decided"),
+    # roompeer.* — RoomPeerService.approve_invitation, confirm_member and execute read the
+    # invitation, the membership, the grant and the kill switch before anything happens. A
+    # call then runs ToolRPCServer.execute, so its own refusals (``tool.rpc``) count too.
+    "roompeer.invite": ("unknown_invitation", "invitation_approved", "invitation_accepted",
+                        "invitation_expired", "terms_changed"),
+    "roompeer.confirm": ("unknown_member", "membership_active", "membership_revoked",
+                         "membership_refused", "key_changed", "room_gone", "member_id_in_use"),
+    "roompeer.call": ("membership_revoked", "principal_mismatch", "tool_not_granted",
+                      "room_reauthorization_required", "room_gone", "kernel_denied",
+                      "tool_unavailable", "tool_not_offerable", "tool_not_allowed",
+                      "approval_class_mismatch", "trusted_execution_required"),
+    # The owner's irreversible requests: ``irreversible.execute`` and every apply function
+    # answer ``refused`` when they declined; ``failed`` from them is a real failure.
+    "backup.restore": (),
+    # The promotion it runs declines before any install work (as for ``skill.install``).
+    "extensions.install": ("promotion_refused",),
+    "files.delete": (),
+    "files.rename": (),
+    "hooks.define": (),
+    "hub.update_rollback": (),
+    "hub.update_trust": (),
+    "lsp.install": (),
+    "settings.retention": (),
+    "skills.publish": (),
+    "skills.publish_target": (),
+    "skills.tap_add": (),
 }
 REFUSAL_REASONS_BY_KIND: dict[str, frozenset[str]] = {
     kind: frozenset(reasons) for kind, reasons in _REFUSALS_BY_KIND.items()}
@@ -547,6 +613,20 @@ def _guard_refusal(result: dict) -> TaskQueueError:
     return error
 
 
+#: Cards that exist only to ask a person, besides every tool call card (``toolrpc.<name>``).
+_PERSON_CARDS = frozenset({"create_task", "media.image", "media.thumbnail", "media.video",
+                           "roompeer.invite", "roompeer.confirm", "roompeer.call", "a2a.task"})
+
+
+def _asks_a_person(kind: str) -> bool:
+    """Whether a mediated card waits for a person whatever the policy reads in its name.
+
+    The producers of these cards always ask. Someone else can propose the same kind (a posted
+    task, a scheduled job, a step of a goal), and the policy would approve a tool called
+    ``..._search`` by itself."""
+    return kind.startswith("toolrpc.") or kind in _PERSON_CARDS
+
+
 def _failure_record(error: BaseException) -> dict:
     """The FAILED task's result: the error, plus the flags a handler's error carries for
     the record (``task_record``, e.g. house's ``manual_recovery_required``)."""
@@ -568,7 +648,8 @@ Notifier = Callable[[Task], Awaitable[bool]]
 #: one of these (or by a decider not listed anywhere: unknown is a machine) does not run.
 #: The checkpoint controller's set, plus the auxiliary model and the runtime.
 MACHINE_DECIDERS = frozenset({"", "policy", "system", "kernel", "auto", "worker", "scheduler",
-                              "smart_approval", "owner_once", "consent", "aux_llm", "runtime"})
+                              "smart_approval", "owner_once", "consent", "aux_llm", "runtime",
+                              "session_grant", "command_rule"})
 #: The decisions that are a person's approval.
 HUMAN_APPROVALS = frozenset({"accept", "approve", "edit"})
 
@@ -617,6 +698,20 @@ def is_night_window(hour: int, start: int = 23, end: int = 6) -> bool:
     if start < end:
         return start <= hour < end
     return hour >= start or hour < end  # wraps midnight, e.g. 23→6
+
+
+#: The highest risk tier the night shift runs: reversible work. Above it waits for day.
+NIGHT_MAX_TIER = int(RiskTier.REVERSIBLE)
+
+
+def night_tier_cap(get_setting: Callable[..., object], hour: int) -> int | None:
+    """The risk-tier limit in force at local `hour` (H6.6), or None when there is none:
+    the night shift is off, or `hour` is outside autonomy.night_start/night_end."""
+    if not get_setting("autonomy.night_shift", False):
+        return None
+    start = int(get_setting("autonomy.night_start", 23) or 23)
+    end = int(get_setting("autonomy.night_end", 6) or 6)
+    return NIGHT_MAX_TIER if is_night_window(hour, start, end) else None
 
 
 class InterruptBudget:
@@ -691,6 +786,11 @@ class InterruptBudget:
 
 
 class AutonomyWorker:
+    #: H065 — seconds a new ASK waits for the owner before it expires, or None: no limit.
+    approval_expiry: Optional[Callable[[], float | None]] = None
+    #: H676 — reads the owner's choice per unattended door (``kernel/unattended.py``).
+    unattended_policy: Optional[Callable[[], object]] = None
+
     def __init__(
         self,
         queue: TaskQueue,
@@ -718,6 +818,8 @@ class AutonomyWorker:
         self.executor = executor
         self._parallel_tick_lock = asyncio.Lock()
         self._recall_refused: set[int] = set()     # H484: logged once, not every tick
+        #: H037: by kind, whether an approved row has to wait although it could run.
+        self._kind_holds: dict[str, Callable[[Task], bool]] = {}
         self.notifier = notifier
         self.budget = budget or InterruptBudget()
         self.delivery_broker = delivery_broker or getattr(self.budget, "delivery_broker", None)
@@ -745,6 +847,9 @@ class AutonomyWorker:
         # keep working with no ledger at all, which is also the default.
         self.work_run_ledger = None
         self.approval_judge = None
+        self.chat_edits = None   # H066: the owner's timed file-edit permission, bound at boot
+        self.command_rules = None   # H482: the owner's command rules, bound at boot
+        self.chat_trust = None   # H485: a chat's standing (``session_trust``), bound at boot
         self._mediation_kernel = kernel
         self._mediation_signer = mediation_signer or DetachedHMACSigner(None)
         self._mediation_clock_ms = mediation_clock_ms or (lambda: int(time.time() * 1000))
@@ -763,6 +868,19 @@ class AutonomyWorker:
         adapter.attach_judge(judge, loop=loop, capacity=capacity)
         adapter.attach_audit(audit)
         self.approval_judge = adapter
+
+    def hold_kind(self, kind: str, held: Callable[[Task], bool]) -> None:
+        """Let *held* say which approved rows of *kind* wait. They stay approved, take no place in a
+        tick from other work, and run on the first tick after it says no."""
+        self._kind_holds[kind] = held
+
+    def _on_hold(self, task: Task) -> bool:
+        held = self._kind_holds.get(task.kind)
+        return held is not None and held(task)
+
+    def _rows_on_hold(self) -> tuple[int, ...]:
+        return tuple(task.id for kind in self._kind_holds for task in self.queue.active_kind_tasks(kind)
+                     if task.status == TaskStatus.APPROVED.value and self._on_hold(task))
 
     def smart_terminal_approved(self, task_id: int) -> bool:
         adapter = self.approval_judge
@@ -819,6 +937,19 @@ class AutonomyWorker:
             logger.warning("could not persist kernel refusal evidence", exc_info=True)
         return decision
 
+    def kernel_admission(self, action):
+        """Ask the kernel about a tool call, not about the card it may leave.
+
+        The generic ``tool.rpc`` check names only the argument names, so its decision
+        never stands for the task queued next: it is not handed over, and intake asks
+        the kernel again about the exact task.
+        """
+        decision = self.kernel_gate(action)
+        consume = getattr(self._mediation_kernel, "consume", None)
+        if callable(consume):
+            consume(action)
+        return decision
+
     def kernel_dispatch_current(self, action, capability=None, *, approval_check=None):
         """Recheck live kernel floors without consuming the intake decision."""
         from ..kernel import Decision, Verdict
@@ -840,6 +971,8 @@ class AutonomyWorker:
     def execution_allowed(self, task: Task) -> bool:
         """Guard a TaskExecutor call with the worker's private validated-claim context."""
 
+        if task.unopened():
+            return False                       # H495: these are not the arguments that were approved
         try:
             persisted = self.queue.get(getattr(task, 'id', 0))
             marker = getattr(self.queue, 'consent_task_marker', None)
@@ -956,29 +1089,36 @@ class AutonomyWorker:
         return decision
 
     def _action_and_decision_for_enqueue(
-        self, *, agent: str, kind: str, title: str, payload: dict, origin: str
+        self, *, agent: str, kind: str, title: str, payload: dict, origin: str,
+        asked_title: str | None = None,
     ):
+        """The finalized action and its kernel decision. *asked_title* is the title a broker
+        put to the kernel before :meth:`_delegated_title` added who asked: its decision is
+        taken under that title and bound to the finalized one."""
         from ..kernel import kernel_enabled
         from ..kernel.binding import MediationDecisionMismatch
 
         kernel = self._mediation_kernel
         consume = getattr(kernel, "take_intake_evidence", None)
+        asked_title = title if asked_title is None else asked_title
         try:
             if not kernel_enabled():
                 if callable(consume):
-                    consume(agent=agent, kind=kind, title=title, payload=payload, origin=origin)
+                    consume(agent=agent, kind=kind, title=asked_title, payload=payload, origin=origin)
                 action = self._kernel_action(agent, kind, title, payload, origin)
                 return action, None
             if callable(consume):
                 pending = consume(
                     agent=agent,
                     kind=kind,
-                    title=title,
+                    title=asked_title,
                     payload=payload,
                     origin=origin,
                 )
                 if pending is not None:
                     action, decision = pending
+                    if title != asked_title:
+                        action = replace(action, title=title)
                     return action, self._validated_kernel_decision(decision)
         except MediationDecisionMismatch as exc:
             self.queue.record_mediation_refusal(kind)
@@ -1033,6 +1173,16 @@ class AutonomyWorker:
         if decision.verdict is Verdict.DENY:
             self.queue.record_mediation_refusal(action.kind)
             raise TaskQueueError(f"kernel denied classified task: {decision.reason or 'denied'}")
+        try:
+            # The queue signs exactly these fields; a task over its bounds is named as such.
+            canonical_digest(self.queue._task_binding(
+                agent=action.agent, kind=action.kind, title=action.title, origin=action.origin,
+                scope=action.scope, payload=payload, effective_tier=risk_tier,
+                policy_revision=self.queue.mediation_policy_revision, enqueue_revision=1,
+            ))
+        except ValueError as exc:
+            self.queue.record_mediation_refusal(action.kind)
+            raise TaskNotSignable(CANNOT_BE_SIGNED) from exc
         now_ms = self._mediation_clock_ms()
         enqueue_id = str(uuid.uuid4())
         expectation = ReceiptExpectation(
@@ -1124,8 +1274,10 @@ class AutonomyWorker:
         ttl = float(getattr(self, "running_ttl_seconds", 0.0) or 0.0)
         if ttl <= 0:
             return 0
+        from ..channel_reply import left_for_the_hub_to_settle
+
         try:
-            reaped = self.queue.reap_stuck_running(ttl, now=self._clock())
+            reaped = self.queue.reap_stuck_running(ttl, now=self._clock(), leave=left_for_the_hub_to_settle)
         except Exception:
             logger.warning("stuck-running reaper failed", exc_info=True)
             return 0
@@ -1161,27 +1313,68 @@ class AutonomyWorker:
         return explicit or "generated"
 
     def _unattended_intake(self, origin: str, *, claimed: object = None, agent: str, kind: str):
-        """H676 — the door this request comes through (``kernel/unattended.py``), or ``None``.
+        """H676 — the door this request comes through (``kernel/unattended.py``) with the
+        owner's choice for it, or ``None``.
 
         Every label the request carries is read: *origin*, the one it is filed under; the
-        label its caller passed (*claimed*); and the origin bound on the context. A bound
-        or passed untrusted origin (``inbound``) can take the filing's place for taint
-        marking, but it never hides a label that names no door: a ``deny`` door in any of
-        them is refused here, before anything is persisted, with an audit row. The caller
-        forces every other door to ``ask``, so the policy alone never approves it.
+        label its caller passed (*claimed*); and the origin bound on the context. Then the
+        door bound on the turn. A bound or passed untrusted origin (``inbound``) can take the
+        filing's place for taint marking, but it never hides a label that names no door: a
+        ``deny`` in any of them is refused here, before anything is persisted, with an audit
+        row. The caller forces every held door to ``ask``, so the policy alone never approves
+        it; the owner's own work is refused only once it is known to need an answer
+        (:meth:`_refuse_unanswerable`).
         """
-        from ..kernel.unattended import QUEUE, unattended_door
+        from ..kernel.unattended import (
+            DENY,
+            FULL,
+            MAX_WAITING,
+            QUEUE,
+            TURN_DOORS,
+            bound_door,
+            unattended_door,
+            with_policy,
+        )
 
         try:
             bound = current_action_origin()
         except Exception:
             bound = None
-        doors = [(label, door) for label in (origin, claimed, bound)
-                 if (door := unattended_door(label)) is not None]
-        refused = next(((label, door) for label, door in doors if door.disposition != QUEUE), None)
-        if refused is None:
-            return doors[0][1] if doors else None
-        label, door = refused
+        doors = [(label, with_policy(door, self.unattended_policy)) for label, door in (
+            *((label, unattended_door(label)) for label in (origin, claimed, bound)),
+            (bound, bound_door())) if door is not None]
+        for label, door in doors:
+            if door.disposition != QUEUE and not door.own_work:
+                self._refuse_unattended(door, label, origin, agent=agent, kind=kind)
+        for label, door in doors:
+            if door.name in TURN_DOORS and not door.own_work and self._waiting_from(door.name) >= MAX_WAITING:
+                self._refuse_unattended(replace(door, disposition=DENY, why=FULL), label, origin,
+                                        agent=agent, kind=kind)
+        return next((door for _label, door in doors if not door.own_work), doors[0][1] if doors else None)
+
+    def _waiting_from(self, door: str) -> int:
+        waiting = getattr(self.queue, "waiting_from_door", None)
+        return waiting(door) if callable(waiting) else 0
+
+    def _refuse_unanswerable(self, door, effective: str, origin: str, *, agent: str, kind: str) -> None:
+        """H676: refuse what would wait for an answer (*effective* is ``ask``) at a door the
+        owner set to ``deny``. Before anything is persisted."""
+        from ..kernel.unattended import QUEUE
+
+        if effective == ASK and door is not None and door.disposition != QUEUE:
+            self._refuse_unattended(door, origin, origin, agent=agent, kind=kind)
+
+    def refuse_at_closed_door(self, agent: str, kind: str) -> None:
+        """H676: raise the refusal a request of *kind* would get at the door the current turn
+        came through, when the owner set that door to ``deny``; else nothing. For a caller that
+        would otherwise do work first, or hear only that the kernel refused."""
+        from ..kernel.unattended import bound_door, with_policy
+
+        origin = current_action_origin()
+        self._refuse_unanswerable(with_policy(bound_door(), self.unattended_policy), ASK, origin,
+                                  agent=agent, kind=kind)
+
+    def _refuse_unattended(self, door, label, origin: str, *, agent: str, kind: str) -> None:
         if self.audit:
             try:
                 self.audit.log("autonomy.unattended.refused", {
@@ -1190,7 +1383,8 @@ class AutonomyWorker:
                 })
             except Exception:
                 logger.warning("Autonomy audit log failed for an unattended refusal", exc_info=True)
-        raise TaskQueueError(f"{door.reason}: refused, nothing was queued")
+        raise UnattendedRefused(f"{door.reason}: refused, nothing was queued. "
+                                "Go on without this action, or find a way that needs no approval.")
 
     def _mark_payload_for_origin(self, payload: dict | None, origin: str) -> tuple[dict, bool]:
         # This legacy caller-controlled marker has no authority and must never
@@ -1296,41 +1490,46 @@ class AutonomyWorker:
         with the card's ask context. Nothing else changes: not the kind, not the payload
         (exact payload shapes gate smart approval), not the policy decision."""
         try:
-            from ..subagents import current_delegation, delegation_label
+            from ..subagents import current_delegation, delegated_title
 
             delegated = current_delegation()
         except Exception:  # noqa: BLE001 — provenance never blocks an intake
             return title, None
-        if not delegated:
-            return title, None
-        return f"{title} — {delegation_label(delegated)}", delegated   # the action first
+        return (delegated_title(title), delegated) if delegated else (title, None)   # the action first
+
+    @staticmethod
+    def _door_title(title: str, door) -> str:
+        from ..kernel.unattended import door_title
+
+        return door_title(title, door)
 
     def _record_ask_context(self, task: Task, decision=None, *, recalled: bool = False,
-                            delegated: Optional[dict] = None) -> None:
+                            delegated: Optional[dict] = None, door=None) -> None:
         """H484 — remember, for the approval card, the mode this task was held under and
         whether the mode itself (not its risk tier or a floor) is why it asks."""
         try:
-            from .mode import resolve
             from .policy import MODE_REASON
 
-            effective = getattr(self.policy, "effective_mode", None)
+            in_force = getattr(self.policy, "in_force", None)
             record = getattr(self.queue, "record_ask_context", None)
-            if not callable(effective) or not callable(record):
+            if not callable(in_force) or not callable(record):
                 return
-            overrides = getattr(self.policy, "agent_modes", None)
-            overall, _source = resolve(getattr(self.policy, "mode", None), None)
-            mode, source = resolve(
-                overall, overrides.get(task.agent) if isinstance(overrides, dict) else None)
+            found = in_force(task.agent, room=self._room_of(task))
+            mode, source, overall = found.mode, found.source, found.overall
             by_mode = recalled or (
                 decision is not None and decision.outcome == ASK
                 and str(getattr(decision, "reason", "")).startswith(MODE_REASON))
             context = {"mode": mode, "source": source, "global": overall, "by_mode": by_mode,
                        "recalled": recalled}
+            if door is not None:
+                context["door"] = door.name
             if delegated:
                 context["delegated"] = delegated
             elif recalled:
                 kept = getattr(self.queue, "ask_context", None)
                 earlier = kept(task.id) if callable(kept) else None
+                if isinstance(earlier, dict) and earlier.get("door"):
+                    context["door"] = earlier["door"]
                 if isinstance(earlier, dict) and isinstance(earlier.get("delegated"), dict):
                     context["delegated"] = earlier["delegated"]   # a recall keeps who asked
             record(task.id, context)
@@ -1347,19 +1546,38 @@ class AutonomyWorker:
             return False
         return task.decision in HUMAN_APPROVALS or bool(task.human_decision)
 
-    def _recalled_by_off(self, task: Task) -> bool:
-        """H484 — True when *task* must not run now: the approval mode that applies to its
-        agent is ``off`` and no person approved it — the policy, the smart reviewer, a
-        standing consent, or a decider this code does not know did. The task returns to
-        the decision inbox, whatever its attention mode; if the store will not take that
-        transition it stays approved and does not run while the mode is off."""
-        effective = getattr(self.policy, "effective_mode", None)
+    def _room_of(self, task: Task) -> str | None:
+        """H484 — the room *task* was asked in; None for a queue double without rooms."""
+        lookup = getattr(self.queue, "task_room", None)
+        return lookup(task.id) if callable(lookup) else None
+
+    def _recalled_by_mode(self, task: Task) -> bool:
+        """H484 — True when *task* must not run now: no person approved it, and the approval
+        mode that applies to its agent (in the room it was asked in) is ``off`` — whoever
+        else approved it, the policy, the smart reviewer, a standing consent or a decider
+        this code does not know — or a policy above the owner's dial (the administrator's,
+        the hub's or the room's floor) asks for what the risk policy alone let through. The
+        task returns to the decision inbox, whatever its attention mode; if the store will
+        not take that transition it stays approved and does not run while that holds, nor
+        while the mode cannot be read."""
+        in_force = getattr(self.policy, "in_force", None)
         try:
-            if not callable(effective) or effective(task.agent) != "off":
-                return False
+            if callable(in_force):
+                found = in_force(task.agent, room=self._room_of(task))
+                mode, floor = found.mode, found.floor
+            else:
+                effective = getattr(self.policy, "effective_mode", None)
+                mode, floor = (effective(task.agent) if callable(effective) else "auto"), "auto"
         except Exception:
-            return False
+            logger.warning("approval mode: task %s is held, its mode could not be read", task.id, exc_info=True)
+            return True
+        by_floor = (floor != "auto" and task.decided_by == "policy"
+                    and int(task.risk_tier) != int(RiskTier.READ_ONLY))
         if self._human_approved(task):
+            return False
+        if callable(in_force) and found.source == "unreadable":
+            return True                         # held as it is until the mode can be read
+        if mode != "off" and not by_floor:
             return False
         try:
             blocked = self.queue.transition(
@@ -1369,12 +1587,118 @@ class AutonomyWorker:
         except Exception as exc:  # noqa: BLE001 — whatever refused it, the task does not run
             if task.id not in self._recall_refused:
                 self._recall_refused.add(task.id)
-                logger.warning("approval mode off: task %s is held, not run (%s: it could not be "
-                               "returned to the inbox)", task.id, type(exc).__name__)
+                logger.warning("approval mode %s: task %s is held, not run (%s: it could not be "
+                               "returned to the inbox)", mode, task.id, type(exc).__name__)
             return True
         self._recall_refused.discard(task.id)
         self._record_ask_context(blocked, recalled=True)
-        self._audit("autonomy.recalled_by_off", blocked, "approval mode off — returned to the owner")
+        if mode == "off":
+            self._audit("autonomy.recalled_by_off", blocked, "approval mode off — returned to the owner")
+        else:
+            self._audit("autonomy.recalled_by_floor", blocked,
+                        f"a policy asks for {floor} since it was approved — returned to the owner")
+        if blocked.attention_mode == "interrupt":
+            self._schedule_push(blocked)
+        return True
+
+    def _allowed_by_chat_edits(self, task: Task) -> bool:
+        """H066 — approve *task* when the owner's timed permission for file edits in this
+        chat covers it (``chat_edits.py``). Any doubt or failure leaves it waiting."""
+        if self.chat_edits is None or self._halted() or self._halted(task.agent):
+            return False
+        try:
+            if self.chat_edits.allow(task) is not True:
+                return False
+            approved = self.queue.transition(
+                task.id, TaskStatus.APPROVED, decided_by="session_grant", decision="session-grant",
+                expected_status=TaskStatus.BLOCKED,
+            )
+        except Exception:
+            logger.warning("the file-edit permission could not be used; the edit asks", exc_info=True)
+            return False
+        self._audit("autonomy.chat_edits.allowed", approved, "the owner's timed permission for this chat")
+        return True
+
+    def _allowed_by_command_rule(self, task: Task) -> bool:
+        """H482 — approve *task* when a command rule of the owner's covers it
+        (``command_rules.py``). Any doubt or failure leaves it waiting."""
+        if self.command_rules is None or self._halted() or self._halted(task.agent):
+            return False
+        try:
+            rule = self.command_rules.allow(task)
+            if rule is None:
+                return False
+            approved = self.queue.transition(
+                task.id, TaskStatus.APPROVED, decided_by="command_rule", decision="command-rule",
+                expected_status=TaskStatus.BLOCKED,
+            )
+        except Exception:
+            logger.warning("a command rule could not be used; the command asks", exc_info=True)
+            return False
+        self._audit("autonomy.command_rule.allowed", approved, f"the owner's command rule {rule}")
+        return True
+
+    def _recalled_from_command_rule(self, task: Task) -> bool:
+        """H482 — True when *task* was let through by a command rule that no longer covers
+        it. The command goes back to the owner's inbox and does not run."""
+        if task.decided_by != "command_rule" and task.decision != "command-rule":
+            return False
+        if self.command_rules is not None and self.command_rules.still_allowed(task):
+            return False
+        try:
+            blocked = self.queue.transition(
+                task.id, TaskStatus.BLOCKED, decided_by="policy", decision="needs-approval",
+                expected_status=TaskStatus.APPROVED,
+            )
+        except Exception as exc:  # noqa: BLE001 — whatever refused it, the command does not run
+            logger.warning("task %s is held: its command rule ended (%s)", task.id, type(exc).__name__)
+            return True
+        self._audit("autonomy.command_rule.recalled", blocked,
+                    "the command rule no longer covers it — returned to the owner")
+        if blocked.attention_mode == "interrupt":
+            self._schedule_push(blocked)
+        return True
+
+    def _recalled_from_chat_edits(self, task: Task) -> bool:
+        """H066 — True when *task* was let through by the timed permission and that no longer
+        holds: it ended, was revoked, or the file, the chat or the mode changed since. The
+        edit goes back to the owner's inbox and does not run."""
+        if task.decided_by != "session_grant" and task.decision != "session-grant":
+            return False
+        if self.chat_edits is not None and self.chat_edits.still_allowed(task):
+            return False
+        try:
+            blocked = self.queue.transition(
+                task.id, TaskStatus.BLOCKED, decided_by="policy", decision="needs-approval",
+                expected_status=TaskStatus.APPROVED,
+            )
+        except Exception as exc:  # noqa: BLE001 — whatever refused it, the edit does not run
+            logger.warning("task %s is held: its permission ended (%s)", task.id, type(exc).__name__)
+            return True
+        self._audit("autonomy.chat_edits.recalled", blocked,
+                    "the timed permission ended before the edit ran — returned to the owner")
+        if blocked.attention_mode == "interrupt":
+            self._schedule_push(blocked)
+        return True
+
+    def _recalled_from_guardian(self, task: Task) -> bool:
+        """H485 — True when the guardian approved *task* and that approval no longer holds:
+        the owner switched it off, changed its rules, its model or the approval mode, or the
+        file changed since. The request goes back to the owner's inbox and does not run."""
+        if task.decided_by != "smart_approval" and task.decision != "smart-approve":
+            return False
+        if self.smart_terminal_approved(task.id):
+            return False
+        try:
+            blocked = self.queue.transition(
+                task.id, TaskStatus.BLOCKED, decided_by="policy", decision="needs-approval",
+                expected_status=TaskStatus.APPROVED,
+            )
+        except Exception as exc:  # noqa: BLE001 — whatever refused it, the request does not run
+            logger.warning("task %s is held: the guardian's approval ended (%s)", task.id, type(exc).__name__)
+            return True
+        self._audit("autonomy.smart_approve.recalled", blocked,
+                    "the guardian's approval no longer holds — returned to the owner")
         if blocked.attention_mode == "interrupt":
             self._schedule_push(blocked)
         return True
@@ -1440,7 +1764,9 @@ class AutonomyWorker:
         """
         claimed, origin = origin, self._effective_origin(origin)
         unattended = self._unattended_intake(origin, claimed=claimed, agent=agent, kind=kind)
+        asked_title = title
         title, delegated = self._delegated_title(title)
+        title = self._door_title(title, unattended)
         proposed_payload = payload or {}
         payload, tainted = self._mark_payload_for_origin(proposed_payload, origin)
         classification = self.queue.classify_mediation(kind)
@@ -1459,7 +1785,8 @@ class AutonomyWorker:
             )
         if mediated or self._mediation_kernel is not None:
             action, kernel_decision = self._action_and_decision_for_enqueue(
-                agent=agent, kind=kind, title=title, payload=payload, origin=origin
+                agent=agent, kind=kind, title=title, payload=payload, origin=origin,
+                asked_title=asked_title,
             )
         try:
             decision, tier, must_ask = self._policy_decision(
@@ -1472,16 +1799,21 @@ class AutonomyWorker:
                 raise TaskQueueError("classified task policy is unavailable") from exc
             raise
         effective = self._strictest_level(autonomy_level, decision.outcome)
-        if must_ask or unattended is not None:   # H676: never approved on the policy alone
+        held = unattended is not None and not unattended.own_work
+        if must_ask or held:   # H676: never approved on the policy alone
             effective = ASK
         effective = self._force_ask_for_taint(effective, tainted)
         if mediated:
             tier, effective = self._apply_kernel_floor(kernel_decision, tier, effective)
+            if _asks_a_person(kind):
+                effective = ASK
         elif kernel_decision is not None:
             from ..kernel import Verdict
 
             if kernel_decision.verdict is Verdict.QUEUE:
                 effective = ASK
+        self._refuse_unanswerable(unattended, effective, origin, agent=agent, kind=kind)
+        deadline = self._ask_deadline(effective)
         if mediated:
             task_id = self._classified_mediated_enqueue(
                 action=action,
@@ -1490,6 +1822,7 @@ class AutonomyWorker:
                 risk_tier=tier,
                 autonomy_level=effective,
                 attention_mode=attention_mode,
+                approval_deadline_at=deadline,
             )
         else:
             task_id = self.queue.enqueue(
@@ -1501,6 +1834,7 @@ class AutonomyWorker:
                 autonomy_level=effective,
                 origin=origin,
                 attention_mode=attention_mode,
+                **({"approval_deadline_at": deadline} if deadline is not None else {}),
             )
             self._persist_intake_evidence(task_id, action, kernel_decision, payload, tier)
         if effective in (ACT, NOTIFY):
@@ -1519,7 +1853,10 @@ class AutonomyWorker:
             decision="needs-approval",
             expected_status=TaskStatus.PROPOSED,
         )
-        self._record_ask_context(task, decision, delegated=delegated)
+        self._record_ask_context(task, decision, delegated=delegated, door=unattended)
+        if (not held and not tainted and not must_ask and not delegated
+                and (self._allowed_by_chat_edits(task) or self._allowed_by_command_rule(task))):
+            return task_id
         # Metadata cannot turn a successfully persisted ask into enqueue_failed.
         try:
             from .approval_grouping import current_model_producer
@@ -1629,6 +1966,23 @@ class AutonomyWorker:
                                  return_exceptions=True)
 
     # ── intake ────────────────────────────────────────────────────
+    def _ask_deadline(self, effective: str, explicit: str | None = None) -> str | None:
+        """H065 — when an ASK expires unanswered: what the caller asked for, else the owner's
+        limit on new requests (``approval_expiry``, seconds). A limit that cannot be read is
+        none: the request then waits, and still never runs without an answer."""
+        if effective != ASK:
+            return None
+        if explicit is not None or not callable(self.approval_expiry):
+            return explicit
+        try:
+            seconds = self.approval_expiry()
+        except Exception:
+            logger.warning("the approval time limit could not be read; the request has none", exc_info=True)
+            return None
+        if type(seconds) not in (int, float) or not seconds > 0:
+            return None
+        return (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat(timespec="microseconds")
+
     async def submit(
         self,
         agent: str,
@@ -1643,7 +1997,9 @@ class AutonomyWorker:
         """Propose a task, gate it through the policy, and route it."""
         claimed, origin = origin, self._effective_origin(origin)
         unattended = self._unattended_intake(origin, claimed=claimed, agent=agent, kind=kind)
+        asked_title = title
         title, delegated = self._delegated_title(title)
+        title = self._door_title(title, unattended)
         proposed_payload = payload or {}
         payload, tainted = self._mark_payload_for_origin(proposed_payload, origin)
         classification = self.queue.classify_mediation(kind)
@@ -1668,6 +2024,7 @@ class AutonomyWorker:
                 title=title,
                 payload=payload,
                 origin=origin,
+                asked_title=asked_title,
             )
         try:
             decision, tier, must_ask = self._policy_decision(
@@ -1680,15 +2037,20 @@ class AutonomyWorker:
                 raise TaskQueueError("classified task policy is unavailable") from exc
             raise
         effective = self._force_ask_for_taint(decision.outcome, tainted)
-        if must_ask or unattended is not None:   # H676: never approved on the policy alone
+        held = unattended is not None and not unattended.own_work
+        if must_ask or held:   # H676: never approved on the policy alone
             effective = ASK
         if mediated:
             tier, effective = self._apply_kernel_floor(kernel_decision, tier, effective)
+            if _asks_a_person(kind):
+                effective = ASK
         elif kernel_decision is not None:
             from ..kernel import Verdict
 
             if kernel_decision.verdict is Verdict.QUEUE:
                 effective = ASK
+        self._refuse_unanswerable(unattended, effective, origin, agent=agent, kind=kind)
+        deadline = self._ask_deadline(effective, approval_deadline_at)
         if mediated:
             task_id = self._classified_mediated_enqueue(
                 action=action,
@@ -1697,7 +2059,7 @@ class AutonomyWorker:
                 risk_tier=tier,
                 autonomy_level=effective,
                 attention_mode=attention_mode,
-                approval_deadline_at=approval_deadline_at if effective == ASK else None,
+                approval_deadline_at=deadline,
             )
         else:
             task_id = self.queue.enqueue(
@@ -1709,7 +2071,7 @@ class AutonomyWorker:
                 autonomy_level=effective,
                 origin=origin,
                 attention_mode=attention_mode,
-                approval_deadline_at=approval_deadline_at if effective == ASK else None,
+                approval_deadline_at=deadline,
             )
             self._persist_intake_evidence(task_id, action, kernel_decision, payload, tier)
 
@@ -1730,7 +2092,7 @@ class AutonomyWorker:
             decided_by="policy",
             decision="needs-approval",
         )
-        self._record_ask_context(task, decision, delegated=delegated)
+        self._record_ask_context(task, decision, delegated=delegated, door=unattended)
         if grouping_context is not None and type(self.policy) is AutonomyPolicy:
             policy = {key: getattr(self.policy, key) for key in (
                 'mode', 'agent_modes', 'cap_per_action', 'daily_ceiling',
@@ -1744,12 +2106,12 @@ class AutonomyWorker:
         return task
 
     async def _await_smart_notification_review(self, task: Task) -> None:
-        """Hold only an opted-in terminal card for its already scheduled review.
+        """Hold only a card the guardian may decide for its already scheduled review.
 
         Completion is not authority: the caller still reads current queue state
         before dispatch. The trusted role timeout also bounds waiting for a slot.
         """
-        from .smart_approvals import smart_policy, terminal_args
+        from .smart_approvals import smart_policy
         from .task_approval_judge import TaskApprovalJudge
 
         adapter = self.approval_judge
@@ -1761,8 +2123,8 @@ class AutonomyWorker:
             judge = adapter._judge
             status = judge.status() if judge is not None else None
             if (snapshot is None or status is None or not status.configured
-                    or not smart_policy(getattr(judge, '_env', None)).enabled
-                    or terminal_args(snapshot) is None or not judge.wants(snapshot, status)):
+                    or smart_policy(getattr(judge, '_env', None)).guarded(snapshot) is None
+                    or not judge.wants(snapshot, status)):
                 return
             await adapter.wait_for_review(task.id, snapshot['snapshot_sha256'], timeout=status.timeout)
         except Exception:
@@ -2005,7 +2367,9 @@ class AutonomyWorker:
         if self._halted():
             logger.warning("kill-switch engaged — autonomy tick skipped (tasks held)")
             return {"ran": 0, "done": 0, "failed": 0, "halted": True, "held": 0, "reaped": reaped}
-        runnable = (self.queue.runnable(limit=limit, max_tier=max_tier) if task_id is None
+        waiting = self._rows_on_hold() if task_id is None else ()
+        runnable = (self.queue.runnable(limit=limit, max_tier=max_tier, **({"exclude": waiting} if waiting else {}))
+                    if task_id is None
                     else self.queue.runnable(limit=limit, max_tier=max_tier, task_id=task_id))
         if parallel_kind is None:
             summary = await self._run_runnable(runnable)
@@ -2015,6 +2379,7 @@ class AutonomyWorker:
                 refill_limit=max(0, limit - len(runnable)), admission=parallel_admission,
                 max_tier=max_tier,
             )
+        summary["held"] += len(waiting)
         return {**summary, "reaped": reaped}
 
     async def _run_parallel(self, runnable, kind, total_cap, agent_cap, *,
@@ -2069,13 +2434,15 @@ class AutonomyWorker:
                     slots = max(0, current_total - len(active) - len(pending))
                     if slots == 0 or current_agent == 0:
                         continue
-                    candidates = self.queue.runnable(limit=16, max_tier=effective_tier, kind=kind)
+                    waiting = self._rows_on_hold()
+                    candidates = self.queue.runnable(limit=16, max_tier=effective_tier, kind=kind,
+                                                     **({"exclude": waiting} if waiting else {}))
                     for task in candidates:
                         if (refill_limit == 0 or slots == 0):
                             break
                         if (task.id in initial_ids or task.id in inflight or self._halted(task.agent)
                                 or task.mediation_scope and self._halted(task.mediation_scope)
-                                or self._recalled_by_off(task)
+                                or self._recalled_by_mode(task)
                                 or counts[task.agent] >= current_agent):
                             continue
                         child = group.create_task(self._run_runnable([task]))
@@ -2095,8 +2462,12 @@ class AutonomyWorker:
         return summary
 
     async def _run_runnable(self, runnable):
-        """Admit one row, commit it, release its lease, then run an exact restart hook."""
+        """Admit one row, commit it, release its lease, then run an exact restart hook. The
+        row runs in the room it was asked in, so what it asks for is held to that room's
+        policy too (H484)."""
         from contextlib import nullcontext
+
+        from .mode import room_scope
 
         runtime = self._restart_runtime
         summary = {"ran": 0, "done": 0, "failed": 0, "held": 0}
@@ -2116,7 +2487,7 @@ class AutonomyWorker:
                     logger.warning("restart pre-effect refusal could not be recorded", exc_info=True)
 
             try:
-                with lease.bind() if lease is not None else nullcontext():
+                with lease.bind() if lease is not None else nullcontext(), room_scope(self._room_of(task)):
                     result = await self._run_runnable_admitted([task], restart_completions=completions)
             except BaseException:
                 for completed in completions:
@@ -2162,9 +2533,14 @@ class AutonomyWorker:
             if irreversible.held_here(task):
                 held += 1
                 continue
-            # H484: in OFF nothing the policy approved on its own runs — the task goes
-            # back to waiting for the owner. What a human approved still runs.
-            if self._recalled_by_off(task):
+            if self._on_hold(task):          # H037: the owner paused its board since it was picked
+                held += 1
+                continue
+            # H484: in OFF, or under a floor raised since, nothing the policy approved on its
+            # own runs — the task goes back to waiting for the owner. What a human approved
+            # still runs.
+            if (self._recalled_by_mode(task) or self._recalled_from_chat_edits(task)
+                    or self._recalled_from_command_rule(task) or self._recalled_from_guardian(task)):
                 held += 1
                 continue
             if self.queue.consent_task_marker(task.id):
@@ -2298,9 +2674,7 @@ class AutonomyWorker:
                     failed += 1
                     continue
                 try:
-                    if (task.kind == "toolrpc.terminal_run"
-                            and task.decided_by == "smart_approval"
-                            and task.decision == "smart-approve"):
+                    if task.decided_by == "smart_approval" and task.decision == "smart-approve":
                         result = self.queue.issue_smart_terminal_result(task, result)
                     if task.kind == "hub.restart":
                         completed = self.queue.complete_restart(task, result)
@@ -2569,15 +2943,24 @@ class AutonomyWorker:
         return not callable(handles) or handles(task.kind) is not False
 
     async def _execute(self, task: Task) -> dict:
+        if task.unopened():
+            raise TaskQueueError(
+                "this task holds a credential that was encrypted with a key this hub no longer has "
+                "(security/secrets.enc.key or JARVIS_SECRET_KEY), so it did not run; ask for it again")
         if self.executor is None:
             # No executor wired → no-op success so the loop is observable.
             return {"status": "noop", "note": "no executor configured"}
-        if self.queue.mediation_mode == "off":
-            return await self.executor(task)
-        dispatch_task = TaskQueue.detach_execution_task(task)
-        if dispatch_task is None:
-            raise TaskQueueError("could not snapshot execution task")
-        return await self.executor(dispatch_task)
+        from ..kernel.unattended import check_only, through_door
+
+        # H676: a decision released this task, so it runs outside the door that asked for it,
+        # and the kernel's checks on the way are of that approved action, not a new request.
+        with through_door(""), check_only():
+            if self.queue.mediation_mode == "off":
+                return await self.executor(task)
+            dispatch_task = TaskQueue.detach_execution_task(task)
+            if dispatch_task is None:
+                raise TaskQueueError("could not snapshot execution task")
+            return await self.executor(dispatch_task)
 
     def _settle_spend(self, task: Task) -> None:
         amount = task.payload.get("amount") if task.payload else None
@@ -2789,6 +3172,7 @@ class AutonomyWorker:
                                       decided_by=actor.decided_by)
                 except Exception:
                     logger.warning('Preference record failed for #%s', task.id, exc_info=True)
+            note_decision(task)
             self._reconcile_waiting_run(task)
         for group_id in result.group_ids:
             await self._push_promoted_group(group_id)
@@ -2840,6 +3224,11 @@ class AutonomyWorker:
         elif action == "edit":
             if payload is not None:
                 edited = self.queue.get(task_id)
+                try:
+                    # H495: the screen showed the arguments with their credentials masked.
+                    payload = store_seal.restore_edit(edited.payload, payload)
+                except store_seal.MaskedEdit:
+                    raise EditHoldsMask(EditHoldsMask.__doc__) from None
                 edited_origin = self._effective_origin(edited.origin)
                 marked_payload, tainted = self._mark_payload_for_origin(
                     payload,
@@ -2856,10 +3245,13 @@ class AutonomyWorker:
                     marked_payload,
                     edited_origin,
                 )
-                decision, tier, must_ask = self._policy_decision(
-                    action_payload,
-                    edited.risk_tier,
-                )
+                from .mode import room_scope
+
+                with room_scope(self._room_of(edited)):      # H484: held to its room's policy too
+                    decision, tier, must_ask = self._policy_decision(
+                        action_payload,
+                        edited.risk_tier,
+                    )
                 effective = self._force_ask_for_taint(decision.outcome, tainted)
                 effective = self._strictest_level(edited.autonomy_level, effective)
                 if must_ask:
@@ -2931,12 +3323,7 @@ class AutonomyWorker:
         # first_action owns the rules (owner-decided, accepted, once only), so
         # there is one place to read them and no chance of two callers disagreeing.
         # A metric write must never be able to fail a decision that already landed.
-        try:
-            from agents.core.first_action import record_first_action
-
-            record_first_action(task)
-        except Exception:
-            logger.debug("activation record skipped", exc_info=True)
+        note_decision(task)
         # E5.0 — a company-mode run blocked on this task learns the answer now,
         # rather than on the scheduler's next sweep. Reconciling reads the task's
         # own record, so this hook cannot smuggle in a decision the queue did not

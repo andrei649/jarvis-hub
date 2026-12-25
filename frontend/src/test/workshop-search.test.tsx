@@ -110,4 +110,6 @@ it('verifies a chat turn against the current redacted transcript', async () => {
   await screen.findByText('Chat results');
   fireEvent.click(screen.getByRole('button', { name: 'Open exact result' }));
   expect(await screen.findByText('the exact words here')).toBeTruthy();
+  // H640: a long chat has the message only on the page that starts with it.
+  expect(vi.mocked(apiGet).mock.lastCall![0]).toBe('/sessions/chat-1/transcript?references=true&from_turn=2');
 });

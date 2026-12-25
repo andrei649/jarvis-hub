@@ -1,4 +1,4 @@
-"""Owner display evidence for opted-in web turns. Never replay a tool from this record."""
+"""Owner display evidence for web turns that keep a copy (interrupted.copy_mode). Never replay a tool from this record."""
 import asyncio
 import logging
 import uuid
@@ -6,13 +6,15 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from weakref import WeakValueDictionary
 
+from .persistence.shared_file import reading
 from .turn_notices import record_turn_notice
 
 active_capture = ContextVar("interrupted_reply", default=None)
 _log = logging.getLogger(__name__)
 # Dynamic tool names can contain private server or project labels.
 _LABELS = frozenset({"file_read", "file_list", "file_search", "file_write", "file_patch",
-                     "file_delete", "memory", "echo", "time", "terminal_run"})
+                     "file_delete", "memory", "echo", "time", "terminal_run", "browser_run", "speak",
+                     "image_generate", "video_generate", "video_analyze"})
 _reads = WeakValueDictionary()
 
 
@@ -106,7 +108,7 @@ async def track(draft, name):
         saved = await asyncio.to_thread(attempt.reserve)
     except Exception:
         saved = False
-    if not saved:
+    if not saved and (draft.asked or (draft.question and not draft.closed)):
         _unavailable()
     try:
         yield attempt
@@ -120,10 +122,10 @@ def for_questions(cp, sid, instance, questions, queue):
     def read():
         from .session_continuation import history_identity
 
-        with cp._lock:
-            if history_identity(cp._conn, sid)[0] != instance:
+        with reading(cp) as conn:
+            if history_identity(conn, sid)[0] != instance:
                 return []
-            return [tuple(row) for row in cp._conn.execute(
+            return [tuple(row) for row in conn.execute(
                 """SELECT question,tool,read_only,origin,task_id,attempt FROM session_tool_attempts
                    WHERE session_id=? AND instance=? ORDER BY rowid""", (sid, instance))
                     if row[0] in questions]
@@ -145,7 +147,7 @@ def for_questions(cp, sid, instance, questions, queue):
             items[-1] = {"tool": "tool", "outcome": "unknown"}
             continue
         outcome = outcomes.get((origin, task, tool)) if isinstance(outcomes, dict) else None
-        if outcome not in ("applied", "refused", "pending"):
+        if outcome not in ("applied", "refused", "pending", "not_run", "started"):
             outcome = "read_only" if read_only == 1 else "unknown"
         item = {"tool": tool if tool in _LABELS else "tool", "outcome": outcome}
         if type(task) is int and 0 < task <= 2**53 - 1:

@@ -14,6 +14,7 @@ import shutil
 import stat
 import subprocess  # nosec B404 - fixed ffmpeg/ffprobe argv only, shell=False
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
@@ -22,9 +23,11 @@ import httpx
 from .env_config import env_flag
 from .file_tools import FileScope, FileScopeError
 from .http_client import PluginHTTPClient, PluginTimeouts
+from .llm import cloud_ledger
 from .llm.data_handling import authorize_role_target
 from .llm.egress import llm_async_client
 from .llm.native_response import compatible_empty_success, compatible_vision_answer
+from .llm.tool_dialects import compatible_usage, gemini_usage
 from .llm.video_failures import provider_failure_category, transport_failure_category
 from .llm.video_native import (
     VIDEO_MIME,
@@ -46,6 +49,7 @@ from .llm.video_retry import (
     resolve_video_empty_retry_count,
     resolve_video_retry_count,
 )
+from .local_media import LOCAL_INPUT
 from .tool_rpc import ToolRPCValidationError
 
 # A 37.5 MiB binary becomes at most 50 MiB in the native base64 payload.
@@ -57,6 +61,7 @@ MAX_OLLAMA_FRAMES = 6
 MAX_LOCAL_AUDIO_SECONDS = 600
 MAX_LOCAL_AUDIO_WAV_BYTES = 20_000_000
 MAX_LOCAL_TRANSCRIPT_CHARS = 4_000
+OFFER_SECONDS = 5.0
 MAX_URL_CHARS = 2048
 MAX_QUESTION_CHARS = 4000
 MAX_ANSWER_CHARS = 16_000
@@ -292,7 +297,7 @@ def _prepare_scoped_video(path: Path, scope: FileScope, mime: str, *, inline_cap
                 ("scale='min(480,iw)':-2,fps=1", "36", ["-an"]),
             ):
                 cmd = [
-                    ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-i", str(src_copy),
+                    ffmpeg, "-y", "-nostdin", "-loglevel", "error", *LOCAL_INPUT, "-i", str(src_copy),
                     "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", crf,
                     "-pix_fmt", "yuv420p", *audio_args, "-fs", str(target - 65_536),
                     "-movflags", "+faststart", str(proxy_out),
@@ -322,9 +327,11 @@ def _clean_transcript_text(text: str) -> str:
 
 
 def _transcribe_whisper_segments(model, wav_path: Path, *, beam_size: int = 1) -> str:
+    from .voice import whisper_audio
     from .voice.hallucination import is_hallucination
 
-    segments_iter, info = model.transcribe(
+    segments_iter, info = whisper_audio.transcribe(
+        model,
         str(wav_path),
         beam_size=max(1, int(beam_size)),
         vad_filter=True,
@@ -406,7 +413,7 @@ def _default_local_whisper_transcriber(wav_path: Path) -> str:
 def _extract_local_audio_wav(ffmpeg: str, clip_path: Path, wav_path: Path, env: dict[str, str]) -> bool:
     """Extract bounded 16 kHz mono PCM WAV from a video clip; False when silent/absent."""
     run = subprocess.run(  # nosec B603
-        [ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-i", str(clip_path),
+        [ffmpeg, "-y", "-nostdin", "-loglevel", "error", *LOCAL_INPUT, "-i", str(clip_path),
          "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
          "-t", str(MAX_LOCAL_AUDIO_SECONDS), str(wav_path)],
         stdin=subprocess.DEVNULL, capture_output=True, shell=False, timeout=45, check=False, env=env,
@@ -436,7 +443,7 @@ def _ollama_frame_messages(prompt: str, data_url: str, *, audio_transcriber=None
         ffprobe = shutil.which("ffprobe")
         if ffprobe is not None:
             probe = subprocess.run(  # nosec B603
-                [ffprobe, "-v", "error", "-show_entries", "format=duration",
+                [ffprobe, "-v", "error", *LOCAL_INPUT, "-show_entries", "format=duration",
                  "-of", "default=noprint_wrappers=1:nokey=1", str(clip)],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True,
                 shell=False, timeout=15, check=False, env=env,
@@ -450,7 +457,7 @@ def _ollama_frame_messages(prompt: str, data_url: str, *, audio_transcriber=None
                 pass
         pattern = str(tmp_root / "frame_%02d.jpg")
         run = subprocess.run(  # nosec B603
-            [ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-i", str(clip),
+            [ffmpeg, "-y", "-nostdin", "-loglevel", "error", *LOCAL_INPUT, "-i", str(clip),
              "-vf", f"{fps_expr},scale='min(720,iw)':-2", "-frames:v", str(MAX_OLLAMA_FRAMES),
              "-q:v", "5", pattern],
             stdin=subprocess.DEVNULL, capture_output=True, shell=False, timeout=60, check=False, env=env,
@@ -551,6 +558,7 @@ class VideoAnalysisTool:
         self.audio_transcriber = audio_transcriber or make_stt_audio_transcriber(stt)
         self.source_client_factory = source_client_factory
         self.model_client_factory = model_client_factory
+        self._offered = None                 # H296: when the schema below was read, and it
 
     def preflight(self, args):
         if (set(args) - {"video_url", "question", "allow_remote", "confirm_expensive"}
@@ -564,6 +572,34 @@ class VideoAnalysisTool:
         return {"video_url": args["video_url"], "question": args["question"].strip(),
                 "allow_remote": args.get("allow_remote", False),
                 "confirm_expensive": args.get("confirm_expensive", False)}
+
+    def schema_overrides(self):
+        """H296 — whether the owner's video model is set, and whether it is on this computer.
+        Reading the whole route takes tens of settings, and a turn builds its tool list several
+        times, so an answer stands for :data:`OFFER_SECONDS`."""
+        if self._offered is None or time.monotonic() - self._offered[0] >= OFFER_SECONDS:
+            self._offered = (time.monotonic(), self._offer())
+        return self._offered[1]
+
+    @staticmethod
+    def _offer():
+        try:
+            identities = describe_video_route_set()
+        except VideoPolicyRefused:
+            identities = ()
+        if not identities:
+            return {"description": "No video model is set up on this hub, so every call is refused.",
+                    "omit": ["allow_remote", "confirm_expensive"]}
+        if all(identity.local for identity in identities):
+            return {"description": "Analyze one scoped workspace video or public video URL with the video model on "
+                                   "this computer; owner approval required.", "omit": ["allow_remote"]}
+        if not env_flag("JARVIS_ROLE_VIDEO_ALLOW_REMOTE") or env_flag("JARVIS_STRICT_LOCAL"):
+            return {"description": "The configured video model is remote and the owner has not allowed videos to be "
+                                   "sent to it, so every call is refused.",
+                    "omit": ["allow_remote", "confirm_expensive"]}
+        return {"properties": {"allow_remote": {"description": (
+                    "Must be true here: the configured video model is remote, so the video is sent to it.")}},
+                "required": ["video_url", "question", "allow_remote"]}
 
     def _binding(self, args, *, source_data=None, source_sha256=None, stat_cache=None, actor="", retry_policy=None):
         retry_count, empty_count = (retry_policy if retry_policy is not None else
@@ -699,7 +735,7 @@ class VideoAnalysisTool:
             if content is None:
                 content = [{"type": "text", "text": prompt}, {"type": "video_url", "video_url": {"url": data_url}}]
             body = {"model": identity.model, "messages": [{"role": "user", "content": content}], "stream": False}
-        if identity.provider == "openrouter":
+        if identity.provider_block:
             body["provider"] = json.loads(identity.provider_block)
         physical_send = False
 
@@ -744,6 +780,8 @@ class VideoAnalysisTool:
                                             raise _TransientModelFailure("transient_http")
                                         raise VideoPolicyRefused("video model status refused")
                                     parsed = json.loads(result)
+                                    cloud_ledger.settle((gemini_usage if identity.provider == "gemini"
+                                                         else compatible_usage)(parsed), parsed)
                                     if identity.provider == "gemini":
                                         try:
                                             answer = gemini_video_answer(parsed)

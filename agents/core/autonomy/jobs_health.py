@@ -4,25 +4,155 @@ from datetime import UTC, datetime
 
 
 def diagnostics(runner, scheduler) -> dict:
-    from ..scheduler_health import read_pulse
+    from ..scheduler_health import read_owner, read_pulse
 
     try:
         recovery = runner.recovery_report()
     except Exception:
         # A failed history read must not hide the job controls or imply an empty scan.
         recovery = {"scan": "unavailable", "checked_at": None, "failures": 0, "recent": [], "more": False}
-    return {"pulse": read_pulse(scheduler), "recovery": recovery}
+    return {"pulse": read_pulse(scheduler), "owner": read_owner(scheduler, runner.store), "recovery": recovery}
 
 
-BLOCKING = {"model_unavailable", "delivery_unavailable"}
+BLOCKING = frozenset({"config_invalid", "script_required", "script_unavailable", "workdir_unavailable",
+                      "toolsets_unavailable", "intake_unavailable", "model_unavailable", "delivery_unavailable"})
+
+
+def configuration(runner, job):
+    """What the saved job names and this machine no longer has: a folder, a script, a valid record."""
+    from .jobs_incidents import safe_diagnostic
+
+    options = job.options
+    if "workdir" in options:
+        from .jobs_workdir import validate_workdir
+        try:
+            validate_workdir(options["workdir"])
+        except ValueError as exc:
+            yield "workdir_unavailable", str(exc)
+            return      # the script is judged against this folder
+    if options.get("no_agent") and not options.get("script"):
+        yield "script_required", "no_agent requires a script"
+        return
+    issue = record_problem(runner, job)
+    if issue:
+        yield "config_invalid", issue
+        return
+    script = options.get("monitor_script") or options.get("script")
+    if script:
+        from .jobs_guard import job_cwd
+        from .jobs_scripts import snapshot_script
+        try:
+            # Reads and compiles at most 2000 bytes; nothing runs. The approved command is
+            # built again from the file when the attempt is prepared.
+            snapshot_script(script, cwd=job_cwd(options))
+        except Exception as exc:
+            yield "script_unavailable", safe_diagnostic(
+                exc, broker=getattr(runner._orch, "secret_broker", None)) or "The script could not be read."
+
+
+def record_problem(runner, job) -> str | None:
+    """Why the saved action or options are no longer acceptable, or None."""
+    from .jobs import validate_action, validate_options
+
+    # The URL intake is reported on its own; its address is screened when it is there.
+    screen = getattr(runner.store, "url_screen", None)
+    if job.options.get("monitor_url") and _url_intake_problem(runner):
+        def screen(_url):
+            return None
+    try:
+        validate_options(job.options, check_scripts=False, url_screen=screen)
+    except ValueError as exc:
+        return str(exc)
+    except Exception:
+        return None     # a store that cannot be read now proves nothing; the run itself refuses
+    return "; ".join(validate_action(job.action, job.options)) or None
+
+
+def _url_intake_problem(runner) -> str | None:
+    adapter = runner._script_runtime.url_adapter
+    if adapter is None:
+        return "URL monitor intake is unavailable. It needs enforced approvals."
+    try:
+        adapter.available()
+    except Exception:
+        return "URL monitor intake is unavailable. It needs enforced approvals and a working signer."
+    return None
+
+
+def intake_problem(runner, job) -> str | None:
+    """Why the approval queue cannot take this job's work, asked without proposing any."""
+    options, kind = job.options, job.action.get("type")
+    if options.get("monitor_url"):
+        return _url_intake_problem(runner)
+    if options.get("script") or options.get("monitor_script"):
+        scripts = runner._script_runtime
+        if not callable(scripts.submit):
+            return "Governed script intake is unavailable."
+        return scripts.intake_off() if callable(scripts.intake_off) else None
+    if kind == "task":
+        if not callable(runner._submit_task):
+            return "Governed scheduled-task intake is unavailable."
+        return runner._task_problem() if callable(runner._task_problem) else None
+    if kind == "brief" and getattr(runner._orch, "autonomy_queue", None) is None:
+        return "No task queue is available for the brief."
+    return None
+
+
+def _toolset_problem(runner, job):
+    from ..settings_db import SettingsUnreadable
+    try:
+        runner._job_tool_policy(job.options)
+    except SettingsUnreadable:
+        return "tool_policy_unreadable", "Scheduled tool policy store is unavailable"
+    except (ValueError, KeyError, TypeError) as exc:
+        return "toolsets_unavailable", str(exc)
+    except Exception:
+        return "tool_policy_unreadable", "The tools of this hub could not be listed"
+    return None
+
+
+def _agent_problem(orch, agent, options) -> str | None:
+    """Why the owner's own settings stop *agent* from answering a scheduled prompt (H260, H076):
+    it is switched off for jobs, or the model set for it cannot be used here."""
+    from ..agent_overrides import refusal_here
+    from ..llm import cloud_spend
+    from ..llm.hybrid_router import HybridRouter, RuntimeChoiceRefused
+    from ..llm.request_context import job_reasoning_scope
+    from ..session_runtime import peek, route_for
+
+    said = refusal_here(orch, agent, "job")
+    router = getattr(orch, "llm_router", None)
+    pinned = options.get("model") or options.get("provider")
+    if said is None and not pinned and isinstance(router, HybridRouter):
+        session = getattr(orch, "session_id", None) or "default"
+        try:
+            with (job_reasoning_scope(options.get("reasoning_effort")),
+                  peek(orch, channel="job", session=session, once=False)):
+                route_for(router, agent)
+        except RuntimeChoiceRefused as exc:
+            # A reached daily limit ends by itself, so it is no reason to pause a job.
+            said = None if cloud_spend.blocked(router) else exc.public_reply
+        except Exception:
+            return None     # a choice that cannot be read now proves nothing; the run itself refuses
+    return said.removeprefix("\u26a0\ufe0f Nothing was sent: ") if said else None
 
 
 def readiness(runner, job):
     """Local configuration only. Keep the final route and send checks at point of use."""
     from .jobs_text import text_targets
 
+    for code, reason in configuration(runner, job):
+        yield code, reason
+        if code in {"config_invalid", "script_required"}:
+            return      # nothing below can be read from a record that is itself refused
+    issue = intake_problem(runner, job)
+    if issue:
+        yield "intake_unavailable", issue
     kind = job.action.get("type")
     if kind == "ask" and not job.options.get("no_agent"):
+        problem = _toolset_problem(runner, job)
+        if problem:
+            yield problem
         orch = runner._orch
         try:
             agent = runner._scheduled_agent(job.action)
@@ -33,36 +163,45 @@ def readiness(runner, job):
                 yield "model_unavailable", "No model path is available for ask jobs. Restore the model service."
             else:
                 from ..llm.job_selection import model_problem
-                issue = model_problem(getattr(orch, "llm_router", None), agent, job.options)
+                issue = (_agent_problem(orch, agent, job.options)
+                         or model_problem(getattr(orch, "llm_router", None), agent, job.options))
                 if issue:
                     yield "model_unavailable", issue
 
     if kind == "task" or (kind == "ask" and not job.action.get("deliver", True)):
         return
     if job.action.get("media_ids"):
-        # Media has its own adapter contract and checks account binding when it sends.
-        if "telegram" not in (getattr(runner._orch, "channels", None) or {}):
-            yield "channel_unavailable", "Telegram media delivery is not connected."
+        # Media has its own adapter contract. It is checked in quiet hours too: a held
+        # attachment needs the same account and recipient.
+        try:
+            issue = runner.media.blocked_by(job)
+        except Exception:
+            yield "channel_unavailable", "Could not read delivery settings. Check again before running."
+            return
+        if issue:
+            yield "delivery_unavailable", f"Repair the media delivery. {issue}"
         return
     targets = text_targets(job.options, job.action.get("channel"))
     delivery = runner.text_delivery
-    missing = []
+    missing, places = [], 0
     for target in targets:
         try:
-            destination = delivery.destination(target)
+            routes, _left_out = delivery.routes(job, [target])
         except Exception:
             # A temporary settings read failure does not establish a missing destination.
+            places += 1
             yield "channel_unavailable", "Could not read delivery settings. Check again before running."
             continue
-        issue = delivery.destination_problem(target, destination)
-        if issue:
-            missing.append(issue)
+        places += len(routes)
+        issues = [delivery.destination_problem(route.target, route.destination) for route in routes]
+        missing.extend(issue for issue in issues if issue)
     if not missing:
         return
     # Direct sends require every destination. Script output can reach the remaining ones.
     scripted = any(job.options.get(key) for key in ("script", "monitor_script", "monitor_url"))
-    if ((not scripted or len(missing) == len(targets)) and kind in {"ask", "brief"}
-            and not job.options.get("no_agent") and not runner.quiet_hours()):
+    # Quiet hours hold a message until the channel may be back; an urgent one does not wait.
+    waits = runner.quiet_hours() and job.action.get("urgent") is not True
+    if (not scripted or len(missing) == places) and not waits:
         yield "delivery_unavailable", "Repair the required delivery configuration. " + ". ".join(missing)
     else:
         for issue in missing:
@@ -73,7 +212,9 @@ def inspect_jobs(runner) -> dict:
     from ..job_toolsets import catalog, resolve_job_policy
     from ..scheduler_health import PULSE_ID
     from ..settings_db import SettingsUnreadable, read_job_tool_policy
+    from .jobs_routes import choices
     server = getattr(runner._orch, "tool_rpc", None)
+    targets = runner.text_delivery.targets()
     now = datetime.fromtimestamp(runner._now(), UTC)
     jobs = runner.store.list()
     outcomes = runner.store.scheduler_results()
@@ -104,11 +245,25 @@ def inspect_jobs(runner) -> dict:
         problem(None, "scheduler_not_running", "Scheduler is stopped or paused")
     if getattr(scheduler, "_nerva_health_error", False):
         problem(None, "health_recording_failed", "Scheduler outcomes could not be persisted")
+    try:
+        # Jobs fire in the app's own zone (H450), which can differ from the host scheduler's.
+        zone = str(runner.scheduler_timezone())
+    except ValueError as exc:
+        zone = "unknown"
+        problem(None, "timezone_unavailable", str(exc))
     evidence = diagnostics(runner, scheduler)
     # Keep the public codes explicit so the troubleshooting guide can check their spelling.
     pulse = f"scheduler_pulse_{evidence['pulse']['state']}"
     if pulse in {"scheduler_pulse_waiting", "scheduler_pulse_stale", "scheduler_pulse_unavailable"}:
         problem(None, pulse, "No recent scheduler callback confirmed in this hub process")
+    owner = evidence["owner"]
+    if owner["advice"]:
+        problem(None, "scheduler_owned_elsewhere", f"{owner['summary']}. {owner['advice']}")
+    elif owner["state"] == "unverified" or (owner["state"] == "this_process" and not owner["recorded"]):
+        problem(None, "scheduler_owner_unverified",
+                "The scheduler lock or its owner record could not be used. Check the data folder")
+    if runner.wake.problem:
+        problem(None, "wake_not_set", f"Nothing outside the hub will start it for its next job: {runner.wake.problem}")
     scan = f"recovery_{evidence['recovery']['scan']}"
     if scan in {"recovery_failed", "recovery_incomplete", "recovery_unavailable", "recovery_skipped"}:
         problem(None, scan, "Check missed slots and request history before repeating work")
@@ -157,21 +312,10 @@ def inspect_jobs(runner) -> dict:
         if attempt:
             row['script_state'] = attempt['state']
             row['script_task_id'] = attempt['data'].get('task_id')
-        if job.options.get('no_agent') and not job.options.get('script'):
-            problem(job.id, 'script_required', 'no_agent requires a script')
-        if job.options.get('script') or job.options.get('monitor_script'):
-            from .jobs_scripts import script_problem
-            issue = script_problem(job.options.get('monitor_script') or job.options['script'])
-            if issue:
-                problem(job.id, 'script_unavailable', issue)
-        if 'workdir' in job.options:
-            from .jobs_workdir import validate_workdir
-            try:
-                validate_workdir(job.options['workdir'])
-            except ValueError as exc:
-                problem(job.id, 'workdir_unavailable', str(exc))
-        if job.has_attempt and (job.runnable or job.paused_reason):
-            for code, reason in readiness(runner, job):
+        # A finished or switched-off job is checked only for what its record names.
+        waiting = job.has_attempt and (job.runnable or job.paused_reason)
+        for code, reason in (readiness if waiting else configuration)(runner, job):
+            if code not in ('toolsets_unavailable', 'tool_policy_unreadable'):  # reported above
                 problem(job.id, code, reason)
         if not job.runnable:
             continue
@@ -192,13 +336,13 @@ def inspect_jobs(runner) -> dict:
         "ok": not problems, "checked_at": now.isoformat(), "jobs": rows,
         "scheduler": {
             **evidence,
-            "alive": alive, "timezone": str(getattr(scheduler, "timezone", "unknown")),
+            "alive": alive, "timezone": zone,
             "registered": sorted(key[4:] for key in registered if key.startswith("job-")),
             "jobs": len(jobs), "runnable": sum(bool(job.runnable) for job in jobs),
             "paused": sum(bool(job.paused_reason) for job in jobs),
             "held": runner.store.held_count(), "quiet_hours": runner.quiet_hours(),
         },
-        "channels": channels, "problems": problems,
+        "channels": channels, "delivery_targets": targets, "delivery_routes": choices(targets), "problems": problems,
         "supported_options": ["repeat", "deliver", "script", "no_agent", "monitor_script", "monitor_url", "model", "provider", "workdir", "enabled_toolsets", "reasoning_effort", "continuity", "context_from"],
         "model_pin_contract": "Configured providers only; cloud must match policy route. Changed local models require loaded context metadata; other changes require known windows. Current defaults retain existing window estimates; completion caps at 25%. Recent conversation and agent context remain; compression is deterministic and embedding recall is omitted.",
         "script_contract": "Bounded Python, fresh approval each run; no shell. Optional approved workdir only with script and no_agent true; no model workspace context",

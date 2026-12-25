@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from .paths import data_path
+from .security.store_seal import SealedConnection
 
 _CLOCK_TAIL_RE = re.compile(
     r"(?:\n\n|^)(Conversation started: [A-Za-z]+, [A-Za-z]+ \d{2}, \d{4} \([^\n]+\))"
@@ -229,7 +230,8 @@ class SessionPromptStore:
     def _connection(self) -> sqlite3.Connection:
         if self._conn is None:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(str(self._path), check_same_thread=False, timeout=10.0)
+            conn = sqlite3.connect(str(self._path), check_same_thread=False, timeout=10.0,
+                                   factory=SealedConnection)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA busy_timeout=5000")
@@ -337,6 +339,7 @@ def guidance_signature_from(
     steer_available: bool,
     kanban_task: str | None,
     coding: str,
+    attachments: str = "",
 ) -> str:
     """Canonical digest of dynamic guidance inputs so live flag edits invalidate immediately."""
     blob = json.dumps(
@@ -348,6 +351,7 @@ def guidance_signature_from(
             "steer": bool(steer_available),
             "kanban": kanban_task or "",
             "coding_sha": hashlib.sha256((coding or "").encode("utf-8")).hexdigest() if coding else "",
+            "attachments": attachments,
         },
         sort_keys=True,
         default=str,

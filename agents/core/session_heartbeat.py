@@ -165,8 +165,14 @@ async def prepare_turn(orch, sid, route, agent, *, limit, runs, since, wall_seco
     return principal, when
 
 
-async def run_turn(orch, sid, state, principal):
+async def run_turn(orch, sid, state, principal, *, may_send=None, heading=""):
+    """One local turn. On Telegram its reply is sent to the chat, unless *may_send* says the
+    owner cancelled it in the meantime."""
     from . import chat_cloud_history
+    from .after_turn import settled
+    from .kernel.unattended import through_door
+    from .llm import local_turn
+    from .llm.base import BANK_FIGURES_REPLIES
     from .llm.physical_local import physical_local_scope
     from .orchestrator import (
         bind_turn_principal,
@@ -174,6 +180,7 @@ async def run_turn(orch, sid, state, principal):
         is_failed_turn_reply,
         reset_turn_principal,
     )
+    from .session_runtime import hub_started
     from .turn_notices import open_turn_notices, reset_turn_notices, watch_saved_reply
 
     prompt, agent, channel = state["prompt"], state["agent"], state["channel"]
@@ -182,20 +189,30 @@ async def run_turn(orch, sid, state, principal):
     token = bind_turn_principal(principal)
     notices, notice_token = open_turn_notices()
     try:
-        with child_turn_scope(sid), physical_local_scope(), web, watch_saved_reply(sid) as saved:
+        with (hub_started(), child_turn_scope(sid), physical_local_scope(), web,
+              watch_saved_reply(sid) as saved, local_turn.scope(),
+              through_door("heartbeat")):      # H676
             reply = await orch.handle_input(prompt, channel=channel, session_id=sid, agent_override=agent)
+            expected = local_turn.kept_reply(reply)
+            await settled(orch, sid)            # H426: only a save that landed counts below
     finally:
         reset_turn_notices(notice_token)
         reset_turn_principal(token)
     if any(n["code"] in {"history_disk_full", "history_save_unconfirmed"} for n in notices):
         raise HeartbeatRefused("Could not confirm the saved reply. Check the conversation before resuming.")
+    if reply in BANK_FIGURES_REPLIES:
+        raise HeartbeatRefused(reply.removeprefix("⚠️ "))
     if not isinstance(reply, str) or not reply.strip() or is_failed_turn_reply(agent, reply.strip()):
         raise HeartbeatRefused("The local turn did not complete. Check the conversation and model.")
-    if saved[sid] != reply:
+    if saved[sid] != expected:
         raise HeartbeatRefused("No matching saved reply was confirmed. Review the conversation before retrying.")
+    if expected != reply and channel == "web":
+        raise HeartbeatRefused(local_turn.NOT_SHOWN_REASON)     # the page reads the conversation
     if channel == "telegram":
         live_owner(orch, sid, state["route"])
-        if not await _deliver(orch, state["route"], reply):
+        if may_send is not None and not await may_send():
+            return
+        if not await _deliver(orch, state["route"], heading + reply):
             raise HeartbeatRefused("Telegram delivery was not confirmed. Check before resuming.")
         _touch_route(orch, state["route"])
 

@@ -60,6 +60,19 @@ def test_every_compose_image_built_here_runs_through_the_entrypoint(name):
         assert "USER " not in inline
 
 
+def test_the_full_compose_hub_uses_the_qdrant_it_starts_and_no_helper_is_open_to_the_network():
+    services = yaml.safe_load((REPO / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+    hub, coordinator = services["jarvis"], services["runtime-coordinator"]
+    published = [port for name in ("qdrant", "neo4j", "n8n") for port in services[name]["ports"]]
+    assert published == ["127.0.0.1:6333:6333", "127.0.0.1:7687:7687", "127.0.0.1:7474:7474", "127.0.0.1:5678:5678"]
+    # The hub shares the host's network; the coordinator does not, so it uses the service names.
+    assert hub["network_mode"] == "host" and "network_mode" not in coordinator
+    assert (hub["environment"]["VECTOR_BACKEND"], hub["environment"]["QDRANT_URL"]) == ("qdrant", "http://127.0.0.1:6333")
+    env = coordinator["environment"]
+    assert (env["VECTOR_BACKEND"], env["QDRANT_URL"], env["NEO4J_URL"]) == (
+        "qdrant", "http://qdrant:6333", "http://neo4j:7474")
+
+
 def test_the_windows_variant_publishes_on_loopback_and_its_bind_needs_a_token(monkeypatch):
     svc = yaml.safe_load((REPO / "docker-compose.windows.yml").read_text(encoding="utf-8"))["services"]["nerva"]
     assert "network_mode" not in svc

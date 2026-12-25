@@ -7,7 +7,8 @@
   Integrations panel after its consent card), never a config file; there are no profile
   scopes.
 * **Keys** (``agent.secret_scope.get_secret_str``): only the key of the provider the Nerva
-  runtime is running (``provider_scope``), read through ``env_config`` at call time:
+  runtime is running (``provider_scope``): the one the runtime chose for the job
+  (``key_scope``), else read through ``env_config`` at call time:
   FAL reads ``FAL_KEY``, xAI ``XAI_API_KEY``, DeepInfra ``DEEPINFRA_API_KEY``. Any other
   name (another provider's key, a ``*_BASE_URL`` override) reads as unset.
 * **FAL queue** (``tools.fal_common``): ``import_fal_client`` gives a small client whose
@@ -35,6 +36,8 @@ import abc
 import logging
 import re
 import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any
 
@@ -64,10 +67,27 @@ _ENDPOINT = re.compile(r"[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*){1,6}")
 
 # ── keys ─────────────────────────────────────────────────────────────────────────
 
+#: ``(name, value)`` of the key the running job was submitted with.
+_KEY: ContextVar[tuple[str, str] | None] = ContextVar("video_key", default=None)
+
+
+@contextmanager
+def key_scope(name: str, value: str):
+    """Every read of *name* inside gives *value*: one job keeps one account to its end."""
+    token = _KEY.set((name, value))
+    try:
+        yield
+    finally:
+        _KEY.reset(token)
+
+
 def get_secret_str(name: str, default: str = "") -> str:
     """The value of a key the current video provider may read, else *default*."""
     if name not in VIDEO_PROVIDER_KEYS.get(current_provider(), frozenset()):
         return default
+    bound = _KEY.get()
+    if bound is not None and bound[0] == name:
+        return bound[1] or default
     return str(env_str(name, "") or "").strip() or default
 
 

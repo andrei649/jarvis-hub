@@ -140,7 +140,6 @@ async def test_corrections_arriving_during_failures_reach_each_next_model_once(c
 
 @pytest.mark.parametrize("too_large", [False, True])
 async def test_rejected_retry_does_not_consume_guidance(configure, too_large):
-    from agents.core.conversation_clock import CompactionClockRefused
     from agents.core.steering import steering_scope
     from agents.core.subagents import SteerChannel, SteerMessage
 
@@ -156,9 +155,9 @@ async def test_rejected_retry_does_not_consume_guidance(configure, too_large):
 
     with steering_scope(channel, agent_id="friday"):
         if too_large:
-            with pytest.raises(CompactionClockRefused):
-                await call(answer, setup=lambda a: setattr(a.llm_router._backend, "context_window", lambda m: 512))
-            assert seen == ["first"]
+            result = await call(
+                answer, setup=lambda a: setattr(a.llm_router._backend, "context_window", lambda m: 512))
+            assert seen == ["first"] and is_backend_failure_reply(result.reply)
         else:
             result = await call(answer)
             assert seen == ["first", "second"] and is_backend_failure_reply(result.reply)
@@ -178,7 +177,7 @@ async def test_ambiguous_read_timeout_does_not_repeat_input(configure):
     def fail(request, body):
         raise httpx.ReadTimeout("uncertain", request=request)
     result = await call(fail)
-    assert result.seen == ["first"] and result.failures[0].kind == "unreachable"
+    assert result.seen == ["first"] and result.failures[0].kind == "idle_timeout"
 
 
 async def test_only_final_failure_surfaces_and_no_duplicate_stream_error(configure):
@@ -339,9 +338,7 @@ async def test_guard_rechecks_choice_on_physical_dispatch(configure):
     assert seen == ["first"]
 
 
-async def test_shorter_alternate_window_refuses_before_second_dispatch(configure):
-    from agents.core.conversation_clock import CompactionClockRefused
-
+async def test_an_alternate_with_a_shorter_window_is_skipped_and_the_failure_is_reported(configure):
     configure(row("second"))
     seen = []
 
@@ -349,9 +346,9 @@ async def test_shorter_alternate_window_refuses_before_second_dispatch(configure
         seen.append(body["model"])
         return httpx.Response(503)
 
-    with pytest.raises(CompactionClockRefused):
-        await call(answer, setup=lambda a: setattr(a.llm_router._backend, "context_window", lambda m: 32))
-    assert seen == ["first"]
+    result = await call(answer, setup=lambda a: setattr(a.llm_router._backend, "context_window", lambda m: 4))
+    assert seen == ["first"] and is_backend_failure_reply(result.reply)
+    assert [failure.model for failure in result.failures] == ["first"]
 
 
 @pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
@@ -440,6 +437,18 @@ async def test_real_chat_and_loopback_server_report_actual_retry(configure, monk
                        and "HTTP 503" in n["text"] for n in payload["notices"])
             assert payload["usage"]["api_calls"] == len(requests)
             assert payload["usage"]["input_tokens"] is None
+            # Reopened from disk, the reply still names what was asked, and claims no price for it.
+            from agents.core.memory.conversation import ConversationMemory
+
+            reopened = ConversationMemory(persist=True)
+            assert await reopened.resume_session(sid)
+            saved = (await reopened.get_history(sid))[-1]
+            assert saved["content"] == "done"
+            assert saved["model_calls"] == payload["model_calls"] == [
+                {"provider": "lm-studio", "model": model} for model in dict.fromkeys(r["model"] for r in requests)]
+            assert saved["reply_usage"] == payload["reply_usage"] == {
+                "api_calls": len(requests), "input_tokens": None, "output_tokens": None, "cache_read_tokens": None,
+                "estimated_cost_usd": None, "cost_basis": "unknown", "price_verified_at": None}
             assert "backup" in metered
             assert interactions[-1]["usage_source"] == "estimate"
             assert interactions[-1]["input_tokens"] >= 777

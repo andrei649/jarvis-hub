@@ -1,12 +1,14 @@
-import React, { useState as uS3, useEffect as uE3 } from 'react';
+import React, { useState as uS3, useEffect as uE3, useRef as uR3 } from 'react';
 import { V2 } from './ui';
 import { Icon as Ic3, ICONS as IK3, Glyph as Gl3, statusClass as sc3 } from './ui';
-import { queueChannelReply, togglePlugin, getEstopStatus, engageEstop, resumeEstop } from './api/actions';
+import { getChannelThread, queueChannelReply, togglePlugin, getEstopStatus, engageEstop, resumeEstop } from './api/actions';
 import { RoomsPanel } from './gap';
 import { ConfirmAction, RISK_TIER } from './confirm';
 import { HermesRuntimePanel } from './hermes-runtime-panel';
 import { LABEL } from './theme/type';
 import { PageSection } from './pages/PageSection';
+import { notDone } from './panel-kit';
+import { show } from './clock';
 
 /* HUD v2 · MODES III — Comms, Admin. (Chat · distraction-free, ChatMode, was deleted at the Phase B
    cleanup: /v2/chat is home/ChatPage.tsx, the conversation register at full width.) */
@@ -27,6 +29,66 @@ function NotConnected({ what }: { what?: string }){
 /** The section body is a plain scroller, so the list and the reader get their own grid. */
 function CommsGrid({ children }: { children: React.ReactNode }) {
   return <div className="comms-body">{children}</div>;
+}
+
+/** The characters of the last message the hub puts in its list (channel_inbox._PREVIEW). */
+const PREVIEW_CHARS = 240;
+
+/** One live thread: what was written to Nerva, what Nerva sent to the chat and the replies
+    sent from this page, oldest first, with the newest message scrolled into view. `version`
+    changes with every message stored, an answer included. */
+function ThreadMessages({ threadId, version, from, preview }: { threadId: string; version: string; from: string; preview: string }){
+  const [got,setGot]=uS3<any>(null);
+  const [err,setErr]=uS3('');
+  const [again,setAgain]=uS3(0);
+  const box=uR3<HTMLDivElement>(null);
+  uE3(()=>{
+    let mine=true;                    // an answer that is no longer the one asked for is dropped
+    getChannelThread(threadId).then((r)=>{
+      if (!mine) return;
+      if (!Array.isArray(r?.messages) || !r.messages.length) { setErr('the hub returned no messages'); return; }
+      setErr('');
+      setGot({ messages:r.messages, count:Number(r.thread?.count)||r.messages.length,
+        group:String(r.thread?.reply?.chat_id ?? '').startsWith('-') });     // Telegram's group ids are negative
+    }).catch((e)=>{ if (mine) setErr(notDone('the thread could not be read', e, { read:true })); });
+    return ()=>{ mine=false; };
+  },[threadId,version,again]);
+  const messages = got?.messages || [];
+  const last = messages[messages.length-1]?.id;
+  uE3(()=>{
+    const el=box.current, newest=el?.lastElementChild as HTMLElement | null;
+    if (el && newest) el.scrollTop=newest.offsetTop-el.offsetTop;
+  },[last]);
+  return (<>
+    {got ? (
+      <div ref={box} role="region" aria-label={`conversation with ${from}`} tabIndex={0} style={{maxHeight:'50vh', overflowY:'auto', margin:'18px 0'}}>
+        {messages.map((m)=>(
+          <article key={m.id}>
+            <div className="cr-from">{m.direction==='out' ? 'Nerva' : m.sender || from} · {show(m.ts*1000, { dateStyle:'medium', timeStyle:'short' })}</div>
+            <div className="cr-body" style={{whiteSpace:'pre-wrap', overflowWrap:'anywhere', margin:'6px 0 18px'}}>{m.text}</div>
+            {m.truncated && <div className="cr-from" style={{margin:'-12px 0 18px'}}>The end of this message was not kept: it is longer than the inbox stores.</div>}
+            {m.unconfirmed && <div className="cr-from" style={{margin:'-12px 0 18px'}}>The channel did not confirm this answer: it may not have arrived, or not all of it.</div>}
+          </article>
+        ))}
+      </div>
+    ) : <div className="cr-body" style={{whiteSpace:'pre-wrap', overflowWrap:'anywhere'}}>{preview}</div>}
+    {!got && !err && <div className="cr-from" role="status">reading the whole conversation…</div>}
+    {err && (
+      <div role="alert" className="cr-from" style={{color:'var(--red)', margin:'0 0 12px'}}>
+        {got ? 'This conversation may be out of date' : preview.length>=PREVIEW_CHARS ? 'Only the start of the last message is shown' : 'Only the last message is shown'}: {err}.{' '}
+        <button className="cr-btn" onClick={()=>setAgain(n=>n+1)}>Read again</button>
+      </div>
+    )}
+    {got && (
+      <div className="cr-from" style={{margin:'0 0 12px'}}>
+        {got.count>messages.length && <>These are the last {messages.length} of {got.count} messages. </>}
+        {messages.some((m)=>m.direction==='in' && m.answers_kept===false) && <>Some of these messages are from before Nerva's answers were kept here: an answer to them may be missing. </>}
+        {got.group && <>This was written in a group: only what this sender wrote and the answers to it are listed. </>}
+        <div>Not listed: approval requests with buttons, the reason asked for and given after a refusal,
+          answers given by pressing a button, and messages Nerva did not take because too many came at once.</div>
+      </div>
+    )}
+  </>);
 }
 
 function CommsMode({ t }){
@@ -81,7 +143,9 @@ function CommsMode({ t }){
               <span className="cr-handled"><Gl3 id={active.agent} size={13}/>handled by {active.agent}</span></div>
             <div className="cr-subj">{active.subj}</div>
             <div className="cr-from">{active.from} · {active.ts}</div>
-            <div className="cr-body">{active.preview}</div>
+            {activeAny.thread_id
+              ? <ThreadMessages key={activeAny.thread_id} threadId={activeAny.thread_id} version={activeAny.newest_id || active.ts} from={active.from} preview={active.preview}/>
+              : <div className="cr-body">{active.preview}</div>}
             {canReply ? (
               <div className="cr-actions" style={{alignItems:'stretch', flexDirection:'column'}}>
                 <textarea
@@ -102,8 +166,8 @@ function CommsMode({ t }){
               </div>
             )}
             <div className="cr-actions">
-              <button className="cr-btn" disabled title="not connected — channel inbox is a preview" style={{opacity:.5,cursor:'not-allowed'}}>Hand to agent</button>
-              <button className="cr-btn" disabled title="not connected — channel inbox is a preview" style={{opacity:.5,cursor:'not-allowed'}}>Archive</button>
+              <button className="cr-btn" disabled title="not available — a channel thread cannot be handed to another agent yet" style={{opacity:.5,cursor:'not-allowed'}}>Hand to agent</button>
+              <button className="cr-btn" disabled title="not available — a channel thread cannot be archived yet" style={{opacity:.5,cursor:'not-allowed'}}>Archive</button>
             </div>
             <div style={{marginTop:'var(--gap)'}}>
               <div className="sub-h" style={{marginBottom:8}}>LIVE ROOMS · multi-agent messaging (real backend)</div>
@@ -126,6 +190,8 @@ type Honesty = { status?: string; reason?: string; needs?: string[] } | null;
 const HONESTY_CHIP: Record<string, { label: string; colour: string }> = {
   live:         { label: 'LIVE',        colour: 'var(--green)' },
   needs_config: { label: 'NEEDS SETUP', colour: 'var(--amber)' },
+  // It could not start with this hub: nothing of it is offered, and the reason is in the tooltip.
+  failed:       { label: 'FAILED',      colour: 'var(--red)' },
   // A plugin that exposes no configuration contract and declares no required config.
   // Deliberately NOT green: "I don't know" and "this returns real data" are different
   // claims, and the adversarial audit found the second being made on behalf of the first.

@@ -53,6 +53,15 @@ beforeEach(() => {
 });
 
 describe('LongTermMemoryPanel — H443 held memory writes', () => {
+  it('H427 says that a held fact was read from older messages before they were compressed', async () => {
+    held = () => reply(200, { available: true, write_approval: false, decided: [], pending_ttl_days: 14,
+                              pending: [proposal({ origin: 'memory_facts', reason: 'before_compression', tainted: false })] });
+    render(<LongTermMemoryPanel />);
+    await waitFor(() => expect(screen.getByText('prefers green tea')).toBeTruthy());
+    expect(document.body.textContent).toContain('source: older messages of a long conversation');
+    expect(document.body.textContent).toContain('it was read from older messages before they were compressed');
+  });
+
   it('reads the held writes as the admin and shows each fact, its ring and why it waits', async () => {
     render(<LongTermMemoryPanel />);
     await waitFor(() => expect(screen.getByText('prefers green tea')).toBeTruthy());
@@ -63,7 +72,7 @@ describe('LongTermMemoryPanel — H443 held memory writes', () => {
     expect(screen.getByText('the repo builds with uv')).toBeTruthy();
     expect(screen.getByText(/source: background review · session tg-1 · the conversation read untrusted content, or was not watched from its start/)).toBeTruthy();
     expect(screen.getByText(/read each fact as a claim, not as yours/)).toBeTruthy();
-    expect(screen.getByText(/write approval is off: model memory writes, remember requests and clean reviews write immediately; untrusted or unwatched reviews still wait/)).toBeTruthy();
+    expect(screen.getByText(/write approval is off: memory writes happen at once; what untrusted or captured text proposes still waits/)).toBeTruthy();
   });
 
   it('approves one and says what landed and what a ring refused, never just "approved"', async () => {
@@ -103,7 +112,7 @@ describe('LongTermMemoryPanel — H443 held memory writes', () => {
     fireEvent.click(screen.getByText('switch write approval on'));
     fireEvent.click(screen.getByText('confirm on'));
     await waitFor(() => expect(screen.getByRole('status').textContent)
-      .toBe('write approval on · reviews, model memory writes and remember requests now wait for you'));
+      .toMatch(/^write approval on · now waiting for you: .*new message exports.*situation awareness.*Your own edits, resets and undos.*saved at once\.$/));
     const post = calls.find((c) => c.url.endsWith(APPROVAL_PATH));
     expect(post.body).toEqual({ enabled: true });
     expect(post.admin).toBe('adm');
@@ -177,7 +186,7 @@ describe('LongTermMemoryPanel — H443 held memory writes', () => {
     render(<LongTermMemoryPanel />);
     await waitFor(() => expect(screen.getByLabelText('held writes status')).toBeTruthy());
     expect(screen.getByLabelText('held writes status').textContent)
-      .toBe('oldest waiting 2 d · 3 not kept: 50 were already waiting');
+      .toBe('oldest waiting 2 d · 3 not kept: the waiting list was full');
     expect(heldStats({ pending: 0, dropped_at_cap: 0 })).toBe('');
     expect(heldStats(undefined)).toBe('');
   });

@@ -1,0 +1,85 @@
+"""One message in a room and the answer an agent gives to it (H10.20), and stopping or repeating it (H245)."""
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+from . import room_tool_log
+from .autonomy import mode as approval_mode
+from .web_helpers import logsafe
+
+logger = logging.getLogger("jarvis.web")
+
+STOPPED = "[stopped before an answer]"
+FAILED = "[error: the agent could not process this message]"
+#: The answers being written now, by room.
+_running: dict[str, set[asyncio.Task]] = {}
+
+
+async def say(orch: Any, store: Any, room_id: str, text: str, *, again: bool = False, session_id: str | None = None,
+              said_by: str = "") -> dict:
+    """Keep *text* in the room, let an agent answer it, and keep the answer. *again*: the message is in the room
+    already. *said_by* and *session_id*: the member on another hub who wrote it, and the conversation of theirs that the
+    agent goes on with. Raises ``rooms.RoomAuthorityError`` when another hub holds the room, also when it took it
+    over meanwhile."""
+    from . import agent_overrides
+    from .turn_runtime import nothing_sent
+
+    target = store.route(room_id, text)
+    if target != "jarvis" and target not in (getattr(orch, "agents", None) or {}):
+        # H202: a retired (or unknown) agent does not answer: the hub routes the message as
+        # it routes one for Jarvis, so the reply is never stored or shown as that agent's.
+        target = "jarvis"
+    if again:
+        store.require_authority(room_id)
+    else:
+        store.add_message(room_id, "user", text, agent=said_by)
+    prompt = store.context_for(room_id) + text
+    off = agent_overrides.refusal_here(orch, target, "room")   # H260: the hub's words, not the agent's
+    try:
+        with room_tool_log.recording(lambda **call: store.add_tool_result(room_id, **call)), \
+                approval_mode.room_scope(room_id):   # D18; H484: this room's approval floor holds
+            reply = off or await _stoppable(room_id, orch.handle_input(
+                prompt, channel="room", agent_override=target if target != "jarvis" else None,
+                **({"session_id": session_id} if session_id else {})))
+    except asyncio.CancelledError:
+        store.add_message(room_id, "assistant", STOPPED, agent="jarvis")
+        raise
+    except Exception as exc:  # noqa: BLE001
+        # CWE-209: log the full detail server-side, never echo the raw exception
+        # text (it can carry internal paths / stack info) back to the client.
+        logger.warning("room handle_input failed (room=%s, agent=%s): %s", logsafe(room_id), logsafe(target), logsafe(exc))
+        reply = FAILED
+    if off or reply == STOPPED or nothing_sent(reply):
+        target = "jarvis"
+    store.add_message(room_id, "assistant", reply, agent=target)
+    return {"reply": reply, "agent": target, "mentioned": store.parse_mentions(text)}
+
+
+async def _stoppable(room_id: str, turn: Any) -> str:
+    task = asyncio.ensure_future(turn)
+    running = _running.setdefault(room_id, set())
+    running.add(task)
+    try:
+        await asyncio.wait({task})
+        return STOPPED if task.cancelled() else task.result()
+    finally:
+        task.cancel()                      # the request went away, or the hub ends: so does its turn
+        running.discard(task)
+        if not running:
+            _running.pop(room_id, None)
+
+
+def stop(room_id: str) -> int:
+    """End the answers being written in the room. How many there were."""
+    stopping = [task for task in _running.get(room_id, ()) if task.cancel()]
+    return len(stopping)
+
+
+def last_asked(store: Any, room_id: str) -> str:
+    """The last message a person wrote in the room, or ""."""
+    return next((str(row["text"]) for row in reversed(store.history(room_id, 200)) if row.get("role") == "user"), "")
+
+
+__all__ = ["last_asked", "say", "stop"]

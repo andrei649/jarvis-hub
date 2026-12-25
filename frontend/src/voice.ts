@@ -22,11 +22,16 @@ import { armMic, releaseMic, RENEW_MS } from './mic-lease';
 import { SentenceAggregator, unspokenRemainder } from './sentences';
 import { speechText, SpeechStreamFilter } from './speech-text';
 import { streamTts } from './api/ttsStream';
+import { talkStrings } from './home/talk/strings';
+import { micNeedsHttps } from './mic-secure';
 
 const SILENCE_MS = 1100;     // trailing silence (after speech) that ends an utterance
 const SPEECH_RMS = 0.025;    // mic RMS treated as "speaking"
 const MAX_UTTER_MS = 15000;  // hard cap per utterance
 const WAIT_SPEECH_MS = 7000; // give up a turn if no speech after listening starts
+const HOLD_MAX_MS = 60000;   // hard cap while a talk button is held: the hold, not a pause, ends it
+const HOLD_SILENT_RMS = 0.008; // a held recording that never got this loud holds no speech (quiet speech does)
+const RECORDER_STOP_MS = 3000; // how long a stopped recorder gets to deliver before we go on without its event
 const BARGE_RMS = 0.045;     // higher bar than SPEECH_RMS — only real speech, not TTS echo, triggers barge-in
 const BARGE_MS = 360;        // sustained over-talk before we cut the reply
 
@@ -82,10 +87,18 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   const [level, setLevel] = useState(0);
   const [active, setActive] = useState(false);
   const [bargeInterrupted, setBargeInterrupted] = useState(false);
+  const [micLive, setMicLive] = useState(false);   // the microphone itself is open (the loop can outlive it)
+  const [busy, setBusyState] = useState(false);    // a recording is on its way to an answer
+  const [sounding, setSounding] = useState(false); // a clip or the browser voice plays now; false in the silence between two sentences
+  const [reading, setReading] = useState(false);   // a reply is being read out: from its first sound to its end or cut, silences included
   // H247: who holds the microphone when the hub refused this tab (a take-over is offered).
   const [micHolder, setMicHolder] = useState<string | null>(null);
   const renewRef = useRef<any>(null);
   const leasedRef = useRef(false);
+  // The lease is the tab's, not one start's: whether the hub has given it to this tab since it was last
+  // handed back, and how many starts still wait for the hub or for the permission prompt.
+  const armedRef = useRef(false);
+  const startsRef = useRef(0);
 
   const streamRef = useRef(null);
   const acRef = useRef(null);
@@ -99,6 +112,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   // forever. Cleanup must not need a browser event to arrive.
   const levelIvRef = useRef(null);
   const cancelSpeakRef = useRef(null);
+  const endSoundRef = useRef<null | (() => void)>(null);   // ends the wait for the sound that plays now
   const onTurnRef = useRef(onTurn);
   onTurnRef.current = onTurn;
   const langRef = useRef(lang);
@@ -114,6 +128,15 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   // Without this, releasing push-to-talk while the prompt is up still opens the mic.
   const startGenRef = useRef(0);
   const statusRef = useRef('off');
+  const busyRef = useRef(false);
+  const setBusy = (on) => { busyRef.current = on; setBusyState(on); };
+  // Hold to talk: `holdRef` = this activation records until finish(); `endingRef` = its recording
+  // is over, so the loop ends after this turn; `handedRef` = its words were given to onTurn.
+  const holdRef = useRef(false);
+  const endingRef = useRef(false);
+  const handedRef = useRef(false);
+  const refusedRef = useRef('');   // why the app did not take the words of this turn
+  const endRecRef = useRef<null | (() => void)>(null);
   const setStat = (s) => { statusRef.current = s; setStatus(s); };  // status + ref (avoids stale-closure reads)
 
   // capabilities — honest "what can this host actually do"
@@ -154,6 +177,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     try { if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop()); } catch { /* */ }
     try { if (acRef.current) acRef.current.close(); } catch { /* */ }
     streamRef.current = null; acRef.current = null; anRef.current = null;
+    setMicLive(false);
   }
 
   function rms() {
@@ -169,6 +193,13 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     return '';
   }
 
+  function soundStarts() { setSounding(true); setReading(true); }
+  // Only the sound that plays now may end it: a cut clip can report its end while the next one plays.
+  function soundEnds(done) {
+    if (endSoundRef.current !== done) return;
+    endSoundRef.current = null; setSounding(false);
+  }
+
   // Play one audio buffer to completion (or until cancelled). Sets audioRef so the
   // barge-in / cancelSpeak path can pause it. Resolves on end/error/cancel — never rejects.
   function playAudioBlob(blob, isCancelled) {
@@ -178,14 +209,35 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
       try { url = URL.createObjectURL(blob); } catch { return resolve(null); }
       const a = new Audio(url);
       audioRef.current = a;
-      const done = () => { try { URL.revokeObjectURL(url); } catch { /* */ } resolve(null); };
+      const done = () => { try { URL.revokeObjectURL(url); } catch { /* */ } soundEnds(done); resolve(null); };
       a.onended = done; a.onerror = done;
-      a.play().catch(done);
+      endSoundRef.current = done;
+      a.play().then(() => { if (endSoundRef.current === done) soundStarts(); }, done);
     });
   }
 
-  // record ONE VAD-segmented utterance → Blob | null
-  function recordUtterance() {
+  // The browser's own voice, under the same rules as playAudioBlob.
+  function playBrowserVoice(text, isCancelled) {
+    return new Promise((resolve) => {
+      const done = () => { soundEnds(done); resolve(null); };
+      endSoundRef.current = done;
+      if (!isCancelled() && typeof window !== 'undefined' && 'speechSynthesis' in window) soundStarts();
+      browserSpeak(text, langRef.current, isCancelled).then(done);
+    });
+  }
+
+  // Silence what plays now. A paused clip never fires `ended`, so its wait is ended here:
+  // otherwise the turn would hang on a sound nobody hears.
+  function cutSound() {
+    try { if (audioRef.current) audioRef.current.pause(); } catch { /* */ }
+    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch { /* */ }
+    if (endSoundRef.current) endSoundRef.current();
+    setReading(false);
+  }
+
+  // record ONE utterance → Blob | null. Its end is a pause (VAD), or finish() for a held button;
+  // a recording ended by hand in which the meter never heard speech is dropped.
+  function recordUtterance(live) {
     return new Promise((resolve) => {
       const stream = streamRef.current; if (!stream) return resolve(null);
       const chunks = [];
@@ -194,25 +246,50 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
       catch { return resolve(null); }
       recRef.current = rec;
       rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
-      rec.onstop = () => { clearInterval(iv); levelIvRef.current = null; resolve(chunks.length ? new Blob(chunks, { type: chunks[0].type || 'audio/webm' }) : null); };
+      const hold = holdRef.current;
+      let byHand = hold; let metered = false; let peak = 0;
+      const sample = () => {
+        const lv = rms();
+        // A suspended audio context reads as silence: then only the hub can tell.
+        if (anRef.current && (!acRef.current || (acRef.current.state || 'running') === 'running')) { metered = true; peak = Math.max(peak, lv); }
+        return lv;
+      };
+      const settle = () => {
+        clearInterval(iv);
+        if (levelIvRef.current === iv) levelIvRef.current = null;
+        if (endRecRef.current === end) endRecRef.current = null;
+        const silent = byHand && metered && peak < HOLD_SILENT_RMS;
+        resolve(chunks.length && !silent ? new Blob(chunks, { type: chunks[0].type || 'audio/webm' }) : null);
+      };
+      const end = () => {
+        byHand = true; sample();
+        try { if (rec.state !== 'inactive') rec.stop(); } catch { /* */ }
+        setTimeout(settle, RECORDER_STOP_MS);    // a recorder that never fires `stop` still sends
+      };
+      endRecRef.current = end;
+      rec.onstop = settle;
       const t0 = Date.now(); let speechAt = 0; let lastVoice = 0;
       const iv = setInterval(() => {
-        const lv = rms(); setLevel(lv);
+        const lv = sample(); setLevel(lv);
         const now = Date.now();
         if (lv >= SPEECH_RMS) { if (!speechAt) speechAt = now; lastVoice = now; }
         const dur = now - t0;
-        const ended = (speechAt && now - lastVoice > SILENCE_MS) || dur > MAX_UTTER_MS || (!speechAt && dur > WAIT_SPEECH_MS);
-        if (ended || !activeRef.current) { try { if (rec.state !== 'inactive') rec.stop(); } catch { /* */ } }
+        const ended = hold ? dur > HOLD_MAX_MS : (speechAt && now - lastVoice > SILENCE_MS) || dur > MAX_UTTER_MS || (!speechAt && dur > WAIT_SPEECH_MS);
+        if (ended || !live()) { try { if (rec.state !== 'inactive') rec.stop(); } catch { /* */ } }
       }, 60);
       levelIvRef.current = iv;
-      try { rec.start(); } catch { clearInterval(iv); levelIvRef.current = null; resolve(null); }
+      try { rec.start(); } catch { settle(); }
     });
   }
 
   async function transcribe(blob) {
     if (!blob || blob.size < 1400) return '';   // too short to be real speech
     const res = await fetch(appUrl(`/api/voice/stt?lang=${encodeURIComponent(langRef.current)}`), { method: 'POST', headers: tok({ 'Content-Type': blob.type || 'audio/webm' }), body: blob });
-    if (res.status === 503) { setCaps((c) => ({ ...(c || {}), stt: false })); throw new Error('local STT not installed (pip install faster-whisper)'); }
+    if (res.status === 503) {
+      const why = await res.json().then((b) => b && b.stt_error, () => null);     // installed, and its model did not load
+      setCaps((c) => ({ ...(c || {}), stt: false, stt_error: why || null }));
+      throw new Error(why || 'local STT not installed (pip install faster-whisper)');
+    }
     if (!res.ok) throw new Error('stt ' + res.status);
     const d = await res.json();
     const t = (d && d.text || '').trim();
@@ -220,15 +297,17 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     return t;
   }
 
-  async function listenOnce() {
+  async function listenOnce(live) {
     setError(null); setStat('listening'); setTranscript('');
     let blob = null;
-    try { blob = await recordUtterance(); } catch { /* */ }
+    try { blob = await recordUtterance(live); } catch { /* */ }
+    if (!live()) return '';
     setLevel(0);
-    if (!activeRef.current) return '';
-    setStat('transcribing');
+    // A held recording is over (let go, or the cap): the microphone has no more to hear.
+    if (holdRef.current || endingRef.current) { endingRef.current = true; releaseStream(); }
+    setStat('transcribing'); setBusy(true);
     try { return await transcribe(blob); }
-    catch (e) { setError(String((e && e.message) || e)); setStat('error'); activeRef.current = false; setActive(false); releaseStream(); return ''; }
+    catch (e) { if (!live()) return ''; setBusy(false); setError(String((e && e.message) || e)); setStat('error'); activeRef.current = false; setActive(false); releaseStream(); return ''; }
   }
 
   const speak = useCallback(async (reply) => {
@@ -242,8 +321,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     let bargeIv = null;
     cancelSpeakRef.current = () => {
       cancelled = true;
-      try { if (audioRef.current) audioRef.current.pause(); } catch { /* */ }
-      try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch { /* */ }
+      cutSound();
       if (bargeIv) { clearInterval(bargeIv); bargeIv = null; }
     };
     // Opt-in barge-in: while the reply plays, watch the mic — sustained over-talk cancels
@@ -267,7 +345,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     try {
       // 'browser' → fully-local speechSynthesis; 'server' → cloned voice via /tts, fall back to local
       if (ttsRef.current === 'browser') {
-        await browserSpeak(text, langRef.current, () => cancelled);
+        await playBrowserVoice(text, () => cancelled);
       } else {
         // H5.16: try sentence-level streaming first — each sentence plays as soon as it's
         // synthesized, so audio starts after sentence #1 instead of the whole reply. The
@@ -288,13 +366,16 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
               const blob = await res.blob();
               if (!cancelled) await playAudioBlob(blob, () => cancelled);
             } else {
-              await browserSpeak(text, langRef.current, () => cancelled);  // local fallback, no network
+              await playBrowserVoice(text, () => cancelled);  // local fallback, no network
             }
           }
         }
       }
-    } catch { if (!cancelled) await browserSpeak(text, langRef.current, () => cancelled); }
-    finally { if (bargeIv) clearInterval(bargeIv); audioRef.current = null; }
+    } catch { if (!cancelled) await playBrowserVoice(text, () => cancelled); }
+    finally {
+      if (bargeIv) clearInterval(bargeIv);
+      if (!cancelled) { audioRef.current = null; setReading(false); }   // once cut, what plays now is another reply's
+    }
   }, []);
 
   const cancelSpeak = useCallback(() => { if (cancelSpeakRef.current) cancelSpeakRef.current(); }, []);
@@ -328,14 +409,14 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
       failed: false,
       cancelled: false,
       spokenSentences: [],   // sentences that PLAYED, so a fallback can skip them
+      cut: null,
       stopBarge: () => { if (bargeIv) { clearInterval(bargeIv); bargeIv = null; } },
     };
     speakStreamRef.current = session;
-    cancelSpeakRef.current = () => {
+    cancelSpeakRef.current = session.cut = () => {
       session.cancelled = true;
       session.stopBarge();
-      try { if (audioRef.current) audioRef.current.pause(); } catch { /* */ }
-      try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch { /* */ }
+      cutSound();
     };
     if (bargeRef.current && anRef.current) {
       let voiceMs = 0;
@@ -365,7 +446,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
       if (!spoken) return;
       try {
         if (ttsRef.current === 'browser') {
-          await browserSpeak(spoken, langRef.current, () => session.cancelled);
+          await playBrowserVoice(spoken, () => session.cancelled);
         } else {
           const res = await fetch(appUrl('/tts'), {
             method: 'POST',
@@ -407,6 +488,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     }
     await session.chain;
     session.stopBarge();
+    if (cancelSpeakRef.current === session.cut) cancelSpeakRef.current = null;   // nothing left to cut
     return {
       complete: session.spoke && !session.failed && !session.cancelled,
       cancelled: session.cancelled,
@@ -414,33 +496,46 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     };
   }, []);
 
-  async function loop(initialTranscript?: string) {
+  // `gen` is the start this loop belongs to. After a stop() a newer start may already be running:
+  // the old loop then ends without handing over its words or touching the new one's microphone.
+  async function loop(gen: number, initialTranscript?: string) {
+    const live = () => activeRef.current && gen === startGenRef.current;
     let seeded = typeof initialTranscript === 'string' ? initialTranscript.trim() : '';
-    while (activeRef.current) {
-      const text = seeded ? seeded : await listenOnce();
+    while (live()) {
+      handedRef.current = false;
+      const text = seeded ? seeded : await listenOnce(live);
       seeded = '';
-      if (!activeRef.current) break;
-      if (text) {
+      if (!live()) break;
+      if (!text) setBusy(false);
+      else {
         setTranscript(text);
         let reply = '';
         // H5.16: open a streaming-speak session BEFORE the turn so token deltas
         // can be spoken as they arrive (app.tsx forwards them via pushSpeakDelta).
         beginSpeakStream();
         if (ttsRef.current !== 'off') setStat('speaking');
+        handedRef.current = true; setBusy(true); refusedRef.current = '';
         try { reply = (onTurnRef.current && (await onTurnRef.current(text))) || ''; } catch { /* */ }
-        const live = await endSpeakStream();
-        if (!activeRef.current) break;
+        if (!live()) break;
+        setBusy(false);
+        const streamed = await endSpeakStream();
+        if (!live()) break;
+        // Hands-free just listens again; a sentence said on purpose must not vanish without a word.
+        if (refusedRef.current && (endingRef.current || modeRef.current === 'ptt')) { setReading(false); setError(refusedRef.current); setStat('error'); break; }
         // Fall back only for the part that never played: replaying the whole
         // reply after sentence #1 already streamed would read the opening
         // twice, and a barge-in (cancelled) asked for silence, not a restart.
-        if (reply && ttsRef.current !== 'off' && !live.complete && !live.cancelled) {
-          const remainder = unspokenRemainder(reply, live.spokenSentences);
+        if (reply && ttsRef.current !== 'off' && !streamed.complete && !streamed.cancelled) {
+          const remainder = unspokenRemainder(reply, streamed.spokenSentences);
           if (remainder) { setStat('speaking'); await speak(remainder); }
         }
+        if (live()) setReading(false);
       }                                          // (silence → just listen again in hands-free)
-      if (modeRef.current === 'ptt') break;      // push-to-talk: exactly one turn per activation
+      if (modeRef.current === 'ptt' || endingRef.current) break;   // push-to-talk, a held button: one turn per activation
     }
-    // natural loop exit (PTT one-shot, or stop()) → free the mic and go idle
+    if (gen !== startGenRef.current) return;     // stop() already cleaned up, and a newer start may own the mic
+    // natural loop exit (PTT one-shot, a finished hold, an error) → free the mic and go idle
+    setBusy(false);
     activeRef.current = false; setActive(false); releaseStream();
     if (statusRef.current !== 'error') setStat('off');
     setLevel(0);
@@ -449,57 +544,103 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   // H247: the lease is released with the loop, whatever ends it.
   function dropLease() {
     if (renewRef.current) { clearInterval(renewRef.current); renewRef.current = null; }
-    if (leasedRef.current) { leasedRef.current = false; releaseMic(); }
+    if (leasedRef.current || armedRef.current) { leasedRef.current = false; armedRef.current = false; releaseMic(); }
+  }
+
+  /** An overtaken or refused start hands the lease back, unless a newer start or a running loop needs it. */
+  function giveBack() {
+    if (startsRef.current > 1 || activeRef.current || !armedRef.current) return;   // the caller still counts as one
+    dropLease();
   }
 
   const start = useCallback(async (opts?: any) => {
-    if (!supported) { setError('Voice not supported in this browser'); setStat('error'); return; }
-    if (activeRef.current) return;
+    if (!supported) {
+      setError(micNeedsHttps() ? talkStrings('en').voiceNeedsHttpsFull : 'Voice not supported in this browser');
+      setStat('error'); return;
+    }
+    // A held button starts afresh over hands-free listening or a playing reply, but never over a
+    // sentence that is still waiting for its answer.
+    const hold = !!(opts && opts.hold === true);
+    const restart = activeRef.current && hold && !busyRef.current;
+    if (activeRef.current && !restart) return;
     if (micMutedRef.current) { setError('Mic is muted — unmute Nerva to use voice'); setStat('error'); return; }
-    if (caps && caps.stt === false) { setError('Local speech-to-text not installed on the server (pip install faster-whisper)'); setStat('error'); return; }
+    if (caps && caps.stt === false) { setError(caps.stt_error || 'Local speech-to-text not installed on the server (pip install faster-whisper)'); setStat('error'); return; }
+    if (restart) stopRef.current();
     setError(null); setMicHolder(null);
     const gen = ++startGenRef.current;
-    // H247: ask the hub for this device's microphone before opening it.
-    const lease = await armMic(!!(opts && opts.takeOver === true));
-    if (gen !== startGenRef.current) { if (lease.ok) releaseMic(); return; }
-    if (lease.ok === false) {
-      setError(lease.message); setMicHolder(lease.code === 'mic_busy' ? (lease.holder || null) : null); setStat('error');
-      return;
-    }
-    leasedRef.current = true;
-    let stream = null;
-    try { stream = await ensureStream(gen); } catch {
-      // A rejection from a SUPERSEDED start must stay silent: it would otherwise overwrite
-      // the OFF state a stop() just set, or report an error over a newer capture that is
-      // already running. Only the current generation may publish permission-denied.
-      if (gen !== startGenRef.current) return;
-      dropLease();
-      setError('Microphone permission denied'); setStat('error'); return;
-    }
-    // cancelled while the permission prompt was up: never go active, never enter the loop
-    if (!stream || gen !== startGenRef.current) { dropLease(); return; }
-    activeRef.current = true; setActive(true); setStat('idle');
+    holdRef.current = hold; endingRef.current = false; handedRef.current = false;
+    startsRef.current++;
+    try {
+      // H247: ask the hub for this device's microphone before opening it.
+      const lease = await armMic(!!(opts && opts.takeOver === true));
+      if (lease.ok) armedRef.current = true;
+      if (gen !== startGenRef.current) { giveBack(); return; }
+      if (lease.ok === false) {
+        giveBack();
+        setError(lease.message); setMicHolder(lease.code === 'mic_busy' ? (lease.holder || null) : null); setStat('error');
+        return;
+      }
+      leasedRef.current = true;
+      let stream = null;
+      try { stream = await ensureStream(gen); } catch {
+        // A rejection from a SUPERSEDED start must stay silent: it would otherwise overwrite
+        // the OFF state a stop() just set, or report an error over a newer capture that is
+        // already running. Only the current generation may publish permission-denied.
+        if (gen !== startGenRef.current) { giveBack(); return; }
+        dropLease();
+        setError('Microphone permission denied'); setStat('error'); return;
+      }
+      // cancelled while the permission prompt was up: never go active, never enter the loop
+      if (!stream || gen !== startGenRef.current) { giveBack(); return; }
+      activeRef.current = true; setActive(true); setMicLive(true); setStat('idle');
+    } finally { startsRef.current--; }
     // Renew the lease while the loop runs; a refusal (taken over, consent withdrawn) ends it.
     renewRef.current = setInterval(async () => {
       const again = await armMic(false);
-      if (again.ok === false && activeRef.current && gen === startGenRef.current) {
+      if (again.ok === false && leasedRef.current && activeRef.current && gen === startGenRef.current) {
         stopRef.current();
         setError(again.code === 'mic_busy' ? `The microphone was taken by ${again.holder}.` : again.message);
         setMicHolder(again.code === 'mic_busy' ? (again.holder || null) : null); setStat('error');
       }
     }, RENEW_MS);
     const initialTranscript = opts && typeof opts.initialTranscript === 'string' ? opts.initialTranscript : '';
-    loop(initialTranscript);
+    loop(gen, initialTranscript);
   }, [supported, caps]);
 
   const stop = useCallback(() => {
     startGenRef.current++;               // invalidate any start still awaiting permission
-    activeRef.current = false; setActive(false); setBargeInterrupted(false);
+    activeRef.current = false; setActive(false); setBargeInterrupted(false); setBusy(false);
     if (cancelSpeakRef.current) cancelSpeakRef.current();
     releaseStream(); setStat('off'); setLevel(0);
   }, []);
   const stopRef = useRef(stop); stopRef.current = stop;
   const startRef = useRef(start); startRef.current = start;
+
+  /** Let go of the talk button: close the microphone now, send what was said, and end after its
+      answer. Before the microphone has opened there is nothing to send, so the start is cancelled. */
+  const finish = useCallback(() => {
+    if (!activeRef.current) { stopRef.current(); return; }
+    endingRef.current = true;
+    // Busy from here on: until the recorder has reported its end, a second press would throw the sentence away.
+    if (endRecRef.current) { setBusy(true); endRecRef.current(); }   // before the tracks go, so the recorder keeps its audio
+    releaseStream(); setLevel(0);
+  }, []);
+
+  // Muting closes the microphone at once, whatever opened it. A recording that is not a question yet is thrown away, a
+  // start that still waits never opens it, an asked question keeps its answer, and hands-free does not listen again.
+  useEffect(() => {
+    if (!micMuted || (!activeRef.current && !startsRef.current)) return;
+    if (!handedRef.current) { stopRef.current(); return; }
+    endingRef.current = true; releaseStream(); setLevel(0);
+  }, [micMuted]);
+
+  /** Throw away a finished recording whose words are not a question yet; an asked one keeps its reply. */
+  const discard = useCallback(() => {
+    if (activeRef.current && endingRef.current && !handedRef.current) stopRef.current();
+  }, []);
+
+  /** onTurn's way to say that it did not take the words, and why. */
+  const refuse = useCallback((why: string) => { refusedRef.current = why; }, []);
 
   /** Take the microphone from the surface that holds it on this device (H247). */
   const takeOver = useCallback(() => start({ takeOver: true }), [start]);
@@ -620,5 +761,5 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
 
   useEffect(() => () => { startGenRef.current++; activeRef.current = false; if (cancelSpeakRef.current) cancelSpeakRef.current(); releaseStream(); }, []);
 
-  return { supported, wakeSupported, caps, status, error, transcript, level, active, bargeInterrupted, start, stop, toggle, speak, cancelSpeak, pushSpeakDelta, micHolder, takeOver };
+  return { supported, wakeSupported, caps, status, error, transcript, level, active, micLive, busy, sounding, reading, bargeInterrupted, start, stop, finish, discard, refuse, toggle, speak, cancelSpeak, pushSpeakDelta, micHolder, takeOver };
 }

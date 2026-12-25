@@ -24,12 +24,13 @@ Rule of thumb: **if you hesitated, that's a finding too** ("I didn't know what t
 
 ## Session 0 — Preparation (10 min)
 
-1. Update to the latest branch build (`claude/project-review-handoff-yq9za9` or the merged main) and restart.
+1. Update to the latest `main` and restart.
 2. **Turn the brain on** — the cognition/memory/learning stack is default-OFF and most
    "Jarvis feels dumb" impressions come from testing with it off:
-   - Admin → Settings → `product.posture` → **`companion_wave1`** (or `PUT /api/admin/settings`).
+   - Admin → Settings → `product.posture` → **`companion_wave1`**, or
+     `PUT /api/admin/settings/product` with the body `{"values":{"posture":"companion_wave1"}}`.
    - Verify: `GET /api/security/posture` shows the posture; `GET /api/cognition` shows enabled.
-3. Confirm your model is loaded in LM Studio (badge top-right of the HUD or the Model card).
+3. Confirm your model is loaded in LM Studio (**Model** in the running head of the HUD, or Settings › Model setup).
 
 **Should happen:** posture change takes effect ≤30s, no restart. If chat quality doesn't
 noticeably change after this session vs. before — that's finding #1, write it down.
@@ -44,7 +45,7 @@ noticeably change after this session vs. before — that's finding #1, write it 
    the wizard's test_chat step ticks.
 4. "Continue to cockpit", then reload. **Should happen:** the gate does NOT reappear
    (dismiss persists).
-5. Walk the remaining wizard steps from Console ▦ → Start.
+5. Walk the remaining wizard steps from Home › Command center (press the backtick key and type `command`).
 
 ## Session 2 — Conversation quality, the "hermes gap" measured (25 min)
 
@@ -65,11 +66,13 @@ done differently* — those notes decide whether the next big build is the agent
 
 ## Session 3 — Governed autonomy, the product's core (20 min)
 
-1. Ask for a task with one irreversible step ("draft and send an email to myself about X").
+1. Before you start: a Telegram chat you named with `/channels name demo`, and `llm.tool_loop_enabled` on.
+   Ask for a task with one irreversible step ("draft a two-line status of this machine and send it to
+   #demo"). *(Retired 2026-11-25: "draft and send an email to myself".)*
 2. **Should happen:** draft happens autonomously; the SEND blocks with a decision card
    (Decision Inbox / Telegram) showing a preview + irreversibility flag.
-3. Approve → **should** execute (check your inbox). Trigger another → Reject → **should not**.
-4. Open the audit log (Console → Trust). **Should happen:** every step recorded, chain verified.
+3. Approve → **should** execute (check the chat). Trigger another → Reject → **should not**.
+4. Open the audit log (Trust › Overview). **Should happen:** every step recorded, chain verified.
 5. Start another task, hit the kill-switch mid-run. **Should happen:** immediate halt, task
    held not lost; disengage releases it.
 6. Check `GET /api/metrics/north-star` — your approve/reject just became data. Does it show?
@@ -94,7 +97,7 @@ interrupts stay ≤4/day, nothing spams you. Capture: was ANY proactive output a
   require approval (inbound = untrusted).
 - **Voice:** one push-to-talk turn; one TTS reply.
 - **Mobile app:** Status tab shows the First-run card + Trust card; Approvals tab decides a real task.
-- **WorldView:** only if you started it with `JARVIS_WORLDVIEW=1` — it has NO live feeds by
+- **Retired 2026-11-25** ([decision](decisions/2026-11-25-nerva-finish-line.md)) — **WorldView:** only if you started it with `JARVIS_WORLDVIEW=1` — it has NO live feeds by
   design; `npm run db:seed` gives badged demo data. Judge only: is the *empty state honest*?
 
 ---

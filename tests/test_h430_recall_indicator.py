@@ -359,7 +359,7 @@ async def test_a_non_owner_and_a_non_howard_agent_report_no_archive(monkeypatch)
     assert await _in_turn(lambda: _async(howard.build_prompt, "x"), admin=False) == []
     pepper = Agent("pepper", {"name": "Pepper", "model": "m", "plugins": []})
     assert await _in_turn(lambda: _async(pepper.build_prompt, "x")) == []
-    assert archive.searches == ["x"]
+    assert archive.searches == [], "H648 review: a guest's text never searches the owner's archive"
 
 
 async def _async(fn, *args):
@@ -645,7 +645,8 @@ async def test_a_real_telegram_turn_routed_to_howard_carries_the_archive_line(mo
     finally:
         reset_turn_principal(token)
     assert any("am ales varianta simpla" in call["prompt"] for call in fake.calls)
-    assert reply.endswith("\n\n🧠 Message archive — recalled 2 memories")
+    # Its own model is not on this computer either, which the reply also says below the line.
+    assert "\n\n🧠 Message archive — recalled 2 memories" in reply
     stored = await orch.memory.get_history(orch.session_id, 10)
     assert any(row.get("role") == "assistant" for row in stored)
     assert all("🧠" not in str(row) for row in stored)
@@ -743,7 +744,7 @@ async def test_a_voice_mode_chat_reads_the_footer_and_hears_only_the_reply(tmp_p
     """The finding's probe, on the real ``TelegramChannel.send``: the text message carries
     the recall lines and the notice, the voice note says the reply and nothing else."""
     channel, speech = _voice_chat(tmp_path)
-    assert await channel.send(_footed(), chat_id=42) is True
+    assert bool(await channel.send(_footed(), chat_id=42)) is True
     [text] = channel.client.texts("sendMessage")
     assert all(line in text for line in FOOTER)
     assert speech.said == [REPLY]
@@ -762,13 +763,13 @@ async def test_a_streamed_reply_reads_the_footer_and_hears_only_the_reply(tmp_pa
     draft = TelegramDraft(channel, 42, interval=0)
     await draft.push("Am ales ")
     await draft.push("varianta simpla.")
-    assert await draft.finish(_footed()) is True
+    assert bool(await draft.finish(_footed())) is True
     assert channel.client.texts("editMessageText") == []
     assert all(line in channel.client.texts("sendMessage")[-1] for line in FOOTER)
     assert speech.said == [REPLY]
 
     channel, speech = _voice_chat(tmp_path)                      # a draft that never started
-    assert await TelegramDraft(channel, 42, interval=0).finish(_footed()) is True
+    assert bool(await TelegramDraft(channel, 42, interval=0).finish(_footed())) is True
     assert all(line in channel.client.texts("sendMessage")[-1] for line in FOOTER)
     assert speech.said == [REPLY]
 

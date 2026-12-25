@@ -30,7 +30,7 @@ logger = logging.getLogger("jarvis.checkpoint_controller")
 CHECKPOINT_KINDS = ("checkpoint.restore", "checkpoint.maintenance")
 _OWNER = Principal(channel="web", admin=True)
 _MACHINE = frozenset({"", "policy", "system", "kernel", "auto", "worker", "scheduler",
-                      "smart_approval", "owner_once", "consent"})
+                      "smart_approval", "owner_once", "consent", "session_grant"})
 
 
 def _refused(reason: str, *, unavailable: bool = False) -> dict:

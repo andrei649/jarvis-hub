@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "agents"))
 
 from agents.core.checkpoint import CheckpointManager  # noqa: E402
+from tests.test_h064_lifecycle_commands import Telegram, Web, rig  # noqa: E402,F401 - the fixture
 
 
 @pytest.fixture
@@ -157,6 +158,119 @@ def test_project_filter_precedes_pagination_and_binds_the_cursor(cp, monkeypatch
     assert client.get("/sessions/page", params={**params, "cursor": all_page["next_cursor"]}).status_code == 400
     for invalid in ("", "a/b", "x" * 129):
         assert client.get("/sessions/page", params={"project_id": invalid}).status_code == 400
+
+
+TELEGRAM_CHAT = "ch_telegram_thread_" + "a1" * 10
+
+
+def _delivered(client, **params):
+    """Every row of one view, two to a page: ``{id: delivery_channel}`` in listed order."""
+    seen, cursor = {}, None
+    while True:
+        response = client.get("/sessions/page", params={"limit": 2, **params, **({"cursor": cursor} if cursor else {})})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body.get("telegram") == params.get("telegram")
+        seen.update({row["id"]: row["delivery_channel"] for row in body["sessions"]})
+        cursor = body["next_cursor"]
+        if cursor is None:
+            return seen
+
+
+def test_a_telegram_chat_beyond_the_first_page_is_found_or_hidden_within_its_project(cp, monkeypatch):
+    _seed(cp, 6)
+    lookalikes = ("ch_telegram_notes", "ch_telegram_x_thread_" + "a1" * 10, "chXtelegramXthreadX" + "a1" * 10)
+    for sid in (TELEGRAM_CHAT, TELEGRAM_CHAT + "_g2", *lookalikes):
+        cp.create_session_record(sid)
+        with cp._lock, cp._conn as db:       # older than every other chat, so on the last page
+            db.execute("UPDATE sessions SET started_at='2025-01-01T00:00:00+00:00' WHERE id=?", (sid,))
+    for sid in (TELEGRAM_CHAT, "session-01", "session-04"):
+        assert cp.set_session_project(sid, "board")
+    client = _client(monkeypatch, cp)
+
+    first = client.get("/sessions/page", params={"limit": 2}).json()
+    assert [row["delivery_channel"] for row in first["sessions"]] == ["unknown", "unknown"]
+    assert "telegram" not in first
+    # One row is a full first page: the filter runs before the limit.
+    only = client.get("/sessions/page", params={"limit": 1, "telegram": "only"}).json()
+    assert [row["id"] for row in only["sessions"]] == [TELEGRAM_CHAT + "_g2"] and only["next_cursor"]
+    telegram = {TELEGRAM_CHAT + "_g2": "telegram", TELEGRAM_CHAT: "telegram"}
+    others = {**{f"session-{i:02d}": "unknown" for i in range(6)}, **dict.fromkeys(lookalikes, "unknown")}
+    assert _delivered(client, telegram="only") == telegram
+    assert _delivered(client, telegram="hide") == others
+    assert _delivered(client) == {**telegram, **others}
+    assert _delivered(client, telegram="only", project_id="board") == {TELEGRAM_CHAT: "telegram"}
+    assert list(_delivered(client, telegram="hide", project_id="board")) == ["session-04", "session-01"]
+    assert cp.set_archived(TELEGRAM_CHAT, True)
+    assert _delivered(client, telegram="only", archived=True) == {TELEGRAM_CHAT: "telegram"}
+    assert _delivered(client, telegram="hide", archived=True) == {}
+
+    cursor = only["next_cursor"]
+    for other in ({}, {"telegram": "hide"}, {"telegram": "only", "project_id": "board"},
+                  {"telegram": "only", "archived": True}):
+        assert client.get("/sessions/page", params={**other, "cursor": cursor}).status_code == 400
+    plain = client.get("/sessions/page", params={"limit": 1}).json()["next_cursor"]
+    assert client.get("/sessions/page", params={"telegram": "only", "cursor": plain}).status_code == 400
+    assert client.get("/sessions/page", params={"telegram": "discord"}).status_code == 422
+
+
+def test_an_imported_chat_keeps_its_source_and_is_not_labelled_telegram(cp, monkeypatch, tmp_path):
+    from uuid import uuid4
+
+    from agents.core.memory import persistence
+    from agents.core.session_import import import_turns
+
+    monkeypatch.setattr(persistence, "MEMORY_DIR", tmp_path)
+    sid = import_turns(cp, source="hermes", external_id=TELEGRAM_CHAT, request_id=str(uuid4()),
+                       turns=[{"role": "user", "timestamp": "2026-01-01T00:00:00Z",
+                               "content": "from my telegram bot"}])["session_id"]
+    cp.create_session_record(TELEGRAM_CHAT)
+    client = _client(monkeypatch, cp)
+    rows = client.get("/sessions/page?activity=true").json()["sessions"]
+    assert {row["id"]: (row["source"], row["delivery_channel"]) for row in rows} == {
+        sid: ("hermes", "unknown"), TELEGRAM_CHAT: ("native", "telegram")}
+    assert _delivered(client, telegram="hide") == {sid: "unknown"}
+
+
+@pytest.mark.parametrize("shared", [False, True])
+async def test_a_telegram_message_marks_the_chat_it_continues(rig, monkeypatch, shared):  # noqa: F811
+    """Through the adapter, the gateway and the hub: a chat whose own id says nothing."""
+    from agents.core.session_continuation import create_continuation
+
+    telegram, cp = Telegram(rig), rig.orch.checkpoints
+    rig.orch._session_id_default, setting = "s", rig.orch.get_setting
+    rig.orch.get_setting = lambda key, default=None: (
+        shared if key == "memory.cross_channel_sessions" else setting(key, default))
+    listed = _client(monkeypatch, cp)
+    await rig.orch.memory.add_turn("s", "user", "typed on the desktop", channel="web")
+    await rig.orch.memory.add_turn("s", "assistant", "sent to the phone as well", channel="telegram")
+    assert _delivered(listed, telegram="only") == {}        # nothing was said from Telegram yet
+
+    await telegram.say("hello from the phone")
+    sid, = _delivered(listed, telegram="only")
+    assert (sid == "s") is shared
+    assert _delivered(listed, telegram="hide") == ({} if shared else {"s": "unknown"})
+
+    # Continued on the desktop, the chat is listed under a new id and is still found.
+    child = (await create_continuation(rig.orch, sid, "00000000-0000-4000-8000-000000000145"))["session_id"]
+    assert not child.startswith("ch_")
+    assert _delivered(listed, telegram="only") == {child: "telegram"}
+    reopened = CheckpointManager(cp.db_path)
+    reopened.initialize()
+    try:
+        assert [row["id"] for row in reopened.get_sessions_page(telegram="only")[0]] == [child]
+    finally:
+        reopened.close()
+
+    # A copy made at the desktop holds the same messages.
+    desk = Web(rig)
+    desk.session = child
+    try:
+        assert "Session:" in await desk.say("/branch")
+    finally:
+        await desk.close()
+    assert desk.session != child
+    assert _delivered(_client(monkeypatch, cp), telegram="only") == {child: "telegram", desk.session: "telegram"}
 
 
 def test_cursor_cannot_be_reused_for_different_archive_view(cp, monkeypatch):

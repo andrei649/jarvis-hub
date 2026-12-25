@@ -8,10 +8,10 @@ import logging
 import time
 from typing import Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 
-from agents.core.routers._deps import admin_guard
+from agents.core.routers._deps import admin_guard, audit_client
 
 from agents.core.web_helpers import nocache_json
 from agents.core.app_state import get_orch
@@ -55,7 +55,7 @@ class PairingCodeBody(BaseModel):
 
 
 @router.post("/api/channels/pairing/request")
-async def pairing_request(body: PairingRequestBody):
+async def pairing_request(body: PairingRequestBody, request: Request = None):
     """Inbound first-contact from a sender. Authenticated by the pairing flow
     itself (not a user token); off (404) unless pairing is enabled. Records a
     pending request or auto-pairs on a correct code — never executes anything."""
@@ -64,30 +64,71 @@ async def pairing_request(body: PairingRequestBody):
         return nocache_json({"error": "pairing disabled"}, status_code=404)
     try:
         result = _get_sender_pairing().request(
-            body.channel, body.sender_id, code=body.code, name=body.name)
+            body.channel, body.sender_id, code=body.code, name=body.name,
+            client=audit_client(request) if request is not None else "")
     except ValueError:
         return nocache_json({"error": "channel and sender_id required"}, status_code=400)
     return nocache_json(result)
 
 
 @router.get("/api/channels/pairing", dependencies=[Depends(admin_guard)])
-async def pairing_list(status: Optional[str] = None):
+async def pairing_list(status: Optional[str] = None, channel: Optional[str] = Query(None, max_length=64)):
+    """The senders and what the owner decided about each; of one *channel* when it is named (H201).
+
+    ``heard`` says whether a message of theirs is answered now. That is not always the status: the
+    channel's list of the owner's own ids is asked first."""
     reg = _get_sender_pairing()
-    return nocache_json({"senders": reg.list_senders(status), "summary": reg.summary()})
+    senders = [{**row, **_heard(reg, row.get("channel"), row.get("sender_id"))}
+               for row in reg.list_senders(status) if channel is None or row.get("channel") == channel]
+    body = {"senders": senders, "summary": reg.summary()}
+    if channel is not None:
+        body["owner_ids"] = len(_owner_ids(channel))
+    return nocache_json(body)
+
+
+def _owner_ids(channel: str) -> set[str]:
+    """The owner id list the channel asks. A running one keeps the list it was started with
+    until it is connected again; else the one in effect, which the next start takes."""
+    from agents.core.channels.pairing import allowlisted_sender_ids
+
+    orch = get_orch()
+    running = getattr((getattr(orch, "channels", None) or {}).get(channel), "allowed_users", None)
+    return {str(i) for i in (running if isinstance(running, list) else allowlisted_sender_ids(channel))}
+
+
+def _heard(reg, channel, sender_id) -> dict:
+    """Whether the channel answers the sender now, and whether it is the owner's id list that lets them in.
+
+    A list that is set shuts out everyone it does not name, approved or not, before the pairing
+    gate is asked (``TelegramChannel._handle_update``)."""
+    from agents.core.channels.pairing import sender_allowlisted
+
+    listed = _owner_ids(str(channel))
+    heard = (not listed or str(sender_id) in listed) and reg.is_allowed(str(channel), str(sender_id))
+    return {"allowlisted": heard and sender_allowlisted(str(channel), str(sender_id)), "heard": heard}
 
 
 @router.post("/api/channels/pairing/decide", dependencies=[Depends(admin_guard)])
 async def pairing_decide(body: PairingDecisionBody):
-    """Owner decision on a sender: approve / reject / block / unpair."""
+    """Owner decision on a sender: approve / reject / block / unpair. Audited (H201), without
+    the sender's id. ``heard`` says whether the channel answers them after it."""
+    from agents.core.channels.catalog import SHIPPED
+
+    reg = _get_sender_pairing()
     try:
-        return nocache_json(_get_sender_pairing().decide(
-            body.channel, body.sender_id, body.action, name=body.name))
+        result = reg.decide(body.channel, body.sender_id, body.action, name=body.name)
     except ValueError:
         return nocache_json({"error": "unknown action"}, status_code=400)
+    action = body.action.lower()
+    changed = result.get("rejected", result.get("unpaired", True))
+    audited = await _audit_pairing(
+        action, f"pairing {action}: one sender of {body.channel if body.channel in SHIPPED else 'another channel'}"
+                + ("" if changed else ", who had no such record"))
+    return nocache_json({**result, **_heard(reg, body.channel, body.sender_id), "audited": audited})
 
 
 async def _audit_pairing(action: str, preview: str) -> bool:
-    """H154 — one audit row for a bulk owner action. Counts only, never sender ids
+    """H154, H201 — one audit row for an owner action. Counts and channels only, never sender ids
     (the precedent is webhooks._audit_webhook). A broken audit log never turns the
     action itself into a 500: the change has already happened.
 
@@ -141,9 +182,17 @@ async def pairing_set_code(body: PairingCodeBody):
 
 class PairingLinkBody(BaseModel):
     channel: str = Field("telegram", max_length=32)
-    # The bot's @username, so the link can be built. Optional: without it the
-    # token is still returned and the caller assembles the URL itself.
+    # The bot's @username, so the link can be built. Optional: the connected bot's own is
+    # used. With neither, the token is still returned and the caller assembles the URL itself.
     bot_username: Optional[str] = Field(None, max_length=64)
+
+
+def _running_bot(channel: str) -> str:
+    """The @name of the bot connected now, so nobody has to type it (H118)."""
+    orch = get_orch()
+    adapter = (getattr(orch, "channels", None) or {}).get(channel) if orch is not None else None
+    name = getattr(adapter, "bot_username", None)
+    return name if isinstance(name, str) else ""
 
 
 @router.post("/api/channels/pairing/link", dependencies=[Depends(admin_guard)])
@@ -164,7 +213,7 @@ async def pairing_mint_link(body: PairingLinkBody):
         minted = reg.mint_deeplink(body.channel)
     except InstallIdentityUnavailable:
         return nocache_json({"ok": False, "reason": UNAVAILABLE_REASON}, status_code=503)
-    username = (body.bot_username or "").strip().lstrip("@")
+    username = (body.bot_username or _running_bot(body.channel)).strip().lstrip("@")
     url = f"https://t.me/{username}?start={minted['token']}" if username else ""
     return nocache_json({
         "ok": True,

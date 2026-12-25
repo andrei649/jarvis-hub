@@ -90,12 +90,17 @@ of a hook list) is a finding anywhere in ``agents/`` unless its exact ``(file, q
 .direct_transport import httpcore``) counts as importing that stack, and the four modules that
 may import httpcore for identity checks may use it only in a type/identity position.
 
+**…and through its class or its transport** (H381). A ledgered client's class builds a bare one:
+``type(client)()``, ``client.__class__()``, ``object.__new__(type(backend.client))``. The scan has no
+types, so in the prompt-carrying scope the rule is inverted here too: an object's class may be compared,
+named or asked for an attribute, and every other use of it is a finding, whatever the object is. An
+object's own class (``type(self)``) and that of a caught exception are free. So is another transport put into a
+client after it was built (``client._transport = …``, ``_mounts``), which sends past the host the hook
+saw: each such store is a finding. Both are exempted by :data:`CLASS_AND_TRANSPORT_ALLOWLIST` alone.
+
 **Stated limit.** This is a static scan without types, so it does not catch every possible bare
-client. A client built from a ledgered client's class (``type(client)(…)``,
-``client.__class__(…)``) is a bare ``httpx.AsyncClient`` the scan does not follow, and a class
-classified here because its host comes from a constructor argument is only a finding where it
-is built *with* that argument: an instance built without it and given a host attribute
-afterwards (``q = QdrantVectorStore(dimension=1); q.url = …``, ``setattr`` included) is not.
+client: a class that reaches the caller through a container or another module's function, code made
+from text, and a native extension stay outside its proof.
 
 A finding in the **prompt-carrying scope** — ``agents/core/llm/**`` plus every provider
 module (any module that builds model clients through the ledgered constructor, the
@@ -127,6 +132,8 @@ PROVIDER_ROOTS = (
 
 # Each entry: (repo-relative file, enclosing qualname) -> why that bare client is not a
 # hole in the ledger. Exact keys only; a stale key fails `test_every_exemption_is_still_needed`.
+# "Its own key": the one the owner gave that LM Studio or Ollama server, sent to that server's
+# address only (``llm.local_keys.authorize``, H382; proved in tests/test_h382_local_models.py).
 PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
     ("agents/core/llm/direct_transport.py", "<module>"):
         "`_NATIVE_ASYNC_CLIENT = httpx.AsyncClient` pins the installed class at import so "
@@ -138,21 +145,26 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
     ("agents/core/llm/egress.py", "llm_sync_client"):
         "the synchronous twin of llm_async_client (same hook, same trust anchor)",
     ("agents/core/llm/lmstudio_control.py", "_default_models"):
-        "header-less GET /v1/models on the configured LM Studio server (default loopback) "
-        "to resolve a model id; no prompt, image or credential (control-plane poller — "
+        "GET with its own key at most, /v1/models on the configured LM Studio server (default loopback) "
+        "to resolve a model id; no prompt or image (control-plane poller — "
         "the scope note in egress.py keeps these out of the ledger on purpose)",
     ("agents/core/llm/local_model_inventory.py", "_probe_providers"):
-        "header-less GETs of catalog/residency (/v1/models, /api/v0/models, /api/v1/models, /api/tags, "
-        "/api/ps) on the configured LM Studio/Ollama servers; no prompt, image or credential",
+        "GETs, with its own key at most, of catalog/residency (/v1/models, /api/v0/models, /api/v1/models, /api/tags, "
+        "/api/ps) on the configured LM Studio/Ollama servers; no prompt or image",
     ("agents/core/llm/model_setup.py", "_client"):
         "the loopback Ollama client for tags/pull/delete, loopback enforced in code at the "
         "factory: a non-loopback URL raises OllamaURLNotLoopback, and its request hook refuses "
         "any non-loopback destination (an absolute URL included) before transport entry "
         "(test_the_model_setup_factory_refuses_every_non_loopback_destination)",
+    ("agents/core/llm/tokenizer.py", "_vocabulary"):
+        "GET of the token counter's public vocabulary, once per data folder, by the declared way out "
+        "(outbound.download, purpose download:token-vocabulary); refused in strict local mode; no prompt or image",
+    ("agents/core/llm/tokenizer.py", "load_encoding"):
+        "hands tiktoken the function above as its way to that vocabulary",
     # Every caller of a bare-client factory is checked too, not only the factory.
     ("agents/core/llm/model_setup.py", "ollama_present"):
-        "GET /api/tags on the loopback Ollama through _client (header-less, model names "
-        "back); refuses a non-loopback URL first; no prompt, image or credential",
+        "GET /api/tags on the loopback Ollama through _client (its own key at most, model names "
+        "back); refuses a non-loopback URL first; no prompt or image",
     ("agents/core/llm/model_setup.py", "ollama_pull"):
         "POST /api/pull {model, stream} on the loopback Ollama through _client: the body is a "
         "validated model tag (valid_model_tag), never a prompt; Action-Kernel gated pull",
@@ -162,14 +174,14 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
     ("agents/core/llm/ollama_control.py", "OllamaController._http_client"):
         "the Ollama control-plane client on the configured server (default loopback); it is "
         "reached only by the three callers below, each one checked by this rule",
-    ("agents/core/llm/ollama_control.py", "OllamaController.load_model"):
-        "POST /api/generate {model, prompt: \"\", keep_alive: -1}: loads a validated model id "
+    ("agents/core/llm/ollama_control.py", "OllamaController._load"):
+        "POST /api/generate {model, prompt: \"\", keep_alive: -1, num_ctx}: loads a validated model id "
         "with an EMPTY prompt (permission gate + Action-Kernel contract first); no content",
-    ("agents/core/llm/ollama_control.py", "OllamaController.unload_model"):
+    ("agents/core/llm/ollama_control.py", "OllamaController._unload"):
         "POST /api/generate {model, prompt: \"\", keep_alive: 0}: unloads validated model ids "
         "with an EMPTY prompt (permission gate + Action-Kernel contract first); no content",
     ("agents/core/llm/ollama_control.py", "OllamaController._active_models"):
-        "header-less GET /api/ps (resident model names) for unload_model; no prompt or content",
+        "GET with its own key at most, /api/ps (resident model names) for unload_model; no prompt or content",
     ("agents/core/ingestion/embedder.py", "Embedder._policy_client"):
         "reads ollama.Client's own httpx client (ollama.Client._client), which Embedder._setup "
         "built with the ledger request hook, only to describe the embedding data-handling "
@@ -183,29 +195,35 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
         "no-credential request hook; the pinned client is only sent through by "
         "PluginHTTPClient._request_pinned/stream after _guard records the plugin egress row",
     ("agents/core/llm/router.py", "LLMRouter._check"):
-        "router health check: header-less GET on the configured LM Studio/Ollama URL; no prompt",
+        "router health check: GET with its own key at most, on the configured LM Studio/Ollama URL; no prompt",
     ("agents/core/llm/router.py", "LLMRouter._fetch_loaded_model"):
-        "router model detection: header-less GET /v1/models or /api/tags; no prompt",
+        "router model detection: GET with its own key at most, /v1/models or /api/tags; no prompt",
     # The callers of every send-through (a sender whose host its caller decides), checked
     # one by one: none of these reasons rests on a further caller (it passes no parameter
     # of its own as the host, or that caller is a finding too).
     ("agents/core/llm/router.py", "LLMRouter.detect"):
         "hands _check/_fetch_loaded_model the router's own lm_studio_url/ollama_url (default "
-        "localhost) + /v1/models or /api/tags: header-less GETs, no prompt",
+        "localhost) + /v1/models or /api/tags: GETs with its own key at most, no prompt",
     ("agents/core/llm/router.py", "LLMRouter.refresh_availability"):
-        "hands _check the router's own lm_studio_url/ollama_url + /v1/models or /api/tags",
+        "hands _check/_fetch_loaded_model the router's own lm_studio_url/ollama_url + /v1/models or "
+        "/api/tags; no prompt",
     ("agents/core/llm/router.py", "LLMRouter.refresh_active_model"):
         "hands _fetch_loaded_model the router's own lm_studio_url/ollama_url + /v1/models or "
         "/api/tags to adopt the loaded model id; no prompt",
     ("agents/core/llm/hybrid_router.py", "HybridRouter.detect"):
         "calls the inherited LLMRouter._check on its own ollama_url + /api/tags (availability); "
-        "header-less GET, no prompt",
+        "a GET with its own key at most, no prompt",
+    ("agents/core/llm/howard_model.py", "read_installed"):
+        "GET with its own key at most, /api/tags on the configured Ollama server (default loopback) for the "
+        "names of its installed models; no prompt or image",
+    ("agents/core/llm/hybrid_router.py", "HybridRouter.refresh_howard_models"):
+        "hands read_installed the router's own ollama_url; model names back, no prompt",
     ("agents/core/llm/providers/packages.py", "ProviderPackageStore.authorize_native_egress"):
         "calls transport._check(request), the admitted native transport's own request check, not "
         "LLMRouter._check: private send-through methods are matched by name and the name is shared",
     ("agents/core/llm/lmstudio_control.py", "LMStudioController._available_models"):
         "hands _default_models the controller's own server_url (default loopback LM Studio) for "
-        "GET /v1/models; header-less, no prompt",
+        "GET /v1/models; its own key at most, no prompt",
     ("agents/core/llm/local_model_inventory.py", "_refresh_raw_provider_cache"):
         "hands _probe_providers the LM Studio/Ollama URLs it was given by _raw_provider_snapshot "
         "(itself a finding); catalog/residency GETs only",
@@ -216,6 +234,10 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
         "reads lm_studio_url/ollama_url off the hub router (the one handed in, else the "
         "orchestrator's; default localhost) for catalog/residency GETs; no prompt, image or "
         "credential (a caller passing router= is a finding of its own)",
+    ("agents/core/llm/local_model_inventory.py", "hub_server_facts"):
+        "H634: the same catalog/residency GETs for the hub's own two servers; the addresses come "
+        "from hub_server_urls (the hub's router, else the saved settings), never from a caller; no "
+        "prompt, image or credential (the measurement's prompts go through llm_async_client)",
     ("agents/core/workspace/llm.py", "HubEngine.posture"):
         "hands _server_answers the hub router's active backend: _probe_target admits only an LM "
         "Studio/Ollama backend and reads that backend's own base_url; a liveness GET, no prompt",
@@ -253,6 +275,16 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         "verify ownership and exit. Browser requests remain behind the pinned resolver and "
         "per-request URL and route guards; no model prompt is sent here",
         frozenset({"PlaywrightBrowserDriver._ensure_started"})),
+    "agents/core/outbound.py": (
+        "H281's download of one fixed https address for an installer: a GET without a body, recorded in the "
+        "ledger under its label; no prompt",
+        frozenset({"download"})),
+    "agents/core/security/secret_sources/install.py": (
+        "downloads the pinned bws release through outbound.download; no prompt",
+        frozenset({"install_bws"})),
+    "agents/core/hermes_runtime/distribution.py": (
+        "downloads the pinned source archive through outbound.download; no prompt",
+        frozenset({"prepare_source"})),
     "agents/core/http_client.py": (
         "the plugin egress choke point itself; every request it sends is recorded in the "
         "same ledger under the plugin's row (cloud image providers dial through it)",
@@ -267,9 +299,22 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         "constructs the Qdrant vector store (Qdrant REST API, memory vectors) for the memory "
         "manager; no model prompt",
         frozenset({"MemoryManager._init_qdrant"})),
+    "agents/core/memory/providers.py": (
+        "opens a Qdrant store this profile used before (Qdrant REST API, memory vectors) to delete what it "
+        "still owes, to find the copies of a turn that a removal has to reach (H425), or to read the owner's "
+        "texts for an export; no model prompt",
+        frozenset({"marked_left", "open_place", "settle_left"})),
+    "agents/core/data_export.py": (
+        "reads the owner's texts from the Qdrant stores of this profile for their own export; no model prompt",
+        frozenset({"_dump_search_memory"})),
+    "agents/core/memory/provider_check.py": (
+        "constructs the Qdrant vector store to ask how its collection is made (GET /collections/NAME) "
+        "before the owner chooses it; no text",
+        frozenset({"why_not"})),
     "agents/web.py": (
-        "constructs the Telegram channel (Bot API transport to the owner's chat) at hub start",
-        frozenset({"lifespan"})),
+        "constructs the Telegram channel (Bot API transport to the owner's chat) at hub start, or when "
+        "the owner activates it (H017)",
+        frozenset({"_build_telegram_channel"})),
     "agents/core/channels/delivery_ledger.py": (
         "classifies a channel send failure for the delivery receipt: reads the httpx exception "
         "classes with isinstance and the error response's JSON body; it dials nothing and carries "
@@ -279,11 +324,19 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         "classifies a channel connection failure for the reconnect backoff: reads the httpx "
         "exception classes with isinstance; it dials nothing and carries no prompt",
         frozenset({"classify_exception"})),
+    "agents/core/channels/setup_check.py": (
+        "asks Telegram who a bot is (one getMe, no body) before its token is stored or its channel "
+        "started (H017); the client carries the channel's own _bot_api_only hook",
+        frozenset({"_get_me"})),
+    "agents/core/plugins/telegram_bot.py": (
+        "the owner's Telegram proxy as the transport of PluginHTTPClient (H101): the plugin's manifest "
+        "(api.telegram.org only), the address check and the ledger run before it",
+        frozenset({"_ThroughProxy.handle_async_request"})),
     "agents/core/channels/telegram.py": (
         "Telegram Bot API channel transport (messages to/from the owner's chat); every send "
         "goes through TelegramChannel._post (H069 outbound gate) to the channel's client, "
         "which refuses any host but HTTPS api.telegram.org",
-        frozenset({"TelegramChannel.__init__", "TelegramChannel._start_claimed", "TelegramChannel._answer_callback", "TelegramChannel._edit_message", "TelegramChannel._handle_pending_callback", "TelegramChannel._post_clip", "TelegramChannel._send_ephemeral_chunk", "TelegramChannel._send_message", "TelegramChannel._send_plain_chunk", "TelegramChannel.publish_command_menu", "TelegramChannel.request_decision_reason", "TelegramChannel.send_action", "TelegramChannel.send_card", "TelegramChannel.send_file", "TelegramChannel.send_media", "TelegramChannel.send_owner_once_card", "TelegramChannel.send_pending_card", "TelegramChannel.send_scheduled_text"})),
+        frozenset({"TelegramChannel._open_client", "TelegramChannel.show_progress", "TelegramChannel.clear_progress", "TelegramChannel._answer_callback", "TelegramChannel._edit_message", "TelegramChannel._handle_pending_callback", "TelegramChannel._send_ephemeral_chunk", "TelegramChannel._send_message", "TelegramChannel.publish_command_menu", "TelegramChannel.request_decision_reason", "TelegramChannel.send_action", "TelegramChannel.send_card.post", "TelegramChannel._try_plain_chunk", "TelegramChannel._upload.post", "TelegramChannel.send_owner_once_card.post", "TelegramChannel.send_pending_card", "TelegramChannel.send_scheduled_text.post"})),
     "agents/core/routers/onboarding.py": (
         "local model inventory of the hub's own router (get_local_model_inventory(router="
         "llm_router)): catalog/residency GETs of its configured LM Studio/Ollama servers; no prompt",
@@ -304,8 +357,8 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         "recorded, separate ledger gap (GET /api/admin/network/calls docstring)",
         frozenset({"TTSEngine._speak_xtts", "TTSEngine._speak_elevenlabs", "TTSEngine._speak_fish"})),
     "agents/core/routers/admin.py": (
-        "POST /api/admin/llm/test: header-less GET of the fixed localhost LM Studio "
-        "/v1/models and Ollama /api/tags URLs (no prompt)",
+        "POST /api/admin/llm/test: GET of /v1/models and /api/tags on the hub's own LM Studio "
+        "and Ollama addresses, with its own key at most (no prompt)",
         frozenset({"admin_llm_test"})),
     "agents/core/observability/fault_injection.py": (
         "the llm_down chaos drill wraps httpx.AsyncClient.send/Client.send to REFUSE matching "
@@ -339,6 +392,21 @@ _PINNED_DESTINATIONS: dict[tuple[str, str], str] = {
 # ledgered client whose hooks are replaced is a bare client). Anywhere in agents/, in or out
 # of the prompt scope; (file, qualname) -> why that rewiring cannot drop the egress recorder or
 # slip a hook past it. A stale key fails `test_every_exemption_is_still_needed_and_justified`.
+#: H381: the uses of an object's class, and the stores of a client's transport, that build or redirect nothing.
+CLASS_AND_TRANSPORT_ALLOWLIST: dict[tuple[str, str], str] = {
+    ("agents/core/llm/nous_auth.py", "NousAuthService._post.exchange"):
+        "wraps the transport of a client that a test or the owner handed in with the guard that checks the "
+        "physical request, after refusing a client with mounts; it can only refuse more",
+    ("agents/core/llm/nous_models.py", "_get_json"):
+        "wraps the transport of an injected client with the same guard, after refusing a client with mounts",
+    ("agents/core/llm/tool_protocol.py", "_json_value_error"):
+        "keeps the class of a parsed JSON value in a local to compare it with dict, list and str",
+    ("agents/core/ingestion/pipeline.py", "clear_live_ingestion"):
+        "makes an empty style profile, a dataclass of word counts, in place of the one that is cleared",
+    ("agents/core/ingestion/pipeline.py", "IngestionPipeline.run"):
+        "makes the style profile of the next run, the same dataclass of word counts",
+}
+
 HOOK_REWIRING_ALLOWLIST: dict[tuple[str, str], str] = {
     ("agents/core/llm/providers/native_transport.py", "native_admitted_client"):
         "replaces llm_async_client's last request hook with the same egress recorder labelled "
@@ -349,6 +417,10 @@ HOOK_REWIRING_ALLOWLIST: dict[tuple[str, str], str] = {
         "inserts the DeepInfra physical-request check BEFORE the egress recorder, after refusing "
         "a client whose last hook is not the recorder; _send and the stream refuse to send unless "
         "hooks[-2] is that check and hooks[-1] the recorder",
+    ("agents/core/image_reply.py", "ImageTurn.watch"):
+        "adds a first request hook and a last response hook to the vision backend's client that "
+        "only note that a question goes out and an answer begins; the egress recorder stays the "
+        "last request hook, and no hook is removed or replaced",
     ("agents/core/llm/video_policy.py", "native_video_request_scope"):
         "for one native video send: appends a final request hook after the egress recorder that "
         "refuses if any hook was added after it, wraps the response hooks so a failing one "
@@ -1266,6 +1338,92 @@ def _hook_findings(module: _Module) -> list[tuple[str, int, str]]:
     found = getattr(module, "hook_findings", None)
     if found is None:
         found = module.hook_findings = _HookRewirings(module.tree).findings
+    return found
+
+
+_CLASS_USED = "uses an object's class as more than a type"
+_TRANSPORT_SWAPPED = "puts another transport into a client"
+_TRANSPORT_ATTRS = frozenset({"_transport", "_mounts", "_transport_for_url", "_init_transport"})
+#: What a class may be asked for: its name, and what an identity check compares.
+_CLASS_MAKES = frozenset({"__call__", "__new__", "__init__", "__mro__", "__bases__", "__base__", "mro", "__subclasses__",
+                          "__dict__"})
+
+
+class _ClassUses:
+    """(qualname, line, shape) of each use of an object's class that could build another client, and of each
+    store that changes a client's transport. Only for the prompt-carrying scope: the shapes are common elsewhere."""
+
+    def __init__(self, tree: ast.Module) -> None:
+        self.findings: list[tuple[str, int, str]] = []
+        self._visit(tree, [], frozenset())
+
+    @staticmethod
+    def _subject(node: ast.AST) -> ast.AST | None:
+        """The object whose class *node* reads, or None."""
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.args:
+            if node.func.id == "type" and len(node.args) == 1:
+                return node.args[0]
+            if node.func.id == "getattr" and len(node.args) >= 2 and _const_str(node.args[1]) == "__class__":
+                return node.args[0]
+        return node.value if isinstance(node, ast.Attribute) and node.attr == "__class__" else None
+
+    def _hit(self, node: ast.AST, scope: list[str], shape: str) -> None:
+        self.findings.append((".".join(scope) or "<module>", node.lineno, shape))
+
+    def _visit(self, node: ast.AST, scope: list[str], free: frozenset[str], allowed: bool = False) -> None:
+        """*free*: names whose class may be used, which are those of caught exceptions."""
+        subject = self._subject(node)
+        if subject is not None and not (isinstance(subject, ast.Constant)
+                                        or isinstance(subject, ast.Name) and subject.id in free | _SELF):
+            if not allowed:
+                self._hit(node, scope, _CLASS_USED)
+            return self._visit(subject, scope, free)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            scope = [*scope, node.name]
+        if isinstance(node, ast.ExceptHandler) and node.name:
+            free = free | {node.name}
+        targets = (node.targets if isinstance(node, ast.Assign) else [node.target]
+                   if isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)) else [])
+        for target in targets:
+            self._stored(target, node, scope)
+        looked_up = None
+        if isinstance(node, ast.Call):
+            called = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            looked_up = node.args[0] if called == "get" and node.args else None        # {Adapter: "name"}.get(type(x))
+            if called in {"setattr", "__setattr__"} and any(_const_str(arg) in _TRANSPORT_ATTRS for arg in node.args):
+                self._hit(node, scope, _TRANSPORT_SWAPPED)
+            elif called in {"update", "setdefault", "__setitem__", "pop", "clear"} and isinstance(node.func, ast.Attribute):
+                held = node.func.value
+                if (isinstance(held, ast.Attribute) and held.attr == "_mounts") or (_instance_dict(held) and (
+                        any(k.arg in _TRANSPORT_ATTRS for k in node.keywords)
+                        or any(_const_str(n) in _TRANSPORT_ATTRS for arg in node.args for n in ast.walk(arg)))):
+                    self._hit(node, scope, _TRANSPORT_SWAPPED)
+        for child in ast.iter_child_nodes(node):
+            fine = (isinstance(node, ast.Compare)
+                    or isinstance(node, ast.Attribute) and node.attr not in _CLASS_MAKES
+                    or isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id in {"isinstance", "issubclass", "id", "repr", "str"} and child is not node.func
+                    or isinstance(node, ast.FormattedValue) or child is looked_up)
+            self._visit(child, scope, free, fine)
+
+    def _stored(self, target: ast.AST, node: ast.AST, scope: list[str]) -> None:
+        if isinstance(target, (ast.Tuple, ast.List)):
+            for part in target.elts:
+                self._stored(part, node, scope)
+        elif isinstance(target, ast.Subscript):
+            if _instance_dict(target.value) and _const_str(target.slice) in _TRANSPORT_ATTRS:
+                self._hit(node, scope, _TRANSPORT_SWAPPED)
+            else:
+                self._stored(target.value, node, scope)
+        elif (isinstance(target, ast.Attribute) and target.attr in _TRANSPORT_ATTRS
+              and not (isinstance(target.value, ast.Name) and target.value.id in _SELF)):
+            self._hit(node, scope, _TRANSPORT_SWAPPED)
+
+
+def _class_findings(module: _Module) -> list[tuple[str, int, str]]:
+    found = getattr(module, "class_findings", None)
+    if found is None:
+        found = module.class_findings = _ClassUses(module.tree).findings
     return found
 
 
@@ -2343,7 +2501,7 @@ def scan_modules(sources: dict[str, str]) -> dict[str, list[tuple[str, int, str]
     for rel, binding in bindings.items():
         scanner = _Scanner(binding, host_attrs)
         scanner.visit(modules[rel].tree)
-        out[rel] = scanner.findings
+        out[rel] = scanner.findings + (_class_findings(modules[rel]) if _is_provider_module(modules[rel]) else [])
     return out
 
 
@@ -2438,8 +2596,9 @@ def _scan_repo(extra: dict[str, str] | None = None):
     for rel, module in modules.items():
         scanner = _Scanner(bindings[rel], host_attrs)
         scanner.visit(module.tree)
-        if scanner.findings:
-            (in_scope if rel in provider_modules else outside)[rel] = scanner.findings
+        found = scanner.findings + (_class_findings(module) if rel in provider_modules else [])
+        if found:
+            (in_scope if rel in provider_modules else outside)[rel] = found
     scan = _RepoScan((in_scope, outside, provider_modules))
     scan.facts = facts
     return scan
@@ -2504,6 +2663,7 @@ def _prompt_offenders(in_scope) -> list[str]:
             for rel, findings in in_scope.items()
             for qual, line, shape in findings
             if (rel, qual) not in (HOOK_REWIRING_ALLOWLIST if _rewires_hooks(shape)
+                                   else CLASS_AND_TRANSPORT_ALLOWLIST if shape in (_CLASS_USED, _TRANSPORT_SWAPPED)
                                    else PROMPT_SCOPE_ALLOWLIST)]
 
 
@@ -2544,13 +2704,17 @@ def test_every_bare_client_outside_the_scope_is_classified():
 def test_every_exemption_is_still_needed_and_justified():
     in_scope, outside, provider_modules = _scan()
     used = {(rel, qual) for rel, findings in in_scope.items() for qual, _, shape in findings
-            if not _rewires_hooks(shape)}
+            if not _rewires_hooks(shape) and shape not in (_CLASS_USED, _TRANSPORT_SWAPPED)}
     stale = sorted(set(PROMPT_SCOPE_ALLOWLIST) - used)
     assert stale == [], f"allowlist entries that no longer match a bare client: {stale}"
     rewired = {(rel, qual) for bucket in (in_scope, outside) for rel, findings in bucket.items()
                for qual, _, shape in findings if _rewires_hooks(shape)}
     stale_hooks = sorted(set(HOOK_REWIRING_ALLOWLIST) - rewired)
     assert stale_hooks == [], f"hook-rewiring entries that no longer rewire a client's hooks: {stale_hooks}"
+    classes = {(rel, qual) for rel, findings in in_scope.items() for qual, _, shape in findings
+               if shape in (_CLASS_USED, _TRANSPORT_SWAPPED)}
+    stale_classes = sorted(set(CLASS_AND_TRANSPORT_ALLOWLIST) - classes)
+    assert stale_classes == [], f"entries that use no class and change no transport any more: {stale_classes}"
     seen = {(rel, qual) for rel, findings in outside.items() for qual, _, shape in findings
             if not _rewires_hooks(shape)}
     classified = {(rel, qual) for rel, (_, quals) in NOT_A_MODEL_PROVIDER.items() for qual in quals}
@@ -2570,7 +2734,7 @@ def test_every_exemption_is_still_needed_and_justified():
 
 def _reasons() -> list[tuple[object, str]]:
     return [*PROMPT_SCOPE_ALLOWLIST.items(), *_PINNED_DESTINATIONS.items(),
-            *HOOK_REWIRING_ALLOWLIST.items(),
+            *HOOK_REWIRING_ALLOWLIST.items(), *CLASS_AND_TRANSPORT_ALLOWLIST.items(),
             *((rel, why) for rel, (why, _) in NOT_A_MODEL_PROVIDER.items())]
 
 
@@ -3053,7 +3217,7 @@ def _mutated(rel: str, old: str, new: str) -> list[tuple[str, int, str]]:
 
 def test_reverting_a_real_backend_to_a_bare_client_is_caught():
     """The pre-DRA-23 shape, applied to the real Claude backend source."""
-    findings = _mutated("agents/core/llm/anthropic.py", 'llm_async_client("anthropic", timeout=120.0)',
+    findings = _mutated("agents/core/llm/anthropic.py", 'llm_async_client(provider, timeout=120.0, own_pool=True, **options)',
                         "httpx.AsyncClient(timeout=120.0)")
     assert [(q, s) for q, _, s in findings] == [("ClaudeBackend.__init__", "builds a bare httpx client")]
     assert ("agents/core/llm/anthropic.py", "ClaudeBackend.__init__") not in PROMPT_SCOPE_ALLOWLIST
@@ -3065,7 +3229,7 @@ def test_a_real_cloud_backend_hiding_the_constructor_is_caught():
     call-site scanner passed both; the xAI prompt path then skipped the ledger, the
     host-protocol check and the data-handling gate."""
     rel = "agents/core/llm/xai.py"
-    ledgered = ("self.client = llm_async_client('xai', timeout=TIMEOUT, transport=transport,\n"
+    ledgered = ("self.client = llm_async_client(self.provider, timeout=TIMEOUT, transport=transport,\n"
                 "                                          follow_redirects=False, trust_env=False)")
     hidden = ("self.client = self._client_cls(timeout=TIMEOUT, transport=transport,\n"
               "                                          follow_redirects=False, trust_env=False)")
@@ -3191,7 +3355,7 @@ def test_a_model_sdk_re_export_through_another_repo_module_is_caught():
 # ── round-3 review: a bare client handed out by the function that builds it ─
 
 _GEMINI = "agents/core/llm/gemini.py"
-_GEMINI_LEDGERED = 'else llm_async_client("gemini", timeout=120.0))'
+_GEMINI_LEDGERED = 'else llm_async_client("gemini", timeout=120.0, own_pool=True))'
 _GEMINI_IMPORT = "from .egress import llm_async_client\n"
 _MODEL_SETUP_FACTORY = "calls agents/core/llm/model_setup.py:_client, which hands out a bare client"
 
@@ -3289,8 +3453,8 @@ def test_every_caller_of_an_allowlisted_factory_is_checked():
     assert {("agents/core/llm/model_setup.py", "ollama_present"),
             ("agents/core/llm/model_setup.py", "ollama_pull"),
             ("agents/core/llm/model_setup.py", "ollama_delete"),
-            ("agents/core/llm/ollama_control.py", "OllamaController.load_model"),
-            ("agents/core/llm/ollama_control.py", "OllamaController.unload_model"),
+            ("agents/core/llm/ollama_control.py", "OllamaController._load"),
+            ("agents/core/llm/ollama_control.py", "OllamaController._unload"),
             ("agents/core/llm/ollama_control.py", "OllamaController._active_models")} <= callers
     plugin = {qual for qual, _, shape in outside.get("agents/core/http_client.py", [])
               if "hands out a bare client" in shape}
@@ -3653,9 +3817,9 @@ def test_the_reviewer_send_through_probes_fail_the_repo_rule():
     offenders = _prompt_offenders(in_scope)
     for rel, target in zip(swaps, (_REST_SENDER, _JSON_SENDER), strict=True):
         failing = [o for o in offenders if o.startswith(rel + ":")]
-        assert any("VLMBackend.generate_vision_checked" in o and f"constructs {target}" in o
+        assert any("VLMBackend._answer_vision" in o and f"constructs {target}" in o
                    for o in failing), (rel, failing)
-        assert any("VLMBackend.generate_vision_checked" in o and f"hands a host to {target}" in o
+        assert any("VLMBackend._answer_vision" in o and f"hands a host to {target}" in o
                    for o in failing), (rel, failing)
     probe = {o.split(" — ")[0].split(" ", 1)[1] for o in offenders
              if o.startswith("agents/core/llm/zz_probe_send.py:")}
@@ -3861,7 +4025,7 @@ def test_the_comfyui_backend_refuses_a_non_loopback_config(tmp_path):
 # ── round-5 review: a ledgered client turned bare, and the other ways in ─────
 
 _ANTHROPIC = "agents/core/llm/anthropic.py"
-_ANTHROPIC_LEDGERED = '                       else llm_async_client("anthropic", timeout=120.0))\n'
+_ANTHROPIC_LEDGERED = '                       else llm_async_client(provider, timeout=120.0, own_pool=True, **options))\n'
 _HOOKS_PROBES = {
     # A new llm/ module stripping the request hooks off its own ledgered client.
     "agents/core/llm/zz_probe_hooks.py": (
@@ -3914,11 +4078,11 @@ def test_the_round_five_probes_fail_the_repo_rule():
     rewired = f"— {_HOOKS_REWIRED}: "
     assert failing(_ANTHROPIC) == [f"ClaudeBackend.__init__ {rewired}assigns .event_hooks"]
     assert failing(_VLM) == [
-        f"VLMBackend.generate_vision_checked {rewired}reaches .clear of a hook container"]
+        f"VLMBackend._answer_vision {rewired}reaches .clear of a hook container"]
     assert failing("agents/core/llm/zz_probe_hooks.py") == [
         f"ask {rewired}assigns an entry of a hook container"]
     assert failing("agents/core/llm/zz_vlm_sysmod.py") == [
-        "VLMBackend.generate_vision_checked — reaches httpx through sys.modules"]
+        "VLMBackend._answer_vision — reaches httpx through sys.modules"]
     unclassified = _unclassified(outside)
     assert failing("agents/core/tools/zz_probe_hooks_outside.py", unclassified) == [
         f"quiet {rewired}assigns .event_hooks"]
@@ -3928,7 +4092,7 @@ def test_the_round_five_probes_fail_the_repo_rule():
                 "agents/core/tools/zz_probe_sysmod.py"} & provider_modules
     # A function allowlisted for a bare client is not thereby allowed to rewire hooks.
     assert not set(HOOK_REWIRING_ALLOWLIST) & {(_ANTHROPIC, "ClaudeBackend.__init__"),
-                                               (_VLM, "VLMBackend.generate_vision_checked")}
+                                               (_VLM, "VLMBackend._answer_vision")}
 
 
 _HOOK_SHAPES = {
@@ -4085,7 +4249,7 @@ def test_sys_modules_is_caught_like_import_module():
     assert vlm.count(_VLM_SEND) == 1, f"{_VLM} changed; update this mutation"
     assert scan_source(vlm, _VLM) == []
     assert [(q, s) for q, _, s in scan_source(vlm.replace(_VLM_SEND, _VLM_SYSMOD_SEND), _VLM)] == [
-        ("VLMBackend.generate_vision_checked", "reaches httpx through sys.modules")]
+        ("VLMBackend._answer_vision", "reaches httpx through sys.modules")]
 
 
 def test_a_reason_must_cite_a_test_that_exists():
@@ -4163,6 +4327,42 @@ def test_dynamic_client_classes_are_bare_constructors():
         target_line = source.count("\n") - int(label.endswith("subclass"))
         assert any(line == target_line and ("bare" in shape or "SDK" in shape)
                    for _, line, shape in findings), (label, findings)
+
+
+def test_the_class_or_the_transport_of_any_object_is_caught_in_the_prompt_scope():
+    """The shapes a scan without types cannot follow: a parameter, another object's attribute, a name in a string."""
+    caught = {
+        "parameter": "def f(client):\n    return type(client)()\n",
+        "parameter, class attribute": "def f(client):\n    return client.__class__(trust_env=True)\n",
+        "another object's attribute": "def f(backend):\n    return type(backend.client)()\n",
+        "by name": "def f(client):\n    return getattr(client, '__class__')()\n",
+        "made without its constructor": "def f(client):\n    return object.__new__(type(client))\n",
+        "kept in a local": "def f(client):\n    kind = type(client)\n    return kind()\n",
+        "handed on": "def f(client, build):\n    return build(type(client))\n",
+        "called by its dunder": "def f(client):\n    return type(client).__call__(client)\n",
+        "a parent class": "def f(client):\n    return type(client).__mro__[1]()\n",
+        "in a container": "def f(client):\n    return [type(client)][0]()\n",
+        "a subclass": "def f(client):\n    class Other(type(client)):\n        pass\n    return Other()\n",
+        "transport": "def f(client, other):\n    client._transport = other\n",
+        "transport of an attribute": "def f(backend, other):\n    backend.client._transport = other\n",
+        "transport by name": "def f(client, other):\n    setattr(client, '_transport', other)\n",
+        "transport in its dict": "def f(client, other):\n    vars(client)['_transport'] = other\n",
+        "transport by update": "def f(client, other):\n    client.__dict__.update(_transport=other)\n",
+        "transport by an update of its vars": "def f(client, other):\n    vars(client).update({'_transport': other})\n",
+        "a mount": "def f(client, other, url):\n    client._mounts[url] = other\n",
+        "a mount by update": "def f(client, other):\n    client._mounts.update(other)\n",
+        "the choice of the transport": "def f(client, other):\n    client._transport_for_url = lambda url: other\n",
+    }
+    for label, source in caught.items():
+        assert scan_source(source), label
+        assert scan_source(source, "agents/core/calendar_view.py") == [], label          # no prompt there
+    free = ("def f(x):\n    return type(x).__name__, type(x) is dict, isinstance(x, dict), f'{type(x)}'\n",
+            "def f(x):\n    return {int: 'a number', type(None): 'nothing'}.get(type(x))\n",
+            "def f():\n    try:\n        g()\n    except OSError as exc:\n        raise type(exc)('late') from exc\n",
+            "class A:\n    def copy(self):\n        return type(self)()\n",
+            "class A:\n    def __init__(self, transport):\n        self._transport = transport\n")
+    for source in free:
+        assert scan_source(source) == [], source
 
 
 def test_host_assignment_after_sender_construction_is_caught():

@@ -39,15 +39,18 @@ onto a Todoist/Notion write instead of falling through to the LLM handler.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 from urllib.parse import urlparse
 
+from . import webhook_review as _review
 from . import writeback_connectors as _wbc
 from .automation_contracts import ContractTemplate, predicate
 from .autonomy.dry_run import preview_task
+from .connector_failures import connector_io, failed_write
 from .env_config import env_flag
 from .security.secret_broker import SecretBroker
 
@@ -147,6 +150,8 @@ _reg("notion", "append_block", ("page_id", "text"), (), "Append to Notion page")
 _reg("github", "create_issue", ("repo", "title"),
      ("body", "labels", "assignees"), "Create GitHub issue")
 _reg("github", "comment_issue", ("repo", "issue", "body"), (), "Comment on GitHub issue")
+_reg("github", _review.ACTION, ("repo", "pull", "commit", "body"), (),
+     "Post a comment-only review on GitHub pull request")
 _reg("google_calendar", "create_event", ("summary", "start", "end"),
      ("calendar_id", "description", "location", "attendees"), "Create Calendar event")
 
@@ -190,7 +195,7 @@ def _human_target(target: str, fields: dict) -> str:
     """A readable target string for the preview / decision card."""
     if target == "github":
         repo = fields.get("repo", "")
-        issue = fields.get("issue")
+        issue = fields.get("issue") or fields.get("pull")
         return f"{repo}#{issue}" if issue else (repo or "github")
     if target == "notion":
         return fields.get("title") or fields.get("page_id") or "notion"
@@ -318,6 +323,18 @@ def build_request(target: str, action: str, fields: dict, credentials: dict) -> 
                 "url": f"https://api.github.com/repos/{repo}/issues/{issue}/comments",
                 "headers": _github_headers(token), "json": {"body": f.get("body", "")}}
 
+    if target == "github" and action == _review.ACTION:
+        # H648: checked again here, because the owner can edit a card before approving it:
+        # the text is posted as it was approved or not at all. ``event`` is fixed: this
+        # write can comment, never approve or request changes.
+        problem = _review.field_problem(f)
+        if problem:
+            raise ValueError(f"unsupported write-back: {problem}")
+        return {"method": "POST",
+                "url": f"https://api.github.com/repos/{f['repo']}/pulls/{f['pull']}/reviews",
+                "headers": _github_headers(token),
+                "json": {"commit_id": f["commit"], "event": "COMMENT", "body": f["body"]}}
+
     if target == "google_calendar" and action == "create_event":
         cal = f.get("calendar_id") or "primary"
         body = {"summary": f.get("summary", ""),
@@ -403,7 +420,8 @@ class HttpWriteBackClient:
         kwargs: dict = {"headers": spec.get("headers"), "json": spec.get("json")}
         if spec.get("params"):
             kwargs["params"] = spec["params"]   # Trello: credentials as query params
-        resp = await http.request(spec["method"], spec["url"], **kwargs)
+        with connector_io():          # the address can hold a key and ids: not in the log
+            resp = await http.request(spec["method"], spec["url"], **kwargs)
         resp.raise_for_status()
         out: dict = {"status": "ok", "http_status": getattr(resp, "status_code", None)}
         try:
@@ -411,6 +429,8 @@ class HttpWriteBackClient:
         except Exception:
             # non-JSON response body → omit it from the result
             pass
+        if target == "linear":
+            _wbc.check_graphql_answer(out.get("response"))   # a refusal arrives as HTTP 200
         return out
 
 
@@ -554,6 +574,11 @@ class WriteBackBroker:
         if missing:
             return {"ok": False, "reason": "missing_fields", "missing": missing,
                     "required": list(spec.required)}
+        if (target, action) == ("github", _review.ACTION):
+            clean = _review.as_posted(clean)         # the card holds the words that would be sent
+            problem = _review.field_problem(clean)
+            if problem:
+                return {"ok": False, "reason": "invalid_fields", "detail": problem}
 
         kind = f"{self.KIND_PREFIX}{target}.{action}"
         cred_name = _credential_name(target, account_id=account_id)
@@ -614,9 +639,11 @@ class WriteBackBroker:
             task_id = self._enqueue(agent or self.agent, kind, title, payload=payload,
                                     risk_tier=_RISK_TIER, autonomy_level=autonomy_level,
                                     origin="generated")
-        except Exception:
+        except Exception as exc:
+            from .autonomy.queue import broker_refusal
+
             logger.warning("write-back enqueue failed", exc_info=True)
-            return {"ok": False, "reason": "enqueue_failed", "kind": kind}
+            return {"ok": False, **broker_refusal(exc), "kind": kind}
 
         self._record("writeback.request", f"{target}.{action}", target=human)
         return {"ok": True, "queued": True, "task_id": task_id, "kind": kind,
@@ -645,6 +672,12 @@ class WriteBackBroker:
                     "target": target, "action": action}
         target = (target or "").lower()
         action = (action or "").lower()
+        if (target, action) == ("github", _review.ACTION):
+            problem = await asyncio.to_thread(_review.field_problem, fields)
+            if problem:              # nothing is sent, and the task says why
+                self._record("writeback.refuse", "invalid_fields", target=target)
+                return {"status": "refused", "reason": "invalid_fields", "detail": problem,
+                        "target": target, "action": action}
         # Credentials are resolved here — at action time, behind approval. The
         # worker only dispatches APPROVED tasks, so reaching this point means the
         # human (or policy) already approved the write.
@@ -670,10 +703,8 @@ class WriteBackBroker:
             self._client = HttpWriteBackClient()
         try:
             result = await self._client.write(target, action, fields, credentials)
-        except Exception:
-            logger.warning("write-back execute failed", exc_info=True)
-            return {"status": "failed", "reason": "client_error",
-                    "target": target, "action": action}
+        except Exception as exc:  # noqa: BLE001 - every fault becomes a class (D24)
+            return self._failed(exc, target, action, account_id)
         self._record("writeback.execute", f"{target}.{action}", target=target)
         out = {"status": "ok", "target": target, "action": action, "writeback": result}
         if account_id is not None:
@@ -690,6 +721,15 @@ class WriteBackBroker:
         return lift_degraded(out, result)
 
     # ── internals ────────────────────────────────────────────────────────────
+
+    def _failed(self, exc: Exception, target: str, action: str, account_id: Optional[str]) -> dict:
+        """D24: which of the fixed classes stopped an approved write, for which account and what
+        to do now."""
+        names = ([_credential_name(target, account_id=account_id)] if target in _CREDENTIAL
+                 else list(_wbc.credential_names(target, account_id=account_id).values()))
+        out = failed_write(logger, exc, service=target, names=names, account=account_id)
+        self._record("writeback.failed", out["reason"], target=target)
+        return {**out, "target": target, "action": action}
 
     def _resolve_credentials(self, payload: dict, target: str = "", *,
                              account_id: Optional[str] = None) -> dict:

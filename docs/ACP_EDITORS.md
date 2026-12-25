@@ -29,7 +29,7 @@ stdin/stdout. Rows: G11 / H542, H543, H544, H545, H056.
 - **Earlier threads come back.** The hub keeps an owner-only list of the conversations editors
   opened (`<memory dir>/acp/editor_sessions.json`: the id, its folder, when it was made, what it
   was forked from). The editor can list them (`session/list`, 50 a page, newest first), open one
-  again with its history shown (`session/load` replays the hub's **redacted** transcript) or
+  again with its history shown (`session/load` replays the hub's **redacted** transcript, a reply that was cut off with a note that says so) or
   without it (`session/resume`), or continue one in a new conversation (`session/fork`, the
   hub's own continuation, so the copy keeps its source's lineage and standing). Each only for
   **the folder the conversation was made for** (`cwd_mismatch` otherwise), and a conversation
@@ -56,8 +56,10 @@ stdin/stdout. Rows: G11 / H542, H543, H544, H545, H056.
   results are not shown on these cards, which is the same rule the HUD's tool trail follows.
   Nerva's `todo` checklist appears in the editor's plan panel. The hub's slash commands
   (`/plan`, `/review`, `/context`, `/compress`, `/goal`, `/verify`, …) are advertised for
-  completion and dispatched by the hub as in the HUD. `/new`, `/reset` and `/undo` are not
-  offered; start a new editor thread instead.
+  completion and dispatched by the hub as in the HUD. `/new`, `/reset`, `/undo`, `/retry`,
+  `/branch`, `/open` and `/topic` are not offered, because an editor holds a conversation by
+  its id; start a new editor thread instead. `/compress --preview` works; `/compress` alone is
+  refused for the same reason.
 - **Cancel** stops the turn: the stream is closed and the hub cancels a turn whose client
   went away.
 

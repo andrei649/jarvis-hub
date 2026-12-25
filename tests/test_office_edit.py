@@ -161,7 +161,7 @@ def test_xlsx_refuses_formula_merged_and_ambiguous_cells():
     formula = dict(base)
     formula["xl/worksheets/sheet1.xml"] = formula["xl/worksheets/sheet1.xml"].replace(
         b'<c r="A1" t="inlineStr"><is><t xml:space="preserve">old</t></is></c>',
-        b'<c r="A1"><f>2+2</f><v>4</v></c>')
+        b'<c r="A1"><f>IF(B1,2,4)</f><v>4</v></c>')
     with pytest.raises(ValueError, match="Formula"):
         edit_office(_package(formula), "xlsx", "A1", "=5+5")
     with pytest.raises(ValueError, match="Formula cell"):
@@ -194,7 +194,7 @@ def test_xlsx_explicit_safe_formula_edit_preserves_other_native_parts():
     assert all(after[name] == value for name, value in parts.items() if name != "xl/worksheets/sheet1.xml")
     cells = {cell.get("r"): cell for cell in ET.fromstring(after["xl/worksheets/sheet1.xml"]).iter(f"{S}c")}
     assert cells["A1"].find(f"{S}f").text == "SUM(B2:B2)"
-    assert cells["A1"].find(f"{S}v") is None
+    assert cells["A1"].find(f"{S}v").text == "9"
     assert cells["B1"].find(f"{S}is/{S}t").text == "keep"
 
     formula_parts = dict(after)
@@ -204,7 +204,7 @@ def test_xlsx_explicit_safe_formula_edit_preserves_other_native_parts():
                 if cell.get("r") == "A1").find(f"{S}f").text == "MAX(B2)"
     with pytest.raises(ValueError, match="Formula"):
         edit_office(edited, "xlsx", "A1", "new", sheet="Sheet1")
-    for unsafe in ("=1+1", "=HYPERLINK(\"https://example.invalid\")", "=SUM(A1);cmd"):
+    for unsafe in ("=A1&B1", "=HYPERLINK(\"https://example.invalid\")", "=SUM(A1);cmd"):
         with pytest.raises(ValueError, match="safe formula"):
             edit_office(original, "xlsx", "A1", unsafe, sheet="Sheet1", formula_mode=True)
     with pytest.raises(ValueError, match="only available"):

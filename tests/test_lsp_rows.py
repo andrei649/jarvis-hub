@@ -15,7 +15,9 @@ nothing is downloaded. What is pinned here:
   workspace and cannot see the owner's home;
 * install — only an admin can ask, the ask is an ``lsp.install`` card at the irreversible
   tier, a machine decision does nothing, a person's accept runs the pinned plan once;
-* the CLI verbs.
+* the CLI verbs;
+* the benchmark (D22) — cold start, first and repeated diagnostics and the fallback, timed
+  through ``file_write``, with the servers' versions, and nothing installed to do it.
 """
 from __future__ import annotations
 
@@ -39,7 +41,7 @@ from agents.core.codeintel.lsp.manager import LspManager
 ADMIN = {"X-Admin-Token": "owner-test"}
 
 FAKE_SERVER = r'''
-import json, os, socket, sys
+import json, os, socket, sys, time
 
 def read():
     length = None
@@ -85,6 +87,8 @@ def probes(root):
 
 root = os.getcwd()
 docs = {}
+published = {}   # uri -> the last diagnostics, as typescript-language-server remembers them
+hub = None
 next_id = 1000
 while True:
     msg = read()
@@ -93,6 +97,7 @@ while True:
     method = msg.get("method")
     if method == "initialize":
         root = msg["params"].get("rootPath") or root
+        hub = msg["params"].get("processId")
         info = {"name": "fake", "version": json.dumps(probes(root))}
         send({"jsonrpc": "2.0", "id": msg["id"], "result": {"capabilities": {"textDocumentSync": 1},
                                                             "serverInfo": info}})
@@ -101,6 +106,11 @@ while True:
     elif method == "exit":
         break
     elif method in ("textDocument/didOpen", "textDocument/didChange"):
+        if hub is not None and os.name == "posix":   # vscode-languageserver looks for it every 3 s
+            try:
+                os.kill(hub, 0)
+            except ProcessLookupError:
+                sys.exit(1)
         p = msg["params"]
         doc = p["textDocument"]
         text = doc["text"] if method == "textDocument/didOpen" else p["contentChanges"][-1]["text"]
@@ -128,6 +138,12 @@ while True:
                 diags.append({"range": {"start": {"line": n, "character": line.index("ERR(")},
                                         "end": {"line": n, "character": len(line)}},
                               "severity": 1, "code": "undefined", "source": "fake", "message": msg_text})
+            if "bench_missing_" in line:   # the benchmark's one planted mistake
+                diags.append({"range": {"start": {"line": n, "character": 0}, "end": {"line": n, "character": 1}},
+                              "severity": 1, "source": "fake", "message": "unknown name: " + line.strip()})
+            if "nerva_end_of_check_" in line:
+                diags.append({"range": {"start": {"line": n, "character": 0}, "end": {"line": n, "character": 1}},
+                              "severity": 1, "source": "fake", "message": "Cannot find name '%s'." % line.strip(" ;")})
             if "WARN" in line:
                 diags.append({"range": {"start": {"line": n, "character": 0}, "end": {"line": n, "character": 1}},
                               "severity": 2, "source": "fake", "message": "a warning"})
@@ -139,10 +155,24 @@ while True:
                   "params": {"uri": "file:///etc/hosts", "version": 1, "diagnostics": [
                       {"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
                        "severity": 1, "message": "outside"}]}})
+        if "PHASES" in text:   # as typescript-language-server: no version, the syntax part long before
+            last = published.get(uri)       # the rest, and not a word when an empty answer stays empty
+            if last != []:
+                send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+                      "params": {"uri": uri, "diagnostics": []}})
+            time.sleep(0.5)
+            published[uri] = diags
+            if last == [] and not diags:
+                continue
         params = {"uri": uri, "diagnostics": diags}
         if "NOVERSION" not in text:
             params["version"] = version
+        docs[uri] = params
         send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": params})
+    elif method == "textDocument/didClose":   # typescript-language-server then checks every open file again
+        docs.pop(msg["params"]["textDocument"]["uri"], None)
+        for params in docs.values():
+            send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": params})
     elif "id" in msg:
         send({"jsonrpc": "2.0", "id": msg["id"], "result": None})
 '''
@@ -425,6 +455,87 @@ def test_an_unversioned_push_counts_once_it_settles(tmp_path, no_bwrap):
     assert report["status"] == "ok" and report["new"][0]["message"] == '"q" is not defined'
 
 
+def _typescript(tmp_path: Path, **kw) -> LspManager:
+    manager = _manager(tmp_path, **kw)
+    _install_fake(tmp_path / "tools", "typescript-language-server")
+    bundled = tmp_path / "tools" / "npm" / "node_modules" / "typescript" / "lib" / "tsserver.js"
+    bundled.parent.mkdir(parents=True)
+    bundled.write_text("", encoding="utf-8")
+    return manager
+
+
+def test_typescript_answers_in_parts_and_a_clean_file_staying_clean_are_read_to_the_end(tmp_path, no_bwrap):
+    """The first part of an answer is not "no new errors", and no answer at all is not a timeout."""
+    root = _workspace(tmp_path)
+    manager = _typescript(tmp_path, timeout=3.0)
+    tools = _file_tools(root, tmp_path)
+    target = root / "a.ts"
+    target.write_text("ok; // PHASES\n", encoding="utf-8")
+
+    async def run():
+        reports = []
+        for text in ("ERR(first)", "ok1;", "ok2;", "ERR(second)"):
+            result = await tools.write_file({"path": str(target), "content": text + " // PHASES\n"}, approved=True)
+            reports.append(result["lsp_diagnostics"])
+        client = next(iter(manager.clients.values()))
+        await manager.shutdown()
+        return reports, client
+
+    reports, client = asyncio.run(run())
+    assert [r["status"] for r in reports] == ["ok"] * 4 and client.timeouts == 0
+    assert [[d["message"] for d in r["new"]] for r in reports] == [
+        ['"first" is not defined'], [], [], ['"second" is not defined']]
+    # The mark the server checks last is Nerva's own: in the private state, never in the workspace.
+    assert client.end_mark.is_relative_to((tmp_path / "tools" / "state").resolve()) and not client.end_mark.exists()
+    assert [p.name for p in root.iterdir() if p.name != ".git"] == ["a.ts"]
+
+
+def test_a_typescript_write_does_not_wait_for_the_files_written_before_it(tmp_path, no_bwrap):
+    """The server keeps every written file open: waiting for all of them made each write slower than the last."""
+    root = _workspace(tmp_path)
+    manager = _typescript(tmp_path)
+    tools = _file_tools(root, tmp_path)
+
+    async def run():
+        pushes = []
+        for n in range(4):
+            before = sum(c.publishes for c in manager.clients.values())
+            result = await tools.write_file({"path": str(root / f"f{n}.ts"), "content": f"ERR(x{n})\n"}, approved=True)
+            assert result["lsp_diagnostics"]["new_count"] == 1
+            pushes.append(sum(c.publishes for c in manager.clients.values()) - before)
+        await manager.shutdown()
+        return pushes
+
+    pushes = asyncio.run(run())
+    assert len(set(pushes)) == 1, pushes
+
+
+def test_overlapping_typescript_checks_are_all_queued_again_before_the_mark(tmp_path, no_bwrap):
+    """A change cuts off the check that is running; without queueing it again its file would pass unread."""
+    root = _workspace(tmp_path)
+    manager = _typescript(tmp_path)
+
+    async def run():
+        client = await manager.client("typescript", root)
+        sent, notify = [], client.notify
+
+        async def seen(method, params):
+            if params["textDocument"]["uri"].endswith("nerva-end-of-check.ts"):
+                sent.append(method.removeprefix("textDocument/"))
+            await notify(method, params)
+
+        client.notify = seen
+        first = await client.sync(root / "a.ts", "ERR(a)\n", "typescript")
+        second = await client.sync(root / "b.ts", "ERR(b)\n", "typescript")
+        found = [len(await client.wait_diagnostics(*check)) for check in (first, second)]
+        await client.wait_diagnostics(*await client.sync(root / "a.ts", "ok\n", "typescript"))
+        await manager.shutdown()
+        return sent, found
+
+    sent, found = asyncio.run(run())
+    assert sent == ["didOpen", "didClose", "didOpen", "didChange"] and found == [1, 1]
+
+
 def test_an_oversized_frame_is_refused_and_the_server_cut_off(tmp_path, no_bwrap):
     async def frames():
         reader = asyncio.StreamReader()
@@ -541,6 +652,49 @@ def test_under_bwrap_the_server_has_no_network_no_workspace_writes_and_no_home(t
     assert seen["write_root"] is False and not (root / "written-by-server").exists()
     assert seen["read:" + str(root / ".git")] is True
     assert seen["read:" + secret_home + "/.bashrc"] is False
+
+
+def test_a_sandboxed_server_that_looks_for_the_hubs_process_keeps_answering(tmp_path):
+    """Pyright and typescript-language-server exit once the process id they were given is gone;
+    the sandbox has its own process ids, so the hub's was gone from the first look."""
+    if confine.isolation() != "bwrap":
+        pytest.skip("bubblewrap cannot create namespaces here")
+    root = _workspace(tmp_path)
+    manager = _manager(tmp_path)
+    tools = _file_tools(root, tmp_path)
+
+    async def run():
+        result = await tools.write_file({"path": str(root / "m.py"), "content": "a = ERR(b)\n"}, approved=True)
+        isolation = [c.isolation for c in manager.clients.values()]
+        await manager.shutdown()
+        return result, isolation
+
+    result, isolation = asyncio.run(run())
+    assert isolation == ["bwrap"]
+    assert result["lsp_diagnostics"]["status"] == "ok" and result["lsp_diagnostics"]["new_count"] == 1
+
+
+@pytest.mark.parametrize("isolation, given", [("bwrap", None), ("rlimits", os.getpid)])
+def test_a_server_is_told_the_hubs_process_only_where_it_can_see_it(tmp_path, monkeypatch, isolation, given):
+    from agents.core.codeintel.lsp.client import LspClient
+
+    monkeypatch.setattr(confine, "wrap", lambda argv, **_kw: (list(argv), isolation))
+    asked, request = [], LspClient.request
+
+    async def seen(self, method, params, **kw):
+        asked.append((method, params))
+        return await request(self, method, params, **kw)
+
+    monkeypatch.setattr(LspClient, "request", seen)
+    root = _workspace(tmp_path)
+    manager = _manager(tmp_path)
+
+    async def run():
+        await manager.start("pyright", root)
+        await manager.shutdown()
+
+    asyncio.run(run())
+    assert dict(asked)["initialize"]["processId"] == (given and given())
 
 
 def test_without_bwrap_no_server_starts_unless_the_owner_opts_out(tmp_path, monkeypatch):
@@ -885,6 +1039,7 @@ def test_an_interpreter_spelled_through_a_symlinked_directory_still_runs(tmp_pat
     real = tmp_path / "real-venv"
     (real / "bin").mkdir(parents=True)
     (real / "bin" / "python").symlink_to(os.path.realpath(sys.executable))
+    (real / "pyvenv.cfg").write_text("", encoding="utf-8")      # a venv, also when tmp_path lies under the home
     (tmp_path / "tree").mkdir()
     (tmp_path / "tree" / ".venv").symlink_to(real, target_is_directory=True)
     binary = tmp_path / "srv" / "langserver"
@@ -1019,3 +1174,136 @@ def test_installs_carry_the_hubs_proxy_and_ca_bundle(tmp_path, monkeypatch):
     assert env["HTTPS_PROXY"] == "http://127.0.0.1:3128" and env["NO_PROXY"] == "localhost"
     assert env["SSL_CERT_FILE"] == env["NODE_EXTRA_CA_CERTS"] == str(bundle.resolve())
     assert bundle.resolve() in install.ca_files()
+
+
+# ── D22: how long the existing diagnostics take ────────────────────────────────
+
+def _package(tools: Path, name: str, version: str, *files: str) -> None:
+    root = tools / "npm" / "node_modules" / name
+    for file in files:
+        (root / file).parent.mkdir(parents=True, exist_ok=True)
+        (root / file).write_text("", encoding="utf-8")
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "package.json").write_text(json.dumps({"name": name, "version": version}), encoding="utf-8")
+
+
+def _bench(tmp_path: Path, *extra: str) -> tuple[int, dict]:
+    from scripts import bench_lsp_diagnostics as bench
+
+    out = tmp_path / "bench.json"
+    code = bench.main(["--tools-dir", str(tmp_path / "tools"), "--no-path", "--cold", "2", "--repeats", "3",
+                       "--json-out", str(out), "--md-out", str(tmp_path / "bench.md"), *extra])
+    return code, json.loads(out.read_text(encoding="utf-8"))
+
+
+def test_the_benchmark_times_cold_first_and_repeated_diagnostics_and_the_fallback(tmp_path, no_bwrap):
+    tools = tmp_path / "tools"
+    _install_fake(tools)
+    _install_fake(tools, "typescript-language-server")
+    _package(tools, "pyright", "1.1.389")
+    _package(tools, "typescript-language-server", "4.0.0")
+    _package(tools, "typescript", "5.6.3", "lib/tsserver.js")
+    before = sorted(str(p.relative_to(tools)) for p in tools.rglob("*"))
+    marker = LspManager(tools=tmp_path / "other")
+    lsp_manager.set_manager(marker)
+
+    code, report = _bench(tmp_path)
+
+    assert code == 0
+    cases = {(c["server"], c["file"]): c for c in report["cases"]}
+    assert set(cases) == {("pyright", "small.py"), ("pyright", "large.py"),
+                          ("typescript", "small.ts"), ("typescript", "large.ts"),
+                          (None, "small.py"), (None, "large.py"), (None, "small.ts"), (None, "large.ts")}
+    for (server, _), case in cases.items():
+        measured = case["measured"]
+        assert set(measured) == ({"cold_start", "first", "repeated"} if server else {"first", "repeated"})
+        assert measured["first"]["runs"] == 2 and measured["repeated"]["runs"] == 6
+        assert case["wrong_answers"] == {}
+        for stage in measured.values():
+            samples = stage["samples_ms"]
+            assert len(samples) == stage["runs"] and min(samples) > 0
+            assert stage["slowest_ms"] == sorted(samples, reverse=True)[:3]
+            assert min(samples) <= stage["median_ms"] <= stage["slowest_ms"][0]
+    servers = {row["id"]: row for row in report["servers"]}
+    assert servers["pyright"]["versions"] == {"pyright": "1.1.389"} and servers["pyright"]["as_pinned"] is True
+    assert servers["typescript"]["versions"] == {"typescript-language-server": "4.0.0", "typescript": "5.6.3"}
+    assert servers["typescript"]["as_pinned"] is False
+    assert servers["pylsp"]["status"] == "not_installed" and servers["pylsp"]["versions"] == {}
+    # Nothing is left behind: no install, no state, the hub's own manager and trust untouched.
+    left = [p for p in (str(q.relative_to(tools)) for q in tools.rglob("*")) if p not in before]
+    assert [p for p in left if p.split(os.sep)[0] != "state"] == [] and not list(tools.glob("state/*/*"))
+    assert lsp_manager.get_manager() is marker and marker.trust.roots() == {}
+    page = (tmp_path / "bench.md").read_text(encoding="utf-8")
+    assert "1.1.389" in page and "no server" in page and str(tmp_path) not in page + json.dumps(report)
+
+
+def test_the_benchmark_without_any_server_measures_the_fallback_and_installs_nothing(tmp_path, monkeypatch, no_bwrap):
+    async def never(*_a, **_k):
+        raise AssertionError("the benchmark must not install anything")
+
+    monkeypatch.setattr(install, "_run", never)
+    code, report = _bench(tmp_path)
+    assert code == 0 and not (tmp_path / "tools").exists()
+    assert {row["status"] for row in report["servers"]} == {"not_installed"}
+    assert {(c["server"], c["file"]) for c in report["cases"]} == {
+        (None, "small.py"), (None, "large.py"), (None, "small.ts"), (None, "large.ts")}
+    assert report["proposal"]["faster_engine"] is False and "no server" in report["proposal"]["why"]
+
+
+def test_the_benchmark_never_times_a_wrong_answer(tmp_path, no_bwrap, capsys, monkeypatch):
+    from scripts import bench_lsp_diagnostics as bench
+
+    script = _install_fake(tmp_path / "tools")
+    script.write_text(script.read_text(encoding="utf-8").replace('"bench_missing_" in line', "False"), encoding="utf-8")
+    code, report = _bench(tmp_path)
+    case = next(c for c in report["cases"] if c["server"] == "pyright")
+    assert code == 1 and case["wrong_answers"]["mistake_not_reported"] == 8
+    assert case["measured"]["first"]["runs"] == 0 and case["measured"]["first"]["median_ms"] is None
+    monkeypatch.setenv("JARVIS_LSP", "0")
+    assert bench.main(["--no-path"]) == 2 and "JARVIS_LSP" in capsys.readouterr().err
+
+
+def test_a_faster_engine_is_proposed_only_past_the_limits_and_always_waits_for_the_owner():
+    from scripts import bench_lsp_diagnostics as bench
+
+    def case(first: float, repeated: float, fixed: float = 0.0) -> dict:
+        def stage(ms):
+            return bench.summary([ms])
+        return {"server": "pyright", "file": "large.py", "fixed_wait_ms": fixed, "wrong_answers": {},
+                "measured": {"cold_start": stage(1000.0), "first": stage(first), "repeated": stage(repeated)}}
+
+    def ask(*args, load=1.0, cpus=4, **kw) -> dict:
+        return bench.proposal([case(*args, **kw)], {"load_before": load, "cpus": cpus})
+
+    assert ask(3000, 200)["faster_engine"] is False
+    slow = ask(3000, bench.REPEATED_LIMIT_MS + 1)
+    assert slow["faster_engine"] is True and "large.py" in slow["why"]
+    assert ask(bench.FIRST_LIMIT_MS, 200)["faster_engine"] is True
+    # Nerva's own wait for a quiet server is not something a faster engine would remove.
+    assert ask(3000, bench.REPEATED_LIMIT_MS + 1, fixed=700)["faster_engine"] is False
+    # Slow numbers from an overloaded machine prove nothing about the engine; quick ones still do.
+    busy = ask(3000, 9999, load=11.0)
+    assert busy["faster_engine"] is None and "quiet machine" in busy["why"] and "9999 ms" in busy["why"]
+    assert ask(3000, 200, load=11.0)["faster_engine"] is False
+    assert ask(3000, 9999, load=None)["faster_engine"] is True      # Windows has no load average
+    assert all("owner" in found["needs"] for found in (slow, busy, ask(3000, 200)))
+
+
+def test_the_recorded_benchmark_matches_its_page_the_fixed_files_and_the_supported_servers():
+    from agents.core.codeintel.lsp.registry import BY_ID
+    from scripts import bench_lsp_diagnostics as bench
+
+    report = json.loads(bench.RECORDED_JSON.read_text(encoding="utf-8"))
+    assert bench.RECORDED_JSON.with_suffix(".md").read_text(encoding="utf-8") == bench.render(report)
+    assert report["files"] == bench.file_facts()                    # the same fixed files as today
+    measured = {(c["server"], c["file"]) for c in report["cases"]}
+    assert {("pyright", "large.py"), ("typescript", "large.ts"), (None, "large.py"), (None, "large.ts")} <= measured
+    for row in report["servers"]:
+        assert row["id"] in BY_ID
+        if row["status"] == "measured":
+            assert row["versions"] and "unknown" not in row["versions"].values()
+        elif row["id"] == "pylsp":
+            continue             # its pinned recipe brings no checker: recorded as failed
+        assert not any(c["wrong_answers"] for c in report["cases"] if c["server"] == row["id"])
+    assert not any(c["wrong_answers"] for c in report["cases"] if c["server"] is None)
+    assert report["proposal"] == bench.proposal(report["cases"], report["environment"])

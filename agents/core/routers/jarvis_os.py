@@ -466,6 +466,55 @@ async def os_brain_retrieve(q: str = ""):
     return nocache_json({"ok": True, "attachments": attachments, "sources": sources, "focus": focus})
 
 
+# ── notes the owner approves first (H424) ────────────────────────
+
+def _vault_place(engine: ModuleType, cfg: dict) -> str:
+    """Which vault and inbox a note would go into, so an approval for another is stale."""
+    place = json.dumps([str(cfg.get("vaultPath")), engine.configured_inbox(cfg)])
+    return hashlib.sha256(place.encode("utf-8")).hexdigest()
+
+
+async def _held_note(engine: ModuleType, cfg: dict, action: str, title: str, fields: dict):
+    """The answer for a note that waits for the owner, or None: write it now. The vault is
+    read back into memory, so ``memory.write_approval`` covers what is saved into it."""
+    from agents.core.learning import direct_memory
+
+    orch = get_orch()
+    if "request_id" in fields:                       # the same save, sent again after a lost answer
+        waiting = await asyncio.to_thread(direct_memory.waiting_request, orch, "vault_note", fields)
+        if waiting:
+            return nocache_json({"ok": True, "pending": True, "applied": False, "proposal_id": waiting}, status_code=202)
+    held = await direct_memory.hold(orch, origin="vault_note", before=lambda: _vault_place(engine, cfg), op={
+        "target": "vault", "action": action, "title": title, **fields,
+        "text": f"save {'the project' if action == 'project' else 'a note'} "
+                f"{title.strip() or 'without a title'} in the vault inbox"})
+    return None if held is None else nocache_json(held[1], status_code=held[0])
+
+
+def save_reviewed(op: dict, place: str) -> dict:
+    """Write the note the owner approved, exactly as it was held. Blocking."""
+    engine = _engine()
+    if engine is None:
+        return {"outcome": "refused"}
+    cfg = _config(engine)
+    if not _vault_available(cfg) or _vault_place(engine, cfg) != place:
+        return {"outcome": "stale"}
+    try:
+        if op["action"] == "chat_note":
+            saved = engine.save_chat_note(cfg, op["target_id"], op["request_id"], op["title"], op["note"])["relPath"]
+        elif op["action"] == "project":
+            saved = engine.workshop_projects.save_project(engine, cfg, op["title"], op["project"])["path"]
+        else:
+            saved = engine.capture_inbox_note(cfg, op["title"], op["note"], op["links"], reindex=False)["relPath"]
+    except engine.workshop_projects.SavedProjectUnavailable as exc:
+        saved = exc.path                             # written; only reading it back failed
+    except engine.ChatNoteConflict:
+        return {"outcome": "stale"}                  # the title was taken, or the inbox moved
+    except (engine.vault_fs.UnsafePath, FileNotFoundError, ValueError):
+        return {"outcome": "refused"}
+    return {"outcome": "added", "record_id": saved}
+
+
 @router.post("/api/os/brain/capture", dependencies=[Depends(user_guard)])
 async def os_brain_capture(body: CaptureBody):
     """Write a new note into the configured vault inbox."""
@@ -477,6 +526,9 @@ async def os_brain_capture(body: CaptureBody):
         return nocache_json({"ok": False, "error": "no vault found to capture into"}, status_code=409)
     if not body.title.strip() and not body.content.strip():
         return nocache_json({"ok": False, "error": "a title or content is required"}, status_code=422)
+    held = await _held_note(engine, cfg, "capture", body.title, {"note": body.content, "links": body.links})
+    if held is not None:
+        return held
     try:
         result = await asyncio.to_thread(engine.capture_inbox_note, cfg, body.title, body.content, body.links)
     except engine.vault_fs.UnsafePath as exc:
@@ -494,8 +546,13 @@ async def os_brain_chat_note(body: ChatNoteBody):
     engine = _engine()
     if engine is None:
         return _unavailable()
+    cfg = _config(engine)
+    held = await _held_note(engine, cfg, "chat_note", body.title, {
+        "note": body.content, "target_id": body.targetId, "request_id": body.requestId})
+    if held is not None:
+        return held
     try:
-        result = await asyncio.to_thread(engine.save_chat_note, _config(engine), body.targetId,
+        result = await asyncio.to_thread(engine.save_chat_note, cfg, body.targetId,
                                          body.requestId, body.title, body.content)
     except engine.ChatNoteConflict as exc:
         message = ("A note with this title already exists; choose a different title and try again."
@@ -592,6 +649,13 @@ async def os_workshop_project_save(body: WorkshopProjectBody):
     cfg = _config(engine)
     if not _vault_available(cfg):
         return nocache_json({"ok": False, "error": "no vault found to save into"}, status_code=409)
+    try:
+        engine.workshop_projects.note_content(body.project)          # refused now, not after the owner said yes
+    except ValueError:
+        return nocache_json({"ok": False, "error": "invalid or unavailable workshop project"}, status_code=422)
+    held = await _held_note(engine, cfg, "project", body.title, {"project": body.project})
+    if held is not None:
+        return held
     try:
         result = await asyncio.to_thread(engine.workshop_projects.save_project, engine, cfg,
                                          body.title, body.project)

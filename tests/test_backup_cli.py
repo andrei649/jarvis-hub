@@ -219,8 +219,9 @@ def test_a_key_dir_without_the_key_file_says_so_and_makes_no_key(live, tmp_path,
     monkeypatch.setenv("JARVIS_KEY_DIR", str(other))
     assert bk._main(["verify", archive.name]) == 1
     line = _one_line(capsys)
-    assert line == (f"cannot decrypt {archive.name}: JARVIS_BACKUP_KEY is not set (run with the "
-                    f"service's environment: nerva-run, PILOT_GUIDE §2) and there is no key "
+    assert line == (f"cannot decrypt {archive.name}: JARVIS_BACKUP_KEY is not set (put the "
+                    f"key the archive was made with in the hub's .env, which `nerva config env-path` "
+                    f"names, or run with the service's environment: nerva-run, PILOT_GUIDE §2) and there is no key "
                     f"file {other / 'backup.cipher.key'} — no key was made; nothing was checked")
     target = tmp_path / "restored"
     assert bk._main(["restore", archive.name, str(target)]) == 1
@@ -241,8 +242,9 @@ def test_another_key_file_is_named_as_the_key_that_was_tried(live, tmp_path, mon
     assert bk._main(["verify", archive.name]) == 1
     line = _one_line(capsys)
     assert line.startswith(f"cannot decrypt {archive.name}: the key file "
-                           f"{other / 'backup.cipher.key'} (JARVIS_BACKUP_KEY is not set: run "
-                           f"with the service's environment: nerva-run, PILOT_GUIDE §2) is not "
+                           f"{other / 'backup.cipher.key'} (JARVIS_BACKUP_KEY is not set: put "
+                           f"the key the archive was made with in the hub's .env, which `nerva config env-path` "
+                           f"names, or run with the service's environment: nerva-run, PILOT_GUIDE §2) is not "
                            f"the key the archive was made with")
     assert "JARVIS_BACKUP_KEY in this environment" not in line
 

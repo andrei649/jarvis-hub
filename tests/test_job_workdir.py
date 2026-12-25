@@ -157,7 +157,7 @@ async def test_pending_approval_keeps_frozen_cwd_and_rechecks_execution(
     (scripts / "watch.py").write_text("from pathlib import Path\nprint(Path.cwd())")
     store, runner, job, tasks, *_ = make_runtime(tmp_path, scripts)
     try:
-        runner.edit(job.id, options=options(work))
+        runner.edit(job.id, options={**options(work), "deliver": []})
         await runner.fire(job.id)
         args = tasks[1].payload["args"]
         assert args["cwd"] == str(work.resolve())

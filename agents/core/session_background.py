@@ -1,19 +1,36 @@
-"""One local background turn per saved desktop conversation."""
+"""One local background turn per saved conversation, started from desktop Chat or the
+owner's Telegram DM. Its completion goes back to the conversation that started it."""
 from __future__ import annotations
 
 import asyncio
 import logging
 import sqlite3
+import time
+from collections import Counter
+from contextlib import AsyncExitStack
 
 from . import safe_mode
 from . import session_background_store as store
 from . import session_heartbeat as turns
-from .session_continuation import current_instance
-from .session_heartbeat_route import HeartbeatRefused
+from .commands import BACKGROUND_CONTROLS, MESSAGE_ARRIVED
+from .session_continuation import current_instance, prepare_session
+from .session_heartbeat_route import HeartbeatRefused, live_owner, owner_route
+from .session_loops import _deliver, _route_base, _tick_principal
 
 logger = logging.getLogger(__name__)
 JOB = "chat-background"
 CANCEL_CHECK_SECONDS = 1.0
+#: A running claim says it is alive this often. One silent for LOST_SECONDS belonged to a
+#: process that stopped: it is reported, never run again.
+BEAT_SECONDS = 15.0
+LOST_SECONDS = 120.0
+FINISH_RETRY_SECONDS = (0.2, 1.0, 5.0)   # a busy store is asked again before the next check does it
+#: Finished sub-agents wait this long for siblings that still run, so a fan-out ends in one
+#: message. A notice nobody could deliver within a day is dropped; the result stays listed.
+GATHER_SECONDS = 60.0
+NOTICE_MAX_AGE = 86400.0
+FINISHED = "Background task finished.\n\n"
+DROPPED = "This background task was not started: /bg cancel arrived after it."
 _WEB = {"channel": "web", "sender": "", "chat": "", "scope": "dm"}
 
 
@@ -21,7 +38,7 @@ def available(orch):
     return turns.scheduler_running(orch, JOB)
 
 
-async def change(orch, sid, instance, *, action, revision, prompt=None, agent="jarvis"):
+async def change(orch, sid, instance, *, action, revision, prompt=None, agent="jarvis", route=None):
     cp = orch.checkpoints
     if not instance:
         raise HeartbeatRefused("Reopen the saved conversation first.", 422)
@@ -29,7 +46,9 @@ async def change(orch, sid, instance, *, action, revision, prompt=None, agent="j
         turns.validate_instruction(orch, prompt, agent)
         if not available(orch) or not orch.memory.conversation.persist:
             raise HeartbeatRefused("Background work requires a running scheduler and conversation saving.")
-        return await asyncio.to_thread(store.start, cp, sid, instance, revision, prompt.strip(), agent)
+        if route and route["channel"] != "web":
+            live_owner(orch, sid, route)
+        return await asyncio.to_thread(store.start, cp, sid, instance, revision, prompt.strip(), agent, route)
     if action not in {"cancel", "dismiss"}:
         raise HeartbeatRefused("Unknown background action.", 422)
     operation = store.cancel if action == "cancel" else store.dismiss
@@ -44,12 +63,56 @@ async def change(orch, sid, instance, *, action, revision, prompt=None, agent="j
     return result
 
 
+def age(since):
+    """How long ago *since* was, in the largest whole unit."""
+    seconds = max(0, int(time.time() - float(since or 0)))
+    for size, unit in ((86400, "d"), (3600, "h"), (60, "m")):
+        if seconds >= size:
+            return f"{seconds // size}{unit}"
+    return f"{seconds}s"
+
+
+async def _destination(orch, sid, instance, revision, telegram):
+    try:
+        route = await asyncio.to_thread(store.route_of, orch.checkpoints, sid, instance, revision)
+    except HeartbeatRefused:
+        return "It changed just now. Use /bg status."
+    if not route:
+        return "Its reply appears in Background work in desktop Chat."
+    return "Its reply is sent to this chat." if telegram else "Its reply is sent to the owner's Telegram chat."
+
+
+def _drop_earlier(orch, chat, when):
+    """A cancel answers beside the running turn, so it can overtake a ``/bg`` instruction
+    that was sent first and still waits for that turn. Remember when it arrived."""
+    cancels = orch.__dict__.setdefault("_background_cancels", {})
+    cancels[chat] = max(when, cancels.pop(chat, 0.0))
+    while len(cancels) > 256:
+        cancels.pop(next(iter(cancels)))
+
+
+def _dropped(orch, chat, arrived):
+    return arrived <= orch.__dict__.get("_background_cancels", {}).get(chat, -1.0)
+
+
 async def command(ctx):
-    """The HTTP controls also work while the conversation is occupied."""
-    if not ctx.principal.admin or ctx.principal.channel != "web" or ctx.principal.scope != "dm":
-        return "Use background work in the owner's desktop Chat."
+    """``/bg``. Its status and cancel forms answer beside a running turn (commands.py,
+    ``side_question_command_name``), because that turn can be the background task itself."""
     orch, sid = ctx.orch, ctx.orch.session_id
     raw = ctx.args.strip()
+    control = raw.lower() if raw.lower() in BACKGROUND_CONTROLS else None
+    try:
+        route = owner_route(ctx.principal)
+    except HeartbeatRefused:
+        return "Use background work in the owner's desktop Chat or direct Telegram conversation."
+    telegram = route["channel"] == "telegram"
+    cancel = control in {"cancel", "stop"}
+    chat = _route_base(route) or sid
+    arrived = MESSAGE_ARRIVED.get() or time.perf_counter()
+    if cancel:
+        _drop_earlier(orch, chat, arrived)
+    elif control is None and _dropped(orch, chat, arrived):
+        return DROPPED
     try:
         instance = await asyncio.to_thread(current_instance, orch.checkpoints, sid) if sid else None
         if not instance:
@@ -58,16 +121,30 @@ async def command(ctx):
         if current is None:
             return "The conversation changed. Reopen it before using /bg."
         task = current["task"]
-        if raw and raw != "status":
-            cancel = raw == "cancel"
+        if control not in {"", "status"}:
+            if cancel and (not task or task["status"] not in {"queued", "running"}):
+                ended = f" The last one is {task['status']}." if task else ""
+                if orch._lease_held(chat, sid):
+                    ended += " A /bg instruction still waiting for the current reply will not start."
+                return f"No background task is waiting or running here.{ended} /agents lists the others."
             result = await change(orch, sid, instance, action="cancel" if cancel else "start",
-                                  revision=task["revision"] if task else None, prompt=None if cancel else raw)
+                                  revision=task["revision"] if task else None, prompt=None if cancel else raw,
+                                  route=route)
             task = result["task"]
+            if not cancel and _dropped(orch, chat, arrived):
+                # The cancel looked while this start was being saved, and found nothing.
+                await change(orch, sid, instance, action="cancel", revision=task["revision"])
+                return DROPPED
         if not task:
             return "No background task here. Use /bg <instruction> for a local Jarvis turn. Tools may use the network."
-        return (f"Background task {task['status']} ({task['agent']}). {task['reason']} "
-                "Use /bg status or /bg cancel. While busy, use Background work in Chat. "
-                "Tools may use the network. Cancellation cannot undo effects.")
+        live = task["status"] in {"queued", "running"}
+        parts = [f"Background task {task['status']} ({task['agent']}, {age(task['updated_at'])}).", task["reason"]]
+        if live:
+            parts.append(await _destination(orch, sid, instance, task["revision"], telegram))
+            parts.append("Use /bg status or /bg cancel. Tools may use the network.")
+        if task["status"] != "done":
+            parts.append("Cancellation cannot undo effects.")
+        return " ".join(part for part in parts if part)
     except HeartbeatRefused as exc:
         return f"Background work: {exc}"
     except (sqlite3.Error, OSError):
@@ -75,11 +152,17 @@ async def command(ctx):
 
 
 async def _run(orch, sid, instance, task):
+    route = task["route"] or _WEB
+
+    async def wanted():
+        return await asyncio.to_thread(store.is_running, orch.checkpoints, sid, instance, task["revision"])
+
     principal, _ = await turns.prepare_turn(
-        orch, sid, _WEB, task["agent"], limit=1, runs=0, since=turns.now(), wall_seconds=86400,
+        orch, sid, route, task["agent"], limit=1, runs=0, since=turns.now(), wall_seconds=86400,
     )
-    if await asyncio.to_thread(store.is_running, orch.checkpoints, sid, instance, task["revision"]):
-        await turns.run_turn(orch, sid, {**task, "channel": "web"}, principal)
+    if await wanted():
+        await turns.run_turn(orch, sid, {**task, "route": route, "channel": route["channel"]}, principal,
+                             may_send=wanted, heading=FINISHED)
 
 
 async def _watch(orch, sid, instance, task):
@@ -87,13 +170,24 @@ async def _watch(orch, sid, instance, task):
     work = asyncio.create_task(_run(orch, sid, instance, task))
     active = orch.__dict__.setdefault("_background_turns", {})
     active[task["revision"]] = work
+    heard = time.monotonic()
     try:
         while not work.done():
             done, _ = await asyncio.wait({work}, timeout=CANCEL_CHECK_SECONDS)
-            if not done and not await asyncio.to_thread(
-                store.is_running, orch.checkpoints, sid, instance, task["revision"]
-            ):
-                return False
+            if done:
+                break
+            try:
+                if time.monotonic() - heard >= BEAT_SECONDS:
+                    await asyncio.to_thread(store.beat, orch.checkpoints, sid, instance, task["revision"])
+                    heard = time.monotonic()
+                if not await asyncio.to_thread(
+                    store.is_running, orch.checkpoints, sid, instance, task["revision"]
+                ):
+                    return False
+            except sqlite3.Error:
+                # A busy database says nothing about this turn. The next check asks again,
+                # and the reply is only sent after a check that succeeds.
+                logger.warning("Background turn could not be checked; it continues", exc_info=True)
         if work.cancelled() and not await asyncio.to_thread(
             store.is_running, orch.checkpoints, sid, instance, task["revision"]
         ):
@@ -128,8 +222,205 @@ async def _dispatch(orch, sid, instance, revision):
     except Exception:
         logger.warning("Background turn could not finish", exc_info=True)
         status, reason = "failed", "Check the conversation and local model before trying again."
-    # A concurrent cancellation or replacement wins this revision check.
-    await asyncio.to_thread(store.finish, cp, sid, instance, revision, status, reason)
+    # Known to this process from here on: a store that stays busy must not turn a finished task
+    # into one that "did not finish because the hub stopped" (_report_lost).
+    ended = orch.__dict__.setdefault("_background_ended", {})
+    ended[revision] = (status, reason)
+    for wait in (*FINISH_RETRY_SECONDS, None):
+        try:
+            # A concurrent cancellation or replacement wins this revision check.
+            await asyncio.to_thread(store.finish, cp, sid, instance, revision, status, reason)
+        except sqlite3.Error:
+            if wait is None:
+                logger.warning("The end of a background turn could not be stored; the next check tries again",
+                               exc_info=True)
+                return
+            await asyncio.sleep(wait)
+        except HeartbeatRefused:
+            ended.pop(revision, None)
+            raise
+        else:
+            ended.pop(revision, None)
+            return
+
+
+def _telegram_up(orch):
+    channels = getattr(getattr(orch, "channel_manager", None), "channels", None) or {}
+    return getattr(channels.get("telegram"), "_running", False) is True
+
+
+def _may_tell(orch, route):
+    """A notice carries no conversation text, so it needs the owner's DM as confirmed now,
+    not the original conversation: after ``/new`` the owner still hears the outcome."""
+    return _telegram_up(orch) and _tick_principal(orch, route)[0] is not None
+
+
+async def _report_lost(orch):
+    """A process that stopped mid-turn cannot report it. This one does; it never replays."""
+    cp = orch.checkpoints
+    own, ended = getattr(orch, "_background_turns", {}), getattr(orch, "_background_ended", {})
+    for sid, instance, revision in await asyncio.to_thread(store.lost, cp, time.time() - LOST_SECONDS):
+        if revision in own:
+            continue    # the machine slept; the turn is still in this process
+        status, reason = ended.get(revision) or (
+            "interrupted", "The hub stopped during this turn. Review the conversation and any external effects.")
+        try:
+            await asyncio.to_thread(store.finish, cp, sid, instance, revision, status, reason)
+        except HeartbeatRefused:
+            logger.info("A stranded background claim changed before it was reported")
+        ended.pop(revision, None)
+
+
+async def _tell_ended(orch):
+    """One message per chat for its tasks that ended without a reply. The notice is taken
+    before the send, so an uncertain send is not repeated."""
+    cp, chats = orch.checkpoints, {}
+    for sid, instance, task in await asyncio.to_thread(store.untold, cp):
+        old = time.time() - task["updated_at"] > NOTICE_MAX_AGE
+        if not old and not _may_tell(orch, task["route"]):
+            continue
+        if await asyncio.to_thread(store.settle_telling, cp, sid, instance, task["revision"]) and not old:
+            place = (task["route"]["chat"], task["route"].get("topic"))
+            chats.setdefault(place, (task["route"], []))[1].append(task)
+    for route, tasks in chats.values():
+        lines = [f"A background task did not finish ({task['status']}). {task['reason']}" for task in tasks]
+        await _deliver(orch, route, "\n".join([*lines, "It will not run again by itself. Start another with /bg <instruction>."]))
+
+
+async def _tell_delegations(orch):
+    """Finished background sub-agents, announced once in the conversation that started them.
+    The results stay with ``/delegations collect`` or the agent's own collect."""
+    queue = getattr(orch, "autonomy_queue", None)
+    if not hasattr(queue, "delegation_unannounced"):
+        return
+    for group in await asyncio.to_thread(queue.delegation_unannounced, time.time() - NOTICE_MAX_AGE):
+        if group["more_running"] and time.time() - group["first_finished_at"] < GATHER_SECONDS:
+            continue
+        try:
+            await _tell_group(orch, queue, group)
+        except Exception:
+            logger.warning("Sub-agent completion could not be announced", exc_info=True)
+
+
+async def _tell_group(orch, queue, group):
+    from .action_origin import INBOUND_ACTION_ORIGIN, bind_action_origin, reset_action_origin
+    from .outside_agents import message
+    from .subagents import RUNTIME_KIND
+
+    route = {key: value for key, value in group["origin"].items() if key != "session"}
+    rows = await asyncio.to_thread(lambda: [queue.delegation_get(key) for key, _ in group["results"]])
+    outside = {row["delegation_id"]: row for row in rows if row and row.get("kind") == RUNTIME_KIND}      # H421
+
+    def take():
+        # Some may have been collected, or announced by another hub, since they were listed.
+        taken = set(queue.delegation_announce([key for key, _ in group["results"]]))
+        if not taken:
+            return None
+        states = Counter(status for key, status in group["results"] if key in taken and key not in outside)
+        total, said = sum(states.values()), [message(row) for key, row in outside.items() if key in taken]
+        if total:
+            said.append(f"{total} background sub-agent{'s' if total > 1 else ''} ended: "
+                        + ", ".join(f"{count} {status}" for status, count in states.items())
+                        + ". /delegations collect shows each result once.")
+        done = all(status == "done" for key, status in group["results"] if key in taken)
+        return "\n\n".join(said), "reply" if done else "review"
+
+    # The answer of another agent is its text, and so is the turn it stands in.
+    token = bind_action_origin(INBOUND_ACTION_ORIGIN) if outside else None
+    try:
+        await _tell_origin(orch, group["origin"]["session"], route, take)
+    finally:
+        if token is not None:
+            reset_action_origin(token)
+
+
+async def _tell_origin(orch, sid, route, take):
+    """Say in the conversation *sid* what *take* answers, ``(text, kind)``, once its chat is idle.
+    *take* marks it told; None when another hub was first."""
+    cp = orch.checkpoints
+    telegram = route["channel"] == "telegram"
+    if telegram and not _may_tell(orch, route):
+        return
+    instance = await asyncio.to_thread(current_instance, cp, sid)
+    async with AsyncExitStack() as leases:
+        for key in dict.fromkeys((_route_base(route) or sid, sid)):
+            if not await leases.enter_async_context(orch.turn_lease(key, idle_only=True)):
+                return
+        said = await asyncio.to_thread(take)
+        if said is None:
+            return
+        text, kind = said
+        if instance:
+            try:
+                async with orch.memory._lock:
+                    orch.memory._ensure_rewind_ready(sid, activate=False)
+                await prepare_session(orch, sid)
+                await orch.memory.add_turn(sid, "assistant", text, agent_id="commands")
+            except Exception:
+                logger.warning("A notice of finished work could not be saved in its conversation", exc_info=True)
+                kind = "review"
+            if not telegram:
+                await asyncio.to_thread(store.notify, cp, sid, instance, kind)
+        if telegram:
+            await _deliver(orch, route, text, session=sid)
+
+
+async def _tell_programs(orch):
+    """H302: a program that ended is told once, in the conversation its start was asked for in."""
+    held = getattr(orch, "processes", None)
+    if held is None:
+        return
+    for record in await asyncio.to_thread(held.untold, time.time() - NOTICE_MAX_AGE):
+        try:
+            await _tell_program(orch, held, record)
+        except Exception:
+            logger.warning("The end of a background program could not be told", exc_info=True)
+
+
+async def _tell_program(orch, held, record):
+    from .process_commands import brief
+
+    route = {key: value for key, value in record["origin"].items() if key != "session"}
+    shown = brief(record)
+    text = (f"The background program {shown['id']} is over. {shown['said']}\n`{' '.join(shown['command'].split())[:200]}`\n"
+            f"/processes show {shown['id']} shows its last output.")
+    kind = "reply" if record["status"] == "exited" and record["exit_code"] == 0 else "review"
+    await _tell_origin(orch, record["origin"]["session"], route,
+                       lambda: (text, kind) if held.told(record["id"]) else None)
+
+
+async def _tell_peer_answers(orch):
+    """H246, H562: what other agents answered, told once in the conversation that asked them, those of one
+    approved card together."""
+    sent = getattr(getattr(orch, "a2a_outbound", None), "sent", None)
+    if sent is None:
+        return
+    from .a2a_sent import message
+    from .action_origin import INBOUND_ACTION_ORIGIN, bind_action_origin, reset_action_origin
+
+    for rows in sent.untold():
+        if time.time() - max(row.get("over_at") or 0 for row in rows) > NOTICE_MAX_AGE:
+            sent.told(rows)
+            continue
+        origin = rows[0]["origin"]
+        route = {key: value for key, value in origin.items() if key != "session"}
+        kind = "reply" if all(row["state"] == "done" for row in rows) else "review"
+        token = bind_action_origin(INBOUND_ACTION_ORIGIN)      # the text is another agent's, and so is the turn it stands in
+        try:
+            await _tell_origin(orch, origin["session"], route,
+                               lambda rows=rows, kind=kind: (message(rows), kind) if sent.told(rows) else None)
+        except Exception:
+            logger.warning("A peer's answer could not be told", exc_info=True)
+        finally:
+            reset_action_origin(token)
+
+
+async def _notices(orch):
+    for step in (_report_lost, _tell_ended, _tell_delegations, _tell_programs, _tell_peer_answers):
+        try:
+            await step(orch)
+        except Exception:
+            logger.warning("Background notices could not be checked", exc_info=True)
 
 
 async def scan(orch):
@@ -139,12 +430,28 @@ async def scan(orch):
     cp = getattr(orch, "checkpoints", None)
     if getattr(cp, "_conn", None) is None:
         return
+    await _notices(orch)
+    if await _run_next(orch, cp):
+        await _notices(orch)
+
+
+async def _run_next(orch, cp):
     for sid, instance, revision in await asyncio.to_thread(store.due, cp):
-        async with orch.turn_lease(sid, idle_only=True) as held:
-            if not held:
-                continue
-            try:
-                await _dispatch(orch, sid, instance, revision)
-            except HeartbeatRefused:
-                continue  # The claim changed or the conversation disappeared.
-            return
+        try:
+            route = await asyncio.to_thread(store.route_of, cp, sid, instance, revision)
+        except HeartbeatRefused:
+            continue
+        if route and not _telegram_up(orch):
+            continue    # after a restart the hub may be up before its Telegram connection
+        async with AsyncExitStack() as leases:
+            # A channel turn takes its chat's route first, then the session (session_heartbeat._tick).
+            for key in dict.fromkeys((_route_base(route) or sid, sid)):
+                if not await leases.enter_async_context(orch.turn_lease(key, idle_only=True)):
+                    break
+            else:
+                try:
+                    await _dispatch(orch, sid, instance, revision)
+                except HeartbeatRefused:
+                    continue  # The claim changed or the conversation disappeared.
+                return True
+    return False

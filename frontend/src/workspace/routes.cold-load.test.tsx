@@ -4,7 +4,7 @@ import { makeUser, mockFetch, shellRoutes, signedIn } from './test/mockApi';
 import { renderApp } from './test/render';
 
 const gate = vi.hoisted(() => {
-  let release = () => undefined;
+  let release: () => void = () => undefined;
   const ready = new Promise<void>((resolve) => { release = resolve; });
   return { ready, release };
 });

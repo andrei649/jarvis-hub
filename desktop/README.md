@@ -38,7 +38,8 @@ The app owns the hub it starts, and only that one. On launch it:
    If nothing qualifies, the app records the reason on stderr, shows setup guidance
    and waits for a hub you start. Without a `.venv` it refuses to guess a
    system Python (run `install.sh` first). `JARVIS_HUD=v2` is set as `start.sh` does,
-   unless you chose a HUD. Output goes to `hub.log` in the app's log directory.
+   unless you chose a HUD, and `NERVA_DESKTOP_SHELL_PID` is the app's own pid: with it the
+   hub's **Runtime details** and `nerva doctor` say that the desktop app started it. Output goes to `hub.log` in the app's log directory.
 4. opens the HUD windows only once `GET /readyz` answers 200 (up to two minutes). An
    adopted hub that never becomes ready is stopped (reaped) and a fresh one started.
 
@@ -50,6 +51,10 @@ is gone and nothing is signalled. A hub the app did not start keeps running.
 The app reads no hub credential: the hub reads its own `.env`, readiness is the
 unauthenticated `/readyz`, and the HUD signs in as in a browser. The hub must listen on
 port 8080 (the HUD origin is fixed).
+
+The app itself still talks only to that local hub. To work on another Nerva hub, add it under
+**Settings → Gateways** (H175): the local hub keeps its access key and passes the window's
+requests on. See [`docs/GATEWAYS.md`](../docs/GATEWAYS.md).
 
 ## If the desktop cannot start
 
@@ -141,14 +146,19 @@ drag the bottom-right corner to resize, or choose **Reset layout** (`Resetează 
 **Hide chat** (`Ascunde conversația plutitoare`) and the native close action hide the window; the tray brings it back.
 **Open in app** / **Open Nerva** (`Deschide Nerva`) focuses the normal Chat view. Main-window close also hides to tray;
 choose **Quit Nerva** (`Închide Nerva`) in the tray or the normal application Quit command to exit. Tray menu items,
-listening indicator titles/tooltips, and notification fallback strings initialize from `NERVA_DESKTOP_LANG` / `LC_ALL` /
+listening indicator titles/tooltips, and notification fallback strings initialize from `NERVA_LANG` / `LC_ALL` /
 `LANG` and update live whenever the HUD switches between English and Romanian.
 
 Both windows use the same origin, persistent webview data store, existing HUD token
 storage, `/memory` and `/chat/stream`. There is no second backend or session ID.
 On focus/handoff and after another window completes a turn, persisted history refreshes;
 a pending refresh cannot replace a streaming turn. Hidden windows keep a running turn.
-Unsent composer drafts remain in their original window; they are not transferred by handoff.
+One window at a time writes in a conversation. **Options → Open chat in the floating window** in the main window
+moves the open chat, with its running reply, to the floating window; the shell denies every other new window.
+**Open in app** or **Bring back here** returns the chat, the reply and the text typed there. **Open in app**, like
+**Open Nerva** in the tray, does so even when the main window shows another chat, unless that would lose unsent text
+or work there: then the floating window is shown again and the main one says why. In a chat that was not moved,
+unsent text stays in its own window. See [the chat guide](../docs/chat-reconnect.md#open-the-same-chat-in-another-window).
 
 Layout (physical coordinates and size) is stored in `floating-geometry.json` inside
 Tauri's application config directory. Every show/reset clamps against current monitor

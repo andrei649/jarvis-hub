@@ -29,6 +29,7 @@ import React, { useState } from 'react';
 import { useApi, arr, mono, asLive, Card, State, Row, Tag, act, actA, inpS, taS } from '../panel-kit';
 import { apiPost } from '../api/client';
 import { ConfirmAction, RISK_TIER } from '../confirm';
+import { showDate } from '../clock';
 
 const OP_COLOUR = {
   ADD: 'var(--green)',
@@ -54,6 +55,12 @@ const refusalText = (err: any, verb: string) => {
   return `${verb} refused (${String((err && err.status) || '?')})${reason ? ` · ${String(reason)}` : ''}`;
 };
 
+/* H488 — with memory write approval on, apply answers 202: nothing changed, the owner decides first. */
+const heldNotice = (what: string, r: any) =>
+  `${what} waiting for your approval in Long-Term Memory · ${String(r?.proposal_id || '')} · nothing written yet`;
+
+const day = (seconds: number) => showDate(seconds * 1000);
+
 export function MemoryConsolidatePanel() {
   const [draft, setDraft] = useState('');
   const [query, setQuery] = useState('');
@@ -63,6 +70,8 @@ export function MemoryConsolidatePanel() {
   const previewError = e || raw?.error;
   const existing = previewError ? [] : arr(d, 'existing');
   const available = !!(d && d.available && !previewError);
+  // The hub names the store when it keeps memory after a restart; only the owner changes that one.
+  const kept = !!raw?.vector_backend;
 
   const [cands, setCands] = useState('');
   const [plan, setPlan] = useState(null);
@@ -91,9 +100,13 @@ export function MemoryConsolidatePanel() {
 
   const apply = (dryRun: boolean) => {
     setErr(null); setResult(null);
-    const request = !dryRun && raw?.vector_backend === 'sqlite' ? actA : act;
+    const request = !dryRun && kept ? actA : act;
     request('/api/memory/consolidate/apply', { plan, existing, dry_run: dryRun },
       (r: any) => {
+        if (r?.pending === true) {
+          setPlan(null); setSummary(null); setNotice(heldNotice('plan', r));
+          return;
+        }
         setResult(r);
         if (!dryRun && r?.ok && !arr(r, 'skipped').length && !arr(r, 'errors').length) {
           setPlan(null); setSummary(null); reload();
@@ -111,8 +124,14 @@ export function MemoryConsolidatePanel() {
       const step = op === 'UPDATE' ? { op, target_id: row.id, text } : { op, target_id: row.id };
       const r: any = await apiPost('/api/memory/consolidate/apply',
         { plan: [step], existing: [row], dry_run: false }, { admin: true });
+      if (r?.pending === true) {
+        setActive(null); setPlan(null); setSummary(null); setResult(null);
+        setNotice(heldNotice(op === 'UPDATE' ? 'edit' : 'delete', r));
+        return true;
+      }
       if (r?.ok !== true || Number(r?.persisted?.[op]) !== 1 || arr(r, 'skipped').length || arr(r, 'errors').length) {
-        const reasons = [...arr(r, 'skipped'), ...arr(r, 'errors')].map((s) => s.reason || 'unknown');
+        const reasons = [...arr(r, 'skipped'), ...arr(r, 'errors')].map((s) => s.reason === 'deleted_later'
+          ? 'the service does not answer. No search finds this record any more, and the service deletes it when it answers' : s.reason || 'unknown');
         setErr(`${op.toLowerCase()} not persisted · ${reasons.join(', ') || 'store did not confirm the change'}`);
         setActive({ ...active, busy: false });
         return false;
@@ -168,12 +187,16 @@ export function MemoryConsolidatePanel() {
       )}
 
       {existing.map((m, i) => {
-        const editable = raw?.vector_backend === 'sqlite' && m.persistable === true
+        const editable = kept && m.persistable === true
           && typeof m.id === 'string' && /^[a-f0-9]{64}$/i.test(m.vector_revision || '');
         return <React.Fragment key={m.id ?? i}><Row>
           <span style={{ ...mono, color: 'var(--ink-2)', minWidth: 60, overflow: 'hidden', textOverflow: 'ellipsis' }}>{m.key || m.id}</span>
           <span style={{ color: m.injection_flagged ? 'var(--amber)' : 'var(--ink)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.text}</span>
           <Tag>{m.source || 'memory'}</Tag>
+          {(m.origin || m.created_at) && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', maxWidth: '40%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {[m.origin && `from ${m.origin}`, m.created_at && `saved ${day(m.created_at)}`,
+              m.corrected_at && `corrected ${day(m.corrected_at)}`].filter(Boolean).join(' · ')}
+          </span>}
           {!m.persistable && <Tag c="var(--amber)">graph-only</Tag>}
           {m.tainted && <Tag c="var(--amber)">tainted</Tag>}
           {editable && !m.injection_flagged && <button className="tool-btn" aria-label={`edit ${m.id}`}
@@ -191,11 +214,11 @@ export function MemoryConsolidatePanel() {
             {active.op === 'UPDATE'
               ? <ConfirmAction tier={RISK_TIER.REVERSIBLE} label={`save edit ${m.id}`}
                   disabled={!active.text?.trim() || active.text === m.text}
-                  prompt="Replace only this indexed SQLite memory. Other memories stay as they are."
+                  prompt="Replace only this search memory. Other memories stay as they are."
                   onConfirm={applyRow} />
               : <ConfirmAction tier={RISK_TIER.IRREVERSIBLE_OR_MONEY} label={`delete ${m.id}`} open
                   armedLabel={`confirm delete ${m.id}`} phrase="DELETE" repeatConfirms={false}
-                  prompt="This permanently deletes this indexed SQLite memory. The original text cannot be recovered here."
+                  prompt="This permanently deletes this search memory. The original text cannot be recovered here."
                   onConfirm={applyRow} />}
             <button className="tool-btn" disabled={!!active.busy}
               onClick={() => { setActive(null); setErr(null); }}>cancel</button>

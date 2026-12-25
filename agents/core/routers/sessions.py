@@ -23,6 +23,17 @@ parts of a conversation from `GET /sessions` (each row says which session a resu
 `resume_id`, how many other sessions its conversation has: `continuations`, and whether it
 is an `earlier_part` still in use), and lets `POST /sessions/resume` take a `title`, which
 opens that conversation where it was last used.
+
+H141 adds the bulk delete (`POST /sessions/prune/review`, then `POST /sessions/prune` bound
+to what the review showed), the list of deletes that can be undone (`GET /sessions/deleted`)
+and the undo (`POST /sessions/deleted/{set_id}/restore`); all admin, never cached
+(``agents/core/session_prune.py``).
+
+H438 adds the shared filter (``agents/core/session_filter.py``): ``POST /sessions/find`` lists
+the chats it means, ``POST /sessions/stats`` counts them, and the review of a delete takes the
+same fields. H218 adds ``POST /sessions/deleted/{set_id}/purge``, which asks for an approval to
+erase the kept copies of a delete, and ``GET /sessions/defaults``, the automatic archive's
+age and the default project folder. All admin, never cached.
 """
 
 import base64
@@ -35,29 +46,62 @@ import sqlite3
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
-from agents.core import chat_cloud_history
+from agents.core import chat_cloud_history, session_filter, session_prune
 from agents.core.app_state import get_orch
 from agents.core.commands import Principal
-from agents.core.memory.session_search import CURSOR_PATTERN
+from agents.core.memory.session_search import CURSOR_PATTERN, MAX_AROUND_TURN
+from agents.core.persistence.shared_file import reading
 from agents.core.routers._component import component_unavailable
 from agents.core.routers._deps import admin_guard, owner_web_principal, user_guard
 from agents.core.validation import is_valid_session_id
+from agents.core.web_helpers import shown_json
 
 router = APIRouter(tags=["sessions"])
 _CURSOR_MAX_CHARS = 768  # Includes the optional project ID in the encoded view.
 _CURSOR_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _log = logging.getLogger(__name__)
+_SESSION_ID = r"^[A-Za-z0-9_-]{1,128}$"
 
 
 @router.post("/api/chat/cloud-history/preview", response_model=chat_cloud_history.HistoryChoice,
              dependencies=[Depends(owner_web_principal)])
 async def preview_cloud_history(body: chat_cloud_history.PreviewRequest):
-    turn = await chat_cloud_history.preview(get_orch(), body)
+    from agents.core.runtime_commands import choose_for_message
+    from agents.core.session_runtime import RuntimeChoiceError, message_model_scope
+
+    orch = get_orch()
+    choice = None
+    if orch and (body.model or body.provider):
+        try:
+            choice = await choose_for_message(orch, body.model, body.provider, body.agent)
+        except RuntimeChoiceError as exc:
+            raise HTTPException(409, str(exc)) from None
+    with message_model_scope(choice):
+        turn = await chat_cloud_history.preview(orch, body)
     return turn.choice
+
+
+@router.get("/api/chat/models", dependencies=[Depends(owner_web_principal)])
+async def chat_message_models():
+    """H364: the models the owner may send one message with (``ChatRequest.model``)."""
+    from agents.core.runtime_commands import message_models
+
+    orch = get_orch()
+    if not orch:
+        raise HTTPException(503, "not initialized")
+    return shown_json(await message_models(orch))      # H495: a committee is described in the owner's words
 
 
 class ResolveSessionRequest(BaseModel):
@@ -130,6 +174,9 @@ class SearchSessionsResponse(BaseModel):
     truncated: bool
     stopped_by: str | None
     next_cursor: str | None = None
+    index: str | None = Field(default=None, description=(
+        "Named when the search index did not answer alone: filling, damaged (being made again) or "
+        "unavailable. The matches then come from the saved conversations too."))
 
 
 @router.post("/sessions/search", dependencies=[Depends(admin_guard)], response_model=SearchSessionsResponse)
@@ -173,6 +220,11 @@ async def import_session(body: ImportSessionRequest | RestoreSessionRequest):
         import asyncio
         if isinstance(body, RestoreSessionRequest):
             result = await asyncio.to_thread(restore_transcript, orch.checkpoints, body.transcript, body.confirm_sha256)
+            if body.confirm_sha256:
+                # H141: what "undo this import" must still find (POST /sessions/prune).
+                from agents.core.session_prune import revision_of
+
+                result["revision"] = await asyncio.to_thread(revision_of, orch, result["session_id"])
             return JSONResponse(result, status_code=201 if body.confirm_sha256 else 200, headers=_NO_STORE)
         result = await asyncio.to_thread(import_turns, orch.checkpoints, source=body.source,
                                          external_id=body.external_id, turns=body.turns,
@@ -183,15 +235,21 @@ async def import_session(body: ImportSessionRequest | RestoreSessionRequest):
 
 
 def _encode_sessions_cursor(started_at: str | None, session_id: str, archived: bool,
-                            project_id: str | None = None) -> str:
+                            project_id: str | None = None, telegram: str | None = None,
+                            visitors: bool = False) -> str:
     payload = {"v": 1, "archived": archived, "started_at": started_at, "id": session_id}
+    if visitors:
+        payload["visitors"] = True
     if project_id is not None:
         payload["project_id"] = project_id
+    if telegram is not None:
+        payload["telegram"] = telegram
     raw = json.dumps(payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True).encode("ascii")
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
-def _decode_sessions_cursor(token: str, archived: bool, project_id: str | None = None) -> tuple[str | None, str]:
+def _decode_sessions_cursor(token: str, archived: bool, project_id: str | None = None,
+                            telegram: str | None = None, visitors: bool = False) -> tuple[str | None, str]:
     from agents.core.validation import is_valid_session_id
 
     if (not isinstance(token, str) or not 1 <= len(token) <= _CURSOR_MAX_CHARS
@@ -207,7 +265,12 @@ def _decode_sessions_cursor(token: str, archived: bool, project_id: str | None =
     fields = {"v", "archived", "started_at", "id"}
     if project_id is not None:
         fields.add("project_id")
+    if telegram is not None:
+        fields.add("telegram")
+    if visitors:
+        fields.add("visitors")
     if (not isinstance(value, dict) or set(value) != fields or value.get("project_id") != project_id
+            or value.get("telegram") != telegram or (visitors and value["visitors"] is not True)
             or type(value["v"]) is not int or value["v"] != 1
             or type(value["archived"]) is not bool or value["archived"] is not archived
             or (value["started_at"] is not None
@@ -225,6 +288,8 @@ async def get_sessions_page(
     project_id: str | None = None,
     activity: bool = False,
     read_state: bool = False,
+    telegram: Literal["only", "hide"] | None = None,
+    visitors: bool = False,
 ):
     """Owner-only keyset page over the full saved-session list.
 
@@ -235,6 +300,13 @@ async def get_sessions_page(
     Opt in to inspect each saved history for its origin and recorded assistant
     tool calls. A null count means unavailable. Optional read state refers to the
     latest saved assistant reply. Listing never marks a reply or selects a chat.
+    Each row's ``delivery_channel`` is ``telegram`` when a Telegram message is recorded in
+    the chat and ``unknown`` otherwise; it says nothing about where a chat was imported from
+    (``source``). ``telegram=only`` or ``telegram=hide`` filters by it before pagination,
+    together with the project and archive filters, and is echoed in the response.
+
+    H435: website visitors', webhooks' and other people's MCP conversations are listed only
+    with ``visitors=true``, and nothing else is then: there can be any number of them.
     """
     from ..session_document import PROJECT_ID_RE
 
@@ -244,12 +316,14 @@ async def get_sessions_page(
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
     try:
-        before = _decode_sessions_cursor(cursor, archived, project_id) if cursor is not None else None
+        before = (_decode_sessions_cursor(cursor, archived, project_id, telegram, visitors)
+                  if cursor is not None else None)
     except HTTPException:
         return JSONResponse({"error": "invalid_cursor"}, status_code=400, headers=_NO_STORE)
     try:
         rows, has_more = orch.checkpoints.get_sessions_page(limit, archived=archived, before=before,
-                                                           project_id=project_id)
+                                                           project_id=project_id, telegram=telegram,
+                                                           **({"visitors": True} if visitors else {}))
     except Exception:
         _log.exception("Failed to read a session page")
         return JSONResponse({"error": "session_page_unavailable"}, status_code=503, headers=_NO_STORE)
@@ -261,12 +335,18 @@ async def get_sessions_page(
     others = others_fn(ids) if callable(others_fn) else {}
     continued_fn = getattr(orch.checkpoints, "continued_sessions", None)
     continued = continued_fn(ids) if callable(continued_fn) else set()
+    holders = _live_holders(orch)
     enriched = [{**row, **title_fields(row.get("metadata")), **_stamp_fields(row),
-                 **_lineage_fields(sid, others, continued)}
+                 **_lineage_fields(sid, others, continued), "holder": holders.get(sid)}
                 for sid, row in zip(ids, rows, strict=True)]
-    if activity or read_state:
-        import asyncio
+    import asyncio
 
+    from ..session_access import speakers
+    spoken = await asyncio.to_thread(speakers, orch.checkpoints, ids)
+    for row in enriched:
+        if spoken.get(row["id"]):
+            row["speakers"] = spoken[row["id"]]     # H435: which surface, and whose words
+    if activity or read_state:
         from ..session_continuation import saved_activity
 
         for row in enriched:
@@ -276,14 +356,177 @@ async def get_sessions_page(
     next_cursor = None
     if has_more and rows:
         last = rows[-1]
-        next_cursor = _encode_sessions_cursor(last.get("started_at"), last["id"], archived, project_id)
+        next_cursor = _encode_sessions_cursor(last.get("started_at"), last["id"], archived, project_id,
+                                              telegram, visitors)
     return JSONResponse({"sessions": enriched, "next_cursor": next_cursor,
-                         **({"project_id": project_id} if project_id is not None else {})}, headers=_NO_STORE)
+                         **({"project_id": project_id} if project_id is not None else {}),
+                         **({"telegram": telegram} if telegram is not None else {})}, headers=_NO_STORE)
+
+
+class ReviewPruneRequest(session_filter.FilterFields):
+    """The chats by id, or a rule (the shared filter, H438); never both, and never neither."""
+    session_ids: list[Annotated[str, Field(pattern=_SESSION_ID)]] | None = Field(
+        default=None, min_length=1, max_length=session_prune.MAX_CHATS)
+    visitors: StrictBool = False
+
+    @model_validator(mode="after")
+    def _says_which(self):
+        if self.is_rule() == (self.session_ids is not None) or (
+                self.session_ids and (self.archived != "any" or self.visitors)):
+            raise ValueError("name the chats, or give a rule (older_than_days, empty_only, source, title, ...)")
+        return self
+
+
+class FindSessionsRequest(session_filter.FilterFields):
+    pinned: StrictBool | None = None
+    visitors: StrictBool = False
+    limit: StrictInt = Field(default=20, ge=1, le=100)
+    offset: StrictInt = Field(default=0, ge=0, le=10**7)
+
+
+class SessionStatsRequest(session_filter.FilterFields):
+    visitors: StrictBool = False
+
+
+class PrunedChat(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(pattern=_SESSION_ID)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class PruneRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    chats: list[PrunedChat] = Field(min_length=1, max_length=session_prune.MAX_CHATS)
+    confirm: str
+    request_id: UUID
+
+    @field_validator("chats")
+    @classmethod
+    def _once_each(cls, value):
+        if len({chat.session_id for chat in value}) != len(value):
+            raise ValueError("a chat is named twice")
+        return value
+
+
+async def _pruning(work, *, status: int = 200):
+    """Run one step of :mod:`agents.core.session_prune` and answer its refusals."""
+    orch = get_orch()
+    if orch is None:
+        return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
+    try:
+        return JSONResponse(await work(orch), status_code=status, headers=_NO_STORE)
+    except session_prune.PruneRefused as exc:
+        return JSONResponse({"error": exc.reason.replace("_", " "), "reason": exc.reason,
+                             **exc.details},
+                            status_code=exc.status, headers=_NO_STORE)
+    except sqlite3.Error:
+        _log.warning("the session store did not answer", exc_info=True)
+        return JSONResponse({"error": "the session store is unavailable", "reason": "store_unavailable"},
+                            status_code=503, headers=_NO_STORE)
+
+
+def _rule(body: session_filter.FilterFields) -> session_filter.FilterFields:
+    return session_filter.FilterFields(**{name: getattr(body, name) for name in session_filter.FilterFields.model_fields})
+
+
+@router.post("/sessions/find", dependencies=[Depends(admin_guard)])
+async def find_sessions(body: FindSessionsRequest):
+    """H438 — the chats one filter means, the one used last first, with how many there are.
+
+    The same filter fields as the review of a delete and the stats. Each row says what the
+    chat used: its models and providers, recorded tool calls, tokens and cost. ``tool_calls``
+    is null, and ``tokens_known`` or ``cost_known`` false, when not all of it was recorded.
+    A POST because a title to look for is the owner's own words, which stay out of the log."""
+    return await _pruning(lambda orch: session_prune.find(
+        orch, _rule(body), pinned=body.pinned, visitors=body.visitors, limit=body.limit, offset=body.offset))
+
+
+@router.post("/sessions/stats", dependencies=[Depends(admin_guard)])
+async def session_stats(body: SessionStatsRequest):
+    """H438 — how many chats the filter means and what they hold, the size of the store, and
+    what the automatic sweep is set to do. An empty body counts every chat."""
+    return await _pruning(lambda orch: session_prune.stats(orch, _rule(body), visitors=body.visitors))
+
+
+@router.get("/sessions/defaults", dependencies=[Depends(admin_guard)])
+async def session_defaults():
+    """H218 — what decides where chats go by themselves: after how many idle days one is
+    archived (0: never), and the default project folder with the folders that can be picked.
+    Both are written through ``PUT /api/admin/settings/{memory,llm}``."""
+    from agents.core import project_context, settings_db
+    from agents.core.session_archive import MAX_AUTO_DAYS, auto_archive_days
+
+    def read() -> dict:
+        folder = settings_db.get_value("llm", "project_dir", "")
+        folder = folder.strip() if isinstance(folder, str) else ""
+        return {"archive_after_days": auto_archive_days(settings_db.get_value("memory", "auto_archive_days", 0)),
+                "max_days": MAX_AUTO_DAYS, "project_dir": folder,
+                "project_problem": project_context.folder_problem(folder), **project_context.folder_choices()}
+
+    import asyncio
+    try:
+        return JSONResponse(await asyncio.to_thread(read), headers=_NO_STORE)
+    except (OSError, ValueError, sqlite3.Error):
+        _log.warning("the chat defaults could not be read", exc_info=True)
+        return JSONResponse({"error": "the settings are unavailable", "reason": "settings_unavailable"},
+                            status_code=503, headers=_NO_STORE)
+
+
+@router.post("/sessions/prune/review", dependencies=[Depends(admin_guard)])
+async def review_prune(body: ReviewPruneRequest):
+    """H141 — which chats a delete would remove, each with the ``revision`` to confirm.
+
+    Deletes nothing. ``skipped`` names the chats that match but are left: the one in use,
+    and, for a rule, pinned ones and ones with a schedule."""
+    selection = (session_prune.Selection(session_ids=tuple(body.session_ids)) if body.session_ids
+                 else session_prune.Selection(rule=_rule(body), visitors=body.visitors))
+    return await _pruning(lambda orch: session_prune.review(orch, selection))
+
+
+@router.post("/sessions/prune", dependencies=[Depends(admin_guard)])
+async def prune_sessions(body: PruneRequest):
+    """H141 — delete the reviewed chats, each backed up first. Needs ``confirm: "DELETE"``.
+
+    409 ``changed`` names the chats that are not what was reviewed; this call deleted
+    nothing then, and a ``set_id`` beside it holds what an earlier call with the same
+    ``request_id`` did delete. Otherwise ``deleted`` and ``failed`` say what happened to
+    each chat (``sessions`` of its ``parts`` are gone), and ``set_id`` is what
+    ``POST /sessions/deleted/{set_id}/restore`` brings back. The same ``request_id`` again
+    continues an interrupted or failed delete, also between the parts of one chat."""
+    from agents.core.session_archive import CONFIRM
+
+    if body.confirm != CONFIRM:
+        return JSONResponse({"error": 'a permanent delete requires confirm: "DELETE"',
+                             "reason": "confirm_required"}, status_code=400, headers=_NO_STORE)
+    chats = [chat.model_dump() for chat in body.chats]
+    return await _pruning(lambda orch: session_prune.prune(orch, chats, str(body.request_id)))
+
+
+@router.get("/sessions/deleted", dependencies=[Depends(admin_guard)])
+async def get_deleted_sessions():
+    """H141 — the deletes that can still be undone, newest first, single ones included."""
+    return await _pruning(session_prune.deleted_sets)
+
+
+@router.post("/sessions/deleted/{set_id}/restore", dependencies=[Depends(admin_guard)])
+async def restore_deleted_sessions(set_id: Annotated[str, Path(pattern=r"^[bc]-[0-9a-f]{16}$")]):
+    """H141 — undo a delete: its chats come back under their own ids, as they were."""
+    return await _pruning(lambda orch: session_prune.restore(orch, set_id))
+
+
+@router.post("/sessions/deleted/{set_id}/purge", dependencies=[Depends(admin_guard)], status_code=202)
+async def purge_deleted_sessions(set_id: Annotated[str, Path(pattern=r"^[bc]-[0-9a-f]{16}$")]):
+    """H218 — ask to erase the kept copies of a delete, after which it cannot be undone.
+
+    Erases nothing: the answer names the approval card (``pending``) that waits for the
+    owner's decision, the one already waiting when there is one."""
+    return await _pruning(lambda orch: session_prune.request_purge(orch, set_id), status=202)
 
 
 @router.get("/sessions", dependencies=[Depends(user_guard)])
-async def get_sessions(req: Request, archived: bool = False):
+async def get_sessions(req: Request, archived: bool = False, visitors: bool = False):
     """The newest sessions; H218: archived ones only with ``?archived=true``, never mixed in.
+    H435: website visitors' and webhooks' conversations only for the owner, with ``?visitors=true``.
     H262: each row carries its ``pinned_at``."""
     orch = get_orch()
     if not orch:
@@ -300,8 +543,10 @@ async def get_sessions(req: Request, archived: bool = False):
     # so those turns are in no continuation): it is a row again, under its own title,
     # marked ``earlier_part``. Archive, unarchive, pin and (with ``lineage=true``) delete
     # act on the whole conversation.
+    # H435: a guest kept apart from the owner is listed their own side's conversations only.
+    apart = {"guest_only": True} if web._separated_guest(req) else {"visitors": True} if visitors and admin else {}
     sessions = orch.checkpoints.get_sessions(limit=20, archived=archived, native_only=not admin,
-                                             hide_continuations=True)
+                                             hide_continuations=True, **apart)
     if not admin:
         import asyncio
         sessions = [row for row in sessions if not (await asyncio.to_thread(
@@ -313,8 +558,37 @@ async def get_sessions(req: Request, archived: bool = False):
     others = others(ids) if callable(others) else {}
     continued = getattr(orch.checkpoints, "continued_sessions", None)
     continued = continued(ids) if callable(continued) else set()
+    holders = _live_holders(orch)
+    spoken = {}
+    if admin:
+        import asyncio
+
+        from ..session_access import speakers
+        spoken = await asyncio.to_thread(speakers, orch.checkpoints, ids)
     return {"sessions": [{**row, **title_fields(row.get("metadata")), **_stamp_fields(row),
-                          **_lineage_fields(sid, others, continued)} for sid, row in zip(ids, sessions, strict=True)]}
+                          **({"speakers": spoken[sid]} if spoken.get(sid) else {}),
+                          **_lineage_fields(sid, others, continued), "holder": holders.get(sid)}
+                         for sid, row in zip(ids, sessions, strict=True)]}
+
+
+def _live_holders(orch) -> dict[str, dict]:
+    """D13 — the process that holds each session a chat is on now, by session id: this hub's,
+    since one hub at a time owns the session store (``install_identity.acquire_hub_lock``).
+    ``answering`` while a turn runs, with the surface it came from. A session not in here is
+    held by nothing."""
+    import os
+
+    from ..session_archive import live_session_ids
+    from .status import _slot_holders
+
+    try:
+        live = {str(sid) for sid in live_session_ids(orch)}
+    except Exception:
+        _log.warning("live sessions unavailable", exc_info=True)
+        live = set()
+    turns = {row["session_id"]: row["surface"] for row in _slot_holders(orch) or [] if row["session_id"]}
+    return {sid: {"pid": os.getpid(), "answering": sid in turns, "surface": turns.get(sid)}
+            for sid in live | turns.keys()}
 
 
 def _lineage_fields(sid, others: dict, continued=()) -> dict:
@@ -473,7 +747,7 @@ async def rename_session(session_id: str, body: RenameSessionRequest, req: Reque
 
 
 _DELETE_STATUS = {"active_session": 409, "session_busy": 409, "has_continuations": 409, "not_found": 404,
-                  "recall_unavailable": 503}
+                  "changed": 409, "recall_unavailable": 503}
 
 
 @router.delete("/sessions/{session_id}", dependencies=[Depends(admin_guard)])
@@ -501,6 +775,11 @@ async def delete_session(session_id: str, confirm: str = "", lineage: bool = Fal
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
+    from agents.core.data_purge import purge_contract_denial
+
+    denied = purge_contract_denial(source="api.sessions.delete", backup_first=True, memory=True, session_count=1)
+    if denied is not None:
+        return JSONResponse({"error": f"contract denied: {denied}", "reason": "contract_denied"}, status_code=403)
     try:
         # H262: the steps the lifecycle sweep's delete shares (session_archive.delete_leased).
         result = await (session_archive.delete_lineage(orch, session_id) if lineage
@@ -508,8 +787,13 @@ async def delete_session(session_id: str, confirm: str = "", lineage: bool = Fal
     except session_archive.SessionDeleteError as exc:
         gone = ({"deleted": exc.deleted, "backups": getattr(exc, "backups", []), "pruned": getattr(exc, "pruned", [])}
                 if getattr(exc, "deleted", None) else {})
-        return JSONResponse({"error": exc.reason.replace("_", " "), "reason": exc.reason, **gone},
+        said = ("the chat changed while it was being deleted, so it was kept; try again"
+                if exc.reason == "changed" else exc.reason.replace("_", " "))
+        return JSONResponse({"error": said, "reason": exc.reason, **gone},
                             status_code=_DELETE_STATUS.get(exc.reason, 500))
+    from agents.core.lifecycle_sweep import compact_after_delete
+
+    await compact_after_delete(orch)
     return JSONResponse(result, headers=_NO_STORE)
 
 
@@ -526,7 +810,7 @@ def _presence_state(orch, session_id: str) -> tuple[str, str | None]:
         conn = getattr(checkpoints, "_conn", None)
         if conn is None:
             return "unknown", None
-        with checkpoints._lock:
+        with reading(checkpoints) as conn:
             row = conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone()
             current = identity(conn, session_id) if row else None
         if row:
@@ -589,14 +873,14 @@ class SessionBranchRequest(SessionProjectRequest):
     request_id: str = Field(pattern=r"^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
 
 
-async def _branch_response(session_id, body=None, success=200, *, expected_session_instance=None):
+async def _branch_response(session_id, body=None, success=200, *, expected_session_instance=None, from_turn=None):
     from agents.core.foreign_history import ForeignHistoryRefused
     from agents.core.session_branch import session_branch
     from agents.core.session_continuation import ContinuationRefused
 
     try:
         result = await session_branch(get_orch(), session_id, body,
-                                      expected_session_instance=expected_session_instance)
+                                      expected_session_instance=expected_session_instance, from_turn=from_turn)
         return JSONResponse(result, status_code=success, headers=_NO_STORE)
     except (ContinuationRefused, ForeignHistoryRefused) as exc:
         return JSONResponse({"error": exc.reason}, status_code=exc.status, headers=_NO_STORE)
@@ -605,8 +889,12 @@ async def _branch_response(session_id, body=None, success=200, *, expected_sessi
 
 
 @router.get("/sessions/{session_id}/branch", dependencies=[Depends(admin_guard)])
-async def review_session_branch(session_id: str, expected_session_instance: str | None = None):
-    return await _branch_response(session_id, expected_session_instance=expected_session_instance)
+async def review_session_branch(session_id: str, expected_session_instance: str | None = None,
+                                from_turn: Annotated[int | None, Query(ge=0, le=MAX_AROUND_TURN)] = None):
+    """The messages a copy can end with, one page at a time: the newest, or those from message
+    number ``from_turn`` on. ``revision`` covers the whole chat and is the same on every page."""
+    return await _branch_response(session_id, expected_session_instance=expected_session_instance,
+                                  from_turn=from_turn)
 
 
 @router.post("/sessions/{session_id}/branch", dependencies=[Depends(admin_guard)], status_code=201)
@@ -641,8 +929,15 @@ async def mark_session_reply(session_id: str, body: SessionReadRequest):
 
 @router.get("/sessions/{session_id}/transcript", dependencies=[Depends(admin_guard)])
 async def get_session_transcript(session_id: str, download: bool = False, references: bool = False,
-                                 transfer: bool = False, read_state: bool = False):
-    """Preview or download retained user/assistant text with secret redaction."""
+                                 transfer: bool = False, read_state: bool = False,
+                                 from_turn: Annotated[int | None, Query(ge=0, le=MAX_AROUND_TURN)] = None):
+    """Preview or download retained user/assistant text with secret redaction.
+
+    One page of at most 100 messages: the newest, or those from message number ``from_turn``
+    on. ``earlier_turns`` counts the messages before the page (absent at the start of the
+    chat); ``next_turn`` is where the next page starts (absent at its end). A ``transfer`` is
+    never a page: it holds the messages the chat still loads, and is refused when those are
+    more than a copy may hold."""
     from fastapi.responses import Response
 
     from agents.core.session_continuation import ContinuationRefused
@@ -652,10 +947,11 @@ async def get_session_transcript(session_id: str, download: bool = False, refere
     if orch is None:
         return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
     try:
-        if (transfer and references) or (read_state and (transfer or download or references)):
+        if ((transfer and (references or from_turn is not None))
+                or (read_state and (transfer or download or references))):
             raise ContinuationRefused("invalid_projection", 422)
         raw = await read_transcript(orch, session_id, references=references, transfer=transfer,
-                                    read_state=read_state)
+                                    read_state=read_state, page=not transfer, from_turn=from_turn)
     except ContinuationRefused as exc:
         return JSONResponse({"error": exc.reason}, status_code=exc.status, headers=_NO_STORE)
     except Exception:
@@ -720,6 +1016,10 @@ async def get_recent_plans(req: Request):
         from agents.core.foreign_history import status
         plans = [plan for plan in plans if not (await asyncio.to_thread(
             status, orch.checkpoints, plan.get("session_id", ""))).tainted]
+        if web._separated_guest(req):
+            from agents.core.session_access import guest_may_read
+            plans = [plan for plan in plans if await asyncio.to_thread(
+                guest_may_read, orch.checkpoints, plan.get("session_id", ""))]
     return JSONResponse({"plans": plans}, headers=_NO_STORE)
 
 
@@ -849,12 +1149,88 @@ async def get_session_context(session_id: str):
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
+    from agents.core import session_runtime
     from agents.core.context_meter import MeterUnavailable, breakdown
 
     try:
-        return JSONResponse(await breakdown(orch, session_id), headers=_NO_STORE)
+        with session_runtime.peek(orch, channel="web", session=session_id):
+            return JSONResponse(await breakdown(orch, session_id), headers=_NO_STORE)
     except MeterUnavailable as exc:
         return JSONResponse({"error": str(exc)}, status_code=409, headers=_NO_STORE)
+
+
+class CheckoutNow(BaseModel):
+    """A folder as it is when the view is read."""
+
+    state: Literal["clean", "dirty", "missing", "unreadable", "not_read"]
+    reason: str | None = None
+    branch: str | None = None       # '' on a detached HEAD
+    head: str | None = None
+    changed: int | None = None
+    untracked: int | None = None
+    unpushed: int | None = None
+
+
+class CheckoutReview(BaseModel):
+    review_id: str
+    title: str | None = None
+    branch: str | None = None
+    open_comments: int
+    updated_at: float | None = None
+
+
+class TouchedCheckout(BaseModel):
+    path: str
+    repo: str
+    branch: str
+    head: str
+    child: str                      # the sub-agent that changed it, or ''
+    folders: list[str]
+    via: list[Literal["edit", "command", "unsure"]]
+    first_at: float
+    last_at: float
+    now: CheckoutNow
+    on_branch: bool                 # the folder is still on the branch that was changed
+    reviewable: bool
+    reviews: list[CheckoutReview]
+
+
+class SessionCheckoutsResponse(BaseModel):
+    session: str
+    checkouts: list[TouchedCheckout]
+
+
+@router.get("/sessions/{session_id}/checkouts", dependencies=[Depends(admin_guard)],
+            response_model=SessionCheckoutsResponse)
+async def get_session_checkouts(session_id: str):
+    """D05 — the checkouts and branches this conversation and its sub-agents changed, each
+    with what is in the folder now and the code reviews opened on that very folder and
+    branch. Read-only: it changes no file, branch or review."""
+    import asyncio
+
+    if not is_valid_session_id(session_id):
+        return JSONResponse({"error": "invalid session_id"}, status_code=400)
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    from agents.core import session_checkouts
+
+    from . import code_review
+
+    def read() -> list[dict] | None:
+        rows = session_checkouts.SessionCheckouts(orch).rows(session_id)
+        if not rows:
+            return [] if orch.checkpoints.session_row(session_id) else None
+        try:
+            reviews = code_review.reviews_by_checkout()
+        except code_review.CodeReviewError:
+            reviews = {}
+        return session_checkouts.view(rows, refusal=code_review.checkout_refusal, reviews=reviews)
+
+    found = await asyncio.to_thread(read)
+    if found is None:
+        return JSONResponse({"error": "session not found"}, status_code=404)
+    return JSONResponse(SessionCheckoutsResponse(session=session_id, checkouts=found).model_dump(), headers=_NO_STORE)
 
 
 async def _display_history(orch, checkpoints, sid, instance, *, owner):
@@ -865,13 +1241,16 @@ async def _display_history(orch, checkpoints, sid, instance, *, owner):
 
         shown = await for_display(checkpoints, sid, instance, shown,
                                   queue=getattr(orch, "autonomy_queue", None))
-    return history, shown
+    from agents.core import reply_attachments
+
+    return history, await reply_attachments.for_display(sid, shown, owner=owner)     # H580
 
 
 @router.get("/sessions/{session_id}/view", dependencies=[Depends(user_guard)])
 async def view_session(session_id: str, req: Request, expected_session_instance: str | None = None):
     """Display one durable session without selecting, resuming, or unarchiving it."""
     from agents import web
+    from agents.core.chat_reconnect import running
     from agents.core.foreign_history import http_owner_guard
     from agents.core.memory.manager import RewindRefused
     from agents.core.session_continuation import (
@@ -899,24 +1278,28 @@ async def view_session(session_id: str, req: Request, expected_session_instance:
             or current_instance(cp, session_id) != instance):
         return JSONResponse({"error": "session_replaced"}, status_code=409, headers=_NO_STORE)
     try:
-        async with orch.turn_lease(session_id) as acquired:
+        # H140: a page that reopens while its reply is being written must not wait for that
+        # reply. The running turn has loaded this history, so the saved rows are read as they are.
+        writing = running(session_id, instance)
+        async with contextlib.nullcontext(True) if writing else orch.turn_lease(session_id, reads=True) as acquired:
             if not acquired:
                 raise ContinuationRefused("source_busy")
-            with cp._lock:
-                expected = identity(cp._conn, session_id)
+            with reading(cp) as conn:
+                expected = identity(conn, session_id)
             if expected is None or expected[1] != instance:
                 raise ContinuationRefused("session_replaced")
             # A cold rewind must validate its durable head before prepare_session sees it.
             async with orch.memory._lock:
                 orch.memory._ensure_rewind_ready(session_id, activate=False)
-            await prepare_session(orch, session_id)
+            if not writing:
+                await prepare_session(orch, session_id)
             owner = web._web_principal(req).admin
             _, shown = await _display_history(orch, cp, session_id, instance, owner=owner)
             if current_instance(cp, session_id) != instance:
                 raise ContinuationRefused("session_replaced")
             await http_owner_guard(cp, session_id, req)
-            with cp._lock:
-                if identity(cp._conn, session_id) != expected:
+            with reading(cp) as conn:
+                if identity(conn, session_id) != expected:
                     raise ContinuationRefused("session_replaced")
             return JSONResponse({"session": session_id, "session_instance": instance,
                                  "turns": shown}, headers=_NO_STORE)
@@ -948,7 +1331,8 @@ async def resume_session(req: Request):
             return JSONResponse({"error": "not initialized"}, status_code=503)
         try:
             sid = await asyncio.to_thread(resolve_title, orch.checkpoints, title,
-                                          native_only=not web._web_principal(req).admin)
+                                          native_only=not web._web_principal(req).admin,
+                                          guest_only=web._separated_guest(req))
         except SessionSelectionError as exc:
             return JSONResponse({"error": exc.reason, **({"candidates": exc.candidates} if exc.candidates else {})},
                                 status_code=exc.status)

@@ -374,6 +374,19 @@ def build_connector_request(target: str, action: str, fields: dict, credentials:
     raise ValueError(f"unreachable target: {target}")   # catalog and builders kept in lockstep
 
 
+def check_graphql_answer(body: object) -> None:
+    """Linear answers a refused mutation with HTTP 200 and says so in ``errors``: that is a
+    failed write, not a made one. Raises the :class:`ConnectorFailure` it stands for."""
+    from .connector_failures import GraphQLRefusal
+
+    if not isinstance(body, dict):
+        return
+    data = body.get("data")
+    made = data.get("issueCreate") if isinstance(data, dict) else None
+    if body.get("errors") or (isinstance(made, dict) and made.get("success") is False):
+        raise GraphQLRefusal({"errors": body.get("errors")})
+
+
 def catalog() -> list[dict]:
     """The inspectable connector catalog (for `/api/integrations`-style surfaces)."""
     return [{"target": s.target, "action": s.action, "label": s.label,

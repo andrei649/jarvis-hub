@@ -12,6 +12,10 @@ make it live. This is the authoritative source the HUD "honesty badges" render.
 """
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger("jarvis.plugins.honesty")
+
 # Plugins that are genuinely live with no configuration at all. This used to be a comment
 # on _NEEDS ("keyless plugins … are live with no setup") and nothing but a comment, so the
 # code could not tell "keyless by design" apart from "exposes no contract, so we know
@@ -22,6 +26,7 @@ _KEYLESS: frozenset[str] = frozenset({
     "news",
     "stock-quotes",
     "analytics",
+    "reply-pace",
     # Hermes absorption 5a: the page reader is an egress identity of the search
     # plugin; it needs no key (only the optional HTML parser, which the tool names).
     "webread",
@@ -73,6 +78,17 @@ def live_plugin_for(orch, plugin_id: str):
     return live_plugins.get(plugin_id) or live_plugins.get(aliases.get(plugin_id, ""))
 
 
+def failure_of(orch, plugin_id: str) -> str:
+    """Why *plugin_id* could not start with this hub; "" when it did, or was never tried."""
+    from agents.core.plugin_manager import _GATE_IDS
+
+    failed = getattr(getattr(orch, "plugin_manager", None), "failed", None)
+    failed = failed if isinstance(failed, dict) else {}
+    # The page reader lives on the search plugin, as in live_plugin_for.
+    wanted = {plugin_id, "websearch"} if plugin_id == "webread" else {plugin_id}
+    return next((why for key, why in failed.items() if key in wanted or _GATE_IDS.get(key) == plugin_id), "")
+
+
 def runtime_configuration(plugin) -> tuple[bool, str]:
     """Return whether a live plugin instance is actually owner-configured.
 
@@ -114,10 +130,24 @@ def degradation_info(plugin) -> dict | None:
     return info if isinstance(info, dict) else None
 
 
+async def check_bridges(orch) -> None:
+    """Ask the bridges whose live state is only known from an answer (Apple Health), before a
+    page reads ``degradation_info``. Each check is short and its answer is kept a while."""
+    health = (getattr(orch, "plugins", None) or {}).get("apple-health")
+    manifests = getattr(getattr(orch, "permission_gate", None), "plugins", None) or {}
+    if callable(getattr(health, "check", None)) and getattr(manifests.get("apple-health"), "enabled", False):
+        try:
+            await health.check()
+        except Exception:                   # a page is not lost to one plugin's check
+            logger.warning("apple health bridge check failed", exc_info=True)
+
+
 def honesty_for(plugin_id: str, configured: bool,
-                configuration_source: str = "", degraded: bool = False) -> dict:
+                configuration_source: str = "", degraded: bool = False,
+                degraded_reason: str = "", degraded_needs: list | None = None, failed: str = "") -> dict:
     """Runtime honesty verdict for one plugin.
 
+    * ``failed`` — it could not start with this hub, so nothing of it is offered (:func:`failure_of`).
     * ``live`` — configured (or keyless-by-design): returns real data / real actions.
     * ``needs_config`` — running in a mock/degraded fallback until the owner
       supplies the config listed in ``needs``.
@@ -141,13 +171,15 @@ def honesty_for(plugin_id: str, configured: bool,
        chip whose tooltip lists nothing tells the owner to configure something and cannot
        say what — which is how the one keyless-but-real plugin was reported.
     """
+    if failed:
+        return {"status": "failed", "reason": failed, "needs": []}
     if degraded:
         # The plugin's own contract beats an inferred `configured`: it is telling us it
         # will return mock data on the next call.
         return {
             "status": "needs_config",
-            "reason": "running on a mock/degraded fallback",
-            "needs": _NEEDS.get(plugin_id, []) or ["see the plugin's degradation details"],
+            "reason": degraded_reason or "running on a mock/degraded fallback",
+            "needs": degraded_needs or _NEEDS.get(plugin_id, []) or ["see the plugin's degradation details"],
         }
 
     contract_less = configuration_source in ("", "loaded")

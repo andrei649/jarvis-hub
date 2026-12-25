@@ -3,9 +3,11 @@
    as kg-panel.test.tsx) so the REAL api/client path runs: that is what proves the refusal
    branch is live, because apiPost's failMutation is what attaches `err.body` to the throw
    that the panel's onErr renders verbatim. */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import React from 'react';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, cleanup } from '@testing-library/react';
 import { CoachPanel } from './coach';
 
 beforeEach(() => { try { localStorage.clear(); } catch { /* ignore */ } });
@@ -234,5 +236,126 @@ describe('CoachPanel — deck is browser-local, the three POSTs are real', () =>
     // immediately after the counts appear tests the gap rather than the behaviour.
     await waitFor(() => expect(gradeBtns().every((b) => b.disabled)).toBe(true));
     expect(screen.getByLabelText('card to grade').value).toBe('');
+  });
+});
+
+/* The replies are the hub's own: tests/test_coach_pack.py asserts that the real routes answer
+   exactly this file, so the due date compared below is one the hub computed. */
+const FLOW = JSON.parse(readFileSync(
+  join(process.cwd(), '..', 'tests', 'fixtures', 'coach_deck_transfer.json'), 'utf8'));
+const DAY = 86400000;
+
+describe('CoachPanel — question cards and moving the deck', () => {
+  let exported;
+  beforeEach(() => {
+    exported = [];
+    URL.createObjectURL = vi.fn((blob) => { exported.push(blob); return 'blob:deck'; });
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  const today = (day) => vi.spyOn(Date, 'now').mockReturnValue(day * DAY + 1);
+  const type = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const pick = (value) => type('card to grade', value);
+  const deck = () => JSON.parse(localStorage.getItem('hud.coach.deck'));
+  const importText = (text) => fireEvent.change(screen.getByLabelText(/import deck/), {
+    target: { files: [new File([text], 'deck.json', { type: 'application/json' })] },
+  });
+  const deckFile = (cards) => JSON.stringify({ format: 'nerva-coach-deck', version: 1, cards });
+
+  async function answerFlow() {
+    const card = FLOW.made.card;
+    today(FLOW.reviews[0].now_day);
+    let fn = ok(FLOW.made);
+    render(<CoachPanel />);
+    type('fact', FLOW.fact);
+    fireEvent.click(screen.getByText('make card from fact'));
+    await waitFor(() => expect(screen.getByText(/^added · question: The capital of Australia is ____ · answer: Canberra/)).toBeTruthy());
+    expect(bodyOf(fn, '/api/coach/card')).toEqual({ fact: FLOW.fact, answer: '' });
+
+    let held = card;
+    for (const step of FLOW.reviews) {
+      today(step.now_day);
+      pick('');
+      pick(card.id);
+      fn = ok(step.response);
+      type('your answer', step.typed);
+      fireEvent.click(screen.getByText('check answer'));
+      await waitFor(() => expect(screen.getByText(new RegExp(`${step.response.verdict} · grade ${step.response.quality}`))).toBeTruthy());
+      expect(bodyOf(fn, '/api/coach/answer')).toEqual({ card: held, answer: step.typed, now_day: step.now_day });
+      held = step.response.card;
+      await waitFor(() => expect(deck()).toEqual([held]));      // saved right after the verdict is shown
+    }
+    return held;
+  }
+
+  it('a deck moved to a fresh browser keeps the next due date of a card made from a fact and answered', async () => {
+    const held = await answerFlow();
+    expect(screen.getAllByText('due_day 20007 · 2024-10-11').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByText('export deck'));
+    const text = await exported[0].text();
+
+    cleanup();
+    localStorage.clear();
+    const fn = ok({ now_day: 20007, due: [held], new: [], counts: { due_total: 1, due_selected: 1, new_total: 0, new_selected: 0, deferred: 0 } });
+    render(<CoachPanel />);
+    expect(screen.getByText('deck is empty — add a card above.')).toBeTruthy();
+    importText(text);
+    await waitFor(() => expect(screen.getByText('imported · 1 new')).toBeTruthy());
+    expect(screen.getByText('due_day 20007 · 2024-10-11')).toBeTruthy();
+    expect(deck()).toEqual([held]);
+    expect(fn).not.toHaveBeenCalled();           // the file never goes through the hub
+
+    fireEvent.click(screen.getByText('build session'));
+    await waitFor(() => expect(screen.getByText(/due_total 1/)).toBeTruthy());
+    expect(bodyOf(fn, '/api/coach/session').cards).toEqual([held]);
+  });
+
+  it('a grade given by hand replaces the one of the typed answer instead of adding a review', async () => {
+    await answerFlow();
+    const fn = ok({ ...FLOW.reviews[0].response.card, repetitions: 0, interval: 1, due_day: 20002, last_quality: 1, lapsed: true });
+    expect(screen.getByText('check answer').disabled).toBe(true);   // the answer is on screen now
+    fireEvent.click(screen.getByTitle('grade 1 — wrong; recognised the answer when shown'));
+    await waitFor(() => expect(screen.getByText(/lapsed: true/)).toBeTruthy());
+    expect(bodyOf(fn, '/api/coach/review').card).toEqual(FLOW.reviews[0].response.card);
+    expect(deck()[0].due_day).toBe(20002);
+  });
+
+  it('of a card in both decks, the one reviewed later stays', async () => {
+    localStorage.setItem('hud.coach.deck', JSON.stringify([
+      { id: 'a', label: 'A', interval: 1, due_day: 11 }, { id: 'b', label: 'B', interval: 6, due_day: 30 }, { id: 'c' }]));
+    ok({});
+    render(<CoachPanel />);
+    importText(deckFile([
+      { id: 'a', label: 'A', interval: 6, due_day: 17 }, { id: 'b', label: 'B', interval: 20, due_day: 31 }, { id: 'd' }]));
+    await waitFor(() => expect(screen.getByText(
+      'imported · 1 new · 1 replaced: the file has a later review · 1 kept: the review here is as late or later')).toBeTruthy());
+    expect(deck().map((c) => [c.id, c.due_day])).toEqual([['a', 17], ['b', 30], ['c', undefined], ['d', undefined]]);
+  });
+
+  it.each([
+    ['not json', /not valid JSON/],
+    ['[]', /not a deck exported/],
+    [JSON.stringify({ format: 'nerva-coach-deck', version: 2, cards: [] }), /version 2/],
+    [JSON.stringify({ format: 'nerva-coach-deck', version: 1, cards: [{ id: 'x' }, { id: 'x' }] }), /card 2 repeats the id/],
+    [JSON.stringify({ format: 'nerva-coach-deck', version: 1, cards: [{ id: 'x', due_day: 'soon' }] }), /card 1 has a due_day/],
+    [JSON.stringify({ format: 'nerva-coach-deck', version: 1, cards: [{ id: 'x', label: {} }] }), /card 1 has a label/],
+  ])('a file that is not a whole deck changes nothing and says why (%#)', async (text, why) => {
+    localStorage.setItem('hud.coach.deck', JSON.stringify([{ id: 'mine', label: 'Mine' }]));
+    ok({});
+    render(<CoachPanel />);
+    importText(text);
+    await waitFor(() => expect(screen.getByText(/^not imported/).textContent).toMatch(why));
+    expect(deck()).toEqual([{ id: 'mine', label: 'Mine' }]);
+  });
+
+  it('says why a fact gave no card, in the words of the hub', async () => {
+    refuse(400, { detail: 'no clear answer in this fact: type the part to ask for as the answer' });
+    render(<CoachPanel />);
+    type('fact', 'Water boils at 100 degrees');
+    fireEvent.click(screen.getByText('make card from fact'));
+    await waitFor(() => expect(screen.getByText(/^not added · refused · 400 · no clear answer/)).toBeTruthy());
+    expect(screen.getByLabelText('fact').value).toBe('Water boils at 100 degrees');
   });
 });

@@ -139,7 +139,7 @@ class StreamHub(FakeHub):
         self.streamed = []
         self.gate = gate
 
-    def stream(self, path, body, *, timeout=None, headers=None):
+    def stream(self, path, body, *, timeout=None, headers=None, stopped=None):
         self.streamed.append((path, dict(body), dict(headers or {})))
         if isinstance(self.events, Exception):
             raise self.events
@@ -213,7 +213,7 @@ def test_ctrl_c_stops_a_streamed_turn_by_its_own_turn_id(tmp_path, monkeypatch):
     gate.set()
     worker.join(5)
     (call,) = [c for c in hub.calls if c[1] == "/chat/interrupt"]
-    assert call[2] == {"turn_id": turn_id}
+    assert call[2] == {"turn_id": turn_id, "hold": True}
 
 
 def test_questions_during_a_streamed_turn_are_handed_to_the_keyboard(tmp_path, monkeypatch):

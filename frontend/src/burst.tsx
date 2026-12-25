@@ -108,7 +108,9 @@ export function burstEnergy({ agents = [], tasks = [], voice = null, demo = fals
     return { level: Math.min(1, 0.18 + mic * 0.8), source: 'mic', detail: 'measured mic level' };
   }
   if (status === 'speaking' || status === 'transcribing') {
-    return { level: 0.42, source: 'voice', detail: 'voice loop ' + status };
+    // `sounding` false: the loop waits for the answer, or for its next sentence, and nothing is heard
+    const quiet = status === 'speaking' && voice.sounding === false;
+    return { level: 0.42, source: 'voice', detail: 'voice loop ' + (quiet ? 'thinking' : status) };
   }
   if (firing || running) {
     const load = Math.min(1, (firing * 0.22) + (running * 0.12));

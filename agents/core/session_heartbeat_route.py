@@ -1,7 +1,7 @@
 """Recheck a recurring turn's Telegram owner and live conversation route."""
 
 from .channels.session_lifecycle import lifecycle
-from .channels.session_reset import generation_key, resolve_policy, should_reset
+from .channels.session_reset import resolve_policy, should_reset
 from .session_loops import _route_base, _route_of, _tick_principal
 
 
@@ -32,9 +32,10 @@ def live_owner(orch, sid, route):
             state = service.store.state(base) if base and not service.closed else None
             if not adapter or adapter._running is not True or not state or not state.active:
                 raise HeartbeatRefused("The Telegram conversation is unavailable.")
+            kind = "thread" if route.get("topic") else "dm"     # channels.session.session_type
             if (orch.get_setting("memory.cross_channel_sessions", False)
-                    or state.channel != "telegram" or state.kind != "dm"
-                    or orch._channel_sessions.get(base, generation_key(base, state.generation)) != sid):
+                    or state.channel != "telegram" or state.kind != kind
+                    or service.selected(base, state) != sid):
                 raise HeartbeatRefused("The Telegram conversation has moved.")
             current = service.now()
             age = (current - state.last_activity).total_seconds()
@@ -42,7 +43,7 @@ def live_owner(orch, sid, route):
             if ((type(days) is not int or days < 0 or days > 36_500)
                     or (days and age >= days * 86_400)
                     or should_reset(state.last_activity, current,
-                                    resolve_policy(orch.get_setting, "telegram", "dm"))):
+                                    resolve_policy(orch.get_setting, "telegram", kind))):
                 raise HeartbeatRefused("The Telegram conversation has expired.")
         except HeartbeatRefused:
             raise

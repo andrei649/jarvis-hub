@@ -20,10 +20,12 @@
    underneath. Overlap is exactly how an overflow disappears from a `scrollWidth` check, so a fit
    assertion alone goes green *because* of the regression; the overlap checks have the teeth.
 
-   Scope, deliberately. Every width here is >= 760px, where the masthead docks its areas; below
-   that they move into the drawer (frame/AreaDrawer, which has its own tests). The sub-760px phone
-   surface is a separate, still-open owner call (BACKLOG.md, "The phone surface"). */
+   Scope, deliberately. Every width in WIDTHS is >= 760px, where the masthead docks its areas; below
+   that they move into the drawer (frame/AreaDrawer, which has its own tests). How the sub-760px
+   phone surface should look is a separate, still-open owner call (BACKLOG.md, "The phone surface");
+   at 320 and 390px the test below asserts only that nothing sits on anything else. */
 import { test, expect } from '@playwright/test';
+import { measureStacking } from './support/overlap';
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -131,6 +133,42 @@ for (const width of WIDTHS) {
     expect(m.linksUndrawn, `area links not painted at ${width}px`).toEqual([]);
     if (width >= 1100) expect(m.stripScrolls, `the areas no longer fit their row at ${width}px`).toBe(false);
     expect(m.linksCut, `area links cut by the viewport or their strip at ${width}px`).toEqual([]);
+  });
+}
+
+for (const width of [320, 390]) {
+  test(`nothing overlaps at ${width}px, in a conversation or in Settings`, { tag: '@smoke:phone' }, async ({ page }) => {
+    await page.route('**/memory', route => route.fulfill({ json: { session: 'layout-phone-session', turns: [
+      { role: 'user', content: 'Which of the four regional totals for last month still has to be checked?' },
+      { role: 'assistant', content: 'Two are left:\n\n- North, where the total differs\n- West, which is not in yet\n\n`totals-by-region.csv` holds the rest.' },
+    ] } }));
+    const clean = async (where: string) => {
+      const m = await page.evaluate(measureStacking);
+      expect(m.compared, `${where} drew almost nothing`).toBeGreaterThan(20);
+      expect(m.overlaps, `${where} at ${width}px: on top of each other`).toEqual([]);
+      expect(m.covered, `${where} at ${width}px: controls under something else`).toEqual([]);
+      expect(m.cut, `${where} at ${width}px: controls past the side of the screen`).toEqual([]);
+      expect(await page.evaluate(() => Math.max(document.documentElement.scrollWidth, document.body.scrollWidth)),
+        `${where} is wider than ${width}px`).toBeLessThanOrEqual(width);
+    };
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto('/v2', { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('[data-turn="reply"] [data-turn-body]').filter({ hasText: 'Two are left' })).toBeAttached({ timeout: 20_000 });
+    // the running head's words change as each reading's first answer lands: let them settle
+    await page.waitForTimeout(800);
+    await clean('Home from the top');
+    await page.locator('[data-composer-send]').first().scrollIntoViewIfNeeded();
+    await clean('Home at the message field');
+    await expect(page.locator('[data-composer-send]').first()).toBeInViewport({ ratio: 1 });
+
+    await page.getByRole('button', { name: 'Open the areas menu' }).click();
+    const drawer = page.getByRole('dialog', { name: 'Areas' });
+    await expect(drawer).toBeVisible();
+    await drawer.locator('a[data-area="settings"]').click();
+    await expect(drawer).toBeHidden();
+    await expect(page.locator('[data-mode="admin"]').getByText('MODELS & BACKENDS')).toBeVisible();
+    await page.waitForTimeout(800);
+    await clean('Settings');
   });
 }
 

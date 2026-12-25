@@ -4,6 +4,7 @@ A skill pack is a directory with SKILL.md + optional Python modules.
 Agents can generate new skills from successful task completions.
 """
 
+import contextlib
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -32,7 +33,7 @@ from agents.core.automation_contracts import (
 )
 
 from . import frontmatter as _fm
-from . import signing
+from . import mutation_ledger, readable, signing
 from .approval import SkillApprovalStore
 
 logger = logging.getLogger("jarvis.skills")
@@ -253,6 +254,26 @@ def _matches_bundled_source(path: Path, root: Path) -> bool:
     return _snapshot_matches_bundled(snapshot, path.name)
 
 
+def _review_entries(root: Path, snapshot, *, skip: Callable[[str], bool]):
+    """A skill folder's files for :func:`readable.bounded`: the bytes the signing snapshot
+    captured, or the folder itself when no snapshot could be taken (a link, say)."""
+    if snapshot is not None:
+        return [(item.relative_path, item.content) for item in snapshot.files]
+    return readable.folder_entries(root, skip=skip)
+
+
+def _code_warnings(root: Path) -> list[dict]:
+    from ..code_guidance import scan_tree
+
+    if signing._is_link_like(root):
+        return []                       # nothing behind a link is read, so nothing is said of it
+    try:
+        return scan_tree(root)
+    except Exception:
+        logger.warning("code guidance for skill %s failed", root.name, exc_info=True)
+        return []
+
+
 def _shipped_location(path: Path) -> bool:
     """``path`` is where a shipped skill lives: directly under the product's skills tree,
     under a shipped skill's name. Its bytes may have drifted (so it loads as external),
@@ -261,6 +282,11 @@ def _shipped_location(path: Path) -> bool:
         return Path(path).resolve().parent == SKILLS_DIR.resolve() and Path(path).name in _BUNDLED_SKILL_MANIFEST
     except OSError:
         return False
+
+
+def missing_shipped_skills() -> list[str]:
+    """The folders of the skills that ship with Nerva and have no ``SKILL.md`` in this install."""
+    return sorted(name for name in _BUNDLED_SKILL_MANIFEST if not (SKILLS_DIR / name / "SKILL.md").is_file())
 
 
 def _snapshot_matches_bundled(
@@ -563,6 +589,15 @@ def _external_skill_may_import(
     )
 
 
+def unapproved_scripts(skill: "Skill") -> bool:
+    """H342 — a skill whose page is in use though the owner never approved its files, and that
+    ships scripts: those do not run until the owner approves exactly these files."""
+    from .isolated_run import scripts_of
+
+    return (skill.external and not skill.owner_vouched and not skill.project and not skill.hold
+            and bool(scripts_of(skill)))
+
+
 #: What skill_view may keep of a skill (H318): a file up to VIEW_FILE_BYTES is kept as
 #: bytes, and at most VIEW_SKILL_BYTES of a skill in all; any other file is kept as its
 #: size, so it is listed and refused as too large rather than held in memory.
@@ -694,6 +729,35 @@ def _scrubbed_error(exc: BaseException, secrets: tuple) -> str:
     return scrub(str(exc), secrets)
 
 
+#: A longer message is never offered to a skill as a plain request.
+PLAIN_REQUEST_CHARS = 200
+
+
+def _plain_request(skill: "Skill", written: str) -> Optional[tuple[str, str]]:
+    """What the module of an approved *skill* makes of a short message in plain words: its
+    ``plain_request(text)`` answers ``(command, args)``, or None when the message is not for it.
+    Only a command its page declares counts. A switched-off skill leaves plain words to the
+    model; its own command words still reach it, and it says that it is off."""
+    ask = getattr(skill.module, "plain_request", None)
+    if not callable(ask) or len(written) > PLAIN_REQUEST_CHARS:
+        return None
+    try:
+        asked = ask(written)
+    except Exception as exc:  # noqa: BLE001 - the message goes to the model, as for no skill
+        logger.warning("Skill '%s' could not read a plain request (type=%s)", skill.name, type(exc).__name__)
+        return None
+    if not (isinstance(asked, tuple) and len(asked) == 2 and all(isinstance(part, str) for part in asked)):
+        return None
+    command = asked[0]
+    if command not in {m.get("command") for m in skill.commands_meta if isinstance(m, dict)}:
+        return None
+    from . import switches
+
+    if written.lower().split(None, 1)[:1] != [command] and switches.off_reason(skill):
+        return None
+    return asked
+
+
 class Skill:
     def __init__(self, name: str, path: Path, manifest: dict):
         self.name = name
@@ -722,6 +786,14 @@ class Skill:
         self.owner_vouched: bool = False
         # Exact bytes admitted at load time; approval must match both these and disk.
         self.source_fingerprint: str | None = None
+        # H343 — why the load check holds this skill (load_check.HOLD_TEXT; "" when it does
+        # not), the scan report its bytes got, and the project it belongs to (its root; ""
+        # for a skill of the hub's own folders).
+        self.hold: str = ""
+        self.scan: dict | None = None
+        self.project: str = ""
+        # H343 — the folder's stamp before its bytes were read (load_check.refresh).
+        self.disk_stamp: tuple | None = None
 
     def to_dict(self) -> dict:
         from .visibility import readiness
@@ -737,6 +809,7 @@ class Skill:
             "trusted": self.trusted,
             "signature_reason": self.signature_reason,
             "sandboxed": self.sandboxed,
+            "held": self.hold,
             "has_module": self.module is not None,
             "platforms": self.platforms,
             "environments": self.environments,
@@ -896,20 +969,25 @@ class Skill:
 
 
 class SkillLoader:
-    #: H330 — the class-level defaults of the two attributes below, for a loader built
-    #: without ``__init__`` (tests do): the live hub's gate, and no refusal yet.
+    #: H330 — the class-level default of the gate below, for a loader built without
+    #: ``__init__`` (tests do): the live hub's.
     kernel_gate = None
-    last_approval_refusal: str = ""
+    # H330 — why the last approve_generated_skill refused at the action kernel
+    # ("kernel_denied" / "kernel_error"; empty when it did not).
+    last_approval_refusal = mutation_ledger.PerThread(str)
+    # H350 — why the last generate_skill refused its document (empty when it did not).
+    last_generation_problems = mutation_ledger.PerThread(list)
+    # H507 — what the last generated skill's code looks like (warn-only).
+    last_generation_warnings = mutation_ledger.PerThread(list)
+    #: H343 — the root of the trusted project this loader reads for one of its skills (every
+    #: skill there is external, whatever its bytes); the skills a turn's view adds from a
+    #: project; and the loader such a view was made from (project_skills).
+    project_root: str = ""
+    project_names: frozenset = frozenset()
+    view_of: "SkillLoader | None" = None
 
     def __init__(self, approval_store: SkillApprovalStore | None = None):
         self.skills: dict[str, Skill] = {}
-        # H350 — why the last generate_skill refused its document (empty when it did not).
-        self.last_generation_problems: list = []
-        # H507 — what the last generated skill's code looks like (warn-only).
-        self.last_generation_warnings: list = []
-        # H330 — why the last approve_generated_skill refused at the action kernel
-        # ("kernel_denied" / "kernel_error"; empty when it did not).
-        self.last_approval_refusal: str = ""
         # H330 — the ``skill.generation`` kernel gate a generated skill and its promotion
         # cross (acquisition.promotion.make_skill_generation_kernel_gate). None binds the
         # live hub's kernel at call time; the action-auth matrix injects its own.
@@ -1126,9 +1204,10 @@ class SkillLoader:
         through here. H349: ``more`` counts further kinds in the same write — a
         ``skill_view`` served in full is ``view`` and ``use``. Best-effort like that hook:
         no sidecar attached, or a broken one, is a no-op and never fails the call that
-        asked."""
+        asked. The sidecar is by name, so a project's skill (H343) is not counted: the row
+        belongs to the installed skill of that name."""
         store = self._usage
-        if store is None:
+        if store is None or name in self.project_names:
             return
         try:
             store.bump(name, kind, *more)
@@ -1146,6 +1225,31 @@ class SkillLoader:
         except Exception:
             logger.warning("Skill approval revoke failed for %s", path, exc_info=True)
             return False
+
+    def prescan(self) -> None:
+        """H343 — score, off the event loop and several at a time, every skill the next
+        :meth:`discover` would load and that is not scored yet. Never raises: what could
+        not be scored is held by the load itself."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        from . import load_check
+
+        def _score(path: Path) -> None:
+            try:
+                load_check.report_for(path, signing.source_snapshot(path))
+            except Exception:
+                logger.debug("skill at %s was not scored ahead of its load", path, exc_info=True)
+
+        try:
+            folders = [folder for root in skill_roots() if root.is_dir() for folder in sorted(root.iterdir())
+                       if (folder / "SKILL.md").is_file() and not (folder / "PENDING_REVIEW").exists()
+                       and _is_external_skill(folder, discovery_root=root)]
+        except OSError:
+            logger.warning("the skill folders could not be listed for the package check", exc_info=True)
+            return
+        if folders and not safe_mode.enabled():
+            with ThreadPoolExecutor(max_workers=min(4, len(folders))) as pool:
+                list(pool.map(_score, folders))
 
     def discover(self, *, staging: bool = False, declared_lists: dict | None = None):
         """Discover skills. A staging pass builds a private candidate registry.
@@ -1231,7 +1335,10 @@ class SkillLoader:
         previous = self.skills.get(name)
         if previous is not None and Path(previous.path) != Path(skill.path):
             same_tree = Path(previous.path).parent == Path(skill.path).parent
-            (logger.warning if same_tree else logger.info)(
+            from .transfer import org_label
+
+            org_shared = org_label(skill.path) or org_label(previous.path)      # H345
+            (logger.warning if same_tree or org_shared else logger.info)(
                 "Skill name '%s' from %s replaces the one from %s", name, skill.path, previous.path)
         self.skills[name] = skill
         # H349: the registry slot is the one place every installed skill passes. A
@@ -1252,7 +1359,10 @@ class SkillLoader:
         if not skill_file.exists():
             return
 
-        external = _is_external_for_loader(
+        from . import load_check
+
+        stamp = load_check.disk_stamp(path)
+        external = bool(self.project_root) or _is_external_for_loader(
             path,
             discovery_root=discovery_root,
             approval_store=self._approval_store,
@@ -1280,6 +1390,12 @@ class SkillLoader:
 
         snapshot_manifest = snapshot.read_bytes("SKILL.md") if snapshot else None
         manifest = self._parse_manifest(skill_file, source_bytes=snapshot_manifest)
+        from .transfer import org_label
+
+        shared = org_label(path)
+        if shared:
+            # H345: whose skill this is, wherever its description is shown.
+            manifest["description"] = f"{shared} {manifest.get('description', '')}".strip()
         name = manifest.get("name", path.name)
         lists = getattr(self, "_load_lists", None)
         if not load_set.permits("skills", name, path.name, lists=lists):
@@ -1297,6 +1413,8 @@ class SkillLoader:
         skill = Skill(name, path, manifest)
         skill.source_fingerprint = snapshot.fingerprint if snapshot is not None else None
         skill.external = bool(external)
+        skill.project = self.project_root
+        skill.disk_stamp = stamp
         if self._usage is not None:
             store = self._usage
             skill.usage_hook = lambda n, kind: store.bump(n, kind)
@@ -1316,6 +1434,7 @@ class SkillLoader:
             skill.trusted = False
             skill.sandboxed = True
             skill.signature_reason = "source-snapshot-invalid"
+            skill.hold = load_check.CHANGED if self._approval_store.tracks_path(path) else ""   # SW-04
             self._register(name, skill)
             logger.warning(
                 "Skill '%s' source was not a stable regular-file snapshot — "
@@ -1345,11 +1464,26 @@ class SkillLoader:
             snapshot,
         )
         skill.owner_vouched = bool(external_import_allowed)
+        if external:
+            # H343 — bytes nobody has scored yet (an edit, a pull, a folder copied in) are
+            # scored before any of them loads.
+            checked = load_check.check(
+                path, snapshot, vouched=skill.owner_vouched,
+                approved_before=self._approval_store.tracks_path(path), project=bool(self.project_root))
+            skill.scan, skill.hold = checked.report, checked.hold
+            if skill.hold:
+                skill.sandboxed = True
+                self._register(name, skill)
+                logger.warning("Skill '%s' is not loaded: %s", name, load_check.HOLD_TEXT[skill.hold])
+                return
         skill.view_files = _view_files(snapshot)
         if py_exists and ((require_signed and not skill.trusted) or not external_import_allowed):
             # Strict mode: refuse to exec untrusted code in-process. The skill is
             # flagged sandboxed; the HUD/executor can run it via the Sandbox.
             skill.sandboxed = True
+            if external and not self.project_root:      # a project's skill has a review of its own
+                # H647: it waits where the owner reviews skills, instead of being absent with no word.
+                skill.hold, skill.view_files = load_check.UNAPPROVED, {}
             if not external_import_allowed:
                 logger.warning(
                     "External skill '%s' is %s without owner approval — module NOT "
@@ -1555,10 +1689,14 @@ class SkillLoader:
 
         A bare command word is matched only against skills that run on this host (H328),
         so one for another OS never takes a word a supported skill also declares; named
-        as ``skill:<name>``, it is still found, and ``Skill.execute`` says why it refuses."""
+        as ``skill:<name>``, it is still found, and ``Skill.execute`` says why it refuses.
+
+        A skill whose command words are ordinary words (pause, play) decides itself what is
+        meant for it: see :func:`_plain_request`. Only a bare command word runs without asking."""
         from .visibility import host_platforms, readiness
 
-        text = text.strip().lower()
+        written = text.strip()
+        text = written.lower()
 
         skill_match = re.match(r"skill:(\w+)\s+(.+)$", text)
         if skill_match:
@@ -1568,6 +1706,8 @@ class SkillLoader:
         runnable = [(name, skill) for name, skill in self.skills.items()
                     if readiness(skill, host=host)[0] == "ready"]
         for name, skill in runnable:
+            if hasattr(skill.module, "plain_request"):
+                continue
             for cmd_meta in skill.commands_meta:
                 cmd_name = cmd_meta.get("command") if isinstance(cmd_meta, dict) else None
                 if not isinstance(cmd_name, str) or not cmd_name:
@@ -1585,6 +1725,10 @@ class SkillLoader:
                 if text.strip() == cmd_name:
                     return (name, cmd_name, "")
 
+        for name, skill in runnable:
+            asked = _plain_request(skill, written)
+            if asked is not None:
+                return (name, *asked)
         return None
 
     def generate_skill(self, *args, procedure_agents: Sequence[str] | None = None,
@@ -1595,6 +1739,7 @@ class SkillLoader:
             self._creation_undo = None
             self._generation_reserved_dir = None
             self._generation_reserved_identity = None
+            record = self._generation_record = contextlib.ExitStack()
             try:
                 return self._generate_skill(*args, procedure_agents=procedure_agents,
                                             procedure_request=procedure_request, **kwargs)
@@ -1628,6 +1773,7 @@ class SkillLoader:
                                        exc_info=True)
                 raise
             finally:
+                record.close()
                 self._generation_reserved_dir = None
                 self._generation_reserved_identity = None
 
@@ -1755,13 +1901,23 @@ class SkillLoader:
         # H330 — writing a skill folder crosses the skill.generation kernel gate before it
         # exists (a halt or the autonomy policy stops it); the CDX-8 quarantine below is
         # the owner's floor, so a QUEUE proceeds to it.
-        refused = self._generation_kernel_refusal(
-            {"action": "generate", "agent": agent_id, "name": skill_name, "command_name": cmd,
-             "quarantined": True, "risk_tier": 1, "reversible": True},
-            title="Generate a skill (quarantined for review)")
-        if refused:
-            logger.warning("Skill generation refused by the action kernel (%s): %s", refused, skill_name)
+        # H332 — the same crossing carries the package scan's report, and a dangerous
+        # document is refused there. The code beside it is this method's fixed template;
+        # approval scores the whole folder.
+        from . import package_scan
+
+        try:
+            admission = package_scan.admit(
+                package_scan.files_of({"SKILL.md": skill_md.encode("utf-8", "replace")}), name=skill_name,
+                source=f"agent:{agent_id}", trust=package_scan.AGENT_CREATED,
+                gate=lambda scanned: self._generation_kernel_refusal(
+                    {"action": "generate", "agent": agent_id, "name": skill_name, "command_name": cmd,
+                     "quarantined": True, "risk_tier": 1, "reversible": True, **scanned},
+                    title="Generate a skill (quarantined for review)"))
+        except package_scan.PackageRefused as exc:
+            logger.warning("Skill generation refused (%s): %s", exc.reason, skill_name)
             return None
+        self._generation_record.callback(admission.close)      # settled below when the folder stands
         # H20.5 / H349 — provenance, decided now and written before the manifest exists: a
         # fresh row with the sticky agent marker and who wrote the skill (``write_origin``:
         # the learning loop and the background review are curated, a skill the model wrote
@@ -1778,6 +1934,14 @@ class SkillLoader:
         # name. A held name is never generated onto, and its row is not touched.
         if title in self.skills or name_holder(title, except_dir=skill_dir, registry=self.skills) is not None:
             logger.info("A skill named %r is already installed; skipping generation", title)
+            return None
+        # H346: recorded from before the folder exists until it is quarantined and loaded.
+        try:
+            self._generation_record.enter_context(mutation_ledger.mutation(
+                skill_dir, "generate", actor=f"agent:{agent_id}", origin=write_origin, skill=title,
+                approvals=self._approval_store))
+        except mutation_ledger.SkillLedgerError:
+            logger.warning("Skill generation refused: the skill ledger could not record it", exc_info=True)
             return None
         # Reserve the destination before touching its provenance or its files.
         try:
@@ -1882,6 +2046,7 @@ def register(skill):
                 + (f"source_excerpt_for_review_only={review_excerpt}\n" if review_excerpt else ""),
                 encoding="utf-8",
             )
+        admission.placed()
         self._load_skill(skill_dir)
         from ..code_guidance import scan_tree
 
@@ -1904,7 +2069,8 @@ def register(skill):
     def approve_generated_skill(self, name: str, expected_fingerprint: str | None = None) -> bool:
         """Persist an owner approval outside the skill tree, then activate it.
 
-        Pending generated skills and quarantined legacy approvals are eligible.
+        Pending generated skills, quarantined legacy approvals and a skill whose files
+        changed since its approval are eligible.
         The legacy in-tree marker can identify a re-approval candidate but never
         authorizes import by itself.
         """
@@ -1927,7 +2093,7 @@ def register(skill):
         registered = next(
             (
                 skill
-                for skill in self.skills.values()
+                for skill in list(self.skills.values())
                 if Path(getattr(skill, "path", "")).resolve() == skill_dir.resolve()
             ),
             None,
@@ -1938,7 +2104,12 @@ def register(skill):
             and registered.sandboxed
             and _is_external_skill(skill_dir)
         )
-        if not pending_marker.exists() and not legacy_reapproval:
+        # H343 — a skill whose files changed after its approval is up for review again; SW-04 —
+        # also before a message or a reload has held it.
+        # H342 — and so is one that is used as a page, whose own scripts nobody has approved.
+        held = (bool(registered is not None and (registered.hold or unapproved_scripts(registered)))
+                or self.changed_since_approval(skill_dir))
+        if not pending_marker.exists() and not legacy_reapproval and not held:
             return False
         if not isinstance(expected_fingerprint, str) or not expected_fingerprint.startswith("sha256:"):
             self.last_approval_refusal = "review_fingerprint_required"
@@ -1965,36 +2136,78 @@ def register(skill):
         # action: it crosses the skill.generation kernel gate (on top of admin_guard and
         # the contract) before anything is signed. A DENY or a failing gate leaves the skill
         # quarantined; a QUEUE is this owner's own decision.
-        refused = self._generation_kernel_refusal(
-            {"action": "approve", "agent": "owner", "name": skill_dir.name, "command_name": name,
-             "requested_by": "owner", "risk_tier": 3, "reversible": True, "approval_mode": "owner"},
-            title="Approve a generated skill (make it executable)")
-        if refused:
+        # H332 — the crossing carries a scan of the folder as it is now: a skill quarantined
+        # before the scan existed, or edited since, is not made executable when it is
+        # dangerous, whatever the owner's review said.
+        from . import package_scan
+
+        try:
+            files, odd = self._reviewable_files(skill_dir)
+            admission = package_scan.admit(
+                files, odd=odd, name=skill_dir.name, source="approval", trust=package_scan.OWNER_REVIEWED,
+                gate=lambda scanned: self._generation_kernel_refusal(
+                    {"action": "approve", "agent": "owner", "name": skill_dir.name, "command_name": name,
+                     "requested_by": "owner", "risk_tier": 3, "reversible": True, "approval_mode": "owner",
+                     **scanned},
+                    title="Approve a generated skill (make it executable)"))
+        except OSError as exc:
+            refused = exc.reason if isinstance(exc, package_scan.PackageRefused) else "reviewed_source_unavailable"
             self.last_approval_refusal = refused
-            logger.warning("Generated skill '%s' not approved: the action kernel said %s", name, refused)
+            logger.warning("Generated skill '%s' not approved: %s", name, refused)
             return False
         try:
-            current = signing.source_snapshot(skill_dir)
-            if current.fingerprint != expected_fingerprint:
-                self.last_approval_refusal = "reviewed_source_changed"
-                return False
-            signing.sign_skill(skill_dir, snapshot=current)
-            if signing.source_snapshot(skill_dir).fingerprint != expected_fingerprint:
-                self.last_approval_refusal = "reviewed_source_changed"
-                return False
-            self._approval_store.approve(skill_dir, snapshot=current)
+            with mutation_ledger.mutation(skill_dir, "approve", actor="owner", approvals=self._approval_store):
+                current = signing.source_snapshot(skill_dir)
+                if current.fingerprint != expected_fingerprint:
+                    self.last_approval_refusal = "reviewed_source_changed"
+                    return False
+                signature = signing.sign_skill(skill_dir, snapshot=current)
+                if signing.source_snapshot(skill_dir).fingerprint != expected_fingerprint:
+                    self.last_approval_refusal = "reviewed_source_changed"
+                    return False
+                self._approval_store.approve(skill_dir, snapshot=current)
+                admission.placed("approved", signature=signature)
+                legacy_marker.unlink(missing_ok=True)
+                pending_marker.unlink(missing_ok=True)
+        except mutation_ledger.SkillLedgerError:
+            self.last_approval_refusal = "ledger_unavailable"
+            return False
         except OSError:
             self.last_approval_refusal = "reviewed_source_unavailable"
             return False
-        legacy_marker.unlink(missing_ok=True)
-        pending_marker.unlink(missing_ok=True)
+        finally:
+            admission.close()
         self._load_skill(skill_dir)
+        # SW-04: a changed skill may have a new name; the copy under the old one is replaced too.
+        mine = {key: skill for key, skill in list(self.skills.items()) if Path(getattr(skill, "path", "")) == skill_dir}
+        if any(skill.source_fingerprint == expected_fingerprint for skill in mine.values()):
+            for key, skill in mine.items():
+                if skill.source_fingerprint != expected_fingerprint:
+                    self.skills.pop(key, None)
         if safe_mode.enabled():
             # H275: _load_skill left it out, since it did not ship; it loads on a normal boot.
             logger.info("Generated skill '%s' approved; it loads on the next normal boot (safe mode)", name)
         else:
             logger.info("Generated skill '%s' approved + activated", name)
         return True
+
+    def changed_since_approval(self, path: Path) -> bool:
+        """Whether the owner approved the skill in ``path`` once and its files, as they are on
+        disk now, are not the approved ones (and not signed with this hub's key either). A copy
+        that was loaded before the change stays registered until the next turn, so this reads
+        the folder, not the registry. Files that cannot be read count as changed: nobody can
+        say they are the same. A folder that is gone holds nothing to review."""
+        path = Path(path)
+        if (path / "PENDING_REVIEW").exists() or not self._approval_store.tracks_path(path):
+            return False
+        try:
+            if not path.is_dir():
+                return False
+            snapshot = signing.source_snapshot(path)
+            _, reason = signing.verify_skill(path, snapshot=snapshot)
+        except (OSError, ValueError):
+            return True
+        return not _external_skill_may_import(path, reason, self._approval_store, snapshot)
 
     # ── H331: the owner reads a quarantined skill whole, and can discard it ──────────
 
@@ -2003,11 +2216,22 @@ def register(skill):
     REVIEW_FILE_CHARS = 64 * 1024
     REVIEW_TOTAL_CHARS = 512 * 1024
 
+    @staticmethod
+    def _reviewable_files(skill_dir: Path):
+        """What the package scan reads of a quarantined skill (H332): every file, control
+        files too, except the quarantine note, which approval deletes."""
+        from . import package_scan
+
+        files, odd = package_scan.tree_files(skill_dir)
+        return [item for item in files if item[0] != "PENDING_REVIEW"], odd
+
     def _pending_skill_dir(self, name: str) -> Optional[Path]:
         """The folder of the quarantined skill ``name`` (its registry name or its on-disk
         slug), or None when no such skill awaits review. Only a real folder directly under
-        a discovery root (the shipped tree or the owner's) holding a plain ``PENDING_REVIEW``
-        qualifies, so neither a crafted name nor a symlink reaches outside the skills trees."""
+        a discovery root (the shipped tree or the owner's) holding a plain ``PENDING_REVIEW``,
+        one the load check holds (H343), one with scripts nobody approved (H342) or one whose
+        approved files changed since (:meth:`changed_since_approval`), qualifies, so neither a crafted name nor a
+        symlink reaches outside the skills trees."""
         name = str(name or "")
         if not name or name in {".", ".."} or any(c in name for c in ("/", "\\", "\x00")):
             return None
@@ -2023,7 +2247,9 @@ def register(skill):
                 if skill_dir.is_symlink() or not skill_dir.is_dir():
                     continue
                 marker = skill_dir / "PENDING_REVIEW"
-                if marker.is_symlink() or not marker.is_file():
+                if marker.is_symlink() or not (marker.is_file() or self._held_at(skill_dir)
+                                               or self._scripts_unapproved_at(skill_dir)
+                                               or self.changed_since_approval(skill_dir)):
                     continue
                 parent = skill_dir.resolve().parent
                 if any(parent == root.resolve() for root in roots):
@@ -2032,6 +2258,15 @@ def register(skill):
                 continue
         return None
 
+    def _held_at(self, folder: Path) -> str:
+        """Why the load check holds the skill registered at ``folder`` (H343), or ``""``."""
+        return next((s.hold for s in list(self.skills.values())
+                     if Path(getattr(s, "path", "")) == folder and getattr(s, "hold", "")), "")
+
+    def _scripts_unapproved_at(self, folder: Path) -> bool:
+        return any(unapproved_scripts(s) for s in list(self.skills.values())
+                   if Path(getattr(s, "path", None) or "") == folder)
+
     def pending_skill_detail(self, name: str) -> Optional[dict]:
         """Everything a quarantined skill would run, as the owner reviews it before approval
         (H331): every file of its folder with its text (SKILL.md first, then the code and
@@ -2039,64 +2274,34 @@ def register(skill):
         code-guidance findings. Bounded per file and in all; a file cut short, binary, a
         link or left out says so. None when ``name`` awaits no review."""
         skill_dir = self._pending_skill_dir(name)
-        if skill_dir is None:
-            return None
+        return self.review_detail(skill_dir) if skill_dir is not None else None
+
+    def review_detail(self, skill_dir: Path) -> dict:
+        """:meth:`pending_skill_detail` of the skill folder ``skill_dir``."""
         try:
             snapshot = signing.source_snapshot(skill_dir)
         except OSError:
             snapshot = None
-        captured = {item.relative_path: item.content for item in snapshot.files} if snapshot else {}
-        paths = ([skill_dir / rel for rel in sorted(captured)] if snapshot is not None
-                 else sorted(skill_dir.rglob("*")))
-        files: list[dict] = []
-        shown = 0
-        more = 0
-        for path in paths:
-            rel = path.relative_to(skill_dir).as_posix()
-            if rel == "PENDING_REVIEW" or (path.is_dir() and not path.is_symlink()):
-                continue
-            if len(files) >= self.REVIEW_MAX_FILES:
-                more += 1
-                continue
-            entry: dict = {"path": rel, "text": None}
-            if path.is_symlink():
-                entry["symlink"] = True
-                files.append(entry)
-                continue
-            if snapshot is not None:
-                raw = captured[rel]
-            else:
-                try:
-                    raw = path.read_bytes()
-                except OSError:
-                    entry["unreadable"] = True
-                    files.append(entry)
-                    continue
-            entry["size"] = len(raw)
-            entry["sha256"] = hashlib.sha256(raw).hexdigest()
-            try:
-                text = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                entry["binary"] = True
-                files.append(entry)
-                continue
-            room = max(0, min(self.REVIEW_FILE_CHARS, self.REVIEW_TOTAL_CHARS - shown))
-            entry["text"] = text[:room]
-            entry["truncated"] = len(text) > room
-            shown += len(entry["text"])
-            files.append(entry)
-        files.sort(key=lambda f: (f["path"] != "SKILL.md", f["path"]))
+        files, more = readable.bounded(
+            _review_entries(skill_dir, snapshot, skip=lambda rel: rel == "PENDING_REVIEW"),
+            max_files=self.REVIEW_MAX_FILES, file_chars=self.REVIEW_FILE_CHARS,
+            total_chars=self.REVIEW_TOTAL_CHARS)
+        changed = self.changed_since_approval(skill_dir)
         try:
             note = (skill_dir / "PENDING_REVIEW").read_text(encoding="utf-8", errors="replace")[:4096]
         except OSError:
-            note = ""
-        from ..code_guidance import scan_tree
+            from .load_check import CHANGED, HOLD_TEXT
+
+            note = HOLD_TEXT.get(self._held_at(skill_dir) or (CHANGED if changed else ""), "")
+        from . import package_scan
+        from .install_preview import shown_privileges
 
         try:
-            warnings = scan_tree(skill_dir)
+            scanned, odd = self._reviewable_files(skill_dir)
+            scan = package_scan.review(scanned, odd=odd)
         except Exception:
-            logger.warning("code guidance for pending skill %s failed", skill_dir.name, exc_info=True)
-            warnings = []
+            logger.warning("the package scan of pending skill %s failed", skill_dir.name, exc_info=True)
+            scan = None
         registered = next((n for n, s in self.skills.items() if Path(getattr(s, "path", "")) == skill_dir), None)
         skill = self.skills.get(registered) if registered else None
         return {
@@ -2105,10 +2310,55 @@ def register(skill):
             "description": str(getattr(skill, "description", "") or "") if skill is not None else "",
             "agents": list(getattr(skill, "agents", []) or []) if skill is not None else [],
             "review_note": note,
+            "changed_since_approval": changed,
             "files": files,
             "more_files": more,
-            "warnings": warnings,
+            "warnings": _code_warnings(skill_dir),
+            "scan": scan,
+            "privileges": shown_privileges(skill_dir),      # H647: what it may do or needs
             "fingerprint": snapshot.fingerprint if snapshot is not None else None,
+        }
+
+    def installed_skill_detail(self, name: str) -> Optional[dict]:
+        """One installed skill as the Skills page opens it (H147): its files as text, the
+        fingerprint an edit is checked against, and whether a batch would take an edit of it
+        now (``not_editable`` is the batch's own refusal). Files and fingerprint come from
+        one read of the folder. None when no skill of that name is loaded."""
+        from .batch import edit_refusal
+
+        skill = self.skills.get(name)
+        if skill is None:
+            return None
+        path = Path(skill.path)
+        try:
+            snapshot = signing.source_snapshot(path)
+        except OSError:
+            snapshot = None
+        files, more = readable.bounded(_review_entries(
+            path, snapshot, skip=lambda rel: signing._excluded_source_path(Path(rel))))
+        refusal = edit_refusal(name, self)
+        try:
+            gate = self.catalog_gate(skill)
+        except Exception:
+            logger.warning("whether %s is offered could not be read", name, exc_info=True)
+            gate = "unknown"
+        return {
+            "name": name,
+            "folder": path.name,
+            "description": str(skill.description or ""),
+            "version": str(skill.version or ""),
+            "agents": list(skill.agents or []),
+            "commands": skill.commands_meta,
+            "offered": gate == "",
+            "not_offered": gate,
+            "files": files,
+            "more_files": more,
+            "warnings": _code_warnings(path),
+            "fingerprint": snapshot.fingerprint if snapshot is not None else None,
+            "editable": refusal is None and snapshot is not None,
+            # A skill whose name alone stops an edit can still be uninstalled here.
+            "removable": snapshot is not None and (refusal is None or refusal["reason"] == "skill_batch_invalid_skill_md"),
+            "not_editable": refusal,
         }
 
     def pending_skill_fingerprint(self, name: str) -> str | None:
@@ -2140,7 +2390,8 @@ def register(skill):
         while dest.exists():
             suffix += 1
             dest = archive / f"{skill_dir.name}-{stamp}-{suffix}"
-        shutil.move(str(skill_dir), str(dest))
+        with mutation_ledger.mutation(skill_dir, "discard", actor="owner", approvals=self._approval_store):
+            shutil.move(str(skill_dir), str(dest))
         for key in [k for k, s in list(self.skills.items()) if Path(getattr(s, "path", "")) == skill_dir]:
             del self.skills[key]
             # H349: rejected for good (the discard archive is never loaded again), pinned or
@@ -2152,11 +2403,22 @@ def register(skill):
         return dest
 
     def sign_skill(self, name: str) -> Optional[str]:
-        """Sign an already-discovered skill in place; re-verify it. (H12.1)"""
+        """Sign an already-discovered skill in place; re-verify it. (H12.1) None for an
+        unknown skill, and for one the package check calls dangerous or cannot score."""
         skill = self.skills.get(name)
         if skill is None:
             return None
-        line = signing.sign_skill(skill.path)
+        from . import load_check, package_scan
+
+        try:
+            report = load_check.report_for(Path(skill.path), signing.source_snapshot(Path(skill.path)))
+        except Exception:
+            report = None
+        if report is None or report["verdict"] == package_scan.DANGEROUS:
+            logger.warning("Skill '%s' is not signed: the package check refuses it or could not run", name)
+            return None
+        with mutation_ledger.mutation(skill.path, "sign", actor="owner", approvals=self._approval_store):
+            line = signing.sign_skill(skill.path)
         # Load it again, so its trust, its vouch and what skill_view serves all describe
         # the bytes just signed, not the ones seen at start (review-H318 n-1).
         self._load_skill(Path(skill.path), discovery_root=Path(skill.path).parent)
@@ -2192,6 +2454,24 @@ def register(skill):
             "key_missing": reason == "algo-mismatch" and signing._signing_key() is None,
             "snapshot": snapshot,
         }
+
+    def vouches(self, skill: "Skill", snapshot: signing.SkillSourceSnapshot) -> bool:
+        """H342 — whether ``snapshot``, bytes just read from the skill's folder, are the ones
+        that were loaded and are still the product's own or vouched for by the owner (an
+        approval or a signature with the hub's key), so that a script among them may be given
+        the skill's values. Asked again at each run: an approval can be withdrawn after a load."""
+        path = Path(skill.path)
+        if snapshot.fingerprint != skill.source_fingerprint or (path / "PENDING_REVIEW").exists():
+            return False
+        try:
+            trusted, reason = signing.verify_skill(path, snapshot=snapshot)
+            if signing.require_signed() and not trusted:
+                return False
+        except (OSError, ValueError, signing.SkillSigningMisconfigured):
+            return False
+        if not skill.external:
+            return _snapshot_matches_bundled(snapshot, path.name)
+        return _external_skill_may_import(path, reason, self._approval_store, snapshot)
 
     def restore_standing(self, path: Path, standing: dict, snapshot=None) -> None:
         """Give an approved patch's bytes the standing the replaced bytes had: re-sign what
@@ -2230,6 +2510,12 @@ def register(skill):
         return [s for s in self.skills.values() if agent_id in s.agents or "all" in s.agents]
 
     @staticmethod
+    def of_another_agent(skill: "Skill", agent_id: Optional[str]) -> bool:
+        """Whether ``skill`` declares the agents it is for and ``agent_id`` is not one of them."""
+        declared = [a for a in skill.agents if isinstance(a, str) and a.strip()]
+        return bool(agent_id and declared and agent_id not in declared and "all" not in declared)
+
+    @staticmethod
     def catalog_gate(skill: "Skill", agent_id: Optional[str] = None, *, switches: Optional[dict] = None,
                      visibility: Optional[dict] = None) -> str:
         """Why ``skill`` is not advertised to ``agent_id`` ("" when it is): ``disabled``
@@ -2253,8 +2539,7 @@ def register(skill):
         reason = str(getattr(skill, "signature_reason", "") or "")
         if not getattr(skill, "trusted", False) and reason not in CATALOG_TOLERATED_UNTRUSTED_REASONS:
             return "untrusted"
-        declared = [a for a in skill.agents if isinstance(a, str) and a.strip()]
-        if agent_id and declared and agent_id not in declared and "all" not in declared:
+        if SkillLoader.of_another_agent(skill, agent_id):
             return "agent"
         host = (visibility or {}).get("host")
         if skill_visibility.readiness(skill, host=host)[0] != "ready":
@@ -2375,6 +2660,8 @@ def register(skill):
                 # the row was capped.
                 args = _catalog_text(args, chars)
                 description = _catalog_text(description, chars)
+                if getattr(skill, "project", ""):
+                    description = f"[project] {description}"
                 rendered = f"{command} <{args}>" if args else command
                 # Scan the row as ``Agent.build_prompt`` will render it, so no field can be
                 # the one that is not looked at — and scan it as written AND over every
@@ -2443,6 +2730,7 @@ def register(skill):
                 json.dumps(getattr(skill, "manifest", {}), sort_keys=True, default=str),
                 bool(getattr(skill, "trusted", False)), str(getattr(skill, "signature_reason", "") or ""),
                 bool(getattr(skill, "sandboxed", False)),
+                *([skill.project] if getattr(skill, "project", "") else []),
             ])
         return hashlib.sha256(json.dumps([INDEX_FORMAT, rows], sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -2545,7 +2833,7 @@ def register(skill):
                 skill_visibility.note_hidden(skill, gate)
             if gate:
                 continue
-            label = _catalog_text(skill.name, 64)
+            label = self._index_label(skill)
             category, row = self._index_row(skill, chars)
             flags = quarantine.detect_injection_normalized(f"{category}: {row}")
             if not label or flags:
@@ -2582,9 +2870,15 @@ def register(skill):
         return INDEX_NAMES_ONLY_NOTES[0 if "skill_view" in offered else 1]
 
     @staticmethod
+    def _index_label(skill: "Skill") -> str:
+        """A skill's name in the index; one of the session's project says so (H343)."""
+        label = _catalog_text(skill.name, 64)
+        return f"{label} [project]" if label and getattr(skill, "project", "") else label
+
+    @staticmethod
     def _index_row(skill: "Skill", chars: int) -> tuple[str, str]:
         """A skill's category and its index row (name, description, commands), as rendered."""
-        label = _catalog_text(skill.name, 64)
+        label = SkillLoader._index_label(skill)
         description = _catalog_text(skill.description, chars)
         commands = []
         for meta in skill.commands_meta:
@@ -2621,7 +2915,7 @@ def register(skill):
                 continue
             category, row = self._index_row(skill, chars)
             by_row.setdefault(row, (category, name))
-            by_label.setdefault((category, _catalog_text(skill.name, 64)), name)
+            by_label.setdefault((category, self._index_label(skill)), name)
         # H389: under the coding posture a non-coding category must be names only, under
         # the general posture none may be, and the note closes the index iff one is.
         demoted = self._index_demoted(seen)

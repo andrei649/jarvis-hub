@@ -6,8 +6,9 @@ keyboard card for a blocked task, and parse the callback_data when the user
 taps a button. The TelegramChannel uses these; keeping them pure makes the
 decision UX testable without a live bot.
 
-Four responses map onto the ambient-agent canon (accept / edit / respond /
-ignore) surfaced as Aprob / Editez / Resping / Amân.
+The card itself can show the whole request, refuse it or defer it (Arată cererea /
+Resping / Amân). Approving happens under the shown request (``card_prompts``), bound to
+exactly that request.
 """
 
 from __future__ import annotations
@@ -15,18 +16,26 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Optional, Tuple
+
+from agents.core import owner_clock
 
 # callback_data prefix; Telegram limits callback_data to 64 bytes.
 CALLBACK_PREFIX = "aut"
 
-# action → (button label, mapped status verb)
+# action → label. Refusing and deferring need no more than the card says, so they are its
+# buttons. ``accept`` and ``edit`` (which never edited: it approved as it was) are only on
+# cards sent before H065: a tap on one shows the request, see :func:`shown_first`.
 DECISION_ACTIONS = {
     "accept": "✅ Aprob",
     "edit": "✏️ Editez",
     "reject": "❌ Resping",
     "defer": "🕓 Amân",
 }
+
+#: The actions that approve a task without naming the exact request that was read.
+UNBOUND_APPROVALS = frozenset({"accept", "edit"})
 
 _TIER_LABELS = {0: "read-only", 1: "reversibil", 2: "extern", 3: "ireversibil/bani"}
 _OWNER_ONCE_DATA = re.compile(r"\Aaut1:([0-9a-f]{32}):([ar])\Z")
@@ -66,6 +75,7 @@ def build_consent_card(task, offer, nonce: str) -> dict:
         scanner = SecretScanner()
         redacted_target = scanner.redact(target)
         redacted_command = scanner.redact(command)
+        from .terminal_risk import classify
         if (type(redacted_target) is not str or type(redacted_command) is not str
                 or len(redacted_target) > 96 or len(redacted_command) > 24_000):
             raise ValueError("consent redaction exceeded delivery budget")
@@ -77,6 +87,7 @@ def build_consent_card(task, offer, nonce: str) -> dict:
             "Session: this session and matching reviewed target. Always: matching future sessions where the category permits it.",
             "Session-only categories remain session-only. Deny runs nothing.",
             "Warnings: " + "; ".join(categories),
+            "Risk: " + classify(command)["summary"],
             "Target: " + redacted_target,
             "Command: " + redacted_command,
             f"Pending identical requests in this offer: {len(offer.member_ids)}",
@@ -115,6 +126,7 @@ def build_owner_once_card(task, nonce: str) -> dict:
         raise ValueError("owner-once terminal request is malformed or oversized")
 
     from ..security.scanner import SecretScanner
+    from .terminal_risk import classify
 
     scanner = SecretScanner()
 
@@ -131,6 +143,7 @@ def build_owner_once_card(task, nonce: str) -> dict:
         f"⚠️ Guardian denied terminal request #{t['id']}.",
         "Approve this exact request once, or keep it denied.",
         "Tool: terminal_run",
+        f"Risk: {classify(args['command'])['summary']}",
         f"Target: {preview(args.get('target'), 96)}",
         f"Command: {preview(args.get('command'), 24_000)}",
     ))
@@ -186,6 +199,15 @@ def is_decision_notification_leader(queue, task) -> bool:
     return group is None or group['leader_id'] == task_id
 
 
+def _deadline(value: object) -> str | None:
+    if not value:
+        return None
+    try:
+        return owner_clock.shown(datetime.fromisoformat(str(value).replace("Z", "+00:00")), "%d.%m.%Y %H:%M")
+    except ValueError:
+        return "necunoscut"
+
+
 def build_decision_card(task, *, group: dict | None = None) -> dict:
     """Return a Telegram sendMessage body (text + inline keyboard) for a task.
 
@@ -211,6 +233,13 @@ def build_decision_card(task, *, group: dict | None = None) -> dict:
         lines.append(f"_Rezultat așteptat:_ {_md(str(payload['expected']))}")
     if payload.get("amount"):
         lines.append(f"_Sumă:_ {payload['amount']}")
+    # H065: what silence does, on the card itself. No time limit never means it will run.
+    deadline = _deadline(t.get("approval_deadline_at"))
+    lines.append(f"_Expiră:_ {deadline}. Fără răspuns, nu rulează." if deadline
+                 else "_Fără limită de timp:_ nu rulează până nu răspunzi.")
+    # H065: the card carries a summary, so it approves nothing: the button and the command
+    # show the request argument by argument, and approve exactly what they showed.
+    lines.append(f"_Cererea întreagă, înainte de aprobare:_ butonul de mai jos sau `/approve {t['id']}`")
     # Surface injection taint from untrusted-source tasks (e.g. transcripts) so the
     # human approving sees it — the gate stays human, but now it's informed.
     flags = payload.get("injection_flags") or []
@@ -225,16 +254,25 @@ def build_decision_card(task, *, group: dict | None = None) -> dict:
     except Exception:
         pass
 
-    keyboard = [[
-        {"text": '✅ Aprob o dată' if grouped_leader and action == 'accept' else label,
-         "callback_data": f"{CALLBACK_PREFIX}:{t['id']}:{action}"}
-        for action, label in DECISION_ACTIONS.items()
+    lines.extend(_message_lines(t, "\n".join(lines)))
+
+    keyboard = [[{"text": "🔎 Arată cererea", "callback_data": f"apc:{t['id']}:s"}] + [
+        {"text": label, "callback_data": f"{CALLBACK_PREFIX}:{t['id']}:{action}"}
+        for action, label in DECISION_ACTIONS.items() if action not in UNBOUND_APPROVALS
     ]]
     return {
         "text": "\n".join(lines),
         "parse_mode": "Markdown",
         "reply_markup": {"inline_keyboard": keyboard},
     }
+
+
+def shown_first(data: object) -> object:
+    """What a tap means. A card says what kind of action waits, not all of it, and the
+    request may have changed since: an Approve or Edit tap on an older card shows the
+    request as it now stands, and only that message can approve it (H065)."""
+    parsed = parse_callback_data(data) if type(data) is str else None
+    return f"apc:{parsed[0]}:s" if parsed and parsed[1] in UNBOUND_APPROVALS else data
 
 
 def parse_callback_data(data: str) -> Optional[Tuple[int, str]]:
@@ -254,11 +292,39 @@ def parse_callback_data(data: str) -> Optional[Tuple[int, str]]:
 
 
 # ── helpers ───────────────────────────────────────────────────────
+#: Telegram's bound on one message, in UTF-16 units after its Markdown is read.
+_CARD_UNITS = 4096
+
+
+def _units(text: str) -> int:
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _message_lines(t: dict, card: str) -> list[str]:
+    """The message this task sends and where to (H062). It ends the card, so no line of the
+    message can pass for a line of the card, and a message that does not fit says so."""
+    from .dry_run import outgoing_message
+
+    message = outgoing_message(t)
+    if message is None:
+        return []
+    to, text = message
+    head = f"_Către:_ {_md(to)}\n_Mesajul întreg:_"
+    cut = (f"_Către:_ {_md(to)}\n⚠️ _Doar începutul mesajului; are {len(text)} caractere. "
+           "Citește-l întreg în HUD înainte de a aproba:_")
+    room = _CARD_UNITS - _units(card) - 2
+    if _units(text) <= room - _units(head):
+        return [head, _md(text)]
+    room -= _units(cut)
+    shown = text.encode("utf-16-le", "surrogatepass")[:max(room, 0) * 2].decode("utf-16-le", "ignore")
+    return [cut, _md(shown)]
+
+
 def _as_dict(task) -> dict:
     if isinstance(task, dict):
         return task
     if hasattr(task, "to_dict"):
-        return task.to_dict()
+        return task.to_view() if hasattr(task, "to_view") else task.to_dict()
     return dict(getattr(task, "__dict__", {}))
 
 

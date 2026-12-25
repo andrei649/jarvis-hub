@@ -1,5 +1,7 @@
 /** Local Kanban transport. All ordinary mutations pass through the HUD failure sink. */
-import { apiGet, apiPost, apiPatch, apiDelete, getAdminToken, getToken } from '../../api/client';
+import { apiGet, apiPost, apiPatch, apiPut, apiDelete, editedProfileHeader, getAdminToken, getToken, namedWrite, profileReading } from '../../api/client';
+import { openOwnerSocket } from '../../api/owner-socket';
+import { pageOriginHeaders } from '../../api/page-origin';
 import { appUrl } from '../../base-path';
 import type {
   ActiveWorkersResponse,
@@ -8,6 +10,8 @@ import type {
   BoardImportResult,
   BoardMeta,
   BoardsResponse,
+  DecomposeAnswer,
+  DiagnosticPress,
   HomeChannelsResponse,
   KanbanAssignee,
   KanbanBoard,
@@ -20,15 +24,20 @@ import type {
   KanbanTask,
   KanbanTaskDetail,
   OrchestrationSettings,
+  ReviewAnswer,
+  ReviewStep,
   RunProcessInspection,
+  SwarmPlan,
+  SwarmView,
   TaskEstimate,
 } from './types';
 
+/** What the owner changes in the orchestration settings of the board. */
+export type OrchestrationChange = Partial<Pick<OrchestrationSettings, 'orchestrator_profile' | 'default_assignee' | 'auto_decompose' | 'auto_promote_children'>>;
 const root = '/api/kanban';
+const boardQuery = (slug: string) => (slug ? '?' + new URLSearchParams({ board: slug }) : '');
 export function scopedPath(path: string, slug: string): string {
-  const query = new URLSearchParams();
-  if (slug) query.set('board', slug);
-  return root + path + (query.size ? '?' + query : '');
+  return root + path + boardQuery(slug);
 }
 export const boardPath = (slug: string, archived = false) => {
   const query = new URLSearchParams();
@@ -60,6 +69,7 @@ export const fetchTask = (slug: string, id: string) => apiGet<KanbanTaskDetail>(
 export const fetchProjects = () => apiGet<{projects: KanbanProject[]}>(root + '/projects', { admin: true });
 export const fetchProfiles = () => apiGet<KanbanProfilesResponse>(root + '/profiles', { admin: true });
 export const fetchOrchestration = () => apiGet<OrchestrationSettings>(root + '/orchestration', { admin: true });
+export const saveOrchestration = (change: OrchestrationChange) => apiPut<OrchestrationSettings>(root + '/orchestration', change, { admin: true });
 export const fetchConfig = () => apiGet<KanbanConfig>(root + '/config', { admin: true });
 export const fetchModelOptions = () => apiGet<KanbanModelOptionsResponse>(root + '/model-options', { admin: true });
 export const fetchAssignees = (slug: string) => apiGet<{assignees: KanbanAssignee[]}>(scopedPath('/assignees', slug), { admin: true });
@@ -69,7 +79,7 @@ export const fetchDiagnostics = (slug: string, severity?: string) => apiGet<Boar
 export const fetchHomeChannels = (slug: string, taskId?: string) => apiGet<HomeChannelsResponse>(homeChannelsPath(slug, taskId), { admin: true });
 export const fetchRun = (slug: string, runId: number | string) => apiGet<{run: KanbanRunDetail}>(scopedPath(`/runs/${encodeURIComponent(String(runId))}`, slug), { admin: true });
 export const inspectRun = (slug: string, runId: number | string) => apiGet<RunProcessInspection>(scopedPath(`/runs/${encodeURIComponent(String(runId))}/inspect`, slug), { admin: true });
-export const terminateRun = (slug: string, runId: number | string, reason?: string) => apiPost<{ok?: boolean}>(scopedPath(`/runs/${encodeURIComponent(String(runId))}/terminate`, slug), reason ? { reason } : {}, { admin: true });
+export const terminateRun = (slug: string, runId: number | string, reason?: string) => apiPost<{ok?: boolean; status?: string}>(scopedPath(`/runs/${encodeURIComponent(String(runId))}/terminate`, slug), reason ? { reason } : {}, { admin: true });
 export const fetchLog = (slug: string, id: string) => apiGet<{exists: boolean; content: string}>(scopedPath(`/tasks/${encodeURIComponent(id)}/log`, slug), { admin: true });
 export const createTask = (slug: string, body: Record<string, unknown>) => apiPost<{task: KanbanTask; warning?: string}>(scopedPath('/tasks', slug), body, { admin: true });
 export const patchTask = (slug: string, id: string, body: Record<string, unknown>) => apiPatch(scopedPath(`/tasks/${encodeURIComponent(id)}`, slug), body, { admin: true });
@@ -80,10 +90,14 @@ export const addComment = (slug: string, id: string, body: string, resumeAfterEv
     { body, ...(resumeAfterEvent === undefined ? {} : { resume_after_event: resumeAfterEvent }) }, { admin: true });
 export const addLink = (slug: string, parent_id: string, child_id: string) => apiPost<{ok: boolean; gated: boolean}>(scopedPath('/links', slug), { parent_id, child_id }, { admin: true });
 export const removeLink = (slug: string, parent_id: string, child_id: string) => apiDelete<{ok: boolean}>(unlinkPath(slug, parent_id, child_id), { admin: true });
-export const reassignTask = (slug: string, id: string, body: { profile?: string | null; reclaim_first?: boolean; reason?: string | null }) => apiPost<{ok: boolean; task_id: string; assignee: string | null}>(scopedPath(`/tasks/${encodeURIComponent(id)}/reassign`, slug), body, { admin: true });
+export const reassignTask = (slug: string, id: string, body: { profile?: string | null; reclaim_first?: boolean; expected_run_id?: number; reason?: string | null }) => apiPost<{ok: boolean; task_id: string; assignee: string | null; reclaimed_run_id?: number}>(scopedPath(`/tasks/${encodeURIComponent(id)}/reassign`, slug), body, { admin: true });
+export const reviewTask = (slug: string, id: string, step: ReviewStep) => apiPost<ReviewAnswer>(`/api/kanban/tasks/${encodeURIComponent(id)}/review${boardQuery(slug)}`, step, { admin: true });
 export const reclaimTask = (slug: string, id: string, expectedRunId: number, reason?: string) => apiPost<{ok?: boolean; status?: string}>(scopedPath(`/tasks/${encodeURIComponent(id)}/reclaim`, slug), { expected_run_id: expectedRunId, ...(reason ? { reason } : {}) }, { admin: true });
+export const pressDiagnosticAction = (slug: string, id: string, press: DiagnosticPress) => apiPost<{ok: boolean; said: string; status: string | null}>(`/api/kanban/tasks/${encodeURIComponent(id)}/diagnostic-action${boardQuery(slug)}`, press, { admin: true });
 export const specifyTask = (slug: string, id: string) => apiPost<{ok?: boolean}>(scopedPath(`/tasks/${encodeURIComponent(id)}/specify`, slug), {}, { admin: true });
-export const decomposeTask = (slug: string, id: string) => apiPost<{ok?: boolean; children?: string[]}>(scopedPath(`/tasks/${encodeURIComponent(id)}/decompose`, slug), {}, { admin: true });
+export const decomposeTask = (slug: string, id: string) => apiPost<DecomposeAnswer>(scopedPath(`/tasks/${encodeURIComponent(id)}/decompose`, slug), {}, { admin: true });
+export const createSwarm = (slug: string, plan: SwarmPlan) => apiPost<{ok: boolean; swarm: SwarmView & {created: boolean}}>(`/api/kanban/swarm${boardQuery(slug)}`, plan, { admin: true });
+export const fetchSwarm = (slug: string, rootId: string) => apiGet<{swarm: SwarmView}>(`/api/kanban/swarm/${encodeURIComponent(rootId)}${boardQuery(slug)}`, { admin: true });
 export const estimateDraft = (title: string, body?: string) => apiPost<TaskEstimate>(root + '/estimate', { title, ...(body ? { body } : {}) }, { admin: true });
 export const estimateTask = (slug: string, id: string) => apiPost<TaskEstimate>(scopedPath(`/tasks/${encodeURIComponent(id)}/estimate`, slug), undefined, { admin: true });
 export const subscribeTaskChannel = (slug: string, id: string, platform: string) => apiPost<{ok?: boolean}>(scopedPath(`/tasks/${encodeURIComponent(id)}/home-subscribe/${encodeURIComponent(platform)}`, slug), undefined, { admin: true });
@@ -104,37 +118,34 @@ export interface DispatchResult {
 }
 export const dispatch = (slug: string) => apiPost<DispatchResult>(scopedPath('/dispatch', slug), {}, { admin: true });
 
-export function kanbanEventsUrl(slug: string, since: number): string {
-  const url = new URL(appUrl(root + '/events'), window.location.href);
-  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+export function kanbanEventsQuery(slug: string, since: number): string {
   const query = new URLSearchParams();
   if (slug) query.set('board', slug);
   query.set('since', String(since));
-  url.search = query.toString();
-  return url.toString();
+  return query.toString();
 }
 export type KanbanEventsFrame = { cursor?: number; events?: Array<{id: number; task_id?: string}> };
 export function createKanbanSocket(slug: string, since: number, onFrame: (frame: KanbanEventsFrame) => void, onDisconnect?: () => void) {
-  const token = getAdminToken();
-  const protocols = ['nerva-kanban', ...(token ? [`nerva-admin.${token}`] : [])];
-  const ws = new WebSocket(kanbanEventsUrl(slug, since), protocols);
   let active = true;
-  ws.onclose = () => { if (active) onDisconnect?.(); };
-  ws.onmessage = event => {
-    if (!active) return;
-    try { const frame = JSON.parse(event.data) as KanbanEventsFrame; if (frame && Array.isArray(frame.events)) onFrame(frame); } catch { /* ignore malformed frame */ }
-  };
-  return { close: () => { active = false; ws.close(); }, socket: ws };
+  const close = openOwnerSocket(root + '/events', '/api/kanban/events/ticket', kanbanEventsQuery(slug, since), 'nerva-kanban', ws => {
+    ws.onclose = () => { if (active) onDisconnect?.(); };
+    ws.onmessage = event => {
+      if (!active) return;
+      try { const frame = JSON.parse(event.data) as KanbanEventsFrame; if (frame && Array.isArray(frame.events)) onFrame(frame); } catch { /* ignore malformed frame */ }
+    };
+  }, () => { if (active) onDisconnect?.(); });
+  return { close: () => { active = false; close(); } };
 }
 
 function adminHeaders(): Record<string, string> {
-  const h: Record<string, string> = {};
+  const h: Record<string, string> = pageOriginHeaders();
   if (getAdminToken()) h['X-Admin-Token'] = getAdminToken();
   if (getToken()) h['X-User-Token'] = getToken();
   return h;
 }
 async function checkedFetch(path: string, init: RequestInit): Promise<Response> {
-  const response = await fetch(appUrl(path), { ...init, credentials: 'same-origin', redirect: 'error', cache: 'no-store' });
+  const sent = fetch(appUrl(path), { ...init, credentials: 'same-origin', redirect: 'error', cache: 'no-store' });
+  const response = await (init.method === 'POST' ? namedWrite('POST', path, sent) : sent);
   if (!response.ok) {
     let detail = '';
     try { const body = await response.json() as {detail?: string}; detail = body.detail || ''; } catch { /* non-JSON refusal */ }
@@ -145,7 +156,8 @@ async function checkedFetch(path: string, init: RequestInit): Promise<Response> 
 export async function uploadAttachment(slug: string, id: string, file: File) {
   const body = new FormData();
   body.append('file', file, file.name);
-  const response = await checkedFetch(scopedPath(`/tasks/${encodeURIComponent(id)}/attachments`, slug), { method: 'POST', headers: adminHeaders(), body });
+  await profileReading('POST');
+  const response = await checkedFetch(scopedPath(`/tasks/${encodeURIComponent(id)}/attachments`, slug), { method: 'POST', headers: { ...adminHeaders(), ...editedProfileHeader() }, body });
   return response.json() as Promise<{attachment: {id: number}}>;
 }
 export async function downloadAttachment(slug: string, id: number): Promise<Blob> {

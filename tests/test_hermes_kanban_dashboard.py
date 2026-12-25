@@ -96,8 +96,9 @@ def test_profiles_list_registered_dispatch_agents_read_only(tmp_path, monkeypatc
     assert response.status_code == 200, response.text
     assert response.json() == {
         "profiles": [
-            {"name": name, "is_default": False, "description": "", "description_auto": False}
-            for name in ("frigga", "jarvis", "ultron")
+            {"name": name, "is_default": False, "description": said, "description_auto": False}
+            for name, said in (("frigga", "Family Matriarch"), ("jarvis", "Prime Orchestrator"),
+                               ("ultron", "Security Plus Automation"))      # H469: what a plan routes by
         ],
         "editable": False,
     }
@@ -260,7 +261,9 @@ def test_unbound_effects_and_scope(tmp_path):
     client = _client(tmp_path)
     task_id = client.post("/api/kanban/tasks", json={"title": "safe", "triage": True}).json()["task"]["id"]
     assert client.post("/api/kanban/tasks", json={"title": "unsafe", "workspace_kind": "worktree"}).status_code == 400
-    assert client.post("/api/kanban/tasks", json={"title": "goal", "goal_mode": True}).status_code == 503
+    goal = client.post("/api/kanban/tasks", json={"title": "goal", "goal_mode": True}).json()["task"]
+    unjudged = client.patch(f"/api/kanban/tasks/{goal['id']}", json={"status": "done", "summary": "done"})
+    assert unjudged.status_code == 409 and "no local model" in unjudged.json()["detail"]
     assert client.post(f"/api/kanban/tasks/{task_id}/specify", json={}).status_code == 503
     assert client.post(f"/api/kanban/tasks/{task_id}/reclaim", json={}).status_code == 422
     assert client.post("/api/kanban/boards/import", json={"archive": "/tmp/archive.tar.gz"}).status_code == 403
@@ -500,7 +503,8 @@ def test_task_log_run_inspect_and_terminate_routes(tmp_path, monkeypatch):
 
     terminated_calls = []
 
-    async def recover_interrupted(tid, *, board, expected_run_id, reason):
+    async def recover_interrupted(tid, *, board, expected_run_id, reason, stop_active):
+        assert stop_active is True, "terminate also stops a worker that still runs (H467)"
         terminated_calls.append((tid, board, expected_run_id, reason))
         return {"ok": True, "status": "recovered"}
 

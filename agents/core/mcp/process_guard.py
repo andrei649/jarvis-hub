@@ -1,6 +1,6 @@
 """process_guard.py — stdio MCP children that cannot outlive the hub or each other (H556).
 
-Three pieces, POSIX only (each is a no-op elsewhere):
+Four pieces, POSIX only (each is a no-op elsewhere):
 
 * **Own process group.** Every stdio server starts in a new session
   (``start_new_session=True``), so a launcher such as ``npx`` or ``uvx`` and the server it
@@ -20,9 +20,11 @@ Three pieces, POSIX only (each is a no-op elsewhere):
   ``<data>/mcp_discovery.lock`` while one process connects its saved servers, so two
   processes sharing a data directory do not spawn the same servers at once. Waiting is
   bounded; on timeout the connect goes ahead and says so.
-
-What this does not do: a resident per-child watchdog that kills the group the moment the
-hub dies (Hermes's supervisor). Here the group is stopped at the hub's next start.
+* **Watchdog** (Linux). :func:`arm_watchdog` leaves one small shell beside each group,
+  reading a pipe only the hub holds open. When the hub dies without stopping its servers
+  the pipe closes and the shell stops the group: SIGTERM, five seconds, SIGKILL, each only
+  while the group's leader still has the recorded start time (or is gone while members
+  remain). Where there is no ``/proc`` the group is stopped at the hub's next start.
 """
 
 from __future__ import annotations
@@ -34,7 +36,9 @@ import logging
 import os
 import secrets
 import signal
+import subprocess  # nosec B404 - one fixed /bin/sh script, no caller-supplied text
 import time
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +54,24 @@ GRACE_SECONDS = 5.0
 #: Seconds :func:`discovery_lock` waits for another process before connecting anyway.
 LOCK_WAIT_SECONDS = 30.0
 MAX_RECORDS = 512
+
+
+#: The watchdog's whole program: ``$1`` is the group, ``$2`` its leader's start time.
+_WATCH_SCRIPT = """
+trap '' HUP INT TERM
+ours() {
+  s=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
+  s=${s##*) }; want=$2; set -- $s
+  [ "${20}" = "$want" ]
+}
+read -r _
+ours "$1" "$2" || exit 0
+kill -s TERM -- "-$1" 2>/dev/null || exit 0
+n=0
+while [ "$n" -lt 25 ] && kill -s 0 -- "-$1" 2>/dev/null; do sleep 0.2; n=$((n+1)); done
+ours "$1" "$2" && kill -s KILL -- "-$1" 2>/dev/null
+exit 0
+"""
 
 
 def spawn_kwargs() -> dict[str, Any]:
@@ -147,15 +169,47 @@ def _signal_group(pid: int, sig: int) -> bool:
         return False
 
 
+def arm_watchdog(pid: int, start: int | None) -> Any:
+    """Start the watchdog of group *pid*; None where it cannot run (best effort: a failure
+    here never stops a spawn)."""
+    if not LINUX_PROC or not _valid_pid(pid) or start is None:
+        return None
+    try:
+        return subprocess.Popen(  # nosec B603 - fixed program, two integers as arguments
+            ["/bin/sh", "-c", _WATCH_SCRIPT, "mcp-watchdog", str(int(pid)), str(int(start))],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            cwd="/", env={"PATH": "/usr/bin:/bin"}, start_new_session=True)
+    except OSError:
+        logger.debug("MCP watchdog not started", exc_info=True)
+        return None
+
+
+def disarm_watchdog(watch: Any) -> None:
+    """The hub stopped the group itself: end the watchdog before its pipe closes."""
+    if watch is None:
+        return
+    with contextlib.suppress(OSError):
+        watch.kill()
+        watch.wait(timeout=5)
+    with contextlib.suppress(OSError):
+        watch.stdin.close()
+
+
 @contextlib.contextmanager
 def _registry_lock(root: Path | None = None):
-    """An exclusive ``flock`` over the registry's read-modify-write (bounded wait)."""
+    """An exclusive lock over the registry's read-modify-write (bounded wait)."""
+    with file_lock(_registry_path(root).with_name(REGISTRY_LOCK_NAME)):
+        yield
+
+
+@contextlib.contextmanager
+def file_lock(path: Path):
+    """Hold an exclusive ``flock`` on *path* (created 0600), waiting at most 5 seconds."""
     try:
         import fcntl
     except ImportError:          # pragma: no cover - not POSIX
         yield
         return
-    path = _registry_path(root).with_name(REGISTRY_LOCK_NAME)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(str(path), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
@@ -166,7 +220,7 @@ def _registry_lock(root: Path | None = None):
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    raise OSError("MCP child registry is locked") from None
+                    raise OSError(f"{path.name} is held by another process") from None
                 time.sleep(0.02)
         yield
     finally:
@@ -184,13 +238,19 @@ def _load(path: Path) -> dict[str, dict]:
 
 
 def _store(path: Path, rows: dict[str, dict]) -> None:
+    write_private(path, json.dumps(rows, sort_keys=True).encode())
+
+
+def write_private(path: Path, data: bytes) -> None:
+    """Replace *path* with *data* in one step, mode 0600, never through a link."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_BINARY", 0))
     fd = os.open(str(tmp), flags, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(rows, handle, sort_keys=True)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -297,7 +357,10 @@ async def terminate_group(proc: Any, *, grace: float = GRACE_SECONDS,
             await asyncio.wait_for(proc.wait(), timeout=grace)
         empty = not LINUX_PROC or await _wait_group_empty(pid, time.monotonic() + grace)
     if empty:
-        forget(pid, root=root)
+        # On a worker thread, and not waited for longer than the stop itself: another hub may
+        # hold the registry, and a row that stays is dropped at the next start.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(asyncio.to_thread(forget, pid, root=root), max(grace, 0.1))
     else:
         logger.warning("MCP server group %d still has members; left for the orphan reaper", pid)
 
@@ -318,16 +381,22 @@ def _valid_row(key: str, row: dict) -> tuple[int, int | None, int] | None:
     return pid, start, hub
 
 
-def reap_orphans(*, root: Path | None = None) -> list[int]:
+def reap_orphans(*, root: Path | None = None,
+                 stopping: Callable[[set[str]], None] | None = None) -> list[int]:
     """Stop recorded groups whose hub is gone and that are provably still ours
-    (:func:`_group_is_ours`). Returns the group ids signalled."""
+    (:func:`_group_is_ours`). Returns the group ids signalled. *stopping* is told the names
+    of their servers before the wait for them begins.
+
+    The registry is not held during that wait: a server started meanwhile is recorded at
+    once. A group stays in the registry until it is stopped, so a hub that dies here leaves
+    it to the next start."""
     if not POSIX:
         return []
     path = _registry_path(root)
+    orphans: dict[int, dict] = {}
     try:
         with _registry_lock(root):
             rows = _load(path)
-            stopped: list[int] = []
             keep: dict[str, dict] = {}
             me = os.getpid()
             for key, row in rows.items():
@@ -341,24 +410,34 @@ def reap_orphans(*, root: Path | None = None) -> list[int]:
                 if not _group_is_ours(pid, start):
                     continue             # gone, or the pid now names some other process
                 if _signal_group(pid, signal.SIGTERM):
-                    stopped.append(pid)
+                    keep[key] = orphans[pid] = row
                     logger.warning("MCP: stopped an orphaned server group %d (%s) left by a "
                                    "previous run", pid, str(row.get("server"))[:60])
-            if stopped:
-                deadline = time.monotonic() + GRACE_SECONDS
-                while time.monotonic() < deadline and any(
-                        _alive(p) or group_members(p) for p in stopped):
-                    time.sleep(0.1)
-                for pid in stopped:
-                    if group_members(pid) or _alive(pid):
-                        start = rows[str(pid)].get("start")
-                        if _group_is_ours(pid, start):
-                            _signal_group(pid, signal.SIGKILL)
-            _store(path, keep)
+            if keep != rows:
+                _store(path, keep)
+        if stopping is not None:
+            stopping({str(row.get("server")) for row in orphans.values()})
+        if not orphans:
+            return []
+        _wait_stopped(orphans, GRACE_SECONDS)
+        for pid, row in orphans.items():
+            if (group_members(pid) or _alive(pid)) and _group_is_ours(pid, row.get("start")):
+                _signal_group(pid, signal.SIGKILL)
+        _wait_stopped(orphans, 1.0)
+        with _registry_lock(root):
+            rows = _load(path)
+            left = {k: v for k, v in rows.items() if not (k.isdigit() and orphans.get(int(k)) == v)}
+            if left != rows:
+                _store(path, left)
     except OSError:
         logger.debug("MCP child registry not swept", exc_info=True)
-        return []
-    return stopped
+    return list(orphans)
+
+
+def _wait_stopped(pids: Iterable[int], seconds: float) -> None:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline and any(_alive(p) or group_members(p) for p in pids):
+        time.sleep(0.1)
 
 
 @contextlib.asynccontextmanager

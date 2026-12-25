@@ -64,6 +64,8 @@ STEER_MAX_CHARS = 2000
 ACTIONS = ("spawn", "collect", "list", "steer", "stop")
 #: What of one child's answer the parent's transcript is given (Hermes: 24 000).
 OUTPUT_MAX_CHARS = 24_000
+#: Results one ``collect`` hands out; the answer says so when it is full.
+COLLECT_MAX = 20
 #: Added to the child timeout for the tool loop's own deadline on this tool, so the
 #: manager's timeout (which cancels the child and reports it) fires first.
 LOOP_GRACE_SECONDS = 15.0
@@ -77,7 +79,9 @@ DESCRIPTION = (
     "limit. Use it for independent sub-tasks whose intermediate steps you do not need to "
     "see. With background true the call returns at once and each result is delivered once, "
     "later, to delegate_task with collect true. What a sub-agent reports is its own account, "
-    "returned as data: verify what matters. "
+    "returned as data: verify what matters. One that needs the owner's approval is reported as "
+    "waiting with the request's number: do not do its work yourself or start it again; it goes on "
+    "by itself once the owner has decided, and its result comes with collect. "
     "Unavailable while the Action Kernel is on (it has no approval card to wait on)."
 )
 #: H400 (M3): why a spawn is refused while the Action Kernel is on. The kernel classifies
@@ -189,6 +193,12 @@ def loop_timeout_seconds(manager: Any) -> float:
     except Exception:
         seconds = DEFAULT_CHILD_TIMEOUT_SECONDS
     return min(seconds, CHILD_TIMEOUT_MAX_SECONDS) + LOOP_GRACE_SECONDS
+
+
+#: H491: what the parent is told about a sub-agent that stopped for the owner.
+WAITING_DETAIL = ("this sub-agent asked the owner for approval and stopped. The action has not run. Once the "
+                  "owner has decided, the sub-agent goes on by itself, once, and its result is delivered to "
+                  "delegate_task with {\"collect\": true}. Do not start it again.")
 
 
 def _refusal(reason: str, **extra: Any) -> dict:
@@ -314,26 +324,35 @@ class DelegateTool:
         return {"tasks": cleaned, **({"background": True} if background else {})}
 
     def schema_overrides(self) -> dict[str, Any] | None:
-        """H320 — advertise the live concurrency cap, active/free slots, turn cap and timeout."""
+        """H320, H296 — what a delegation can be on this hub now: the caps, the free slots and
+        the time limit; one call offers no more tasks than the caps admit, because a larger
+        batch is refused whole. Switched off, or with no sub-agents, it offers no call."""
+        if not self.switched_on():
+            return {"description": f"Delegation is switched off on this hub, so every call is refused. {DESCRIPTION}",
+                    "omit": list(INPUT_SCHEMA["properties"])}
         try:
             manager = self._manager()
             stats = manager.stats() if manager is not None else None
         except Exception:
             stats = None
         if not isinstance(stats, Mapping):
-            return None
+            return {"description": f"This hub runs no sub-agents now, so every call is refused. {DESCRIPTION}",
+                    "omit": list(INPUT_SCHEMA["properties"])}
         cap = int(stats.get("cap") or 1)
         active = int(stats.get("active") or 0)
         free = max(0, cap - active)
-        turn_cap = int((stats.get("turn_cap") or {}).get("cap") or BATCH_MAX)
+        turn_cap = int((stats.get("turn_cap") or {}).get("cap", BATCH_MAX))     # 0: no ceiling
         max_depth = stats.get("max_depth", 1)
         timeout_s = int(stats.get("timeout_seconds") or DEFAULT_CHILD_TIMEOUT_SECONDS)
         live_desc = (
             f"{DESCRIPTION} Live host limits: concurrency cap {cap} "
-            f"({active} active, {free} free slot(s)), per-turn cap {turn_cap}, "
+            f"({active} active, {free} free slot(s)), per-turn cap {turn_cap or 'none'}, "
             f"max depth {max_depth}, child timeout {timeout_s}s."
         )
-        return {"description": live_desc}
+        most = max(1, min(BATCH_MAX, cap, turn_cap or BATCH_MAX))
+        declared = INPUT_SCHEMA["properties"]["tasks"]["description"]
+        return {"description": live_desc,
+                "properties": {"tasks": {"maxItems": most, "description": f"{declared} At most {most} in one call here."}}}
 
     # ── authority ────────────────────────────────────────────────────────────
 
@@ -491,6 +510,7 @@ class DelegateTool:
                 "created_at": row.get("created_at"),
                 "finished_at": row.get("finished_at"),
                 **({"failure": row["failure"]} if "failure" in row else {}),
+                **({"pending_approvals": row["pending_approvals"]} if "pending_approvals" in row else {}),
             }
             for row in list_fn()
             if self._owned_by_caller(row, agent, session_id)
@@ -550,19 +570,23 @@ class DelegateTool:
         return {"action": "stop", **result}
 
     async def _collect(self, manager: Any, agent: str) -> dict:
-        """G18 (H401): this conversation's finished background results, each handed out
-        once (the claim is durable: a restart, another consumer or a second collect never
-        receives the same result again)."""
+        """G18 (H401): the finished background results this agent started in this
+        conversation (the ones ``list`` shows as its own), each handed out once (the claim
+        is durable: a restart, another consumer or a second collect never receives the
+        same result again). A turn of no conversation never receives a conversation's."""
         from .kernel.plan_mode import current_session
 
         claim = getattr(manager, "claim_completions", None)
         if not callable(claim):
             return _refusal("subagents_unavailable")
-        rows = await claim(f"model:{agent}"[:80], parent_session=current_session())
+        rows = await claim(f"model:{agent}"[:80], parent=agent, parent_session=current_session(),
+                           limit=COLLECT_MAX)
         children = [_row_view(row) for row in rows]
         answer: dict[str, Any] = {"ok": True, "collected": len(children), "children": children}
         if not children:
             answer["detail"] = "no background sub-agent of this conversation has finished since the last collect"
+        if len(children) >= COLLECT_MAX:
+            answer["detail"] = f"at most {COLLECT_MAX} results are handed out at a time: collect again for any that are left"
         if any("output" in child or "structured" in child for child in children):
             answer["tainted"] = True
         return answer
@@ -592,6 +616,16 @@ def _child_view(child: Mapping[str, Any], goal: str) -> dict:
                 view[key] = child[key]
         return view
     if not isinstance(result, Mapping):
+        return view
+    if isinstance(result.get("pending_approvals"), list):
+        # H491: what it asked the owner for, and whether it goes on by itself.
+        view["pending_approvals"] = [dict(row) for row in result["pending_approvals"] if isinstance(row, Mapping)]
+    if isinstance(result.get("decisions"), list):
+        view["decisions"] = [dict(row) for row in result["decisions"] if isinstance(row, Mapping)]
+    if child.get("status") == "waiting":
+        view["detail"] = WAITING_DETAIL
+        if isinstance(result.get("output"), str):
+            view["output"] = result["output"][:OUTPUT_MAX_CHARS]
         return view
     if isinstance(result.get("worktree"), Mapping):
         # G18 (H402): the child's own branch, whether it was kept, and the files it

@@ -10,18 +10,27 @@ import json
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 from typing import Any, Awaitable, Callable, Iterator
 
 import httpx
 
+from . import cloud_ledger
 from .reasoning_effort import ReasoningEffortRefused, clamp_vocabulary
-from .auth_rotation import AuthLease, is_rotatable_status
+from .auth_rotation import AuthLease
 from .base import LLMBackend, _emit, cloud_cap
 from .egress import llm_async_client
 from .gemini_context import CachedContentRejected, GeminiRequestBinding
-from .provider_errors import GEMINI_DEGRADED_REPLY, log_provider_failure
+from .model_config import DEFAULT_GEMINI_FLASH_MODEL
+from .provider_errors import (
+    GEMINI_DEGRADED_REPLY,
+    log_provider_failure,
+    raise_if_reported,
+    read_error_head,
+)
 
 from .provider_request import (
+    GEMINI_BUDGET_FLOORS,
     ProfileRequestRefused,
     prepare_profile_messages,
     profile_headers,
@@ -35,10 +44,12 @@ from .providers.native_transport import AdmittedClientMixin, native_admitted_cli
 
 from .quota import ProviderRateLimited
 from .repetition_guard import RepetitionStreamGuard
+from .request_context import current_session
 from .tool_dialects import (
     gemini_usage,
     GEMINI_FINISH_REASONS,
     gemini_contents,
+    gemini_needs_signature,
     gemini_function_declarations,
     gemini_text,
     gemini_tool_calls,
@@ -46,6 +57,7 @@ from .tool_dialects import (
     remember_thought_signatures,
 )
 from .tool_protocol import TokenUsage, ToolSpec, ToolTurn, parse_openai_tool_calls
+from .tool_stream import GeminiTurn, LiveText, read_turn
 from .usage_context import report_text_usage
 
 
@@ -88,8 +100,9 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
     # Tool calls travel as functionCall / functionResponse parts; the translation lives
     # in tool_dialects (Hermes absorption, wave 0.1).
     supports_tools = True
+    streams_tool_turns = True
 
-    def __init__(self, api_key: str, model: str = "gemini-2.5-flash", auth_pool=None,
+    def __init__(self, api_key: str, model: str = DEFAULT_GEMINI_FLASH_MODEL, auth_pool=None,
                  reasoning_effort="", effort_declarations=None, *, profile=None):
         from .providers import DEFAULT_REGISTRY
         from .provider_request import GEMINI_LEVELS, profile_with_declarations
@@ -112,7 +125,7 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
         self.auth_pool = auth_pool
         self.client = (native_admitted_client(self.profile, api_key, model)
                        if isinstance(self.profile, AdmittedProviderProfile)
-                       else llm_async_client("gemini", timeout=120.0))
+                       else llm_async_client("gemini", timeout=120.0, own_pool=True))
         self._request_binding: ContextVar[GeminiRequestBinding | None] = ContextVar(
             f"gemini_request_binding_{id(self)}",
             default=None,
@@ -120,12 +133,15 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
         # Thinking models sign the function calls they make and refuse a replayed call
         # without its signature. The runtime's OpenAI-shaped history has nowhere to carry
         # it, so it is kept here, keyed by call id, bounded, for the life of the backend.
-        self._thought_signatures: dict[str, str] = {}
+        # Per model: a signature one Gemini model made is not valid for another.
+        self._thought_signatures: dict[str, dict[str, str]] = {}
 
-    def acquire_lease(self) -> AuthLease:
-        """Capture the credential used by one request attempt."""
+    def acquire_lease(self, session_id: str | None = None) -> AuthLease:
+        """Capture the credential used by one request attempt. The conversation (the caller's,
+        else the running turn's) keeps its key while the key is usable: a context cache
+        belongs to the account that made it."""
         if self.auth_pool is not None:
-            lease = self.auth_pool.lease()
+            lease = self.auth_pool.lease(session_id or current_session())
             if lease is not None:
                 return lease
         if self.api_key:
@@ -189,12 +205,11 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
             raise ReasoningEffortRefused()
         if level is not None:
             config = payload["generationConfig"]
-            if model in {"gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"}:
+            if model in GEMINI_BUDGET_FLOORS:
                 # Product effort targets inside Google's documented budget ranges.
                 budget = min({"low": 1024, "medium": 4096, "high": 8192}.get(level, 1024),
                              config["maxOutputTokens"] - 1)
-                floor = 128 if model == "gemini-2.5-pro" else 512
-                if budget >= floor:
+                if budget >= GEMINI_BUDGET_FLOORS[model]:
                     config["thinkingConfig"] = {"thinkingBudget": budget}
                 else:
                     raise ReasoningEffortRefused()
@@ -243,9 +258,7 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
         if not candidates:
             return ""
         content = candidates[0].get("content", {})
-        parts = content.get("parts", [])
-        texts = [p.get("text", "") for p in parts]
-        return "".join(texts)
+        return gemini_text(content.get("parts", []))      # without the parts that are its thinking
 
     @staticmethod
     def _finish_reason(data: Any) -> str | None:
@@ -254,12 +267,16 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
         if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict):
             reason = candidates[0].get("finishReason")
             return reason if isinstance(reason, str) else None
-        return None
+        feedback = data.get("promptFeedback") if isinstance(data, dict) else None
+        blocked = feedback.get("blockReason") if isinstance(feedback, dict) else None
+        return "PROHIBITED_CONTENT" if blocked else None       # the message itself was refused
 
-    def _next_auth_binding(self, binding: GeminiRequestBinding) -> GeminiRequestBinding:
-        """Rotate auth without carrying a cache created under the old credential."""
-        lease = self.acquire_lease()
-        return binding.without_cache(lease=lease)
+    def _next_auth_binding(self, binding: GeminiRequestBinding, tried: dict) -> GeminiRequestBinding | None:
+        """The same request under the next usable key that is not *tried*, without the cache that
+        was made under the old one; None when no such key is left."""
+        lease = self.auth_pool.lease(binding.session_id or current_session(), exclude=tried,
+                                     last_resort=not any(tried.values()))
+        return None if lease is None else binding.without_cache(lease=lease)
 
     def _report_success(self, binding: GeminiRequestBinding) -> None:
         if self.auth_pool is not None:
@@ -269,25 +286,25 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
         self,
         binding: GeminiRequestBinding,
         exc: httpx.HTTPStatusError | ProviderRateLimited,
-        *,
-        attempt: int,
-        attempts: int,
+        tried: dict,          # profile id -> whether the provider was asked under it
     ) -> GeminiRequestBinding | None:
+        from .key_pools import refused
+
         if self.auth_pool is None:
             return None
         if isinstance(exc, ProviderRateLimited):
             # H373 — the shared 429 guard held this key and sent nothing: cool it for the
             # whole hold and fail over, as on a 429.
-            self.auth_pool.report_failure(binding.lease.profile_id, cooldown=exc.retry_in)
-        elif is_rotatable_status(exc.response.status_code):
+            self.auth_pool.report_failure(
+                binding.lease.profile_id, cooldown=exc.retry_in, status=429)
+        elif (what := refused(exc.response)) == "key":
             # H596 — the status sets the rest: a billing refusal rests an hour.
             self.auth_pool.report_failure(
                 binding.lease.profile_id, status=exc.response.status_code)
-        else:
+        elif what != "model":        # an account that may not use one model does not rest for it
             return None
-        if attempt + 1 >= attempts:
-            return None
-        return self._next_auth_binding(binding)
+        tried[binding.lease.profile_id] = not isinstance(exc, ProviderRateLimited)
+        return self._next_auth_binding(binding, tried)
 
     async def _generate_once(
         self,
@@ -315,15 +332,25 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
             try:
                 response.raise_for_status()
             except httpx.HTTPStatusError as exc:
-                if binding.cache_name and exc.response.status_code in {400, 404}:
+                if self._cache_rejected(binding, exc.response):
                     raise CachedContentRejected(exc.response.status_code) from None
                 raise
             data = response.json()
+            cloud_ledger.settle(gemini_usage(data))
             # H393: the finish reason never leaves this function, so a truncated
             # repetition loop is judged here, by the same cloud finalizer.
-            text = self._finalize_cloud(self._extract_text(data), self._finish_reason(data), model)
+            finish = self._finish_reason(data)
+            text = self._finalize_cloud(self._extract_text(data), finish, model)
             report_text_usage(gemini_usage(data))
-            return text
+            return self._or_refused(text, finish, "gemini", model)
+
+    @staticmethod
+    def _cache_rejected(binding: GeminiRequestBinding, response: httpx.Response) -> bool:
+        """Whether a 400 or 404 may be about the cache, so that the request is worth another try
+        without it: not when it says that the key is bad."""
+        from .key_pools import refused
+
+        return bool(binding.cache_name) and response.status_code in {400, 404} and not refused(response)
 
     async def _request_with_cache_retry(
         self,
@@ -368,8 +395,8 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
             )
             return GEMINI_DEGRADED_REPLY
 
-        attempts = max(1, self.auth_pool.size if self.auth_pool is not None else 1)
-        for attempt in range(attempts):
+        tried: dict[str, bool] = {}
+        while True:
             try:
                 text = await self._request_with_cache_retry(
                     binding=binding,
@@ -394,12 +421,7 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
                     exc=exc,
                     model=actual_model,
                 )
-                next_binding = self._rotate_after_failure(
-                    binding,
-                    exc,
-                    attempt=attempt,
-                    attempts=attempts,
-                )
+                next_binding = self._rotate_after_failure(binding, exc, tried)
                 if next_binding is None:
                     return GEMINI_DEGRADED_REPLY
                 binding = next_binding
@@ -412,7 +434,6 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
                     model=actual_model,
                 )
                 return GEMINI_DEGRADED_REPLY
-        return GEMINI_DEGRADED_REPLY
 
     def _build_tool_payload(
         self,
@@ -425,9 +446,11 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
     ) -> dict[str, Any]:
 
         profile = profile or self.profile
+        actual_model = model or self.model
         system, contents = gemini_contents(
             prepare_profile_messages(profile, messages),
-            thought_signatures=self._thought_signatures)
+            thought_signatures=self._thought_signatures.get(actual_model),
+            signature_required=gemini_needs_signature(actual_model))
 
         payload: dict[str, Any] = {
             "contents": contents,
@@ -455,11 +478,15 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
         content = candidate.get("content")
         parts = content.get("parts") if isinstance(content, dict) else None
         raw_calls, signatures = gemini_tool_calls(parts)
-        remember_thought_signatures(self._thought_signatures, signatures)
+        if signatures:
+            remember_thought_signatures(
+                self._thought_signatures.setdefault(model or self.model, {}), signatures)
+        calls = parse_openai_tool_calls(raw_calls)
         return ToolTurn(
-            content=self._finalize_cloud(gemini_text(parts), candidate.get("finishReason"), model),
+            content=self._finalize_cloud(
+                gemini_text(parts), candidate.get("finishReason"), model, calls=bool(calls)),
             usage=usage,
-            tool_calls=parse_openai_tool_calls(raw_calls),
+            tool_calls=calls,
             finish_reason=normalize_finish_reason(
                 GEMINI_FINISH_REASONS, candidate.get("finishReason")
             ),
@@ -472,6 +499,7 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
         tools: list[ToolSpec],
         max_tokens: int = 1024,
         temperature: float = 0.7,
+        on_token: Callable[[str], None] | None = None,
     ) -> ToolTurn:
         """One tool-enabled turn; every functionCall part crosses `parse_openai_tool_calls`.
 
@@ -485,13 +513,14 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
         except Exception as exc:
             log_provider_failure(logger, provider="Gemini", operation="tool turn", exc=exc, model=actual_model)
             return ToolTurn(content=GEMINI_DEGRADED_REPLY)
+        live = LiveText(on_token) if on_token is not None else None
         payload = None
         if not isinstance(self.profile, AdmittedProviderProfile):
             payload = self._build_tool_payload(
                 messages, tools, max_tokens, temperature, model=actual_model)
 
-        attempts = max(1, self.auth_pool.size if self.auth_pool is not None else 1)
-        for attempt in range(attempts):
+        tried: dict[str, bool] = {}
+        while True:
             profile = self.profile
             if isinstance(profile, AdmittedProviderProfile):
                 profile = await self._request_profile(actual_model, messages)
@@ -501,34 +530,37 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
             try:
                 from .request_context import ensure_reasoning_active
                 ensure_reasoning_active()
-                response = await native_post(self.profile, profile, self.client,
-                    self._build_url(actual_model),
-
-                    headers=profile_headers(profile, {"x-goog-api-key": binding.lease.api_key}),
-
-                    json=payload,
-                )
-                response.raise_for_status()
-                turn = self._tool_turn_from_response(response.json(), actual_model)
+                headers = profile_headers(profile, {"x-goog-api-key": binding.lease.api_key})
+                if live is None:
+                    response = await native_post(self.profile, profile, self.client,
+                                                 self._build_url(actual_model), headers=headers, json=payload)
+                    response.raise_for_status()
+                    data = response.json()
+                else:
+                    async with native_stream(self.profile, profile, self.client, "POST",
+                                             self._build_url(actual_model, streaming=True),
+                                             headers=headers, json=payload) as response:
+                        data = await read_turn(response, GeminiTurn(), live.feed)
+                cloud_ledger.settle(gemini_usage(data))
+                turn = self._tool_turn_from_response(data, actual_model)
                 self._report_success(binding)
+                if live is not None:
+                    await live.settle(turn.content)
+                if not turn.tool_calls:
+                    turn = replace(turn, content=self._or_refused(
+                        turn.content, turn.finish_reason, "gemini", actual_model))
                 return turn
             except ReasoningEffortRefused:
                 raise
             except (httpx.HTTPStatusError, ProviderRateLimited) as exc:
                 log_provider_failure(logger, provider="Gemini", operation="tool turn", exc=exc, model=actual_model)
-                next_binding = self._rotate_after_failure(
-                    binding,
-                    exc,
-                    attempt=attempt,
-                    attempts=attempts,
-                )
+                next_binding = self._rotate_after_failure(binding, exc, tried)
                 if next_binding is None:
                     return ToolTurn(content=GEMINI_DEGRADED_REPLY)
                 binding = next_binding
             except Exception as exc:
                 log_provider_failure(logger, provider="Gemini", operation="tool turn", exc=exc, model=actual_model)
                 return ToolTurn(content=GEMINI_DEGRADED_REPLY)
-        return ToolTurn(content=GEMINI_DEGRADED_REPLY)
 
     async def _stream_once(
         self,
@@ -562,10 +594,11 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
 
                 json=payload,
             ) as response:
+                await read_error_head(response)
                 try:
                     response.raise_for_status()
                 except httpx.HTTPStatusError as exc:
-                    if binding.cache_name and exc.response.status_code in {400, 404}:
+                    if self._cache_rejected(binding, exc.response):
                         raise CachedContentRejected(exc.response.status_code) from None
                     raise
                 async for line in response.aiter_lines():
@@ -582,6 +615,8 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
                     except json.JSONDecodeError:
                         invalid_usage = True
                         continue
+                    if not full:
+                        raise_if_reported(data)
                     pending_usage = _stream_terminal_usage(data)
                     if not isinstance(data, dict) or "error" in data:
                         invalid_usage = True
@@ -616,8 +651,8 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
             report_text_usage(pending_usage)
         answer = self._finalize_cloud(full, finish, model)
         if on_token:   # H393: withheld text reaches the bubble iff the answer is kept
-            await _emit(on_token, rg.release(answer))
-        return answer
+            await _emit(on_token, rg.release(self._shown(answer)))
+        return self._or_refused(answer, finish, "gemini", model)
 
     async def generate_stream(
         self,
@@ -641,8 +676,8 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
             )
             return GEMINI_DEGRADED_REPLY
 
-        attempts = max(1, self.auth_pool.size if self.auth_pool is not None else 1)
-        for attempt in range(attempts):
+        tried: dict[str, bool] = {}
+        while True:
             try:
                 text = await self._request_with_cache_retry(
                     binding=binding,
@@ -668,12 +703,7 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
                     exc=exc,
                     model=actual_model,
                 )
-                next_binding = self._rotate_after_failure(
-                    binding,
-                    exc,
-                    attempt=attempt,
-                    attempts=attempts,
-                )
+                next_binding = self._rotate_after_failure(binding, exc, tried)
                 if next_binding is None:
                     return GEMINI_DEGRADED_REPLY
                 binding = next_binding
@@ -686,7 +716,6 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
                     model=actual_model,
                 )
                 return GEMINI_DEGRADED_REPLY
-        return GEMINI_DEGRADED_REPLY
 
     async def close(self) -> None:
         await self.client.aclose()

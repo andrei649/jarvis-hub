@@ -4,7 +4,7 @@ import { TaskDrawer } from './panels/kanban/drawer';
 import * as api from './panels/kanban/api';
 import type { KanbanTaskDetail } from './panels/kanban/types';
 
-vi.mock('./panels/kanban/api', () => ({ fetchTask: vi.fn(), fetchLog: vi.fn(), fetchRun: vi.fn(), inspectRun: vi.fn(), terminateRun: vi.fn(), reclaimTask: vi.fn(), patchTask: vi.fn(), addComment: vi.fn(), uploadAttachment: vi.fn(), downloadAttachment: vi.fn(), deleteTask: vi.fn() }));
+vi.mock('./panels/kanban/api', () => ({ fetchTask: vi.fn(), fetchLog: vi.fn(), fetchRun: vi.fn(), inspectRun: vi.fn(), terminateRun: vi.fn(), reclaimTask: vi.fn(), pressDiagnosticAction: vi.fn(), reassignTask: vi.fn(), patchTask: vi.fn(), addComment: vi.fn(), uploadAttachment: vi.fn(), downloadAttachment: vi.fn(), deleteTask: vi.fn() }));
 const detail: KanbanTaskDetail = {
   task: { id: 't_1', title: 'Inspect queue', status: 'triage', body: '**Goal:** diagnose', priority: 2, workspace_kind: 'dir', workspace_path: '/repo' },
   comments: [{ id: 2, author: 'owner', body: 'Existing note', created_at: 1 }], events: [{ id: 4, kind: 'status', payload: {status:'triage'}, created_at: 1 }],
@@ -288,7 +288,7 @@ describe('Kanban task drawer', () => {
     render(<TaskDrawer {...props} />);
     expect(await screen.findByText(/Attempt 2.*Latest/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Check and recover interrupted run' })).toBeNull();
-    expect((screen.getByRole('button', { name: 'Reclaim worker · unavailable' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Reclaim worker · not possible now' }) as HTMLButtonElement).disabled).toBe(true);
     expect(api.reclaimTask).not.toHaveBeenCalled();
   });
 
@@ -316,7 +316,7 @@ describe('Kanban task drawer', () => {
     });
     vi.mocked(api.fetchLog).mockResolvedValue({ exists: true, content: '[run #77] profile=jarvis state=running' });
     vi.mocked(api.inspectRun).mockResolvedValue({ run_id: 77, alive: true, state: 'running', detail: 'in-process Nerva worker active' });
-    vi.mocked(api.terminateRun).mockResolvedValue({ ok: true });
+    vi.mocked(api.terminateRun).mockResolvedValue({ ok: true, status: 'stopped' });
 
     render(<TaskDrawer {...props} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Task log' }));
@@ -330,7 +330,31 @@ describe('Kanban task drawer', () => {
     fireEvent.change(screen.getByLabelText('Worker action reason'), { target: { value: 'owner stop' } });
     fireEvent.click(screen.getByRole('button', { name: 'Terminate run' }));
     await waitFor(() => expect(api.terminateRun).toHaveBeenCalledWith('alpha', 77, 'owner stop'));
-    expect(await screen.findByText('Run #77 terminated.')).toBeTruthy();
+    expect(await screen.findByText('Run #77 ended. The task waits for you: unblock it to let it go on.')).toBeTruthy();
+  });
+
+  it('stops the worker of the run on screen before it gives the task to another agent', async () => {
+    const running = {
+      ...detail,
+      task: { ...detail.task, assignee: 'jarvis', status: 'running', current_run_id: 77, recoverable_run_id: 77,
+      },
+      runs: [{ id: 77, profile: 'jarvis', status: 'running', started_at: 100, ended_at: null }],
+    } as unknown as KanbanTaskDetail;
+    vi.mocked(api.fetchTask).mockResolvedValue(running);
+    vi.mocked(api.reassignTask).mockRejectedValueOnce(new Error('A worker is on this card.'))
+      .mockResolvedValue({ ok: true, task_id: 't_1', assignee: 'reviewer', reclaimed_run_id: 77 });
+    render(<TaskDrawer {...props} knownAssignees={[{ name: 'reviewer', on_disk: true, counts: {} }]} />);
+    // Nobody to give it to yet, so there is no stop button.
+    await screen.findByLabelText('Assign profile');
+    expect(screen.queryByRole('button', { name: 'Stop the worker and reassign' })).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Assign profile'), { target: { value: 'reviewer' } });
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('A worker is on this card.'));
+    expect(vi.mocked(api.reassignTask).mock.calls[0][2]).toEqual({ profile: 'reviewer' });
+    fireEvent.click(screen.getByRole('button', { name: 'Stop the worker and reassign' }));
+    expect(await screen.findByText('Reassigned to reviewer. Run #77 was ended; unblock the task to let it go on.')).toBeTruthy();
+    expect(vi.mocked(api.reassignTask).mock.calls[1]).toEqual(
+      ['alpha', 't_1', { profile: 'reviewer', reclaim_first: true, expected_run_id: 77 }]);
   });
 
   it('distinguishes a waiting decision task before joining and renders owner-joined provenance in activity', async () => {

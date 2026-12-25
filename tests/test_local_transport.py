@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
 import sys
 
 import pytest
@@ -337,7 +338,7 @@ def test_hardline_sees_through_intra_word_quoting_and_escapes():
     assert hardline_match(["echo", '"shutdown"']) is None
 
 
-def test_nesting_past_the_depth_cap_is_a_miss_and_that_is_the_pin():
+def test_nesting_is_read_to_a_depth_and_past_it_refused():
     """Renamed after a review: the old name promised something it never measured.
 
     It was `test_hardline_variant_expansion_stays_bounded`, with the docstring
@@ -347,18 +348,18 @@ def test_nesting_past_the_depth_cap_is_a_miss_and_that_is_the_pin():
     64x4000-character argv against 181 ms on base, i.e. +38 ms of synchronous work
     on the event loop, entirely invisible here).
 
-    What it actually pins is the opposite of what the name said: `_MAX_SHELL_DEPTH`
-    is 2, so the THIRD nesting level is not reached, and this is that honest limit
-    written down so a later widening is a deliberate change that turns a test red
-    rather than a silent one.
+    It then pinned the depth cap as a miss. The floor now reads one level more
+    (`command_spellings.MAX_DEPTH`) and refuses what is nested past that instead of
+    letting it through unread (H481).
     """
     nested = "sh -c " + "'sh -c " * 8 + "ls" + "'" * 8
     assert hardline_match(nested) is None
     deep = ["sh", "-c", "sh -c 'sh -c \"mkfs.ext4 /dev/sda\"'"]
-    assert hardline_match(deep) is None, (
-        "depth-3 nesting is now reached — widen _MAX_SHELL_DEPTH deliberately and "
-        "update this pin, or find out why the cap stopped applying"
-    )
+    assert hardline_match(deep) == "mkfs"
+    too_deep = "ls"
+    for _ in range(6):
+        too_deep = shlex.join(["sh", "-c", too_deep])
+    assert hardline_match(too_deep) == "unparseable"
 
 
 def test_hardline_table_is_static_and_named():
@@ -1414,6 +1415,8 @@ def test_a_case_after_a_compact_then_or_do_is_still_a_case_statement(command):
     ("cat > \"x.sh\" <<'EOF'\nrm -rf /\nEOF\nbash x.sh", "recursive_root_removal"),
     ("cat <<EOF >\"x.sh\"; sh x.sh\nrm -rf /\nEOF", "recursive_root_removal"),
     ("cat <<EOF >'x.sh'; sh x.sh\nmkfs.ext4 /dev/sda\nEOF", "mkfs"),
+    # The heredoc is opened inside a command substitution `eval` consumes.
+    ('eval "$(cat <<EOF\nrm -rf /\nEOF\n)"', "recursive_root_removal"),
 ])
 def test_a_heredoc_file_a_shell_runs_by_any_named_spelling_is_a_script(command, expected):
     """The file-exec branch used to catch only a bare `sh x.sh` right after the
@@ -1427,8 +1430,6 @@ def test_a_heredoc_file_a_shell_runs_by_any_named_spelling_is_a_script(command, 
     "cat <<EOF >x.sh; for f in x.sh; do sh $f; done\nrm -rf /\nEOF",
     # The file is run by the environment, not by an operand.
     "cat > x.sh <<'EOF'\nrm -rf /\nEOF\nBASH_ENV=x.sh bash -c :",
-    # The heredoc is opened inside a command substitution `eval` consumes.
-    'eval "$(cat <<EOF\nrm -rf /\nEOF\n)"',
     # A bare path in command position is not a named shell reading a file.
     "cat <<EOF >x.sh; chmod +x x.sh; ./x.sh\nrm -rf /\nEOF",
 ])

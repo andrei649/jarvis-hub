@@ -547,3 +547,221 @@ async def test_execute_desktop_steps_closes_runtime_when_live_run_raises(monkeyp
         )
 
     assert runtime.closed is True
+
+
+# ── which program a launch opens: desktop.app_launchers, set by the owner ────
+
+EDITOR = ["C:\\Program Files\\Editor\\editor.exe", "--new window", "${SECRET_SAUCE}"]
+OWNER = {"X-Admin-Token": "adm-launchers"}
+LAUNCH = {"action": "launch", "args": {"app": "editor"}}
+
+
+@pytest.fixture
+def windows_hub(tmp_path, monkeypatch):
+    """The hub's own settings store, tools, approval queue and worker, on a pretend Windows
+    host. Stand-ins: the host probe's facts, pywinauto, and the start of a process."""
+    import sys
+
+    from agents import web
+    from agents.core import autonomy_coordinator, desktop_host, settings_db
+    from agents.core import host_probe as hp
+    from agents.core.autonomy.executor import TaskExecutor
+    from agents.core.autonomy.policy import AutonomyPolicy
+    from agents.core.autonomy.queue import TaskQueue
+    from agents.core.autonomy.worker import AutonomyWorker
+    from agents.core.desktop_drivers import platform
+    from agents.core.kernel.binding import make_action_kernel
+
+    monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db")
+    monkeypatch.setattr(settings_db, "_initialized", False, raising=False)
+    settings_db.init_db(force=True)
+    monkeypatch.setattr(web, "ADMIN_TOKEN", OWNER["X-Admin-Token"])
+    _enable_host(monkeypatch)
+    monkeypatch.setenv("JARVIS_UNIFIED_ACTION_API", "1")
+    monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
+    monkeypatch.setenv("SECRET_SAUCE", "from-the-environment")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "hub-only")
+
+    monkeypatch.setitem(sys.modules, "pywinauto", SimpleNamespace(
+        Desktop=lambda backend: SimpleNamespace(windows=lambda: [])))
+    monkeypatch.setattr(platform, "probe_host", lambda: hp.probe_host(
+        {}, lambda name: object() if name == "pywinauto" else None,
+        {"process_elevated": lambda: False}, sys_platform="win32"))
+    started = []
+    monkeypatch.setattr(desktop_host.subprocess, "Popen",
+                        lambda argv, **kwargs: started.append((argv, kwargs)))
+    monkeypatch.setattr(autonomy_coordinator, "_desktop_driver_seen", None)
+
+    queue = TaskQueue(db_path=str(tmp_path / "autonomy.db")).initialize()
+    worker = AutonomyWorker(queue, policy=AutonomyPolicy())
+    orch = SimpleNamespace(agents={}, autonomy=worker, autonomy_queue=queue,
+                           secret_broker=None, intent_log=None)
+    worker.bind_mediation(make_action_kernel(orch), None)
+    coordinator = autonomy_coordinator.AutonomyCoordinator(orch)
+    coordinator._wire_agent_tool_runtime(action_kernel=worker.kernel_gate)
+    worker.executor = TaskExecutor().register(
+        "toolrpc.desktop_run", coordinator._approved_desktop_tool_rpc_execute).execute
+    monkeypatch.setattr(multimodal, "get_orch", lambda: orch)
+    yield SimpleNamespace(queue=queue, worker=worker, orch=orch, started=started, store=settings_db)
+    queue.close()
+
+
+async def _call(method, route, body, headers=None):
+    """One request to the app on this test's own loop, as the queue's worker shares it."""
+    import httpx
+
+    from agents import web
+
+    transport = httpx.ASGITransport(app=web.app, client=("127.0.0.1", 5000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as http:
+        return await http.request(method, route, json=body, headers=headers)
+
+
+def _set(value, headers=OWNER):
+    return _call("PUT", "/api/admin/settings/desktop", {"values": {"app_launchers": value}}, headers)
+
+
+async def _launch_now():
+    """The step as an approved run performs it, through the runtime the hub builds."""
+    runtime = multimodal.build_desktop_runtime(
+        object(), authorizer=lambda *_a, **_k: Decision(Verdict.GRANT, reason="allowed"))
+    try:
+        return await runtime.run_live([LAUNCH], approver=lambda *_a: True)
+    finally:
+        await runtime.close()
+
+
+async def test_the_owner_names_a_program_and_an_approved_launch_starts_exactly_it(windows_hub):
+    hub = windows_hub
+    assert (await _set({"editor": EDITOR})).json()["updated"] == 1
+
+    planned = (await _call("POST", "/api/desktop/plan", {"kind": "launch", "app": "editor"})).json()
+    asked = (await _call("POST", "/api/desktop/run", {"steps": [planned["step"]]})).json()
+    assert asked["reason"] == "approval_required", asked
+    await hub.worker.tick()
+    assert hub.started == []                       # nothing starts before the owner accepts
+
+    await hub.worker.apply_decision(asked["task_id"], "accept", decided_by="owner")
+    await hub.worker.tick()
+    task = hub.queue.get(asked["task_id"])
+    assert task.status == "done", task.result
+    [(argv, kwargs)] = hub.started
+    assert argv == EDITOR                          # a list, with ${...} left as written
+    assert kwargs["shell"] is False
+    assert "OPENROUTER_API_KEY" not in kwargs["env"] and "PATH" in kwargs["env"]
+    await hub.worker.tick()
+    assert len(hub.started) == 1
+
+
+async def test_a_launch_with_no_program_set_is_refused_by_the_setting_s_name(windows_hub):
+    hub = windows_hub
+    # Before a card is raised, from the route and from an agent's tool call.
+    for answer in ((await _call("POST", "/api/desktop/run", {"steps": [LAUNCH]})).json(),
+                   await hub.orch.tool_rpc.handle(
+                       {"tool": "desktop_run", "args": {"steps": [LAUNCH]}}, actor="friday")):
+        assert answer["ok"] is False
+        assert answer["reason"] == "desktop_app_launchers_not_set"
+        assert "desktop.app_launchers" in answer["detail"] and "editor" in answer["detail"]
+    assert hub.queue.list() == []
+    # And from the driver itself, whatever path reached it.
+    [row] = (await _launch_now())["ran"]
+    assert (row["status"], row["reason"]) == ("failed", "desktop_app_launchers_not_set")
+    assert "desktop.app_launchers" in row["detail"]
+    assert hub.started == []
+
+
+async def test_an_entry_removed_after_the_card_was_raised_stops_the_launch(windows_hub):
+    hub = windows_hub
+    await _set({"editor": EDITOR})
+    asked = (await _call("POST", "/api/desktop/run", {"steps": [LAUNCH]})).json()
+    await _set({})
+    await hub.worker.apply_decision(asked["task_id"], "accept", decided_by="owner")
+    await hub.worker.tick()
+    result = hub.queue.get(asked["task_id"]).result
+    assert result["reason"] == "desktop_app_launchers_not_set"
+    assert "desktop.app_launchers" in result["detail"]
+    assert hub.started == []
+
+
+async def test_a_program_that_cannot_start_is_said_without_quoting_its_path(windows_hub, monkeypatch):
+    from agents.core import desktop_host
+
+    def missing(argv, **_kwargs):
+        raise FileNotFoundError(2, "not found", argv[0])
+
+    monkeypatch.setattr(desktop_host.subprocess, "Popen", missing)
+    await _set({"editor": EDITOR})
+    [row] = (await _launch_now())["ran"]
+    assert row["reason"] == "app_launch_failed"
+    assert "desktop.app_launchers" in row["detail"] and "Program Files" not in str(row)
+
+
+@pytest.mark.parametrize("step", [
+    {"action": "launch", "args": {"app": "editor", "path": "C:\\x.exe"}},
+    {"action": "launch", "args": {"app": "editor", "args": ["--evil"]}},
+    {"action": "launch", "args": {"app": "C:\\Windows\\System32\\cmd.exe"}},
+    {"action": "launch", "args": {"app": "editor --evil"}},
+])
+async def test_a_request_cannot_supply_a_path_or_arguments(windows_hub, step):
+    await _set({"editor": EDITOR})
+    answer = (await _call("POST", "/api/desktop/run", {"steps": [step]})).json()
+    assert answer["ok"] is False
+    assert answer["reason"] in {"unexpected_action_args", "invalid_app_key"}
+    assert windows_hub.queue.list() == [] and windows_hub.started == []
+
+
+async def test_only_the_owner_sets_the_map(windows_hub):
+    for headers in (None, {"X-User-Token": "someone"}, {"X-Admin-Token": "wrong"}):
+        assert (await _set({"editor": EDITOR}, headers)).status_code in {401, 403}
+    assert windows_hub.store.get_value("desktop", "app_launchers") == {}
+    # A profile bundle from another machine does not carry it either.
+    from agents.core.profile_bundle import MACHINE, portable_setting
+
+    assert portable_setting("desktop.app_launchers", {"editor": EDITOR}, {}) == (False, None, MACHINE)
+
+
+@pytest.mark.parametrize("value", [
+    "C:\\Windows\\notepad.exe",                              # not a map
+    ["C:\\Windows\\notepad.exe"],
+    {"doom": ["C:\\doom.exe"]},                              # not an allowlisted app
+    {"Editor": ["C:\\e.exe"]},                               # a key is written as the allowlist writes it
+    {"editor": "C:\\e.exe --flag"},                          # a command line is not a list
+    {"editor": []},
+    {"editor": [""]},
+    {"editor": ["C:\\e.exe", ""]},
+    {"editor": ["C:\\e.exe", 7]},
+    {"editor": ["C:\\e.exe", "a\x00b"]},
+    {"editor": ["C:\\e.exe", "a\nb"]},
+    {"editor": ["C:\\e.exe", *["x"] * 16]},
+    {"editor": ["C:\\e.exe", "x" * 2049]},
+    {"editor": ["editor.exe"]},                              # found by search, so anyone's
+    {"editor": ["..\\editor.exe"]},
+    {"editor": ["C:editor.exe"]},
+    {"editor": ["\\\\server\\share\\editor.exe"]},
+    {"editor": ["C:\\tools\\code.cmd"]},                     # Windows opens these in a shell
+    {"editor": ["C:\\tools\\code.bat"]},
+    {"editor": ["C:\\tools\\code.bat ."]},
+    {"editor": ["C:\\tools\\code.lnk"]},
+    {"editor": ["C:\\tools\\code.bat\" .exe"]},              # a quote would end the path early
+])
+async def test_a_map_that_could_not_start_a_program_is_not_saved(windows_hub, value):
+    response = await _set(value)
+    assert response.status_code == 422, value
+    assert "app_launchers" in str(response.json()["details"])
+    assert windows_hub.store.get_value("desktop", "app_launchers") == {}
+
+
+async def test_an_entry_written_around_the_check_is_left_out_and_the_good_one_works(windows_hub):
+    """A store edited by hand or restored: each entry is judged again when it is read."""
+    import json
+
+    store = windows_hub.store
+    with store.get_conn() as conn:
+        conn.execute("UPDATE settings SET value=? WHERE category='desktop' AND key='app_launchers'",
+                     (json.dumps({"editor": ["editor.bat"], "browser": ["C:\\b.exe"]}),))
+    [row] = (await _launch_now())["ran"]
+    assert row["reason"] == "desktop_app_launchers_not_set"
+    answer = await windows_hub.orch.tool_rpc.handle(
+        {"tool": "desktop_run", "args": {"steps": [{"action": "launch", "args": {"app": "browser"}}]}},
+        actor="friday")
+    assert answer["reason"] == "approval_required"

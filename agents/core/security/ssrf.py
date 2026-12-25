@@ -41,6 +41,7 @@ BLOCKED_HOSTS = frozenset({
     "metadata.google.internal",
     "metadata.google.com",
     "100.100.100.200",
+    "fd00:ec2::254",   # the same service over IPv6: a unique-local address
 })
 
 BLOCKED_CIDR = [
@@ -91,10 +92,23 @@ def is_private_ip(ip_str: str) -> bool:
     return addr is not None and any(addr in net for net in BLOCKED_CIDR)
 
 
-def _safe_for_mode(address: str, mode: Literal["public", "lan"]) -> bool:
+#: Private ranges ``owner`` mode admits beyond ``lan``: a tailnet or carrier address and an
+#: IPv6 unique-local one. Link-local (cloud metadata) and multicast stay refused.
+_OWNER_NETWORKS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fc00::/7"))
+
+
+def _safe_for_mode(address: str, mode: Literal["public", "lan", "owner"]) -> bool:
     addr = _normalized_address(address)
     if addr is None:
         return False
+    if mode == "owner":
+        # H175: a hub address the owner typed in the desktop settings, over verified TLS or
+        # loopback. Never an address taken from a model, a page or a message. Two metadata
+        # services sit inside the ranges admitted here, so a name that leads to one is refused.
+        if str(addr) in BLOCKED_HOSTS:
+            return False
+        return (any(addr in network for network in _OWNER_NETWORKS)
+                or _safe_for_mode(address, "lan") or _safe_for_mode(address, "public"))
     if mode == "lan":
         return addr.is_loopback or (
             isinstance(addr, ipaddress.IPv4Address)
@@ -119,7 +133,7 @@ def _safe_for_mode(address: str, mode: Literal["public", "lan"]) -> bool:
 def resolve_and_validate(
     hostname: str,
     *,
-    mode: Literal["public", "lan"] = "public",
+    mode: Literal["public", "lan", "owner"] = "public",
 ) -> tuple[list[str], Optional[str]]:
     """Resolve *hostname* once and validate every address it maps to.
 
@@ -138,7 +152,7 @@ def resolve_and_validate(
     hostname = hostname.lower().rstrip(".")
     if not hostname:
         return _refuse("DNS resolution failed for empty hostname")
-    if mode not in {"public", "lan"}:
+    if mode not in {"public", "lan", "owner"}:
         return _refuse("invalid SSRF address mode")
     if hostname in BLOCKED_HOSTS:
         return _refuse(f"Blocked host: {hostname} (cloud metadata endpoint)")
@@ -186,4 +200,13 @@ def check_ssrf(url: str) -> Optional[str]:
         # The one refusal that never reaches resolve_and_validate.
         return _refuse("No hostname in URL")[1]
     _ips, err = resolve_and_validate(hostname)
+    if err and err.startswith("DNS resolution failed"):
+        from agents.core import outbound
+
+        try:
+            port = parsed.port
+        except ValueError:
+            return err
+        if outbound.takes_unknown(hostname, port, parsed.scheme):     # H281: only the owner's proxy knows the name
+            return None
     return err

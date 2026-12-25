@@ -11,14 +11,17 @@ Orchestrator-only: every handler reads its subsystem off the live orchestrator
 """
 
 import asyncio
+import sqlite3
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from agents.core.routers._deps import user_guard, admin_guard
 from agents.core.routers._component import component_unavailable, require_component
 
-from agents.core.web_helpers import nocache_json
+from agents.core.session_access import without_words
+from agents.core.security.store_seal import MaskedEdit, restore_edit
+from agents.core.web_helpers import nocache_json, shown_json
 from agents.core.app_state import get_orch
 
 
@@ -32,7 +35,7 @@ async def sync_status():
     s = getattr(orch, "e2e_sync", None) if orch else None
     if s is None:
         return nocache_json({"enabled": False, "available": False, "backend": "unavailable"})
-    return nocache_json(s.status())
+    return shown_json(await asyncio.to_thread(s.status))
 
 
 class SyncPushBody(BaseModel):
@@ -51,9 +54,19 @@ async def sync_push(body: SyncPushBody):
         return err
     if body.sync_device_state:
         return nocache_json(
-            s.push_state(include_config=body.include_config, include_skills=body.include_skills)
+            await asyncio.to_thread(s.push_state, include_config=body.include_config,
+                                    include_skills=body.include_skills)
         )
     return nocache_json(s.build_push(body.records, kind=body.kind))
+
+
+def _stop_withdrawn(orch, pulled: dict) -> dict:
+    """H619 — a skill another hub withdrew leaves the running hub too, not at the next turn only."""
+    from agents.core.skills import load_check
+
+    if pulled.get("skills_withdrawn"):
+        load_check.refresh(getattr(orch, "skills", None))
+    return pulled
 
 
 class SyncPullBody(BaseModel):
@@ -64,21 +77,28 @@ class SyncPullBody(BaseModel):
 @router.post("/api/sync/pull", dependencies=[Depends(user_guard)])
 async def sync_pull(body: SyncPullBody):
     """H12.13 + H040 — decrypt an inbound E2E manifest or pull & apply config/skills."""
-    _, s, err = require_component("e2e_sync", "e2e sync unavailable")
+    orch, s, err = require_component("e2e_sync", "e2e sync unavailable")
     if err is not None:
         return err
     if body.apply_device_state:
-        return nocache_json(s.pull_state(manifest=body.manifest or None))
+        return nocache_json(await asyncio.to_thread(
+            lambda: _stop_withdrawn(orch, s.pull_state(manifest=body.manifest or None))))
     return nocache_json({"records": s.apply_pull(body.manifest)})
 
 
 @router.post("/api/sync/now", dependencies=[Depends(admin_guard)])
 async def sync_now():
     """H040 — bidirectional sync pass (pull remote config/skills, then push local)."""
-    _, s, err = require_component("e2e_sync", "e2e sync unavailable")
+    orch, s, err = require_component("e2e_sync", "e2e sync unavailable")
     if err is not None:
         return err
-    return nocache_json(s.sync_now())
+
+    def work():
+        done = s.sync_now()
+        _stop_withdrawn(orch, done.get("pull") or {})
+        return done
+
+    return nocache_json(await asyncio.to_thread(work))
 
 
 class SyncDeviceLabelBody(BaseModel):
@@ -94,13 +114,29 @@ async def sync_set_device_label(body: SyncDeviceLabelBody):
     if err is not None:
         return err
     try:
-        return nocache_json(s.set_device_label(body.label))
+        return shown_json(s.set_device_label(restore_edit(s.status().get("device_label"), body.label)))
+    except MaskedEdit as exc:
+        return nocache_json({"ok": False, "error": str(exc)}, status_code=422)
     except E2ESyncError as exc:
         return nocache_json({"ok": False, "error": str(exc)}, status_code=400)
 
 
 class SyncSkillPolicyBody(BaseModel):
     enabled: bool = True
+
+
+class SyncUsedSkillsBody(BaseModel):
+    enabled: StrictBool
+
+
+@router.put("/api/sync/used-skills", dependencies=[Depends(admin_guard)])
+async def sync_set_used_skills(body: SyncUsedSkillsBody):
+    """H349 — send along the skills used on this hub, without naming each one. The answer lists
+    what the next push takes."""
+    _, s, err = require_component("e2e_sync", "e2e sync unavailable")
+    if err is not None:
+        return err
+    return nocache_json(await asyncio.to_thread(s.set_share_used, body.enabled))
 
 
 @router.put("/api/sync/skills/{skill_name}", dependencies=[Depends(admin_guard)])
@@ -112,7 +148,7 @@ async def sync_set_skill_policy(skill_name: str, body: SyncSkillPolicyBody):
     if err is not None:
         return err
     try:
-        return nocache_json(s.set_skill_sync(skill_name, body.enabled))
+        return nocache_json(await asyncio.to_thread(s.set_skill_sync, skill_name, body.enabled))
     except E2ESyncError as exc:
         return nocache_json({"ok": False, "error": str(exc)}, status_code=400)
 
@@ -121,6 +157,8 @@ class SyncPeerBody(BaseModel):
     peer_id: str = Field(..., min_length=1, max_length=64)
     url: str = Field(..., min_length=8, max_length=300)
     label: str = Field("", max_length=80)
+    #: The other hub's user token; stored encrypted, never read back.
+    token: str = Field("", max_length=4096)
 
 
 @router.post("/api/sync/peers", dependencies=[Depends(admin_guard)])
@@ -132,7 +170,7 @@ async def sync_add_peer(body: SyncPeerBody):
     if err is not None:
         return err
     try:
-        return nocache_json(s.add_peer(body.peer_id, body.url, body.label))
+        return shown_json(await asyncio.to_thread(s.add_peer, body.peer_id, body.url, body.label, body.token))
     except E2ESyncError as exc:
         return nocache_json({"ok": False, "error": str(exc)}, status_code=400)
 
@@ -143,7 +181,152 @@ async def sync_remove_peer(peer_id: str):
     _, s, err = require_component("e2e_sync", "e2e sync unavailable")
     if err is not None:
         return err
-    return nocache_json({"ok": s.remove_peer(peer_id), "peer_id": peer_id})
+    from agents.core.e2e_sync import E2ESyncError
+
+    try:
+        return nocache_json({"ok": await asyncio.to_thread(s.remove_peer, peer_id), "peer_id": peer_id})
+    except E2ESyncError as exc:
+        return nocache_json({"ok": False, "error": str(exc)}, status_code=400)
+
+
+# ── H345: skills offered by the owner's other hubs or an organisation ────────────
+
+class SyncOrgBody(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    name: str = Field(..., min_length=1, max_length=64)
+    author: str = Field(..., min_length=1, max_length=64)
+    key: str = Field(..., min_length=1, max_length=512)
+    folder: str = Field("", max_length=1024)
+    url: str = Field("", max_length=300)
+    token: str = Field("", max_length=4096)
+
+
+@router.put("/api/sync/org", dependencies=[Depends(admin_guard)])
+async def sync_join_org(body: SyncOrgBody):
+    """H345 — use an organisation's skill mirror (its own key; a shared folder or a hub)."""
+    from agents.core.e2e_sync import E2ESyncError
+
+    _, s, err = require_component("e2e_sync", "e2e sync unavailable")
+    if err is not None:
+        return err
+    try:
+        return nocache_json(await asyncio.to_thread(
+            s.join_org, body.name, body.author, body.key, folder=body.folder, url=body.url, token=body.token))
+    except E2ESyncError as exc:
+        return nocache_json({"ok": False, "error": str(exc)}, status_code=400)
+
+
+@router.delete("/api/sync/org", dependencies=[Depends(admin_guard)])
+async def sync_leave_org():
+    """H345 — stop using the organisation's mirror and forget its key. Installed skills stay."""
+    from agents.core.e2e_sync import E2ESyncError
+
+    _, s, err = require_component("e2e_sync", "e2e sync unavailable")
+    if err is not None:
+        return err
+    try:
+        return nocache_json(await asyncio.to_thread(s.leave_org))
+    except E2ESyncError as exc:
+        return nocache_json({"ok": False, "error": str(exc)}, status_code=400)
+
+
+@router.put("/api/sync/org/skills/{skill_name}", dependencies=[Depends(admin_guard)])
+async def sync_share_with_org(skill_name: str, body: SyncSkillPolicyBody):
+    """H345 — propose one installed skill to the organisation, or stop proposing it."""
+    from agents.core.e2e_sync import E2ESyncError
+
+    _, s, err = require_component("e2e_sync", "e2e sync unavailable")
+    if err is not None:
+        return err
+    try:
+        return nocache_json(await asyncio.to_thread(s.share_with_org, skill_name, body.enabled))
+    except E2ESyncError as exc:
+        return nocache_json({"ok": False, "error": str(exc)}, status_code=400)
+
+
+@router.get("/api/sync/offers", dependencies=[Depends(admin_guard)])
+async def sync_offers():
+    """H345 — skills other hubs offered this one, with what was decided about each."""
+    from agents.core.skills import transfer
+
+    _, s, err = require_component("e2e_sync", "e2e sync unavailable")
+    if err is not None:
+        return err
+    try:
+        rows = await asyncio.to_thread(s.inbox.rows)
+    except (OSError, sqlite3.Error):
+        return _inbox_unavailable()
+    return nocache_json({"offers": [transfer.public(row) for row in rows]})
+
+
+def _inbox_unavailable():
+    return nocache_json({"ok": False, "reason": "inbox_unavailable",
+                         "error": "the stored offers cannot be read on this hub"}, status_code=503)
+
+
+def _offer_surface():
+    orch, s, err = require_component("e2e_sync", "e2e sync unavailable")
+    loader = getattr(orch, "skills", None) if err is None else None
+    if err is None and loader is None:
+        err = component_unavailable("skills are not available")
+    return s, loader, err
+
+
+@router.get("/api/sync/offers/{offer_id}", dependencies=[Depends(admin_guard)])
+async def sync_offer_review(offer_id: str):
+    """H345 — one offered skill as the owner reads it before deciding: every file whole, what
+    it asks for, its licence and source as the sender states them, and what it would replace."""
+    from agents.core.skills import transfer
+
+    s, loader, err = _offer_surface()
+    if err is not None:
+        return err
+    try:
+        return nocache_json(await asyncio.to_thread(transfer.review, s.inbox, offer_id, s.installed_dir(), loader))
+    except transfer.TransferRefused as exc:
+        return nocache_json({"ok": False, "reason": exc.code, "error": exc.detail}, status_code=exc.status)
+    except (OSError, sqlite3.Error):
+        return _inbox_unavailable()
+
+
+class SyncOfferDecisionBody(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    decision: str = Field(..., pattern="^(approve|reject|reconsider)$")
+    #: The address the review showed: an approval is of those bytes and no others.
+    address: str = Field(..., pattern=r"^sha256:[0-9a-f]{64}$")
+    #: The fingerprint of the installed skill the review showed, when it would be replaced.
+    replace: str = Field("", pattern=r"^(sha256:[0-9a-f]{64})?$")
+
+
+@router.post("/api/sync/offers/{offer_id}", dependencies=[Depends(admin_guard)])
+async def sync_offer_decide(offer_id: str, body: SyncOfferDecisionBody):
+    """H345 — approve (install through ``skill.install`` and switch on), reject (never offered
+    again), or reconsider a decided one (the next pull may offer it again)."""
+    from agents.core.action_origin import current_action_origin
+    from agents.core.security.taint import is_untrusted_source
+    from agents.core.skills import transfer
+
+    if is_untrusted_source(current_action_origin()):
+        return nocache_json({"ok": False, "reason": "untrusted_origin",
+                             "error": "only the owner decides about an offered skill"}, status_code=403)
+
+    s, loader, err = _offer_surface()
+    if err is not None:
+        return err
+    try:
+        if body.decision == "approve":
+            return nocache_json(await asyncio.to_thread(
+                transfer.approve, s.inbox, offer_id, body.address, skills_dir=s.installed_dir(), loader=loader,
+                replace=body.replace))
+        state = "rejected" if body.decision == "reject" else "forgotten"
+        await asyncio.to_thread(s.inbox.decide, offer_id, body.address, state)
+        return nocache_json({"ok": True, "decision": body.decision, "id": offer_id})
+    except transfer.TransferRefused as exc:
+        return nocache_json({"ok": False, "reason": exc.code, "error": exc.detail}, status_code=exc.status)
+    except (OSError, sqlite3.Error):
+        return _inbox_unavailable()
 
 
 class SyncMailboxBody(BaseModel):
@@ -185,7 +368,7 @@ async def satellites_list():
     h = getattr(orch, "satellite_hub", None) if orch else None
     if h is None:
         return nocache_json({"satellites": [], "stats": {}})
-    return nocache_json({"satellites": h.list(), "stats": h.stats()})
+    return shown_json({"satellites": h.list(), "stats": h.stats()})
 
 
 @router.post("/api/satellites/register", dependencies=[Depends(user_guard)])
@@ -194,7 +377,7 @@ async def satellites_register(body: SatelliteRegisterBody):
     _, h, err = require_component("satellite_hub", "satellite hub unavailable")
     if err is not None:
         return err
-    return nocache_json({"ok": True, "satellite": h.register(body.satellite_id, body.meta)})
+    return shown_json({"ok": True, "satellite": h.register(body.satellite_id, body.meta)})
 
 
 @router.delete("/api/satellites/{satellite_id}", dependencies=[Depends(user_guard)])
@@ -232,7 +415,7 @@ async def nodes_list():
     """H12.17 — registered governed execution nodes (capabilities only, no tokens)."""
     orch = get_orch()
     h = getattr(orch, "node_mesh", None) if orch else None
-    return nocache_json({"nodes": h.nodes() if h is not None else []})
+    return shown_json({"nodes": h.nodes() if h is not None else []})
 
 
 @router.post("/api/nodes/register", dependencies=[Depends(admin_guard)])
@@ -247,7 +430,7 @@ async def nodes_register(body: NodeRegisterBody):
         node = h.register_node(body.node_id, body.capabilities, body.meta)
     except InstallIdentityUnavailable:
         return nocache_json({"ok": False, "reason": UNAVAILABLE_REASON}, status_code=503)
-    return nocache_json({"ok": True, "node": node})
+    return shown_json({"ok": True, "node": node})
 
 
 @router.delete("/api/nodes/{node_id}", dependencies=[Depends(admin_guard)])
@@ -356,6 +539,7 @@ async def _guard_subagent_models(items, body):
     409 naming what is not cleared, 503 when a required consent row could not be written,
     None to go on. A spawn that names no model is never asked (the setting it falls back
     to was guarded when it was stored)."""
+    from agents.core.llm import local_fitness
     from agents.core.llm import selection_guards as sg
 
     choices, seen = [], set()
@@ -366,6 +550,7 @@ async def _guard_subagent_models(items, body):
                 choices.append(choice)
     if not choices:
         return None
+    await local_fitness.prepare(choices)
     try:
         findings = sg.enforce(choices, confirm_expensive=body.confirm_expensive,
                               acknowledge_training=body.acknowledge_training)
@@ -403,14 +588,18 @@ async def subagents_list():
     orch = get_orch()
     m = getattr(orch, "subagents", None) if orch else None
     if m is None:
-        return nocache_json({"spawns": [], "stats": {}})
-    out = {"spawns": m.list(), "stats": m.stats()}
+        return shown_json({"spawns": [], "stats": {}})
+    # H435: what a sub-agent was told to do is its asker's words, and so are the shape of the
+    # answer they asked for, a steer and a reason.
+    out = {"spawns": without_words(m.list(), "task", "output_schema", "steers", "failure", "stop_reason",
+                                   "pending_approvals", "decisions"),
+           "stats": m.stats()}
     gate_state = getattr(m, "gate_state", None)
     if callable(gate_state):
         # H400 — whether a new sub-agent would start now: the emergency stop, the kill
         # switch and the owner's pause, read off the loop.
         out["gate"] = await gate_state()
-    return nocache_json(out)
+    return shown_json(out)
 
 
 @router.post("/api/subagents/spawn", dependencies=[Depends(user_guard)])
@@ -421,14 +610,16 @@ async def subagents_spawn(body: SubAgentSpawnBody):
         return err
     invalid = _invalid_selection(m, [body])
     if invalid is not None:
-        return nocache_json(invalid, status_code=422)
+        return shown_json(invalid, status_code=422)
     guarded = await _guard_subagent_models([body], body)
     if guarded is not None:
         return guarded
     result = await m.spawn(body.task, agent=body.agent, output_schema=body.output_schema,
                            model=body.model, provider=body.provider, overrides=body.overrides)
+    if result.get("status") == "waiting":      # H491: it goes on once the owner has decided
+        return nocache_json(result, status_code=202)
     status = 200 if result.get("ok") else _spawn_refusal_status(result.get("reason"))
-    return nocache_json(result, status_code=status)
+    return shown_json(result, status_code=status)
 
 
 @router.post("/api/subagents/batch", dependencies=[Depends(user_guard)])
@@ -443,13 +634,13 @@ async def subagents_batch(body: SubAgentBatchBody):
         return err
     invalid = _invalid_selection(m, body.tasks)
     if invalid is not None:
-        return nocache_json(invalid, status_code=422)
+        return shown_json(invalid, status_code=422)
     guarded = await _guard_subagent_models(body.tasks, body)
     if guarded is not None:
         return guarded
     result = await m.spawn_batch([t.model_dump(exclude_none=True) for t in body.tasks])
     status = 200 if "children" in result else _spawn_refusal_status(result.get("reason"))
-    return nocache_json(result, status_code=status)
+    return shown_json(result, status_code=status)
 
 
 class SubAgentPauseBody(BaseModel):
@@ -465,9 +656,9 @@ async def _set_spawn_pause(paused: bool, reason: str):
     except OSError as exc:
         # Nothing is claimed: the state is read again and answered as it is.
         state = await m.gate_state()
-        return nocache_json({"error": "pause_state_not_saved", "detail": type(exc).__name__, **state},
+        return shown_json({"error": "pause_state_not_saved", "detail": type(exc).__name__, **state},
                             status_code=503)
-    return nocache_json(state)
+    return shown_json(state)
 
 
 @router.post("/api/subagents/pause", dependencies=[Depends(admin_guard)])
@@ -510,8 +701,8 @@ async def subagents_transcript(spawn_id: str, after: int = 0, limit: int = 200):
         return err
     found = await asyncio.to_thread(m.transcript, spawn_id, after=max(0, after), limit=limit)
     if found is None:
-        return nocache_json({"ok": False, "reason": "unknown_spawn", "id": spawn_id}, status_code=404)
-    return nocache_json(found)
+        return shown_json({"ok": False, "reason": "unknown_spawn", "id": spawn_id}, status_code=404)
+    return shown_json(found)
 
 
 @router.get("/api/subagents/history", dependencies=[Depends(admin_guard)])
@@ -522,7 +713,7 @@ async def subagents_history():
         err = component_unavailable("delegation record unavailable")
     if err is not None:
         return err
-    return nocache_json({"items": await asyncio.to_thread(queue.delegation_history)})
+    return shown_json({"items": await asyncio.to_thread(queue.delegation_history)})
 
 
 @router.get("/api/subagents/{spawn_id}/result", dependencies=[Depends(admin_guard)])
@@ -540,8 +731,8 @@ async def subagents_result(spawn_id: str):
     if row is None:
         row = await asyncio.to_thread(queue.delegation_by_spawn, spawn_id)
     if row is None:
-        return nocache_json({"ok": False, "reason": "unknown_spawn", "id": spawn_id}, status_code=404)
-    return nocache_json(row)
+        return shown_json({"ok": False, "reason": "unknown_spawn", "id": spawn_id}, status_code=404)
+    return shown_json(row)
 
 
 @router.post("/api/subagents/completions/claim", dependencies=[Depends(admin_guard)])
@@ -553,7 +744,7 @@ async def subagents_claim():
     if err is not None:
         return err
     rows = await m.claim_completions("http:claim")
-    return nocache_json({"ok": True, "claimed": len(rows), "results": rows})
+    return shown_json({"ok": True, "claimed": len(rows), "results": rows})
 
 
 @router.post("/api/subagents/{spawn_id}/steer", dependencies=[Depends(user_guard)])
@@ -565,7 +756,7 @@ async def subagents_steer(spawn_id: str, body: SubAgentSteerBody):
     if err is not None:
         return err
     result = m.steer(spawn_id, body.message, origin="user")
-    return nocache_json(result, status_code=_steer_status(result))
+    return shown_json(result, status_code=_steer_status(result))
 
 
 @router.post("/api/subagents/{spawn_id}/stop", dependencies=[Depends(user_guard)])
@@ -580,4 +771,4 @@ async def subagents_stop(spawn_id: str):
         await asyncio.sleep(0)
         rec = m.get(spawn_id) or {}
         result["status"] = rec.get("status", result.get("status"))
-    return nocache_json(result, status_code=_steer_status(result))
+    return shown_json(result, status_code=_steer_status(result))

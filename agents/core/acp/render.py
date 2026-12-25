@@ -35,8 +35,8 @@ _KINDS = {
     "session_search": "search", "search_memory": "search", "skills_list": "search",
     "file_write": "edit", "file_patch": "edit",
     "file_delete": "delete",
-    "terminal_run": "execute", "execute_code": "execute", "browser_run": "execute",
-    "desktop_run": "execute",
+    "terminal_run": "execute", "process": "execute", "execute_code": "execute", "browser_run": "execute",
+    "desktop_run": "execute", "skill_run": "execute", "outside_agent": "execute",
     "web_extract": "fetch",
     "todo": "think", "clarify": "think",
 }
@@ -157,6 +157,9 @@ def card_tool_call(card: dict[str, Any], *, diff: dict[str, Any] | None = None,
     if origin:
         header += f" · origin {origin}"
     content.append(text_block(header))
+    risk = card.get("command_risk")
+    if isinstance(risk, dict) and isinstance(risk.get("summary"), str):
+        content.append(text_block("Risk: " + safe_line(risk["summary"], 600)))
     if note:
         content.append(text_block(safe_line(note, 400)))
     locations: list[dict[str, Any]] = []
@@ -174,6 +177,9 @@ def card_tool_call(card: dict[str, Any], *, diff: dict[str, Any] | None = None,
             except (TypeError, ValueError):
                 shown = str(args)
             content.append(text_block("```json\n" + safe_block(shown) + "\n```"))
+    payload = card.get("payload")
+    if isinstance(payload, dict) and payload.get("privacy_note"):
+        content.append(text_block("Privacy: " + safe_line(payload["privacy_note"], 600)))
     rollback = card.get("rollback")
     if isinstance(rollback, dict) and rollback.get("description"):
         content.append(text_block("Rollback: " + safe_line(rollback["description"], 400)))

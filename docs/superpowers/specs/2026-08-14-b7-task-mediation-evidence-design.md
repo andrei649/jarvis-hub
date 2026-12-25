@@ -159,6 +159,76 @@ lock, re-reads the current head under that lock, refuses any non-monotonic
 replacement, and lands via fsync + `os.replace` + directory fsync so the head is
 durable before the queue's SQLite commit.
 
+The notices the hub files on its own are admitted by exact kind: `monitor.alert`,
+`monitor.recovery`, `monitor.log_spike`, `monitor.log_trend`, `monitor.log_daily` and
+`tech_scout.finding`. Running one only records it: no web search and no model turn. A scout
+finding carries web text, so it waits for the owner. Any other `monitor.*` kind is refused.
+A health or event alert that the kernel denied (an engaged kill switch, for example) is not
+filed again while its condition lasts; the refusal is logged and counted. The kernel's loop
+breaker counts these notices too: more than ten of one kind within 60 seconds (many services
+down and many urgent mails at once) open it, and it then refuses every new governed task,
+further notices included, until an administrator resets it.
+
+The owner's own requests that cannot be undone are admitted by exact kind as well:
+`backup.restore`, `extensions.install`, `files.delete`, `files.rename`, `hooks.define`,
+`hub.update_rollback`, `hub.update_trust`, `lsp.install`, `settings.retention` and
+`skills.tap_add`. The receipt records what the kernel answered at intake; it is not the
+decision. The card is tier three, so it waits for a person whatever the kernel and the
+policy answer. The loop breaker counts these too: an eleventh request of one kind within 60
+seconds (deleting many files one by one) opens it. A request over the signed-card bound
+(about 60 KB, or one text of more than 16,384 characters) is refused as
+`request_cannot_be_signed` and nothing changes. A receipt lasts 24 hours,
+as for every mediated kind: a card accepted later than that is quarantined, nothing runs,
+and the request has to be made again.
+
+A desktop plan and a spoken message are cards of their own kind, `toolrpc.desktop_run` and
+`toolrpc.speak`, under the contracts of the effect they have: `desktop.step` and
+`media.present`. Each runs once, in the worker's own pass, and only after a person's accept:
+an accept written by the policy, the smart reviewer or another program moves and says
+nothing. A tool request over the signed-card bound is answered `request_cannot_be_signed`.
+Every desktop step also crosses the kernel by itself, so the loop breaker counts it, and it
+counts the look at the screen before the first step too: the tenth step of a plan within 60
+seconds is refused and opens the breaker. The nine steps before it have run by then.
+
+`ambient.decision` only records what a monitor noticed. `ambient.action` is refused when it
+runs, because the hub binds no silent action.
+
+A meeting's action items (`create_task`), a cloud media request (`media.image`,
+`media.thumbnail`, `media.video`) and the three cards of a room member on another machine
+(`roompeer.invite`, `roompeer.confirm`, `roompeer.call`) are admitted by exact kind. Their
+routes use the worker's governed intake, not the raw queue. A member's arguments keep their
+taint mark, so its card always waits for a person. A refused request names its reason: per
+action item for a transcript, and to the member for a remote call. All items of one
+transcript count once for the loop breaker, so a long meeting does not open it. No provider
+makes an image or a video from a `media.*` card yet: an accepted one is refused with that
+reason, where the language model used to answer it with text. Cloud images and videos asked
+for in chat or in Console have their own cards (`plugin.egress`).
+
+`toolrpc.a2a_call`, `toolrpc.a2a_orchestrate` and `toolrpc.channel_send` are under the
+contracts of their effects: `a2a.outbound` and `channel_send`. The names of MCP tools come
+from the servers the owner connects, so the queue asks the running tool server: a kind
+`toolrpc.<name>` is under the `tool.rpc` contract while a gated tool of exactly that name is
+registered, and refused otherwise. There is no prefix rule. A tool can leave while its card
+waits (a restart, a server that disconnected). The signed receipt then keeps the card from
+being quarantined. The run of an MCP card looks for the tool again, so a card approved after
+a restart runs before any chat turn, provided its server is offered again by then
+(`JARVIS_MCP_AUTOCONNECT`, off by default, or the owner connects it). A tool that is gone, or
+whose server is not connected yet, is answered `tool_not_allowed` and has to be asked for
+again. One whose definition or access changed is refused.
+
+Every `toolrpc.*` card and the kinds of this section wait for a person under `enforce`,
+whoever proposes them: the policy alone would approve a tool named `..._search`.
+
+`tests/test_mediate_desktop_and_speak_cards.py` reads every call that queues a task from the
+source and fails when one can propose a kind without a classification. The kinds that are
+still refused are listed there by name (`STILL_REFUSED`). It does not see a proposal built
+from a stored partial or written to the table by hand.
+
+Whether an install is ready for `enforce` is one read-only row of `nerva doctor`,
+`task_mediation` (`agents/core/autonomy/mediation_preflight.py`). It runs the queue's own
+start-up on a copy of `autonomy.db` in memory, so it names the rows the hub would quarantine,
+and it checks the kinds in `PRODUCER_KINDS`, which the test above holds to the source.
+
 Honest limit: this defends against whole-file and signed-prefix rollback of the
 queue database — the threat this design names — but not against an attacker who
 can rewrite the entire runtime data directory. A genuinely external transparency

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from urllib.parse import quote
 
 BASE = '/api/admin/llm/custom-endpoints'
@@ -9,12 +10,18 @@ _ENDPOINT_FIELDS = frozenset({'key', 'identity', 'name', 'host', 'model', 'auth_
                               'data_policy', 'destination_class', 'revision',
                               'config_revision', 'active', 'credential_configured',
                               'credential_generation'})
+_OPTION_FIELDS = ('extra_headers', 'extra_body', 'input_usd_per_mtok', 'output_usd_per_mtok')
 
 
 def _metadata(row):
     if type(row) is not dict:
         raise argparse.ArgumentTypeError('unreadable endpoint status')
-    return {key: row[key] for key in _ENDPOINT_FIELDS if key in row}
+    shown = {key: row[key] for key in _ENDPOINT_FIELDS if key in row}
+    options = row.get('options')
+    if type(options) is dict:
+        shown['options'] = {key: list(options[key]) if type(options[key]) in (list, dict) else options[key]
+                            for key in _OPTION_FIELDS if options.get(key) not in (None, [], {})}
+    return shown
 
 
 def _public_result(operation, result):
@@ -27,7 +34,7 @@ def _public_result(operation, result):
         return {'endpoints': [_metadata(row) for row in rows],
                 **{key: result[key] for key in ('choice_epoch', 'active',
                     'legacy_recovery_candidate', 'unavailable') if key in result}}
-    if operation in {'create', 'rename'}:
+    if operation in {'create', 'rename', 'configure'}:
         return _metadata(result)
     allowed = {'activate': {'active', 'choice_epoch', 'revision'},
                'clear': {'active', 'choice_epoch'}, 'delete': {'deleted'},
@@ -38,9 +45,42 @@ def _public_result(operation, result):
     return {key: result[key] for key in allowed if key in result}
 
 
+def _option_flags(command):
+    command.add_argument('--header', action='append', metavar='"NAME: VALUE"',
+                         help='extra request header, repeatable; a key belongs in credential-set')
+    command.add_argument('--body', metavar='JSON', help='extra request body keys as one JSON object')
+    command.add_argument('--input-price', type=float, metavar='USD',
+                         help='what you pay per million input tokens (0 for your own server)')
+    command.add_argument('--output-price', type=float, metavar='USD',
+                         help='what you pay per million output tokens')
+
+
+def _options(ns):
+    """The options the flags name; the hub validates them."""
+    options = {}
+    for line in ns.header or ():
+        name, colon, value = line.partition(':')
+        if not colon or name.strip() in options.get('extra_headers', {}):
+            raise argparse.ArgumentTypeError('--header takes one "Name: value" per name')
+        options.setdefault('extra_headers', {})[name.strip()] = value.strip()
+    if ns.body is not None:
+        try:
+            options['extra_body'] = json.loads(ns.body)
+        except ValueError:
+            raise argparse.ArgumentTypeError('--body takes one JSON object') from None
+    if ns.input_price is not None:
+        options['input_usd_per_mtok'] = ns.input_price
+    if ns.output_price is not None:
+        options['output_usd_per_mtok'] = ns.output_price
+    return options
+
+
 def register_parser(verbs):
-    provider = verbs.add_parser('provider', help='owner named compatible endpoints')
+    from .provider_packages import register_parser as register_packages
+
+    provider = verbs.add_parser('provider', help='your own model providers: named endpoints and packages')
     families = provider.add_subparsers(dest='family', required=True)
+    register_packages(families)
     custom = families.add_parser('custom', help='manage named OpenAI-compatible endpoints')
     commands = custom.add_subparsers(dest='operation', required=True)
     commands.add_parser('list', help='redacted endpoint status')
@@ -52,6 +92,12 @@ def register_parser(verbs):
                         required=True)
     create.add_argument('--grant-destination', action='store_true',
                         help='explicit owner grant for a LAN or public destination')
+    _option_flags(create)
+    configure = commands.add_parser(
+        'configure', help='replace every option of an endpoint; an active one must be activated again')
+    configure.add_argument('key')
+    configure.add_argument('--revision', type=int, required=True)
+    _option_flags(configure)
     rename = commands.add_parser('rename', help='change display name only')
     rename.add_argument('key')
     rename.add_argument('name')
@@ -78,6 +124,10 @@ def register_parser(verbs):
 
 
 def run(ns: argparse.Namespace, ctx) -> int:
+    if ns.family == 'package':
+        from .provider_packages import run as run_packages
+
+        return run_packages(ns, ctx)
     if ns.family != 'custom':
         raise argparse.ArgumentTypeError('unknown provider family')
     op = ns.operation
@@ -89,6 +139,8 @@ def run(ns: argparse.Namespace, ctx) -> int:
                                'base_url': ns.base_url, 'model': ns.model,
                                'auth_type': ns.auth_type, 'data_policy': ns.data_policy,
                                'grant_destination': ns.grant_destination}
+        if options := _options(ns):
+            body['options'] = options
     elif op == 'clear':
         method, path = 'DELETE', BASE + '/active'
         body = {'expected_choice_epoch': ns.choice_epoch}
@@ -96,6 +148,8 @@ def run(ns: argparse.Namespace, ctx) -> int:
         path = BASE + '/' + quote(ns.key, safe='')
         if op == 'rename':
             method, body = 'PUT', {'name': ns.name, 'expected_revision': ns.revision}
+        elif op == 'configure':
+            method, body = 'PUT', {'options': _options(ns), 'expected_revision': ns.revision}
         elif op == 'activate':
             method, path = 'PUT', path + '/activate'
             body = {'expected_revision': ns.revision,

@@ -8,6 +8,7 @@
 
    Callers pass the full URL, written as a literal at the call site (`appUrl(`/api/workspace/…`)`),
    so the route-parity gate can see every endpoint the UI calls. */
+import { pageOriginHeaders } from '../../api/page-origin';
 import type { ApiErrorBody } from './types';
 
 export class WorkspaceApiError extends Error {
@@ -73,7 +74,7 @@ export function isMutating(method: HttpMethod): boolean {
 
 /** Headers shared by JSON and streaming requests: the CSRF token rides on every write. */
 export function baseHeaders(method: HttpMethod, extra: Record<string, string> = {}): Record<string, string> {
-  const headers: Record<string, string> = { ...extra };
+  const headers: Record<string, string> = { ...pageOriginHeaders(), ...extra };
   if (isMutating(method) && csrfToken) headers['X-CSRF-Token'] = csrfToken;
   return headers;
 }

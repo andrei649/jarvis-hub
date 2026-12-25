@@ -2,8 +2,10 @@
 
      SkipLink ("Skip to the conversation" on Home, "Skip to the page" elsewhere)
      Masthead            header[data-frame="masthead"]
+     SettingsScope       .n-scope, the profile every edit below it changes (H203)
      RunningHead         div[data-frame="runhead"]
      Notices             div[data-frame="notices"]
+     ChatEdits           div[data-frame="chat-edits"], only while there is something to say
      main[data-frame="page"] → RouteBoundary → the page (Home, an AreaPage, …)
      RunningFoot         footer[data-frame="runfoot"]
 
@@ -18,10 +20,13 @@ import type { TabTurn } from '../signals/types';
 import { useFrameAttention } from './attention';
 import { PAGE_STRINGS } from './frame-strings';
 import { FRAME_PAGE_ID, HOME_TALK_ID } from './ids';
+import { ChatEdits } from './ChatEdits';
+import { ReviewNotices } from './ReviewNotices';
 import { Masthead } from './Masthead';
 import { Notices } from './Notices';
 import { RunningFoot } from './RunningFoot';
 import { RunningHead } from './RunningHead';
+import { SettingsScope } from './SettingsScope';
 import { pick } from './strings';
 import type { FrameProps } from './types';
 import './frame.css';
@@ -43,7 +48,7 @@ export function Frame(props: FrameProps) {
   const {
     route, page, hub, lang, setLang, scheme, schemePreference, setScheme, theme, navigation, onFind, onGlance, children,
     demo = false, onExitDemo, turns = NO_TURNS, shortcutOverrides, voiceStatus, power, pressure, onDismissPressure,
-    routeNotice, routeNoticePage, onDismissRouteNotice, appearanceNotice, firstRun,
+    routeNotice, routeNoticePage, onDismissRouteNotice, appearanceNotice, firstRun, sessionId,
   } = props;
   const s = pick(PAGE_STRINGS, lang);
   const attention = useFrameAttention({ demo, hub });
@@ -62,11 +67,14 @@ export function Frame(props: FrameProps) {
       <Masthead page={page} lang={lang} setLang={setLang} scheme={scheme} schemePreference={schemePreference} setScheme={setScheme}
         theme={theme} attention={attention} findChord={findChord} onFind={() => onFind()} onGlance={onGlance}
         navigate={(path) => navigation.navigate(path)} demo={demo} onStopResult={setStopRefusal} />
+      <SettingsScope lang={lang} demo={demo} route={route} />
       <RunningHead hub={hub} lang={lang} demo={demo} voiceStatus={voiceStatus ?? null} navigate={navigation.navigate} />
       <Notices lang={lang} hub={hub} page={page} demo={demo} onExitDemo={onExitDemo} power={power} pressure={pressure}
         onDismissPressure={onDismissPressure} routeNotice={routeNotice} routeNoticePage={routeNoticePage} onDismissRouteNotice={onDismissRouteNotice}
         appearanceNotice={appearanceNotice} firstRun={firstRun} stopRefusal={stopRefusal}
         onDismissStopRefusal={() => setStopRefusal(null)} />
+      <ReviewNotices lang={lang} demo={demo} />
+      <ChatEdits lang={lang} demo={demo} sessionId={sessionId} />
       <main className="n-frame__page" data-frame="page" data-surface-load={surfaceLoad} id={FRAME_PAGE_ID} tabIndex={-1}>
         <RouteBoundary routeKey={`${route.path}:${demo}`}>{children}</RouteBoundary>
       </main>

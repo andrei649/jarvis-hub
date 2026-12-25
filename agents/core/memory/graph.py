@@ -7,6 +7,9 @@ from typing import Optional
 
 import httpx
 
+from agents.core.env_config import env_plain, env_str
+from agents.core.outbound import sync_client_options
+from agents.core.secret_refs import reference_in_env
 from agents.core.validation import (
     coerce_kg_label,
     coerce_kg_rel_type,
@@ -19,7 +22,9 @@ logger = logging.getLogger("jarvis.memory.graph")
 
 NEO4J_URL = os.getenv("NEO4J_URL", "http://localhost:7474")
 NEO4J_USER = os.getenv("NEO4J_USER", "neo4j")
-NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "neo4j")
+NEO4J_PASSWORD = env_plain("NEO4J_PASSWORD") if "NEO4J_PASSWORD" in os.environ else "neo4j"
+#: How many lines ``Neo4jGraph.draw`` sends in one request, which counts whole or not at all.
+DRAWN_AT_ONCE = 100
 
 
 class KnowledgeGraph(ABC):
@@ -75,6 +80,19 @@ class KnowledgeGraph(ABC):
             return True
         return self.add_entity(name, entity_type)
 
+    def relation_type(self, relation: str) -> str:
+        """How this store spells *relation* on a line: what ``get_relations`` gives back for it."""
+        return relation
+
+    def draw(self, lines: list[tuple[str, str, str, dict]]) -> bool:
+        """H432 — draw many lines ``(source, relation, target, properties)`` at once, their
+        entities created where missing and never changed. ``False`` when some are not there."""
+        ok = True
+        for source, relation, target, properties in lines:
+            ok = (self.ensure_entity(source) and self.ensure_entity(target)
+                  and self.add_relation(source, relation, target, properties)) and ok
+        return ok
+
     def list_relations(self, limit: int = 500, names: Optional[list] = None) -> list[dict]:
         """Up to *limit* relations as ``{source, relation, target}`` (no properties).
         With *names*, only relations whose BOTH ends are in that list: on a big graph a
@@ -89,6 +107,28 @@ class KnowledgeGraph(ABC):
     @abstractmethod
     def delete_relation(self, source: str, relation: str, target: str) -> bool:
         ...
+
+    def merge_entity(self, name: str, into: str) -> bool:
+        """H447 — move every relation of *name* to *into*, then remove *name*. ``False``
+        when *name* is not in the graph. *into* keeps its own type and properties."""
+        if self.get_entity(name) is None:
+            return False
+        self.ensure_entity(into)
+
+        def far_end(rel: dict, near: str) -> str:
+            # A backend may report an incoming edge from the asked node's side.
+            return rel["source"] if rel["source"] != near else rel["target"]
+
+        for direction in ("outgoing", "incoming"):
+            there = {(r["relation"], far_end(r, into)) for r in self.get_relations(into, direction)}
+            for rel in self.get_relations(name, direction):
+                other = far_end(rel, name)
+                if other in (name, into) or (rel["relation"], other) in there:
+                    continue
+                ends = (into, other) if direction == "outgoing" else (other, into)
+                if not self.add_relation(ends[0], rel["relation"], ends[1], rel.get("properties")):
+                    return False           # keep *name*: nothing is dropped that was not moved
+        return self.delete_entity(name)
 
     @abstractmethod
     def clear(self) -> None:
@@ -227,7 +267,7 @@ class Neo4jGraph(KnowledgeGraph):
         self.url = (url or NEO4J_URL).rstrip("/")
         self.user = user or NEO4J_USER
         self.password = password or NEO4J_PASSWORD
-        self._auth = httpx.BasicAuth(self.user, self.password)
+        self._own_password = bool(password)
         self._tx_url = f"{self.url}/db/neo4j/tx/commit"
         self._connected = None  # lazy check
         # Why the last _call_neo4j on THIS thread degraded to [] (None = it did not).
@@ -235,6 +275,12 @@ class Neo4jGraph(KnowledgeGraph):
         # swallow-and-return-[] contract every read here relies on.
         self._tls = threading.local()
         logger.info(f"Neo4jGraph configured at {self.url} (user={self.user})")
+
+    @property
+    def _auth(self) -> httpx.BasicAuth:
+        """One written as a reference to a stored secret (H272) is read there at each request."""
+        named = not self._own_password and reference_in_env("NEO4J_PASSWORD")
+        return httpx.BasicAuth(self.user, env_str("NEO4J_PASSWORD") if named else self.password)
 
     def _check_connection(self) -> bool:
         if self._connected is not None:
@@ -248,7 +294,7 @@ class Neo4jGraph(KnowledgeGraph):
         # database and a listener that isn't Neo4j all fail it, because only a 200
         # whose body carries no `errors` counts as connected.
         try:
-            with httpx.Client(timeout=httpx.Timeout(5.0)) as client:
+            with httpx.Client(timeout=httpx.Timeout(5.0), **sync_client_options(base_url=self._tx_url)) as client:
                 resp = client.post(
                     self._tx_url,
                     json={"statements": [{"statement": "RETURN 1"}]},
@@ -275,7 +321,7 @@ class Neo4jGraph(KnowledgeGraph):
             self._tls.error = "unreachable"
             return []
         try:
-            with httpx.Client(timeout=httpx.Timeout(10.0)) as client:
+            with httpx.Client(timeout=httpx.Timeout(10.0), **sync_client_options(base_url=self._tx_url)) as client:
                 resp = client.post(
                     self._tx_url,
                     json={"statements": statements},
@@ -412,15 +458,30 @@ class Neo4jGraph(KnowledgeGraph):
                         keys.extend(k for k in row[1] if isinstance(k, str))
         return (labels if found else None), keys
 
-    def ensure_entity(self, name: str, entity_type: str = "unknown") -> bool:
+    @staticmethod
+    def _ensure_statement(name: str, entity_type: str = "unknown") -> dict:
         # Bare MERGE on the name matches the node whatever its labels are, so it can
         # never duplicate an entity the owner re-typed; the label only applies on create.
         label = coerce_kg_label(entity_type)
-        results = self._call_neo4j([{
-            "statement": f"MERGE (n {{name: $name}}) ON CREATE SET n:{label} RETURN n",
-            "parameters": {"name": name},
-        }])
-        return len(results) > 0
+        return {"statement": f"MERGE (n {{name: $name}}) ON CREATE SET n:{label} RETURN n", "parameters": {"name": name}}
+
+    def ensure_entity(self, name: str, entity_type: str = "unknown") -> bool:
+        return len(self._call_neo4j([self._ensure_statement(name, entity_type)])) > 0
+
+    def relation_type(self, relation: str) -> str:
+        return coerce_kg_rel_type(relation)
+
+    def draw(self, lines: list[tuple[str, str, str, dict]]) -> bool:
+        ok = True
+        for at in range(0, len(lines), DRAWN_AT_ONCE):
+            self._call_neo4j([statement for source, relation, target, properties in lines[at:at + DRAWN_AT_ONCE]
+                              for statement in (self._ensure_statement(source), self._ensure_statement(target),
+                                                self._relation_statement(source, relation, target, properties))])
+            if error := self.last_error():
+                ok = False
+                if error != "rejected":        # it does not answer: do not wait for it once per request
+                    break
+        return ok
 
     def list_relations(self, limit: int = 500, names: Optional[list] = None) -> list[dict]:
         if names is not None:
@@ -435,7 +496,8 @@ class Neo4jGraph(KnowledgeGraph):
             {"limit": max(1, limit)},
         )
 
-    def add_relation(self, source: str, relation: str, target: str, properties: dict = None) -> bool:
+    @staticmethod
+    def _relation_statement(source: str, relation: str, target: str, properties: dict = None) -> dict:
         # AUD-12 (F11): the relationship type is interpolated into Cypher, so
         # coerce it to a safe identifier (a legitimate or free-form-but-safe type
         # like WORKS_AT or DAUGHTER is kept; only a non-identifier collapses to
@@ -462,8 +524,10 @@ class Neo4jGraph(KnowledgeGraph):
         )
         params = {"source": source, "target": target,
                   **{f"p_{k}": v for k, v in props.items()}}
-        results = self._call_neo4j([{"statement": cypher, "parameters": params}])
-        return len(results) > 0
+        return {"statement": cypher, "parameters": params}
+
+    def add_relation(self, source: str, relation: str, target: str, properties: dict = None) -> bool:
+        return len(self._call_neo4j([self._relation_statement(source, relation, target, properties)])) > 0
 
     def get_entity(self, name: str) -> Optional[dict]:
         rows = self.query(
@@ -556,7 +620,7 @@ class Neo4jGraph(KnowledgeGraph):
                 "graph still holds your data — do not report this forget as complete."
             )
         try:
-            with httpx.Client(timeout=httpx.Timeout(30.0)) as client:
+            with httpx.Client(timeout=httpx.Timeout(30.0), **sync_client_options(base_url=self._tx_url)) as client:
                 resp = client.post(
                     self._tx_url,
                     json={"statements": [{"statement": "MATCH (n) DETACH DELETE n"}]},
@@ -600,6 +664,11 @@ class Neo4jGraph(KnowledgeGraph):
             "parameters": {"source": source, "target": target},
         }])
         return len(results) > 0
+
+
+def keeps_its_own_data(graph) -> bool:
+    """Whether *graph* stores its entities outside this process (they survive a restart)."""
+    return isinstance(graph, Neo4jGraph)
 
 
 def create_graph(backend: str = None) -> KnowledgeGraph:

@@ -2,7 +2,10 @@
    a search across every category, per-category reset, and moving a configuration to
    another box as JSON.
 
-   - Search matches a setting's category.key and its label, across all categories.
+   - Search matches a setting's category.key and its label, across all categories; the words
+     may come in any order and without diacritics.
+   - A setting has an address of its own (H207: `#setting=memory.context_engine`), so another
+     page can say "this is off" and lead to the field.
    - Reset puts one category back to its declared values. It asks first (a second
      click), since the owner's values in that category are gone once it runs.
    H259 — the reset shows what it would change before its second step (the hub's dry
@@ -24,10 +27,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPost } from '../api/client';
 import { ConfirmAction, RISK_TIER } from '../confirm';
+import { pageHref } from '../hud-routing';
 // `note` is also every component's own status-string state here, so the kit's style is noteS.
 import { codeS, inpS, mono, note as noteS, refusalReason } from '../panel-kit';
 import { refusedWhy } from './retention';
 import { IDENT, LABEL } from '../theme/type';
+import { onOwnerClock, showDateTime, two } from '../clock';
 
 export const EXPORT_PATH = '/api/admin/settings/export';
 export const IMPORT_PATH = '/api/admin/settings/import';
@@ -36,12 +41,29 @@ export const RESEED_PATH = '/api/admin/settings/reseed';
 export const RESETS_PATH = '/api/admin/settings/resets';
 export const UNDO_PATH = '/api/admin/settings/undo';
 
-/** Whether a setting matches the search text: its category.key or its label. */
+const folded = (text: string) => text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+/** Whether a setting matches the search text: each of its words is in the category.key or the label. */
 export function settingMatches(cat: string, it: any, query: string): boolean {
-  const q = query.trim().toLowerCase();
-  if (!q) return true;
-  return `${cat}.${it?.key ?? ''}`.toLowerCase().includes(q)
-    || String(it?.label ?? '').toLowerCase().includes(q);
+  const text = folded(`${cat}.${it?.key ?? ''} ${it?.label ?? ''}`);
+  return folded(query).split(/\s+/).every((word) => text.includes(word));
+}
+
+/** The setting a page address names ('#setting=memory.context_engine'), or ''. */
+export function linkedSetting(hash: string = window.location.hash): string {
+  if (hash === '#daily-cloud-limit') return 'llm.daily_cost_cap_usd';
+  const name = new URLSearchParams(hash.slice(1)).get('setting') ?? '';
+  return /^\w+\.\w+$/.test(name) ? name : '';
+}
+
+/** The address of one setting's field. */
+export const settingHref = (name: string): string => `${pageHref('/v2/console/settings')}#setting=${name}`;
+
+/** Of the values a save sent, the ones the hub stored: not those it left out and named. */
+export function storedKeys(cat: string, sent: Record<string, any>, answer: any): string[] {
+  const left = new Set(['skipped', 'managed', 'unchanged', 'gated'].flatMap((name) =>
+    Array.isArray(answer?.[name]) ? answer[name].map(String) : []));
+  return Object.keys(sent).map((key) => `${cat}.${key}`).filter((name) => !left.has(name) && !left.has(name.slice(cat.length + 1)));
 }
 
 /** The hub's refusal as a list: an import's 422 carries every reason in `details`. */
@@ -61,6 +83,10 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** H262 — " · a, b kept (needs approval)": the retention settings a reset left as stored. */
 const retentionKept = (r: any): string =>
   Array.isArray(r?.retention_kept) && r.retention_kept.length ? ` · ${r.retention_kept.join(', ')} kept (needs approval)` : '';
+
+/** H268 — " · restart the hub to apply: a, b": the settings just written that only a start reads. */
+const atRestart = (r: any): string =>
+  Array.isArray(r?.restart_required) && r.restart_required.length ? ` · restart the hub to apply: ${r.restart_required.join(', ')}` : '';
 
 /** What a reset would change, from the hub's dry run: one line per setting (the first
     few), and the secrets it keeps and the settings the posture still forces. */
@@ -104,7 +130,7 @@ export function ResetCategory({ cat, count, onDone }: { cat: string; count?: num
       const moved = Array.isArray(r?.reset) ? r.reset.length : 0;
       const kept = Array.isArray(r?.kept) && r.kept.length ? ` · kept ${r.kept.length} secret${r.kept.length === 1 ? '' : 's'}` : '';
       const forced = Array.isArray(r?.overridden) && r.overridden.length ? ` · ${r.overridden.join(', ')} still set by the posture` : '';
-      setNote((moved ? `reset ${moved}${r?.undo != null ? ' · can be undone' : ''}` : 'already the defaults') + kept + forced + retentionKept(r));
+      setNote((moved ? `reset ${moved}${r?.undo != null ? ' · can be undone' : ''}` : 'already the defaults') + kept + forced + retentionKept(r) + atRestart(r));
       if (onDone) onDone(cat);
       return true;
     })
@@ -125,7 +151,7 @@ export function ResetAll({ onDone }: { onDone?: () => void }) {
   const run = () => apiPost(RESEED_PATH, {}, { admin: true })
     .then((r: any) => {
       const moved = Array.isArray(r?.reset) ? r.reset.length : 0;
-      setNote((moved ? `reset ${plural(moved, 'setting')}${r?.undo != null ? ' · can be undone' : ''}` : 'already the defaults') + retentionKept(r));
+      setNote((moved ? `reset ${plural(moved, 'setting')}${r?.undo != null ? ' · can be undone' : ''}` : 'already the defaults') + retentionKept(r) + atRestart(r));
       if (onDone) onDone();
       return true;
     })
@@ -152,7 +178,7 @@ export function UndoReset({ refresh = 0, onDone }: { refresh?: number; onDone?: 
       const skipped = Array.isArray(r?.skipped) ? r.skipped : [];
       const restored = Array.isArray(r?.restored) ? r.restored : [];
       setError('');
-      setNote(`restored ${restored.length}` + (skipped.length ? ` · left ${skipped.map((x: any) => `${x.setting} (${x.reason})`).join(', ')}` : ''));
+      setNote(`restored ${restored.length}` + (skipped.length ? ` · left ${skipped.map((x: any) => `${x.setting} (${x.reason})`).join(', ')}` : '') + atRestart(r));
       load();
       if (onDone) onDone([...new Set([...restored, ...skipped.map((x: any) => x.setting)].map((n: string) => n.split('.')[0]))]);
       return true;
@@ -165,7 +191,7 @@ export function UndoReset({ refresh = 0, onDone }: { refresh?: number; onDone?: 
   return <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginTop: 6, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
     {open && <>
       <span style={{ color: 'var(--ink-2)' }}>last reset: {scope} · {plural(count, 'setting')}
-        {last.at ? ` · ${new Date(last.at * 1000).toLocaleString()}` : ''}</span>
+        {last.at ? ` · ${showDateTime(last.at * 1000)}` : ''}</span>
       <ConfirmAction tier={RISK_TIER.REVERSIBLE} label="undo…" armedLabel="undo the reset" onConfirm={run}
         style={{ padding: '0 5px', fontSize: 'var(--n-fs-meta)' }} />
     </>}
@@ -180,7 +206,8 @@ function download(doc: any) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `nerva-settings-${new Date().toISOString().slice(0, 10)}.json`;
+    const { year, month, day } = onOwnerClock(Date.now());
+    a.download = `nerva-settings-${year}-${two(month)}-${two(day)}.json`;
     document.body.appendChild(a);
     try { a.click(); } finally {
       a.remove();
@@ -308,7 +335,7 @@ export function SettingsTransfer({ categories = {}, onDone }: { categories?: Set
     setBusy(true);
     apiPost(IMPORT_PATH, plan.doc, { admin: true })
       .then((r: any) => {
-        setNote(`imported ${r?.updated ?? 0} setting${r?.updated === 1 ? '' : 's'}`);
+        setNote(`imported ${r?.updated ?? 0} setting${r?.updated === 1 ? '' : 's'}${atRestart(r)}`);
         const touched = Array.from(new Set((Array.isArray(r?.changes) ? r.changes : [])
           .map((c: any) => String(c.setting || '').split('.')[0]).filter(Boolean))) as string[];
         setPlan(null); setText('');

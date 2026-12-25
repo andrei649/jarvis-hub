@@ -50,7 +50,7 @@ STATES = frozenset({READY, BLOCKED, UNKNOWN, NOT_APPLICABLE})
 # Which optional libraries each platform's driver actually needs. A platform
 # absent here has no dependency step rather than a vacuously satisfied one.
 PLATFORM_DEPS: Mapping[str, tuple[str, ...]] = {
-    "windows": ("pywinauto", "uiautomation"),
+    "windows": ("pywinauto",),
     "macos": ("pyobjc",),
     "linux-x11": ("gi_atspi",),
     "linux-wayland": ("gi_atspi", "libei"),
@@ -206,12 +206,10 @@ def plan(probe: HostProbe) -> SetupPlan:
             hint=REFUSAL_HINTS["desktop_platform_unsupported"],
         ),))
 
-    # 2. The driver libraries for this platform. Windows takes either adapter.
+    # 2. The driver libraries for this platform.
     required = PLATFORM_DEPS[platform]
     present = [name for name in required if deps.get(name)]
-    satisfied = bool(present) if platform == "windows" else all(
-        deps.get(name) for name in required
-    )
+    satisfied = len(present) == len(required)
     steps.append(Step(
         "dependencies", "The driver libraries", READY if satisfied else BLOCKED,
         ("installed: " + ", ".join(present)) if satisfied

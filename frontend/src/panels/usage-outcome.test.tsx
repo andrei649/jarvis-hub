@@ -23,3 +23,11 @@ it('shows unknown counters and price without a false zero', () => {
   expect(screen.getByLabelText('Turn usage').textContent).toContain('cost unknown');
   expect(screen.getByLabelText('Turn usage').textContent).not.toContain('$0');
 });
+
+it('says when the cost rests on the price the owner set for an endpoint', () => {
+  const outcome = turnOutcome({ usage_detail: { input_tokens: 1000, output_tokens: 500,
+    estimated_cost_usd: 0.002, usage_basis: 'provider_complete', cost_basis: 'owner_price' } });
+  render(<StatusStrip outcome={outcome} />);
+  expect(screen.getByLabelText('Turn usage').textContent)
+    .toContain('$0.002000 estimated (your price for this endpoint)');
+});

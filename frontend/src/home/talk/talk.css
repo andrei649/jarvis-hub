@@ -38,6 +38,9 @@
   min-height: 0;
   overflow: hidden;
 }
+/* A tall foot (waiting questions, a staged file) leaves the running reply and its Stop on screen: the
+   conversation page scrolls instead (n-areapage__body). Home has no scroller to give it to. */
+.n-talk--chat .n-talk__body { min-height: min(8rem, 20vh); }
 /* one run of text ("with Jarvis · Prime Orchestrator · Orchestrated"): inline-block, never a flex
    box, which would make each run an item and drop the spaces at its edges */
 .n-talk__with {
@@ -105,6 +108,11 @@
 .n-turn__saved-fragment { margin-top: var(--n-s-2); padding: var(--n-s-2); border: var(--n-hair) solid var(--n-rule); font-size: var(--n-fs-meta); }
 .n-turn__saved-fragment p { margin: var(--n-s-1) 0; color: var(--n-text-2); }
 .n-turn__saved-fragment pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.n-turn__unanswered { margin-top: var(--n-s-2); padding: var(--n-s-2); border: var(--n-hair) solid var(--n-rule); font-size: var(--n-fs-meta); }
+.n-turn__unanswered p { margin: 0 0 var(--n-s-2); color: var(--n-text-2); }
+.n-turn__unanswered div { display: flex; flex-wrap: wrap; gap: var(--n-s-2); }
+.n-turn__failure { margin-top: var(--n-s-2); padding: var(--n-s-2); border: var(--n-hair) solid var(--n-rule); font-size: var(--n-fs-meta); overflow-wrap: anywhere; }
+.n-turn__failure p { margin: 0; }
 .n-turn__tool-outcomes { margin-top: var(--n-s-2); padding: var(--n-s-2); border: var(--n-hair) solid var(--n-rule); font-size: var(--n-fs-meta); overflow-wrap: anywhere; }
 .n-turn__tool-outcomes p { margin: var(--n-s-1) 0; color: var(--n-text-2); }
 .n-turn__tool-outcomes ul { margin: var(--n-s-1) 0 0; padding-inline-start: var(--n-s-4); }
@@ -616,7 +624,7 @@
 }
 .n-composer__stt { color: var(--n-text-3); font-weight: var(--n-w-reg); font-size: var(--n-fs-meta); }
 /* a muted or unsupported microphone is said in words (never by fading the control) */
-.n-composer__vstate { color: var(--n-text); font-weight: var(--n-w-semi); font-size: var(--n-fs-meta); }
+.n-composer__vstate { color: var(--n-text); font-weight: var(--n-w-semi); font-size: var(--n-fs-meta); text-align: left; }
 .n-composer__keys {
   display: inline-flex;
   gap: var(--n-s-3);
@@ -762,3 +770,10 @@
   color: inherit;
   font: inherit;
 }
+
+/* the files a reply handed over (ReplyFiles.tsx) */
+.n-files ul { margin: var(--n-s-1) 0 0; padding: 0; list-style: none; display: grid; gap: var(--n-s-1); }
+.n-file img, .n-file video { display: block; max-width: 100%; max-height: 24rem; margin-bottom: var(--n-s-1); }
+.n-file audio { display: block; width: 100%; max-width: 28rem; margin-bottom: var(--n-s-1); }
+.n-file__line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--n-s-1); font-size: var(--n-fs-meta); }
+.n-file__name { font-weight: var(--n-w-semi); overflow-wrap: anywhere; }

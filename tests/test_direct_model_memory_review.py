@@ -37,7 +37,7 @@ def rig(tmp_path, monkeypatch):
     living.user_core.put("prefers green tea")
     audit = Audit()
     ledger = Ledger()
-    orch = SimpleNamespace(memory_proposals=ledger)
+    orch = SimpleNamespace(memory_proposals=ledger, conversation_clean=lambda: True)
     server = ToolRPCServer()
     undo = memory_tool.UndoStore(tmp_path / "undo.json")
     monkeypatch.setattr(memory_tool, "UNDO", undo)
@@ -141,6 +141,8 @@ def integrated(tmp_path, monkeypatch):
     ledger_path = tmp_path / "learning" / "memory_proposals.json"
     ledger_path.parent.mkdir()
     orch.memory_proposals = MemoryProposalStore(ledger_path)
+    orch._session_id_default = "web-1"
+    orch.memory_proposals.admit("web-1")                    # a clean conversation: only the switch holds
     server = ToolRPCServer()
     memory_tool.register_memory_tool(server, living=lambda: living, audit=lambda: audit,
                                      posture=lambda: "operator/owner", origin=lambda: "generated",

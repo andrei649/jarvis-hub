@@ -241,7 +241,7 @@ async def test_async_revoke_cancels_inflight_dispatch_before_return(service):
         await asyncio.wait_for(entered.wait(), timeout=5)
         assert await asyncio.wait_for(svc.revoke_async('synthetic-addon', actor=owner()),
                                       timeout=5) == {'provider_id': 'synthetic-addon',
-                                                     'status': 'revoked'}
+                                                     'status': 'revoked', 'key': 'none'}
         release.set()
         with pytest.raises(asyncio.CancelledError):
             await task

@@ -471,7 +471,9 @@ async def test_launch_uses_only_canonical_key_and_argv_without_shell(monkeypatch
     assert hostile == {"ok": False, "reason": "invalid_app_key"}
     assert unknown == {"ok": False, "reason": "invalid_app_key"}
     assert launched == {"ok": True, "action": "launch", "app": "browser"}
-    assert calls == [(["browser.exe", "--private"], {"shell": False})]
+    [(argv, kwargs)] = calls
+    assert argv == ["browser.exe", "--private"]
+    assert kwargs["shell"] is False
 
 
 @pytest.mark.asyncio

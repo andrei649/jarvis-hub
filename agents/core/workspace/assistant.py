@@ -218,7 +218,7 @@ def build_sources_block(passages: Sequence[Any], *, locale: str,
         citations.append({
             "n": number, "document_id": int(passage.document_id), "title": passage.title,
             "chunk_id": int(passage.chunk_id), "page": passage.page,
-            "excerpt": excerpt(passage.text),
+            "excerpt": excerpt(passage.text), "ocr": passage.ocr,
         })
     return "\n\n".join(blocks), citations
 

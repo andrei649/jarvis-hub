@@ -36,6 +36,7 @@ import { DayRegister } from './day/DayRegister';
 import { TalkRegister } from './talk/TalkRegister';
 import type { TalkInput } from './talk/types';
 import './home.css';
+import { showParts } from '../clock';
 
 export interface HomeProps {
   hub: HubSnapshot;
@@ -59,13 +60,8 @@ const GALAXY_STRINGS = defineStrings({
 /** "Monday, 23 November" / "luni, 23 noiembrie": the page's heading. Built from the locale's own
  *  names, in one order for both languages (en-GB drops the comma on some ICUs). */
 export function dayTitle(clock: Date, lang: Lang): string {
-  try {
-    const parts = new Intl.DateTimeFormat(lang === 'ro' ? 'ro-RO' : 'en-GB', { weekday: 'long', day: 'numeric', month: 'long' }).formatToParts(clock);
-    const part = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
-    return `${part('weekday')}, ${part('day')} ${part('month')}`;
-  } catch {
-    return clock.toDateString();
-  }
+  const part = showParts(clock, { weekday: 'long', day: 'numeric', month: 'long' }, lang);
+  return `${part.weekday}, ${part.day} ${part.month}`;
 }
 
 /** The width the fourth register is drawn at (xl, frame/frame.css). */

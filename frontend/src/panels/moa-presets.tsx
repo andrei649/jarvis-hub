@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { apiDelete, apiGet, apiPost, apiPut } from '../api/client';
-import { Card } from '../panel-kit';
+import { Card, Tag } from '../panel-kit';
 import { LABEL } from '../theme/type';
 
 type MoAPreset = {
@@ -13,14 +13,27 @@ type MoAPreset = {
   timeout_s: number;
   temperature: number;
   pure_local: boolean;
+  local_only?: boolean;
+  proposer_max_tokens?: number;
+  redact_proposals?: boolean;
 };
 
-type ProposerMetric = {
+/** What one model did in a run. Counts and cost are null when no provider reported them. */
+type MemberUse = {
   spec: string;
   model: string;
+  latency_ms: number;
+  asked?: boolean;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  cost_usd?: number | null;
+};
+
+type ProposerMetric = MemberUse & {
+  mark?: number;
+  why?: string;
   route: string;
   ok: boolean;
-  latency_ms: number;
   tokens_est: number;
   reason?: string | null;
 };
@@ -39,6 +52,8 @@ type MoATelemetry = {
   parallel_speedup: number;
   total_ms: number;
   proposers: ProposerMetric[];
+  aggregator?: MemberUse;
+  cost_usd?: number | null;
 };
 
 type MoACatalog = {
@@ -53,7 +68,14 @@ type MoARunResult = {
   route: string;
   answer: string;
   telemetry?: MoATelemetry | null;
+  said?: { mark: number; spec: string; model: string; text: string }[];
+  differences?: { text: string; cites: number[] }[];
 };
+
+/** A member the model panel asks to put in the editor (H144): the owner reviews and saves. */
+export type MoaSeed = { nonce: number; field: 'proposer' | 'aggregator'; spec: string };
+
+const splitMembers = (text: string) => text.split(',').map((s) => s.trim()).filter(Boolean);
 
 function formatError(err: unknown): string {
   const e = err as { status?: number; body?: { detail?: string; error?: string } };
@@ -61,7 +83,32 @@ function formatError(err: unknown): string {
   return `refused · HTTP ${e?.status || 'error'} · ${detail}`;
 }
 
-export function MoaPresetsPanel() {
+const money = (cost: number | null | undefined) =>
+  cost == null ? 'cost unknown' : cost === 0 ? 'no charge' : cost < 0.0001 ? 'under $0.0001' : `$${cost.toFixed(4)}`;
+const tokens = (row: MemberUse) =>
+  row.input_tokens == null || row.output_tokens == null ? 'tokens unknown'
+    : `${row.input_tokens.toLocaleString('en-US')} in, ${row.output_tokens.toLocaleString('en-US')} out`;
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+
+/** Each model of a run: who it is, how long it took, what it used and what that cost. */
+function RunMembers({ run }: { run: MoATelemetry }) {
+  if (!run.aggregator || run.proposers.length === 0) return null;
+  const line = { fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' };
+  return (
+    <ul aria-label="models of this answer" style={{ ...line, margin: '6px 0 0 16px' }}>
+      {run.proposers.map((row, idx) => (
+        <li key={`${row.spec}-${idx}`}>
+          M{row.mark ?? idx + 1} · {row.spec} · {row.ok ? seconds(row.latency_ms) : row.why || row.reason || 'no answer'}
+          {row.asked === false ? '' : ` · ${tokens(row)} · ${money(row.cost_usd)}`}
+        </li>
+      ))}
+      <li>writer · {run.aggregator.spec} · {seconds(run.aggregator.latency_ms)} · {tokens(run.aggregator)} · {money(run.aggregator.cost_usd)}</li>
+      <li>together · {seconds(run.total_ms)} · {money(run.cost_usd)}</li>
+    </ul>
+  );
+}
+
+export function MoaPresetsPanel({ seed = null }: { seed?: MoaSeed | null } = {}) {
   const [catalog, setCatalog] = useState<MoACatalog | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
@@ -71,6 +118,11 @@ export function MoaPresetsPanel() {
   const [description, setDescription] = useState('');
   const [minQuorum, setMinQuorum] = useState('2');
   const [timeoutS, setTimeoutS] = useState('45');
+  const [temperature, setTemperature] = useState('0.6');
+  const [proposerTokens, setProposerTokens] = useState('0');
+  const [localOnly, setLocalOnly] = useState(false);
+  const [redact, setRedact] = useState(false);
+  const editor = useRef<HTMLDivElement>(null);
   const [runPreset, setRunPreset] = useState('');
   const [runPrompt, setRunPrompt] = useState('');
   const [runResult, setRunResult] = useState<MoARunResult | null>(null);
@@ -84,15 +136,51 @@ export function MoaPresetsPanel() {
   };
 
   useEffect(() => {
-    void reload().catch((err) => setNote(formatError(err)));
+    const read = () => { void reload().catch((err) => setNote(formatError(err))); };
+    read();
+    window.addEventListener('focus', read);       // `nerva moa` can change them too
+    return () => window.removeEventListener('focus', read);
   }, []);
+
+  useEffect(() => {
+    if (!seed) return;
+    if (seed.field === 'aggregator') setAggregator(seed.spec);
+    else setProposers((now) => [...new Set([...splitMembers(now), seed.spec])].join(','));
+    setNote(`${seed.spec} is in the editor below; review it and save the preset`);
+    editor.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [seed]);
+
+  const editPreset = (p: MoAPreset) => {
+    setName(p.name);
+    setDescription(p.description);
+    setProposers(p.proposers.join(','));
+    setAggregator(p.aggregator);
+    setMinQuorum(String(p.min_quorum));
+    setTimeoutS(String(p.timeout_s));
+    setTemperature(String(p.temperature));
+    setProposerTokens(String(p.proposer_max_tokens ?? 0));
+    setLocalOnly(!!p.local_only);
+    setRedact(!!p.redact_proposals);
+    setNote(`editing moa:${p.name}`);
+    editor.current?.scrollIntoView?.({ block: 'nearest' });
+  };
 
   const savePreset = async () => {
     const cleanName = name.trim();
-    const cleanProps = proposers.split(',').map((s) => s.trim()).filter(Boolean);
+    const cleanProps = splitMembers(proposers);
     const cleanAgg = aggregator.trim();
     if (!cleanName || cleanProps.length < 2 || !cleanAgg) {
       setNote('provide preset name, 2..6 comma-separated proposers, and an aggregator');
+      return;
+    }
+    const heat = Number(temperature);
+    if (!temperature.trim() || !Number.isFinite(heat) || heat < 0 || heat > 1.5) {
+      setNote('temperature is a number from 0 to 1.5');
+      return;
+    }
+    const limit = Number(proposerTokens.trim() || 0);
+    if (!Number.isInteger(limit) || (limit !== 0 && (limit < 32 || limit > 16384))) {
+      setNote('proposer tokens is 0 (no limit of its own) or a whole number from 32 to 16384');
       return;
     }
     setBusy(true);
@@ -106,7 +194,10 @@ export function MoaPresetsPanel() {
           description: description.trim(),
           min_quorum: Math.max(1, Number(minQuorum) || 2),
           timeout_s: Math.max(2, Number(timeoutS) || 45),
-          temperature: 0.6,
+          temperature: heat,
+          ...(localOnly ? { local_only: true } : {}),
+          ...(limit ? { proposer_max_tokens: limit } : {}),
+          ...(redact ? { redact_proposals: true } : {}),
         },
         { admin: true },
       );
@@ -187,7 +278,7 @@ export function MoaPresetsPanel() {
       onReload={() => { void reload(); }}
     >
       <p style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 8 }}>
-        Mixture-of-Agents committees (H032): 2–6 proposers run in parallel under quorum timeout, synthesized by one aggregator while inheriting strict-local, approved-model, and H513 consent gates across every member.
+        Several models answer one question: 2–6 proposers at once, each within the time limit, then the aggregator writes one reply and says where they differ. Each model costs what it costs alone. In chat, send <code>/moa {presets[0]?.name || 'name'} your question</code> or, for every message of a conversation, <code>/model moa:{presets[0]?.name || 'name'}</code>.
       </p>
       {/* Status lines, the active-committee sentence and the committee's answer are words, so
           they inherit the interface face (contract §5). The model id, the quorum telemetry and
@@ -220,12 +311,16 @@ export function MoaPresetsPanel() {
           >
             <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--n-fs-meta)' }}>{p.model_id}</span>
             <span style={{ fontSize: 'var(--n-fs-meta)', color: p.pure_local ? 'var(--green)' : 'var(--amber)' }}>
-              {p.pure_local ? 'local-only' : 'hybrid'}
+              {p.local_only ? 'local-only' : p.pure_local ? 'local' : 'hybrid'}
             </span>
+            {!p.pure_local && <span title="The prompt leaves this machine"><Tag c="var(--amber)">EGRESS</Tag></span>}
             <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
               [{p.proposers.join(', ')}] → {p.aggregator} · quorum {p.min_quorum}/{p.proposers.length}
             </span>
             <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+              <button type="button" className="tool-btn" disabled={busy} onClick={() => editPreset(p)}>
+                edit {p.name}
+              </button>
               {active !== p.name && (
                 <button type="button" className="tool-btn" disabled={busy} onClick={() => { void setActive(p.name); }}>
                   activate {p.name}
@@ -239,7 +334,7 @@ export function MoaPresetsPanel() {
         ))}
       </div>
 
-      <div style={{ borderTop: '1px solid var(--panel-line)', paddingTop: 10, marginBottom: 12 }}>
+      <div ref={editor} style={{ borderTop: '1px solid var(--panel-line)', paddingTop: 10, marginBottom: 12 }}>
         <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 6 }}>
           SAVE COMMITTEE PRESET
         </div>
@@ -249,7 +344,13 @@ export function MoaPresetsPanel() {
           <input aria-label="aggregator spec" placeholder="aggregator (local-deep)" value={aggregator} onChange={(e) => setAggregator(e.target.value)} />
           <input aria-label="minimum quorum" placeholder="min quorum" value={minQuorum} onChange={(e) => setMinQuorum(e.target.value)} />
           <input aria-label="member timeout seconds" placeholder="timeout (s)" value={timeoutS} onChange={(e) => setTimeoutS(e.target.value)} />
+          <input aria-label="temperature" placeholder="temperature (0-1.5)" value={temperature} onChange={(e) => setTemperature(e.target.value)} />
+          <input aria-label="proposer token limit" placeholder="proposer tokens (0: no limit)" value={proposerTokens} onChange={(e) => setProposerTokens(e.target.value)} />
           <input aria-label="preset description" placeholder="description" value={description} onChange={(e) => setDescription(e.target.value)} />
+        </div>
+        <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 6 }}>
+          <label><input type="checkbox" checked={localOnly} onChange={(e) => setLocalOnly(e.target.checked)} /> only models on this computer</label>
+          <label><input type="checkbox" checked={redact} onChange={(e) => setRedact(e.target.checked)} /> hide secrets and personal data in proposals from the aggregator</label>
         </div>
         <button type="button" className="tool-btn" disabled={busy} onClick={() => { void savePreset(); }}>
           save preset
@@ -287,11 +388,24 @@ export function MoaPresetsPanel() {
                 quorum {runResult.telemetry.succeeded}/{runResult.telemetry.total_proposers} · speedup {runResult.telemetry.parallel_speedup}x · {runResult.telemetry.total_ms} ms
               </div>
             )}
+            {(runResult.differences || []).length > 0 && (
+              <div style={{ fontSize: 'var(--n-fs-meta)', marginTop: 6 }}>
+                Where the models differ:
+                <ul style={{ margin: '2px 0 0 16px' }}>{runResult.differences!.map((point, idx) => <li key={idx}>{point.text}</li>)}</ul>
+              </div>
+            )}
+            {runResult.telemetry && <RunMembers run={runResult.telemetry} />}
+            {(runResult.said || []).map((one) => (
+              <details key={one.mark} style={{ fontSize: 'var(--n-fs-meta)' }}>
+                <summary>M{one.mark} · {one.spec} said</summary>
+                <div style={{ whiteSpace: 'pre-wrap' }}>{one.text}</div>
+              </details>
+            ))}
           </div>
         )}
         {recent.slice(0, 5).map((r, idx) => (
           <div key={`${r.preset}-${r.ts}-${idx}`} style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
-            moa:{r.preset} · {r.ok ? 'ok' : 'failed'} · quorum {r.succeeded}/{r.total_proposers} · speedup {r.parallel_speedup}x · {r.total_ms} ms
+            moa:{r.preset} · {r.ok ? 'ok' : 'failed'} · quorum {r.succeeded}/{r.total_proposers} · speedup {r.parallel_speedup}x · {r.total_ms} ms{r.cost_usd === undefined ? '' : ` · ${money(r.cost_usd)}`}
           </div>
         ))}
       </div>

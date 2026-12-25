@@ -216,7 +216,7 @@ export function HostReadinessPanel() {
           </Row>
           {ready && !anyFlagOn && (
             <Note c="var(--ink-2)">
-              Capable but switched off: nothing in the refusal vocabulary blocks the
+              Capable but switched off: the probe found nothing that blocks the
               operator here, and no host rail is armed. Readiness is not enablement.
             </Note>
           )}

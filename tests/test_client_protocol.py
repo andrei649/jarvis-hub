@@ -79,9 +79,10 @@ def test_openapi_schemas_media_and_handler_gaps_are_honest():
     )
     schemas = payload["components"]["schemas"]
     assert set(schemas) == {
-        "ChatRequest", "ChatAttachment", "ChatResponse", "TurnNotice", "TurnOutcome", "TurnCompletion",
+        "ChatRequest", "ChatAttachment", "ChatResponse", "TurnNotice", "TurnOutcome", "TurnCompletion", "TurnFailure",
         "TurnToolAccounting", "TurnOutputFlow", "TurnFileMutation", "TurnRecall", "TurnUsageDetail", "ModelCall",
         "HistoryReference", "HistoryChoice", "BoardReference", "BoardSource", "WorkshopChatSource",
+        "ReplyAttachment",
     }
     for name, schema in schemas.items():
         assert schema == source["components"]["schemas"][name]
@@ -104,7 +105,8 @@ def test_openapi_schemas_media_and_handler_gaps_are_honest():
         "input_tokens", "output_tokens", "estimated_cost_usd", "usage_basis", "cost_basis",
     }
     assert detail["usage_basis"]["enum"] == ["provider_complete", "measured_zero", "unknown"]
-    assert detail["cost_basis"]["enum"] == ["price_table", "local_zero", "measured_zero", "unknown"]
+    assert detail["cost_basis"]["enum"] == ["price_table", "owner_price", "local_zero",
+                                               "measured_zero", "unknown"]
     for field in ("input_tokens", "output_tokens"):
         assert detail[field]["anyOf"] == [{"type": "integer"}, {"type": "null"}]
     assert detail["estimated_cost_usd"]["anyOf"] == [{"type": "number"}, {"type": "null"}]
@@ -112,8 +114,10 @@ def test_openapi_schemas_media_and_handler_gaps_are_honest():
     assert set(schemas["TurnRecall"]["properties"]) == {
         "schema", "provider", "basis", "recalled", "withheld", "untrusted"}
     assert schemas["ChatRequest"]["additionalProperties"] is False
-    assert "model" not in schemas["ChatRequest"]["properties"]
-    assert "provider" not in schemas["ChatRequest"]["properties"]
+    # H364: the model and provider of one message, by name only; whether the caller may choose is the route's to say.
+    for choice in ("model", "provider"):
+        assert schemas["ChatRequest"]["properties"][choice]["anyOf"][0]["pattern"].startswith("^[A-Za-z")
+    assert schemas["ChatRequest"]["required"] == ["message"]
     assert routes[("POST", "/sessions/resume")]["request"]["source"] == "handler"
     assert routes[("POST", "/sessions/resume")]["request"]["required"] is True
     assert routes[("POST", "/sessions/resume")]["request"]["schema"]["required"] == ["session_id"]

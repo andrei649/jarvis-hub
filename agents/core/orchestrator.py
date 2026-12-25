@@ -6,6 +6,7 @@ skills system, checkpointing, agent handoff, promotion/demotion.
 
 import asyncio
 import contextvars
+import dataclasses
 import functools
 import hashlib
 import inspect
@@ -20,27 +21,34 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable, Optional
 
+from . import owner_clock
 from .agent import Agent
 from .router import IntentRouter
 from .reply_language import append_reply_language, requested_reply_language
 from .session_titles import own_words
 from .config import JarvisConfig
 from .llm.base import (
-    CLOUD_SELECTION_UNAVAILABLE_REPLY, LOCAL_SELECTION_UNAVAILABLE_REPLY,
+    BANK_FIGURES_REPLIES, CLOUD_SELECTION_UNAVAILABLE_REPLY, LOCAL_SELECTION_UNAVAILABLE_REPLY,
     is_backend_failure_reply, is_degraded_reply,
 )
+from .llm import local_turn
 from .llm.auth_rotation import AuthLease
+from .llm.custom_endpoint_options import billed_by
 from .llm.gemini import GeminiBackend
 from .llm.providers.admitted_profiles import AdmittedProviderProfile
+from .llm.howard_model import refresh_for
 from .llm.hybrid_router import HybridRouter, LocalBackendUnavailableError
-from .llm.data_handling import DataHandlingRefused
+from .llm.data_handling import DailyLimitRefused, DataHandlingRefused
+from .llm.reasoning_effort import ReasoningEffortRefused
 from .llm.gemini_cache import ContextCache
 from .llm.gemini_context import GeminiRequestBinding
+from .llm.model_config import DEFAULT_AGENT_MODEL
 from .llm.moe_routing import is_reasoning_model
 from .conversation_clock import CONTEXT_REFUSED_REPLY, CompactionClockRefused, capture_clock, prompt_clock
-from .llm.tokenizer import estimate_tokens
-from .memory import turn_tools
-from .memory.manager import MemoryManager
+from .llm.tokenizer import estimate_tokens, load_encoding
+from .memory import interrupted, local_hold, turn_tools
+from .memory.graph import keeps_its_own_data
+from .memory.manager import TURN_MARK, MemoryManager
 from .checkpoint import CheckpointManager
 from .foreign_history import ForeignHistoryRefused
 from .turn_stops import record_runtime_stop
@@ -54,28 +62,46 @@ from .action_origin import (
     origin_for_channel,
     reset_action_origin,
 )
+from .kernel.unattended import through_channel, through_door
 from .turn_approvals import bind_turn_approvals, reset_turn_approvals
-from .turn_outcome import (measure_turn_latency, record_turn_completion,
+from .llm.provider_errors import raised_failure
+from .turn_outcome import (measure_turn_latency, record_failed_call, record_turn_completion,
                            record_agent_observation, record_synthesis_observation,
                            settle_agent_turn, record_accepted_compression,
                            record_recall_status)
+from . import compaction_lineage  # H390: what a compaction or a refusal leaves in the audit log
+from . import turn_status  # H412: what a turn does before there is an answer
 from . import llm_control  # CLN-2: NL LLM-control detection + execution
 from .commands import (
     ADMIN,
     CommandOutcome,
     CommandRegistry,
+    MESSAGE_ARRIVED,
     Principal,
     build_default_registry,
     checkpoint_command_name,
+    reply_form,
+    reply_is_literal,
     side_question_command_name,
 )
 from .llm_control import detect_llm_control  # re-exported: NL LLM-control detection (CLN-2)
 
 from . import cognition_trace  # CLN-2: builds + persists the per-turn cognition trace
 from . import plugin_gatherer  # live-plugin data gathering (CLN-2)
+from . import session_commands  # H064: conversation changes from chat
+from . import own_messages  # H064: which stored messages the owner sent
+from . import held_input  # H060: what waits unsent after a Stop
+from . import turn_interrupts  # H060: the turns a Stop can end
 from . import project_context  # H594: the project's convention files
+from .channels import turn_key  # H081: the key of each message a turn sends
 from . import power  # H182: keep awake while a turn runs
 from . import mem_trim  # H448: give freed heap pages back after a turn
+from . import session_access  # H435: who may read a kept conversation
+from . import session_runtime  # H076: the model, effort and voice chosen for a turn
+from . import turn_runtime  # H061: who owns a running turn, the cap, what idle chats keep
+from . import agent_overrides  # H260: each agent's own model and on/off switch
+from . import stream_observers  # H414: the plugins that hear an answer while it is written
+from .persistence.shared_file import reading  # H426
 from .plugin_manager import PluginManager  # CLN-2: owns the live-plugin registry + I/O
 from .learning.loop import LearningLoop
 from .skills.loader import SkillLoader
@@ -85,6 +111,7 @@ from .skills.skill_history import SkillHistory
 from .skills import switches as skill_switches  # H329: the turn's channel for the skill switches
 from .skills.tools import bind_carry_turn, reset_carry_turn  # H326: one real turn for the skill carry
 from .skills import bundles as skill_bundles  # H026: the owner's /<bundle> load, one turn's
+from .skills import load_check, project_skills  # H343: the skills of the project a session works in
 from .mcp.client import MCPManager
 from .autonomy import AutonomyWorker, TaskQueue, AutonomyPolicy, PreferenceStore, InterruptBudget, MissionStore
 from .autonomy import ProactiveObserver, default_probes
@@ -98,7 +125,9 @@ from .bench import LatencyBenchmark
 from .plugin_gate import PermissionGate
 from .security import GuardrailsEngine, bind_guardrails
 from .security.audit import AuditLogger
+from .security.log_redaction import scrub_record  # H495: what is kept of a turn
 from .security.recall_taint import mark_turn_recall_tainted
+from .security.store_scrub import scrub_stored_text
 from .learning.memory_proposals import (
     RECALLED_UNPROVEN,
     close_unproven_reads,
@@ -122,6 +151,7 @@ from datetime import UTC
 # Live-plugin classes + oauth helpers moved with the registry to PluginManager (CLN-2).
 
 logger = logging.getLogger("jarvis.orchestrator")
+load_encoding()   # while the hub starts: it can wait for the network, and a turn must not
 
 
 def _is_failed_agent_reply(agent_id: str | None, response: object) -> bool:
@@ -141,16 +171,29 @@ def is_failed_turn_reply(agent_id: str | None, response: object) -> bool:
     reply, the no-model line, or a turn that was refused. A failed model call is answered
     as one of these, never raised, so a caller that must know whether the turn ran asks
     here (H659: a webhook delivery gives its idempotency key back)."""
+    from .channels.outbound_safety import EMPTY_TURN_REPLY
     from .session_continuation import CONTINUATION_REFUSED_REPLY
     from .llm.base import is_backend_failure_reply
 
     return bool(
-        (isinstance(response, str) and response.startswith("[data handling error:"))
+        (isinstance(response, str) and response.startswith(("[data handling error:", DailyLimitRefused.PREFIX)))
         or is_backend_failure_reply(response)
         or (agent_id and re.match(rf"^\[{re.escape(agent_id)} (error|timeout)\b", str(response)))
-        or response in (NO_MODEL_REPLY, TURN_BUSY_REPLY, CONTEXT_REFUSED_REPLY, CONTINUATION_REFUSED_REPLY,
+        or response in (EMPTY_TURN_REPLY, NO_MODEL_REPLY, TURN_BUSY_REPLY, turn_runtime.TURN_CAPACITY_REPLY,
+                        turn_runtime.TURN_STALLED_REPLY, CONTEXT_REFUSED_REPLY, CONTINUATION_REFUSED_REPLY,
                         CHAT_AGENT_UNAVAILABLE_REPLY, skill_bundles.SkillUnavailable.reply())
     )
+
+
+def _unanswered(agent_id: str | None) -> str:
+    """The reply of a turn whose model ended without an answer (H277): said in words and counted
+    as failed, so it is never a blank bubble, a success, or an answer to learn from."""
+    from .channels.outbound_safety import EMPTY_TURN_REPLY
+
+    record_runtime_stop("generation_failed")
+    record_agent_observation(agent_id or "jarvis", "failed")
+    session_runtime.note_no_answer()
+    return EMPTY_TURN_REPLY
 
 
 def _log_task_result(task: "asyncio.Task") -> None:
@@ -281,6 +324,7 @@ TIMEOUT_MIN_SECONDS = 1.0
 TIMEOUT_MAX_SECONDS = 3600.0
 DEFAULT_AGENT_TIMEOUT = 120.0
 DEFAULT_REASONING_TIMEOUT = 600.0
+COMMITTEE_SLACK_SECONDS = 30.0
 # The route the hybrid router names for the local thinking slot (hybrid_router.py).
 REASONING_ROUTE = "local-deep"
 TIMEOUT_FLOOR_FLAT = "flat"
@@ -301,6 +345,8 @@ def _finite_seconds(value: object, default: float) -> float:
 
 _TURN_LEASE_MAX_WAIT_SECONDS = 180.0
 _TURN_LEASE_TABLE_LIMIT = 1024
+#: H060: the last words of a channel reply that ``/stop`` ended.
+CHANNEL_STOPPED = "⏹ Stopped. A step that was already running may still finish."
 TURN_BUSY_REPLY = (
     "I'm still working on your previous message — send that again in a moment."
 )
@@ -319,11 +365,6 @@ NO_MODEL_REPLY = (
     "and load a model, then try again — or enable DEMO mode in the "
     "HUD to preview the interface."
 )
-_held_turn_leases: contextvars.ContextVar = contextvars.ContextVar(
-    "nerva_held_turn_leases", default=frozenset()
-)
-#: H019: this turn's row in ``Orchestrator._turn_holders`` (surface, session, start).
-_turn_holder: contextvars.ContextVar = contextvars.ContextVar("nerva_turn_holder", default=None)
 # Hermes absorption, wave 1 — who is speaking in this turn (channel, sender, owner?),
 # established by the channel or the web endpoint and read by the slash-command plane.
 _turn_principal: contextvars.ContextVar = contextvars.ContextVar(
@@ -339,9 +380,20 @@ def reset_turn_principal(token) -> None:
     _turn_principal.reset(token)
 
 
+def turn_meter() -> dict | None:
+    """This turn's own meter maps, None outside a turn. A nested turn has other ones."""
+    return _TURN_METER_MAPS.get()
+
+
+def bound_principal() -> Principal | None:
+    """The principal bound to this turn, else (H435) the guest whose request or delivery
+    started it: a page that starts a turn names nobody. None is the hub's own turn."""
+    return _turn_principal.get() or session_access.request_principal()
+
+
 def current_principal() -> Principal:
-    """The principal bound to this turn; nobody in particular when none was bound."""
-    return _turn_principal.get() or Principal()
+    """The principal of this turn; nobody in particular when there is none."""
+    return bound_principal() or Principal()
 
 
 def _turn_is_untrusted() -> bool:
@@ -354,7 +406,7 @@ def _turn_is_untrusted() -> bool:
 
         origin = current_action_origin()
         return (is_untrusted_source(origin)
-                or classify_turn(_turn_principal.get(), origin).principal == PRINCIPAL_GUEST)
+                or classify_turn(bound_principal(), origin).principal == PRINCIPAL_GUEST)
     except Exception:
         return True
 
@@ -364,12 +416,13 @@ def _turn_is_guest() -> bool:
     surface (a non-admin HUD token, a non-owner on Telegram or another chat channel, the
     embedded widget, a guest API key) or an inbound turn nobody vouched for. Such a turn is
     given none of the owner's private context: no live plugin data (calendar, mail, money,
-    social), no core memory and no long-term recall. Internal turns (a heartbeat, a job, a
-    workflow) and the owner on any channel are not guests. Undecidable reads as a guest."""
+    social), no core memory, no long-term recall, no agent notes and none of Howard's message
+    archive (``Agent.build_prompt``). Internal turns (a heartbeat, a job, a workflow) and the
+    owner on any channel are not guests. Undecidable reads as a guest."""
     try:
         from .tool_profiles import PRINCIPAL_GUEST, classify_turn
 
-        return classify_turn(_turn_principal.get(), current_action_origin()).principal == PRINCIPAL_GUEST
+        return classify_turn(bound_principal(), current_action_origin()).principal == PRINCIPAL_GUEST
     except Exception:
         return True
 
@@ -385,7 +438,7 @@ def _turn_taint_reason() -> str:
         origin = current_action_origin()
         if origin == INBOUND_ACTION_ORIGIN:
             return "inbound"
-        if classify_turn(_turn_principal.get(), origin).principal == PRINCIPAL_GUEST:
+        if classify_turn(bound_principal(), origin).principal == PRINCIPAL_GUEST:
             return "guest"
         if origin == TAINTED_RECALL_ORIGIN:
             return "flagged_recall"
@@ -415,6 +468,8 @@ _TURN_METER_MAPS: contextvars.ContextVar = contextvars.ContextVar(
 #: H413: the turn's deferred session-title upgrade, started once its reply is final
 #: (Hermes titles after the first response, so the title call never competes with it).
 _TURN_TITLE: contextvars.ContextVar = contextvars.ContextVar("jarvis_turn_title", default=None)
+#: ``(session, the queued write)`` of a title made from this turn's question, else None.
+_TURN_NAMED: contextvars.ContextVar = contextvars.ContextVar("jarvis_turn_named", default=None)
 _TURN_CHAT_OUTCOMES: contextvars.ContextVar = contextvars.ContextVar("jarvis_chat_outcomes", default=None)
 
 _active_session: contextvars.ContextVar = contextvars.ContextVar(
@@ -442,10 +497,11 @@ def child_turn_scope(session_id: str):
     (H400 review, minor 1): the runtime-stop collector, the turn-outcome collector and
     the trajectory recorder — a child's loop exit, refusals and transcript are its own,
     not the request that delegated. The pending-approval collector stays: an approval a
-    child queued is one that request is waiting on. Everything else the context carries
+    child queued is one that request is waiting on. Its status lines (H412) are not
+    the chat's either. Everything else the context carries
     (the principal, the action origin and its taint, a job's toolset bound) is inherited
     on purpose."""
-    from . import trajectory, turn_outcome, turn_stops
+    from . import trajectory, turn_outcome, turn_status, turn_stops
 
     shared = _session_is_shared.get()
     tokens = (
@@ -455,6 +511,8 @@ def child_turn_scope(session_id: str):
         (turn_stops._CURRENT, turn_stops._CURRENT.set(None)),
         (turn_outcome._current, turn_outcome._current.set(None)),
         (trajectory._active, trajectory._active.set(None)),
+        (trajectory._cancelled_at, trajectory._cancelled_at.set(None)),
+        (turn_status._listener, turn_status._listener.set(None)),
     )
     try:
         yield
@@ -493,6 +551,7 @@ def _sum_usage(running, incoming):
         cache_write=running.cache_write + incoming.cache_write,
         counts_complete=complete,
         prompt_counts_complete=False,
+        requests=(*getattr(running, "each", ()), *getattr(incoming, "each", ())),
     )
 
 
@@ -502,12 +561,8 @@ def _billable_from_usage(usage) -> tuple[int, int, int] | None:
     Anthropic reports `input_tokens` as the portion that was NOT served from cache,
     with reads and writes counted separately, so the billable input is all three
     added together. Only the reads are a discount; a cache *write* costs a premium
-    over the plain input rate, so it is counted as input and never as `cached`.
-
-    That premium is currently under-reported, because the price table carries one
-    `cached` rate and no write rate, and inventing a figure the vendor page has not
-    been checked against would be worse than a known, stated under-report. It errs
-    the safe way: the bill reads slightly low, never the saving high.
+    over the plain input rate, so it is counted as input and never as `cached`. The
+    cost meter prices both from the usage's own `each` (H363).
 
     Explicitly incomplete counts return ``None`` even when a valid sibling is
     nonzero, so the caller estimates with that known lower bound. Explicitly
@@ -521,6 +576,42 @@ def _billable_from_usage(usage) -> tuple[int, int, int] | None:
         return None
     billable_input = usage.input_tokens + usage.cache_read + usage.cache_write
     return billable_input, usage.output_tokens, usage.cache_read
+
+
+def _billable_calls(calls, prompt_tokens: int, reply_tokens: int) -> tuple[int, int, bool]:
+    """H374: input and output tokens of one model's share of a turn, and whether the
+    provider counted them. Without complete counts the known ones are a lower bound."""
+    reported = _billable_from_usage(calls.usage)
+    if reported is not None:
+        return reported[0], reported[1], True
+    usage = calls.usage
+    known_in = usage.input_tokens + usage.cache_read + usage.cache_write if usage is not None else 0
+    known_out = usage.output_tokens if usage is not None else 0
+    return (max(calls.sent or prompt_tokens, known_in),
+            max(known_out + calls.unreported, reply_tokens), False)
+
+
+def _uncounted_cloud_call(call) -> bool:
+    """A failed turn's call of a paid model whose tokens the provider never counted."""
+    from .cost_tracker import _route_locality
+
+    return _route_locality(call.route) == "cloud" and not call.answered and not (
+        call.usage is not None and call.usage.reported)
+
+
+def _unmetered_call(inputs: int, outputs: int) -> dict:
+    """A call the ledger did not take: a call without a known price, not a free one."""
+    return {"model": "", "locality": "unknown", "input_tokens": inputs, "output_tokens": outputs,
+            "cost_usd": 0.0, "priced": False}
+
+
+def _joined_metered(earlier: dict | None, last: dict) -> dict:
+    """Two metered calls as one: their sums, under the last one's model."""
+    if earlier is None:
+        return last
+    return {**last, **{key: earlier[key] + last[key] for key in ("input_tokens", "output_tokens")},
+            "cost_usd": round(earlier["cost_usd"] + last["cost_usd"], 6),
+            "priced": earlier["priced"] and last["priced"]}
 
 
 def _owner_hook_turn_started(text, channel, session_id) -> dict:
@@ -577,9 +668,13 @@ async def _begin_project_context(orch) -> None:
 
     from . import worktrees
 
+    # H343: an installed skill whose files changed since it was loaded is checked and loaded
+    # again before this turn, anyone's, can use it.
+    await asyncio.to_thread(load_check.refresh, getattr(orch, "skills", None))
     if classify_turn(current_principal(), current_action_origin()).principal == PRINCIPAL_GUEST:
         worktrees.apply_session_tree(None)   # G18: a guest's turn is never in the owner's tree
         project_context.set_turn(None)
+        project_skills.set_turn(None)        # H343: nor given its skills
         return
     getter = getattr(orch, "get_setting", None)
     on = getter(project_context.SETTING, True) if callable(getter) else True
@@ -587,11 +682,13 @@ async def _begin_project_context(orch) -> None:
         session = orch.session_id or "default"
     except AttributeError:
         session = "default"
-    workdir = getter("llm.project_dir", "") if callable(getter) and on else ""   # H218
+    chosen = getter("llm.project_dir", "") if callable(getter) else ""   # H218
+    workdir = chosen if on else ""
     from .kanban.workspace_context import current_workspace
 
     workspace = current_workspace()
     scope = workspace.file_scope() if workspace is not None else None
+    tree = None
     if workspace is not None:
         workdir = str(workspace.cwd)
     else:
@@ -623,6 +720,11 @@ async def _begin_project_context(orch) -> None:
     state = await asyncio.to_thread(project_context.build_turn, session, setting=lambda _k, _d: on,
                                     scope=scope, workdir=workdir)
     project_context.set_turn(state)
+    # H343: the skills of the project the session works in, when the owner trusts it. They
+    # are read, and what changed is scored, off the loop and before anything can load one.
+    works_in = workspace.cwd if workspace is not None else tree
+    project_skills.set_turn(await asyncio.to_thread(project_skills.read_for, getattr(orch, "skills", None),
+                                                    works_in, chosen))
     if state is not None and state.workdir:
         from .verify.coding import prewarm   # G5: the session's workspace snapshot, off the loop
 
@@ -632,6 +734,35 @@ async def _begin_project_context(orch) -> None:
         mark_turn_recall_tainted()
 
 
+def _fact_checkpoint(orch, archive):
+    """H427 — this hub's one reader of older messages for facts (``memory.precompress_facts``):
+    what it is still reading outlives the turn that asked."""
+    from .memory.precompress_facts import FactCheckpoint
+
+    provider = getattr(orch, "_facts_before_compaction", None)
+    if provider is None:
+        provider = orch._facts_before_compaction = FactCheckpoint(orch, archive)
+    provider.archive = archive
+    return provider
+
+
+def _teaches_nothing(orch, sid: str) -> bool:
+    """H427 — whether *sid* is a conversation that is not read for facts: only guests spoke in
+    it, it was imported, or it holds an image (as in the review and ``_spawn_fact_extraction``).
+    Blocking."""
+    return (session_access.strangers_only(getattr(orch, "checkpoints", None), sid)
+            or session_commands.imported(orch, sid) or Orchestrator._session_has_media(orch, sid))
+
+
+def _checkpoint_comes_first(orch) -> bool:
+    """H427 — whether no message may leave the prompt before its checkpoint: the rolling view of
+    older replies (``memory.compression_micro_compact``) has none, so it is neither made nor used."""
+    from .memory.precompress import SETTING_REQUIRED
+    from .memory.precompress_facts import SETTING_EXTRACT
+
+    return any(orch.get_setting(name, False) is True for name in (SETTING_REQUIRED, SETTING_EXTRACT))
+
+
 def _precompress_checkpoint(orch, sid: str):
     """H427 — the checkpoint the compressor awaits before it evicts turns: every
     registered provider (the transcript archive by default) sees them first, and with
@@ -639,20 +770,40 @@ def _precompress_checkpoint(orch, sid: str):
     the transcript uncompressed. Landed means read back: only a provider whose
     ``verify_pre_compress`` found the evicted turns in its store counts (the archive reads
     its file again from disk). Audited in the signed intent log. With ``memory.persist``
-    off the archive writes nothing to disk, so a required checkpoint fails closed."""
-    from .memory import precompress
+    off the archive writes nothing to disk, so a required checkpoint fails closed.
+
+    ``memory.compression_extract_facts`` (off by default) adds the provider that has the
+    strict-local model read the turns for facts and holds them for the owner. It reads no
+    conversation that teaches nothing (:func:`_teaches_nothing`; there the copy alone counts), and
+    writes nothing with ``memory.persist`` off: when required, that is a refusal like any other.
+    A required checkpoint that kept a summary out says so beside the reply."""
+    from .memory import precompress, precompress_facts
 
     registered = getattr(orch, "precompress_providers", None)
+    persist = orch.get_setting("memory.persist", True)
     if registered is not None:
         providers = list(registered)
     else:
-        providers = precompress.default_providers() if orch.get_setting("memory.persist", True) else []
+        providers = precompress.default_providers() if persist else []
     required = orch.get_setting(precompress.SETTING_REQUIRED, False) is True
+    extract = orch.get_setting(precompress_facts.SETTING_EXTRACT, False) is True and bool(persist or required)
     audit = getattr(orch, "action_audit", None)
 
     async def _checkpoint(evicted, transcript):
-        await precompress.run_checkpoint(providers, evicted, transcript, required=required,
-                                         session_id=sid, audit=audit, verified_only=True)
+        asked = providers
+        if extract and not await asyncio.to_thread(_teaches_nothing, orch, sid):
+            archive = next((p for p in providers if isinstance(p, precompress.TranscriptArchive)), None)
+            asked = [*providers, _fact_checkpoint(orch, archive or precompress.TranscriptArchive())]
+        try:
+            await precompress.run_checkpoint(asked, evicted, transcript, required=required,
+                                             session_id=sid, audit=audit, verified_only=True)
+        except precompress.CheckpointAborted as exc:
+            if orch.get_setting("memory.compaction_notices", True) is not False:
+                from .turn_notices import record_turn_notice
+                record_turn_notice("compaction_checkpoint", "This conversation was not compressed, because its "
+                                   "older messages could not be kept first: "
+                                   f"{exc.why or 'the copy failed or could not be read back'}.")
+            raise
 
     return _checkpoint
 
@@ -746,8 +897,133 @@ def _core_block_key(orch) -> tuple:
         session = orch.session_id or "default"
     except AttributeError:
         session = "default"
-    cache_key = (session, time.strftime("%Y-%m-%d"))
+    cache_key = (session, owner_clock.shown(form="%Y-%m-%d"))
     return cache_key
+
+
+def _takes_a_place(turn):
+    """H061: a turn that came in without a session's lease (a webhook, a room, MCP, a
+    workflow step) still runs in one of the hub's places, and the sweep still watches it.
+    It answers that the hub is full, or that the turn was ended, as its reply."""
+    signature = inspect.signature(turn)
+
+    @functools.wraps(turn)
+    async def placed(self, text, *args, **kwargs):
+        given = signature.bind(self, text, *args, **kwargs).arguments
+        try:
+            async with turn_runtime.place(self, text, surface=str(given.get("channel", "voice")),
+                                             session_id=given.get("session_id")) as admitted:
+                if not admitted:
+                    return await _ReplyOut(given.get("on_token")).finish(turn_runtime.TURN_CAPACITY_REPLY)
+                return await turn(self, text, *args, **kwargs)
+        except turn_runtime.TurnStopped as exc:
+            return str(exc)
+
+    return placed
+
+
+def _marks_its_question(turn):
+    """H678 — the message this turn answers is marked until the turn gave its reply. A Stop, an
+    error or the hub going down leaves the mark, so the conversation never shows a reply that was
+    cut off as if nothing had been asked."""
+    signature = inspect.signature(turn)
+
+    @functools.wraps(turn)
+    async def marked(self, text, *args, **kwargs):
+        given = signature.bind(self, text, *args, **kwargs).arguments
+        session = given.get("session_id") or getattr(self, "session_id", None)
+        with interrupted.turn(self, session, given.get("channel", "voice")) as question:
+            reply = await turn(self, text, *args, **kwargs)
+            await question.ended()
+            return reply
+
+    return marked
+
+
+def _chat_turn(turn):
+    """What is around every public chat turn, plain or streamed (:meth:`Orchestrator._run_turn`
+    holds the scopes inside it): a place in the hub, its measured time, the hold of private figures,
+    the mark of a question that has no whole answer yet."""
+    return _takes_a_place(measure_turn_latency(local_turn.scoped(_marks_its_question(turn))))
+
+
+async def _say(on_token: Callable, text: str) -> None:
+    """Send a streamed turn's whole reply when no model wrote it."""
+    interrupted.not_an_answer()
+    emitted = on_token(text)
+    if inspect.isawaitable(emitted):
+        await emitted
+
+
+class _ReplyOut:
+    """Where a streamed turn's words go (nowhere, for a plain turn). It knows whether any were
+    sent, so a reply that ends the turn outside its streaming is sent once, never after others."""
+
+    def __init__(self, on_token: Optional[Callable] = None):
+        self.sent = False
+        self.status = "done"
+        self.stream: stream_observers.Stream | None = None      # H414: the plugins that hear this answer
+        self.on_token = self._watch(on_token) if on_token else None
+
+    def _saw(self, token) -> None:
+        self.sent = self.sent or bool(token)
+        if self.stream is not None and isinstance(token, str):
+            self.stream.words(token)
+
+    def _watch(self, on_token: Callable) -> Callable:
+        # A model backend awaits a coroutine function and only calls anything else
+        # (llm/base._emit), so the watched one stays what the caller's was.
+        if inspect.iscoroutinefunction(on_token):
+            async def watched(token):
+                self._saw(token)
+                await on_token(token)
+        else:
+            def watched(token):
+                self._saw(token)
+                return on_token(token)
+        return watched
+
+    @contextmanager
+    def heard(self, orch: "Orchestrator", surface: str):
+        """H414: tell the plugins that listen when this turn's answer begins, goes on and ends."""
+        observers = getattr(orch, "stream_observers", None)
+        if self.on_token is None or observers is None:
+            yield
+            return
+        self.stream = observers.begin(turn=TURN_MARK.get, session=lambda: orch.session_id, surface=surface)
+        token = stream_observers.bind(self.stream)
+        try:
+            yield
+        except asyncio.CancelledError:
+            self.status = "stopped"
+            raise
+        except BaseException:
+            self.status = "failed"
+            raise
+        finally:
+            stream_observers.reset(token)
+            stream, self.stream = self.stream, None
+            if stream is not None:
+                stream.end(self.status)
+
+    async def finish(self, reply: str) -> str:
+        """*reply*, sent too when the turn has said nothing yet. What was already shown stays:
+        the turn's returned reply is what replaces it."""
+        if self.on_token and not self.sent and reply:
+            await _say(self.on_token, reply)
+        return reply
+
+
+@dataclasses.dataclass(frozen=True)
+class _PreparedTurn:
+    """A turn that no command, skill or refusal has answered: what the model step needs."""
+    text: str
+    intent: object
+    plugin_data: dict
+    agent_override: Optional[str]
+    t_classify: int
+    t_route: int
+    t_plugin: int
 
 
 class Orchestrator:
@@ -780,6 +1056,7 @@ class Orchestrator:
         self.context_cache: ContextCache | None = None
         self._cache_tasks: set[asyncio.Task] = set()
         self.memory = MemoryManager()
+        self.memory.turn_embedding_gate = write_approval_required    # H424
         from .route_compaction import ManagedAnchorStore
 
         self._managed_route_anchors = ManagedAnchorStore()
@@ -801,6 +1078,12 @@ class Orchestrator:
         self.call_broker = None
         self.node_mesh = None
         self.room_peers = None
+        self.room_follow = None
+        self.a2a_tasks = None              # H246: a peer's tasks here, and this hub's tasks at peers
+        self.a2a_outbound = None
+        self.outside_agents = None
+        self.room_relay = None
+        self.session_moves = None
         self.subagents = None
         self.task_executor = None
         self.last_memory_maintenance = None
@@ -814,6 +1097,8 @@ class Orchestrator:
         # K3 — the session-kernel manager the coordinator composes. Declared here
         # like the rest of the external slots so the protocol holds before wiring.
         self.session_kernels = None
+        # H302 — the programs terminal_run left running (environments/processes.py).
+        self.processes = None
         # H026 — the coordinator's skill-environment registry, so a /<bundle> load declares
         # its members' required_env as skill_view does.
         self.code_environment = None
@@ -843,9 +1128,11 @@ class Orchestrator:
             from .security.secret_broker import SecretBroker
             try:
                 from .secrets import SecretStore
-                from .security.secret_sources import ExternalSecretSources
+                from .security.secret_sources import ExternalSecretSources, leases
                 store = SecretStore()
-                return SecretBroker(store, sources=ExternalSecretSources(store))
+                sources = ExternalSecretSources(store)
+                # H254: one broker. A running hub's provider and bot leases use these sources.
+                return SecretBroker(store, sources=leases.LEASES.adopt(sources) if leases.running() else sources)
             except Exception:
                 return SecretBroker()   # in-memory fallback
 
@@ -881,7 +1168,8 @@ class Orchestrator:
             "incremental KG")
         reg.add("run_history", ".run_history", "RunHistory", label="run history")              # H10.17
         reg.add("soul_versions", ".soul_versioning", "SoulVersionStore", label="prompt VC")    # H10.22
-        reg.add("e2e_sync", ".e2e_sync", "E2ESync", label="E2E device sync")                   # H12.13
+        reg.add("e2e_sync", ".e2e_sync", "E2ESync", label="E2E device sync",                   # H12.13
+                usage=lambda: getattr(self, "skill_usage", None))                              # H349
         reg.add("satellite_hub", ".satellite_hub", "SatelliteHub", label="satellite hub")      # H12.8
         reg.add("cognition", ".cognition", "CognitionFacade",
                 get_setting=self.get_setting, label="cognition (H21)")                          # H21.0
@@ -904,8 +1192,10 @@ class Orchestrator:
             self.cognition.register_module("learning", LearningModule())
             from .cognition.ensemble import EnsembleModule                                        # H21.5
             self.cognition.register_module("ensemble", EnsembleModule())
+        self._wire_fact_memory()                                                                 # H447
         # ── end optional components ──
         self.plugin_manager = PluginManager()  # CLN-2: owns the live-plugin registry + I/O
+        self.stream_observers = stream_observers.StreamObservers(self.plugin_manager.stream_observers)
         self.skills = SkillLoader()
         self.skill_importer = SkillImporter()
         # 0.58 (opt-in): attach a version-history ledger so publish/install/uninstall
@@ -913,6 +1203,17 @@ class Orchestrator:
         # JARVIS_SKILL_HISTORY → history=None → marketplace behaviour byte-identical.
         self.marketplace = SkillMarketplace(
             history=SkillHistory() if skill_history_enabled() else None)
+        # H035/H493 — the one place a child's opaque token becomes a key: scripts reach it
+        # through their mailbox, stdio MCP servers through its address on this machine.
+        from .kernel.binding import make_action_kernel
+        from .security.credential_boundary import CredentialBoundary
+        self.credential_boundary = CredentialBoundary(
+            settings=self.get_setting,
+            authorizer=lambda: make_action_kernel(self),
+            secret_broker=lambda: getattr(self, "secret_broker", None),
+            configured=lambda: [pair for server in self._mcp_children()
+                                for pair in server.configured_values()],
+        )
         self.mcp = MCPManager()
         # H553 — server-initiated sampling/elicitation answer through the owner's approval
         # queue, the local model rail and the kill switch, each read when a request arrives.
@@ -922,10 +1223,12 @@ class Orchestrator:
             approvals=lambda: getattr(self, "action_approvals", None),
             router=lambda: getattr(self, "llm_router", None),
             kill_switch=lambda: getattr(self, "kill_switch", None),
+            credentials=lambda: getattr(self, "credential_boundary", None),
             # The day's sampling usage survives a restart (H553).
             budget=SamplingBudget(persist_path=_data_path("mcp_sampling_budget.json")),
         ))
         self.channel_manager = ChannelManager()  # CLN-2: owns the channel registry + I/O
+        self.channel_manager.streams = lambda channel, options: self._streams_here(channel, options)   # H068
         self.checkpoints = CheckpointManager()
         self.memory.set_checkpoint_manager(self.checkpoints)
         self.learning = LearningLoop()
@@ -976,38 +1279,14 @@ class Orchestrator:
         # Kernel (default-off behind JARVIS_ACTION_KERNEL). The kernel is rebuilt lazily
         # per call so it reads live state (kill-switch engaged → egress denied). Decoupled:
         # http_client never imports the kernel; we hand it a plain callable hook.
-        from .kernel.binding import make_action_kernel, make_egress_kernel_hook
+        from .kernel.binding import make_egress_kernel_hook
         _http_client.set_egress_kernel_hook(
             make_egress_kernel_hook(lambda: make_action_kernel(self)))
-        # Governed local-model lifecycle control (start / load / unload). Both
-        # controllers share the live router and the system-control permission
-        # gate; the chat entry point additionally requires host contract, Action
-        # Kernel GRANT and durable audit preflight.
-        from .llm.lmstudio_control import LMStudioController
-        from .llm.ollama_control import OllamaController
-        # enabled is re-synced from live settings in load_runtime_settings(); the
-        # env var is the boot-time default and a hard kill-switch (see docs).
-        self.lmstudio = LMStudioController(
-            router=self.llm_router,
-            permission_gate=self.permission_gate,
-            enabled=env_flag("JARVIS_LMSTUDIO_CONTROL", True),
-        )
-        self.ollama = OllamaController(
-            router=self.llm_router,
-            permission_gate=self.permission_gate,
-            enabled=env_flag("JARVIS_LMSTUDIO_CONTROL", True),
-        )
-        # H22.5 — attach the LRU residency manager, backed by the LM Studio
-        # controller above. Default-off via JARVIS_MODEL_MANAGER (GPU-unvalidated):
-        # when off, the router's ensure_resident hook is a no-op and behavior is
-        # exactly today's. Best-effort, never raises into routing.
-        try:
-            from .llm.model_manager import ModelManager, LMStudioControllerAdapter
-            self.llm_router.attach_model_manager(
-                ModelManager(LMStudioControllerAdapter(self.lmstudio))
-            )
-        except Exception:
-            logger.warning("model_manager attach failed — residency tracking off", exc_info=True)
+        # Governed local-model lifecycle control (start / load / unload) and the residency
+        # manager on top of it: self.lmstudio, self.ollama, llm_router.model_manager.
+        self.lmstudio = None
+        self.ollama = None
+        llm_control.wire_local_models(self)
         # Backing store for the shared/default session (see `session_id` property
         # below). Per-request turns override this via the `_active_session`
         # ContextVar; this default serves boot, checkpoint restore, autonomy and
@@ -1021,10 +1300,10 @@ class Orchestrator:
         self._channel_sessions: dict[str, str] = {}
         self._channel_lifecycle = None
         self._pending_inputs = None
-        self._turn_leases: dict[str, asyncio.Lock] = {}
+        self._turn_leases: dict[str, turn_runtime.SessionState] = {}
         self._turn_lease_max_wait: float = _TURN_LEASE_MAX_WAIT_SECONDS
-        # H019: one row per turn holding a session's turn lease (turn_slots/turn_holders).
-        self._turn_holders: dict[int, dict] = {}
+        # H019: every turn holding a session's turn lease (turn_slots/turn_holders).
+        self._turn_holders: dict[int, turn_runtime.TurnRun] = {}
         self.commands = build_default_registry()
         self._last_channel: str = "unknown"
         self._settings_watcher_task: Optional[asyncio.Task] = None
@@ -1033,6 +1312,7 @@ class Orchestrator:
         from .autonomy.mediation_head_store import (
             make_task_mediation_anchor,
             resolve_task_mediation_mode,
+            warn_if_starting_mode_refuses,
         )
         from .autonomy.consent_head_store import make_consent_head_anchor
         from .autonomy.terminal_consent_categories import terminal_consent_catalog
@@ -1054,6 +1334,7 @@ class Orchestrator:
             consent_categories=terminal_consent_catalog(),
             consent_head_anchor=make_consent_head_anchor(),
         )
+        warn_if_starting_mode_refuses(self.autonomy_queue.mediation_mode)
         self.autonomy_prefs = PreferenceStore()
         # Mission Workspaces (0.32): persistent long-horizon workspaces — goal,
         # plan, budget, pause/resume, on-disk artifacts + an append-only event
@@ -1081,6 +1362,7 @@ class Orchestrator:
         # H484: the policy is built with the stored approval mode and per-agent overrides,
         # so the owner's dial governs the very first decision after a restart — not only
         # once the coordinator's first tick has copied it over.
+        from .autonomy.mode import read_dial as _read_dial
         from .autonomy.mode import stored_values as _stored_approval_mode
 
         _mode, _agent_modes = _stored_approval_mode(
@@ -1099,6 +1381,7 @@ class Orchestrator:
             policy=AutonomyPolicy(
                 mode=_mode,
                 agent_modes=_agent_modes,
+                dial_source=_read_dial,        # H484: read again at every check
                 cap_per_action=float(_gv("autonomy", "cap_per_action", 50.0)),
                 daily_ceiling=float(_gv("autonomy", "daily_ceiling", 200.0)),
                 earned_autonomy_enabled=bool(
@@ -1124,6 +1407,11 @@ class Orchestrator:
             # halt engaged after boot never reached the tick until restart.
             kill_switch=self.kill_switch,
         )
+        # H676: queue or refuse, per door nobody answers at; read again at every request.
+        from .kernel.binding import unattended_policy
+        self.autonomy.unattended_policy = unattended_policy(self)
+        if getattr(self, "action_approvals", None) is not None:      # and for the tool cards' queue
+            self.action_approvals.door_check = self.autonomy.refuse_at_closed_door
         # H34.2: owner desk-presence. Default 'unknown' (fail-calm) until a host
         # daemon reports; when 'away', decision cards additionally escalate to the
         # governed channels (autonomy_coordinator.wire → AwayNotifier).
@@ -1136,6 +1424,7 @@ class Orchestrator:
         # Proactive Event Watcher — personal event trigger layer.
         self.event_watcher = None
         self._autonomy_task: Optional[asyncio.Task] = None
+        self._board_watch_task: Optional[asyncio.Task] = None
         # The learning loop was created as a bare local in start_channels() and
         # dropped, so nothing could ever stop it. Held here like its siblings.
         self._learning_task: Optional[asyncio.Task] = None
@@ -1228,6 +1517,8 @@ class Orchestrator:
             self._session_id_default = value
         else:
             _active_session.set(value)
+            if session_access.guest_turn():
+                self.__dict__["_guest_session_id"] = value   # H435: the guests' own place, kept past this request
             if value is None or value == self._session_id_default:
                 _session_is_shared.set(True)     # a turn can move onto the shared session, never off it
 
@@ -1268,12 +1559,33 @@ class Orchestrator:
             if not hasattr(self, "_cache_tasks"):
                 self._cache_tasks = set()
 
+    async def _newest_own_conversation(self) -> str | None:
+        """H435: the newest saved conversation that is not only a guest's or a visitor's. The
+        memory loads the newest file of all; when that is a stranger's, look further."""
+        newest = self.memory.conversation.current_session_id
+        if newest is None or not await asyncio.to_thread(session_access.strangers_only, self.checkpoints, newest):
+            return newest
+        for sid in await asyncio.to_thread(session_access.newest_own, self.checkpoints):
+            try:
+                if await self.memory.resume_session(sid):
+                    return sid
+            except Exception:                        # a history that refuses to load is not picked
+                logger.debug("a saved conversation was passed over at startup", exc_info=True)
+        return None
+
     async def _select_startup_session(self) -> None:
         """Give a never-used default durable history without reviving suspect history."""
         from .memory.persistence import load_memory_snapshot, memory_dir
         from .session_continuation import ContinuationRefused, history_identity
+        from .session_copy import sweep_copies
 
+        await asyncio.to_thread(sweep_copies, self.checkpoints)     # H195: one that a stop cut short
+        before = self.session_id
         restored = self.checkpoints.restore(self)
+        if restored and str(self.session_id or "").startswith(("ch_", "guest_")) and await asyncio.to_thread(
+                session_access.strangers_only, self.checkpoints, self.session_id):
+            # H435: an older hub saved whichever turn was running, a visitor's too.
+            restored, self.session_id = False, before
         if restored and self.session_id:
             logger.info(f"Restored from checkpoint — session: {self.session_id}")
             try:
@@ -1301,7 +1613,7 @@ class Orchestrator:
             if not fresh_empty:
                 return
         else:
-            candidate = self.memory.conversation.current_session_id
+            candidate = await self._newest_own_conversation()
             if candidate:
                 with self.checkpoints._lock:
                     try:
@@ -1443,7 +1755,9 @@ class Orchestrator:
 
             # Continuous Ingestion Watcher (H5.1)
             from .ingestion.watcher import IngestionWatcher
-            self.ingestion_watcher = IngestionWatcher()
+            from .learning.direct_memory import archive_hold
+            # H424: with memory.write_approval on, new message exports wait for the owner.
+            self.ingestion_watcher = IngestionWatcher(hold=archive_hold(self))
 
             # Multi-agent workflow engine (H5.6)
             self.workflow_engine = WorkflowEngine(self)
@@ -1452,8 +1766,15 @@ class Orchestrator:
         except Exception as e:
             logger.warning(f"Autonomy init failed: {e}")
 
+        await asyncio.to_thread(self.skills.prescan)     # H343: scored off the loop, then loaded
         self.skills.discover()
         logger.info(f"Skills loaded: {list(self.skills.skills.keys())}")
+
+        # ── H065 / H487: the owner's time limit on new requests, over both stores ──
+        from .autonomy.approval_contract import wire_denial_count, wire_time_limit
+
+        wire_time_limit(self)
+        wire_denial_count(self)      # H486: a refused tool card counts like a refused task
 
         # ── H277: the advisory approval judge + the approval audit rows ──
         # Off unless JARVIS_ROLE_APPROVAL_JUDGE_MODEL is set; scored off the request path on
@@ -1510,6 +1831,8 @@ class Orchestrator:
                                "kept for this run only", exc_info=True)
             self.install_history_guards()
             await self.settle_memory_proposals()
+            from .memory.seed_graph import hold_seed
+            await asyncio.to_thread(hold_seed, self)            # H424: not written while approval is on
 
             # H20.5 — usage telemetry (sidecar, best-effort) + the nightly skill
             # curator (lifecycle + approved-patch application; gated at the tick).
@@ -1534,6 +1857,8 @@ class Orchestrator:
                 archive_dir=_dp("skills", "archive"),
                 get_setting=self.get_setting,
                 holders=lambda: skill_references.hub_holders(self),
+                audit=lambda: getattr(self, "intent_log", None),
+                batches=lambda: self.skill_batches.list("applied"),
             )
         except Exception:
             logger.warning("learning reviewer init failed", exc_info=True)
@@ -1550,6 +1875,12 @@ class Orchestrator:
             from .channels.pending_input_runtime import register_clarify_tool
 
             register_clarify_tool(server, self)
+        # H570: the same goes for the extension commands the owner agreed to before the
+        # restart; the build above asked while every setting still read as its default.
+        # The restore checks the current grant, and runs once per composition.
+        restore_commands = getattr(getattr(self, "acquisition", None), "restore_extension_commands", None)
+        if restore_commands is not None:
+            restore_commands()
         # HEARTBEAT.md (and its .local.md overlay) wins: cadence + checklist. The
         # agents.yaml interval only fills agents that ship no heartbeat file, and an
         # agent whose file the injection scan refused is scheduled from neither source
@@ -1671,6 +2002,8 @@ class Orchestrator:
             load_hub_env()
             safe_mode.note("plugins")
             return
+        if not self._runtime_settings:      # the ``plugins.*`` settings are read while they are built
+            self.load_runtime_settings()
         self.plugin_manager.build(self)
 
     def _build_background_reviewer(self):
@@ -1710,6 +2043,7 @@ class Orchestrator:
         intent log."""
         from .learning.background_review import _default_detect
         from .learning.direct_memory import apply_direct
+        from .learning.held_writes import writer
         from .learning.memory_proposals import apply_to_rings
         from .memory_tool import switched_on
 
@@ -1723,7 +2057,7 @@ class Orchestrator:
             return switched_on(self.get_setting)
 
         return apply_to_rings(_living, switched_on=enabled, detect=_default_detect,
-                              audit=lambda: getattr(self, "intent_log", None),
+                              audit=lambda: getattr(self, "intent_log", None), write_row=writer(self),
                               direct=lambda rec: apply_direct(self, rec, loop=loop, living=_living,
                                                               switched_on=enabled))
 
@@ -1739,8 +2073,11 @@ class Orchestrator:
             from .learning.direct_memory import settle_off_loop
             apply = self._memory_proposal_apply(asyncio.get_running_loop())
             if proposal_id is not None:
-                return await settle_off_loop(store.settle_one, str(proposal_id), queue, apply)
-            return await settle_off_loop(store.settle, queue, apply)
+                settled = await settle_off_loop(store.settle_one, str(proposal_id), queue, apply)
+            else:
+                settled = await settle_off_loop(store.settle, queue, apply)
+            await self._offer_imported_memory(store)
+            return settled
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1755,9 +2092,11 @@ class Orchestrator:
             return {"ok": False, "reason": "unavailable"}
         try:
             from .learning.direct_memory import settle_off_loop
-            return await settle_off_loop(
+            decided = await settle_off_loop(
                 store.decide, str(proposal_id), bool(approved), getattr(self, "action_approvals", None),
                 self._memory_proposal_apply(asyncio.get_running_loop()), by=by, reason=reason)
+            await self._offer_imported_memory(store)
+            return decided
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1765,6 +2104,16 @@ class Orchestrator:
             # the next settle (the list, a restart) brings the proposal to it.
             logger.warning("memory proposal %s could not be decided now", proposal_id, exc_info=True)
             return {"ok": False, "reason": "unavailable"}
+
+    async def _offer_imported_memory(self, store) -> None:
+        """SW-02 — what ``nerva import`` queued joins the held memory writes, and what the owner
+        decided about it is written back. Never raises: a decision already made stands."""
+        from .learning import imported_memory
+        from .learning.direct_memory import settle_off_loop
+        try:
+            await settle_off_loop(imported_memory.offer, store, getattr(self, "action_approvals", None))
+        except Exception:
+            logger.warning("imported facts could not be offered for review", exc_info=True)
 
     def _review_scope(self, channel: Optional[str], session_id: Optional[str] = None,
                       agents: tuple = ()):
@@ -1779,9 +2128,10 @@ class Orchestrator:
         list narrows what its turn is offered, read as the turn's resolver reads it
         (``config.agents[id].tools``), so a leg's tool counts as offered only when every
         one of them was offered it: the review gets the legs it has AND its parents had,
-        and a tool absent from any of them is absent from the review. None named (a
-        ``/refine``): the posture alone."""
-        from .learning.review_policy import LEG_TOOLS, ReviewScope
+        and a tool absent from any of them is absent from the review. None named: the
+        posture alone. ``learning.review_tools`` is the owner's own grant to the review;
+        ``refused`` says which side left each tool out."""
+        from .learning.review_policy import LEG_TOOLS, ReviewScope, review_grant
 
         sid = self._review_key(session_id if session_id is not None else self.session_id)
         try:
@@ -1789,9 +2139,13 @@ class Orchestrator:
             from .autonomy import mode as approval_mode
             from .tool_profiles import PRINCIPAL_OWNER, PRINCIPAL_SYSTEM, classify_turn, resolve_tools
 
-            principal = _turn_principal.get()
+            principal = bound_principal()
             origin = current_action_origin()
             posture = classify_turn(principal, origin)
+            granted, unusable = review_grant(self.get_setting)
+            refused = dict.fromkeys(unusable, "the review has no use for it")
+            refused.update({name: f"learning.review_tools does not name {name}"
+                            for name in LEG_TOOLS.values() if name not in granted})
             where = str(channel or "").strip().lower()
             owner = (principal is not None and principal.admin is True
                      and posture.principal == PRINCIPAL_OWNER)
@@ -1802,17 +2156,21 @@ class Orchestrator:
             shared = self.on_shared_session()
             parents = list(dict.fromkeys(str(agent_id) for agent_id in agents or () if agent_id))
             table = (getattr(getattr(self, "config", None), "agents", None) or {}) if parents else {}
-            lists = [getattr(table.get(agent_id), "tools", None) for agent_id in parents] or [None]
             names = set(LEG_TOOLS.values())
-            for patterns in lists:
-                offered, _withheld = resolve_tools(rows, posture=posture, agent_patterns=patterns,
-                                                   settings=self.get_setting, shared_session=shared)
+            for agent_id in parents or [None]:
+                reasons: dict[str, str] = {}
+                offered, withheld = resolve_tools(
+                    rows, posture=posture, agent_patterns=getattr(table.get(agent_id), "tools", None),
+                    settings=self.get_setting, shared_session=shared, reasons=reasons)
                 names &= {str(row.get("name")) for row in offered}
-            store = getattr(self, "memory_proposals", None)
-            tainted = _turn_is_untrusted() or store is None or not store.is_clean(sid)
+                for name in withheld:
+                    refused.setdefault(name, f"{agent_id} was not offered {name}"
+                                       if reasons.get(name) == "agent_list" else f"the turn was not offered {name}")
+            tainted = _turn_is_untrusted() or not Orchestrator.conversation_clean(self, sid)
             return ReviewScope(
                 session_id=sid, owner=owner, local_unbound=local_unbound, tainted=tainted,
                 memory_offered=LEG_TOOLS["memory"] in names, skills_offered=LEG_TOOLS["skills"] in names,
+                granted=granted, refused=tuple(refused.items()),
                 mode=approval_mode.global_mode(self), channel=where)
         except Exception:
             logger.warning("learning review: the turn could not be placed; it is not reviewed", exc_info=True)
@@ -1825,7 +2183,7 @@ class Orchestrator:
         whether or not the review loop is on (it may be switched on later): before the
         turn's reply is stored, and again as the turn ends, whatever way it ends. *reason* is
         what the ledger records (by default read from the turn, ``_turn_taint_reason``);
-        ``recalled_unproven`` keeps the conversation's reviews held without making it
+        one of ``UNPROVEN_REASONS`` keeps the conversation's reviews held without making it
         unclean for other turns' actions. Off the event loop; only a change (a clean
         conversation, a new reason) pays the one small save."""
         store = getattr(self, "memory_proposals", None)
@@ -1842,6 +2200,18 @@ class Orchestrator:
         except Exception:
             logger.warning("learning review: the conversation could not be taken off the clean list on "
                            "disk; it is off it in this process", exc_info=True)
+
+    async def _store_command_reply(self, reply: str, agent_id: str, taint: Optional[str] = "command_reply") -> None:
+        """Keep what a command answered in the conversation. H443: later turns and the
+        nightly reflection read it there, so an answer that is not the hub's own words takes
+        the conversation off the clean list before it is stored. *taint* is why
+        (``CommandOutcome.taint``): ``command_reply`` for someone else's words (a held
+        write, a sub-agent's output, a program's, a skill's), which makes the conversation
+        known unclean, ``command_unproven`` for an answer nobody vouches for, None for the
+        hub's own words."""
+        if taint:
+            await Orchestrator._note_turn_taint(self, self.session_id, taint)
+        await self.memory.add_turn(self.session_id, "assistant", reply, agent_id=agent_id)
 
     async def _history_write_guard(self, session_id: Optional[str], channel: Optional[str] = None, *,
                                    force: bool = False) -> None:
@@ -1918,7 +2288,7 @@ class Orchestrator:
             manager = getattr(self, "checkpoints", None)
             conn = getattr(manager, "_conn", None)
             if conn is not None:
-                with manager._lock:
+                with reading(manager) as conn:
                     for table in ("session_continuations", "session_imports"):
                         try:
                             row = conn.execute(f"SELECT 1 FROM {table} WHERE session_id=?",  # nosec B608 - fixed table names
@@ -1959,7 +2329,7 @@ class Orchestrator:
             manager = getattr(self, "checkpoints", None)
             conn = getattr(manager, "_conn", None)
             if conn is not None:
-                with manager._lock:
+                with reading(manager) as conn:
                     for table in ("session_imports",):
                         try:
                             row = conn.execute(f"SELECT 1 FROM {table} WHERE session_id=?",  # nosec B608 - fixed table names
@@ -2018,7 +2388,7 @@ class Orchestrator:
         and an unproven read is carried as one. Returns whether the source is known
         unclean (the copy's embedded turns are then marked). Never raises: a source that
         cannot be judged is read as unclean."""
-        from .learning.memory_proposals import RECALLED_UNPROVEN, TRUST_UNCLEAN
+        from .learning.memory_proposals import TRUST_UNCLEAN, UNPROVEN_REASONS
 
         src = Orchestrator._review_key(source)
         dst = Orchestrator._review_key(target)
@@ -2031,12 +2401,12 @@ class Orchestrator:
             standing = TRUST_UNCLEAN
         reason = store.revoked_reason(src) if store is not None else None
         if standing == TRUST_UNCLEAN:
-            if reason in (None, RECALLED_UNPROVEN):
+            if reason is None or reason in UNPROVEN_REASONS:
                 reason = "foreign_import"
             await Orchestrator._note_turn_taint(self, dst, reason)
             return True
-        if reason == RECALLED_UNPROVEN:
-            await Orchestrator._note_turn_taint(self, dst, RECALLED_UNPROVEN)
+        if reason in UNPROVEN_REASONS:
+            await Orchestrator._note_turn_taint(self, dst, reason)
         return False
 
     def session_trust(self, sid: str) -> str:
@@ -2049,12 +2419,26 @@ class Orchestrator:
             return TRUST_UNCLEAN if self.session_unclean_evidence(sid) else TRUST_UNPROVEN
         return store.session_trust(sid, self.session_unclean_evidence)
 
+    def conversation_clean(self, session_id: Optional[str] = None) -> bool:
+        """H443 — whether *session_id* (by default the turn's own) is on the clean list:
+        watched from its first message, and nothing untrusted entered it. The model reads
+        the whole conversation, so in any other one a later turn can repeat what a page or
+        a guest said there: what the model saves waits for the owner, and its reply is not
+        indexed. No ledger: nothing is known to be clean. One lookup, no lock."""
+        store = getattr(self, "memory_proposals", None)
+        if store is None or (session_id is None and turn_read_unproven()):
+            return False    # this turn searched one nobody watched: its own leaves the list as it ends
+        sid = session_id if session_id is not None else self.session_id
+        return store.is_clean(Orchestrator._review_key(sid)) is True
+
     def install_history_guards(self) -> None:
-        """H443 — put the two guards on the conversation store this hub writes through."""
+        """H443 — put the two guards and the clean list on the conversation store this hub
+        writes through."""
         conversation = getattr(getattr(self, "memory", None), "conversation", None)
         if conversation is not None:
             conversation.write_guard = self._history_write_guard
             conversation.load_guard = self._history_load_guard
+            conversation.clean_check = self.conversation_clean
 
     async def _watch_turn_start(self, session_id: Optional[str]) -> None:
         """H443 — as a turn starts, before its message joins the conversation: an
@@ -2119,10 +2503,12 @@ class Orchestrator:
             core_enabled=lambda: switched_on(getattr(self, "get_setting", None)),
             audit=lambda: getattr(self, "intent_log", None),
             # H443: it writes on its own only from a conversation the review's ledger holds
-            # clean; any other conversation's lessons wait there for the owner.
+            # clean; any other conversation's findings wait there for the owner, as every
+            # conversation's do while memory.write_approval is on (H424).
             memory_proposals=lambda: getattr(self, "memory_proposals", None),
             approvals=lambda: getattr(self, "action_approvals", None),
             require_clean=True,
+            write_approval=write_approval_required,
         )
 
     def load_runtime_settings(self):
@@ -2146,6 +2532,7 @@ class Orchestrator:
             # after the product posture (which it forces off) is applied.
             flat = safe_mode.override_settings(apply_to_runtime_settings(safe_mode.override_settings(flat)))
             self._runtime_settings = flat
+            settings_db.record_pins_in_force()      # H248: what this hub keeps, for `nerva`
             logger.debug(f"Runtime settings loaded: {len(flat)} keys")
             # Product Posture wave 1 can wake turn embeddings without replacing
             # the legacy MEMORY_EMBED_TURNS env default; off/no key preserves it.
@@ -2175,6 +2562,9 @@ class Orchestrator:
                 router.set_local_max(flat.get("llm.hybrid_local_max"))
                 router.set_daily_cost_cap(flat.get("llm.daily_cost_cap_usd"))
                 router.set_flash_max(flat.get("llm.hybrid_flash_max"))
+            if router is not None and hasattr(router, "set_agent_overrides"):   # H260
+                router.set_agent_overrides(flat.get(agent_overrides.SETTING),
+                                           cloud_allowed=flat.get(session_runtime.CLOUD_SETTING) is True)
             # SEC-065: re-push the guardrails knobs onto the live engine — the
             # mode was frozen at load_agents() time, so the posture screen could
             # say BLOCK while scans ran WARN. bind() copies the mode per
@@ -2194,6 +2584,12 @@ class Orchestrator:
             if not self._runtime_settings:
                 raise
             log_error(logger, E_INTERNAL_UNEXPECTED, component="settings_db", detail=str(e))
+
+    def _mcp_children(self) -> list:
+        """The MCP servers whose configured keys the credential boundary must know: the saved
+        ones, and one started for the owner's review before it is saved (H549)."""
+        manager = getattr(self, "mcp", None)
+        return [*getattr(manager, "servers", {}).values(), *getattr(manager, "under_review", [])]
 
     def get_setting(self, key: str, default=None):
         snap = getattr(self, "_env_ref_snapshot", None)
@@ -2227,6 +2623,11 @@ class Orchestrator:
         while True:
             await asyncio.sleep(30)
             self.load_runtime_settings()
+            # H208: a model, provider or address stored by another way in (the terminal, a
+            # restored backup) is in use within one round too; nothing moved, nothing is asked.
+            from agents.core.routers.integrations_setup import apply_model_settings
+
+            await apply_model_settings()
 
     # ── Autonomy / Proactive Cortex (H6.1–H6.3) ────────────────────
     # Autonomy wiring (inbox→Telegram), the executor build, and the worker
@@ -2277,6 +2678,9 @@ class Orchestrator:
         reopen = getattr(getattr(self, "memory", None), "reopen_embeddings", None)
         if reopen is not None:
             reopen()
+        from .memory.persist_lane import LANE
+
+        LANE.reopen()
         prior_lifecycle = self.__dict__.get("_channel_lifecycle")
         if prior_lifecycle is not None and prior_lifecycle.closed:
             # Reopen the persisted route index; retain transcript/session IDs.
@@ -2290,11 +2694,10 @@ class Orchestrator:
             redact = getattr(broker, "redact", None)
             return redact(text) if callable(redact) else text
 
-        def _broker_empty_inventory() -> bool:
-            broker = self.secret_broker
-            return broker.empty_stream_inventory()
+        def _broker_draft_end(text: str) -> int | None:
+            return self.secret_broker.draft_end(text)
 
-        install_known_secret_redactor(_broker_redact, empty_inventory=_broker_empty_inventory)
+        install_known_secret_redactor(_broker_redact, draft_end=_broker_draft_end)
         await self.channel_manager.start_all()
         self.heartbeat_scheduler.start(self)
         self._settings_watcher_task = asyncio.create_task(self._settings_watcher_loop())
@@ -2303,6 +2706,8 @@ class Orchestrator:
         self._scheduler.schedule_all()
         self._autonomy_task = asyncio.create_task(self._autonomy.loop())
         self._autonomy_task.add_done_callback(_log_task_result)
+        self._board_watch_task = asyncio.create_task(self._autonomy.watch_boards())
+        self._board_watch_task.add_done_callback(_log_task_result)
         # Oracle GitHub watcher is OFF by default: it polls a GitHub repo every 30s,
         # which a privacy-first local product should not do unsolicited. It's a
         # dev/dogfooding feature — enable with JARVIS_ORACLE_WATCH=1 or the
@@ -2357,7 +2762,7 @@ class Orchestrator:
         # ticking after shutdown, against a hub that had closed its backends. The
         # settings watcher was cancelled but not awaited, so it could still be
         # running when this returned.
-        for _task_attr in ("_settings_watcher_task", "_autonomy_task", "_learning_task"):
+        for _task_attr in ("_settings_watcher_task", "_autonomy_task", "_board_watch_task", "_learning_task"):
             await self._cancel_task(_task_attr)
         # The Oracle GitHub watcher polls every 30s when enabled; nothing stopped it.
         from agents.core.lifecycle_budget import CLOSE_STEP_BUDGET, bounded
@@ -2369,38 +2774,82 @@ class Orchestrator:
         # Close all active plugins gracefully (CLN-2: owned by PluginManager), within a
         # budget (H677).
         await bounded(self.plugin_manager.close_all(), CLOSE_STEP_BUDGET, "plugin close")
-        # H428 — turn embeddings are written in the background: give the queue a
-        # bounded chance to land before the backends close, and say what it dropped.
-        memory = getattr(self, "memory", None)
-        flush = getattr(memory, "flush_embeddings", None)
-        drain = getattr(memory, "drain_embeddings", None)
-        if drain is not None:
-            # H426 — the memory manager's own drain: it closes the queue first (nothing
-            # queued later is written after it) and counts what it dropped.
-            from agents.core.lifecycle_budget import MEMORY_DRAIN_BUDGET
-
-            try:
-                await drain(MEMORY_DRAIN_BUDGET)
-            except Exception as e:
-                logger.warning(f"Error draining turn embeddings: {e}")
-        elif flush is not None:
-            try:
-                await asyncio.wait_for(flush(), timeout=5.0)
-            except asyncio.TimeoutError:
-                # Nothing still queued may write after the backends close: the rest is
-                # dropped (a write already inside the store may still complete).
-                discard = getattr(memory, "discard_pending_embeddings", None)
-                if discard is not None:
-                    discard()
-                logger.warning("shutdown: queued turn embeddings did not land within 5s; the rest are dropped")
-            except Exception as e:
-                logger.warning(f"Error flushing turn embeddings: {e}")
+        await self.drain_writes()
         logger.info("Channels stopped")
+
+    @staticmethod
+    async def _flush_embeddings_or_drop(memory) -> dict:
+        """The drain of a memory that has no ``drain_embeddings`` of its own."""
+        try:
+            await asyncio.wait_for(memory.flush_embeddings(), timeout=5.0)
+        except asyncio.TimeoutError:
+            # Nothing still queued may write after the backends close: the rest is
+            # dropped (a write already inside the store may still complete).
+            discard = getattr(memory, "discard_pending_embeddings", None)
+            if discard is not None:
+                discard()
+            logger.warning("shutdown: queued turn embeddings did not land within 5s; the rest are dropped")
+            return {"status": "timed_out"}
+        return {"status": "drained"}
+
+    async def drain_writes(self) -> dict:
+        """H426 — the stop's drain: chat messages, what finished turns leave behind and queued
+        recall entries (H428) get ``MEMORY_DRAIN_BUDGET`` seconds, all at the same time. What was
+        not confirmed by then is counted and named by how much it matters: a message that is not
+        in its transcript, a record derived from a turn, an entry only recall misses."""
+        from . import after_turn
+        from .lifecycle_budget import MEMORY_DRAIN_BUDGET
+        from .memory.persist_lane import LANE
+
+        memory = getattr(self, "memory", None)
+        again = getattr(getattr(memory, "conversation", None), "save_again", None)
+        if callable(again):
+            again()                                 # what an earlier save could not write
+        names = ["transcript", "after_turn", "bills"]
+        drains = [LANE.drain(MEMORY_DRAIN_BUDGET), after_turn.queue_of(self).drain(MEMORY_DRAIN_BUDGET),
+                  after_turn.bills_of(self).drain(MEMORY_DRAIN_BUDGET)]
+        embeddings = getattr(memory, "drain_embeddings", None)
+        if embeddings is not None:
+            # It closes the queue first: nothing queued later is written after it.
+            names.append("recall")
+            drains.append(embeddings(MEMORY_DRAIN_BUDGET))
+        elif getattr(memory, "flush_embeddings", None) is not None:
+            names.append("recall")
+            drains.append(self._flush_embeddings_or_drop(memory))
+        report = {}
+        for name, result in zip(names, await asyncio.gather(*drains, return_exceptions=True), strict=True):
+            if isinstance(result, BaseException):
+                logger.warning("shutdown: the %s writes could not be drained: %s", name, result)
+                result = {"error": type(result).__name__}
+            report[name] = result
+        unsaved = getattr(getattr(memory, "conversation", None), "unsaved", ())
+        report["transcript"]["unsaved_conversations"] = len(unsaved)
+        self.shutdown_drain_report = report
+        chat, records = report["transcript"], report["after_turn"]
+        if chat.get("abandoned"):
+            logger.error("shutdown: %d chat message(s) in %d conversation(s) were not confirmed on disk within "
+                         "%.1fs; a write already under way may still complete",
+                         chat["abandoned"], chat["conversations"], MEMORY_DRAIN_BUDGET)
+        if unsaved:
+            logger.error("shutdown: %d conversation(s) hold messages that the disk refused", len(unsaved))
+        elif chat.get("queued") and not chat.get("abandoned"):
+            logger.info("shutdown: all %d queued chat message(s) are on disk", chat["queued"])
+        if records.get("abandoned"):
+            logger.warning("shutdown: the records of %d finished turn(s) were not completed within %.1fs "
+                           "(checkpoint, audit line, learned names); their messages are not affected",
+                           records["abandoned"], MEMORY_DRAIN_BUDGET)
+        if chat.get("notes"):
+            logger.warning("shutdown: %d small record(s) about a conversation (who wrote, its title) were not "
+                           "completed within %.1fs", chat["notes"], MEMORY_DRAIN_BUDGET)
+        if report["bills"].get("abandoned"):
+            logger.error("shutdown: what %d turn(s) cost was not confirmed in the cost record within %.1fs; "
+                         "today's total there may be too low", report["bills"]["abandoned"], MEMORY_DRAIN_BUDGET)
+        return report
 
     async def channel_handler(self, text: str, channel: str = "voice", **kwargs) -> Optional[str]:
         """Admit ingress before pending-input interception or conversation changes."""
         from .command_source import plaintext_restart
-        from .commands import _pause, _resume
+        from .commands import RECOVERY_HANDLERS
         from .restart_runtime import runtime_for
 
         runtime = runtime_for(self)
@@ -2419,7 +2868,7 @@ class Orchestrator:
                 command = registry.get(parsed[0]) if parsed else None
         # Only the actual built-in handlers get the recovery lane. Their normal
         # principal/access checks still run inside the admitted implementation.
-        control = command is not None and command.handler in (_pause, _resume)
+        control = command is not None and command.handler in RECOVERY_HANDLERS
         lease = runtime.acquire_control() if control else runtime.acquire("turn")
         if lease is None:
             # No model, pending-input mutation or outbound side effect is admitted.
@@ -2435,6 +2884,7 @@ class Orchestrator:
         from contextlib import ExitStack
 
         pending_scope = ExitStack()
+        progress = None
         action_origin = kwargs.pop("origin", origin_for_channel(channel))
         kwargs.pop("_inbound_meta", None)
         kwargs.pop("_inbox_message_id", None)
@@ -2442,10 +2892,11 @@ class Orchestrator:
         observe_only = bool(kwargs.pop("observe_only", False))
         # H057 normalization happens once at ingress; observed text stays literal.
         origin_token = bind_action_origin(action_origin)
-        principal_token = bind_turn_principal(
-            self._channel_principal(channel, kwargs.get("sender"), kwargs.get("chat_id"),
-                                    self._principal_chat_type(channel, kwargs))
-        )
+        principal = self._channel_principal(channel, kwargs.get("sender"), kwargs.get("chat_id"),
+                                            self._principal_chat_type(channel, kwargs))
+        if channel == "telegram" and kwargs.get("message_thread_id"):
+            principal = dataclasses.replace(principal, thread=str(kwargs["message_thread_id"]))   # H062: /sethome
+        principal_token = bind_turn_principal(principal)
         reset_trigger_token = _reset_trigger_turn.set(True)     # H058: see reset_triggers_judged
         # DRA-08: one description of *who is talking to us*, built from the
         # identity metadata the adapters already put on the wire (telegram
@@ -2464,6 +2915,18 @@ class Orchestrator:
             chat_type=chat_type,
         )
         try:
+            # H379: only a message the adapter marks as directly written (not a forward, an edit,
+            # an attachment's text or an observed one) may be titled or reworded by a cloud.
+            from .llm.auxiliary_routes import own_message
+
+            # H081: every message of this turn has a key of its own, the adapter's when it knows the
+            # platform's id of the message answered.
+            pending_scope.enter_context(turn_key.ensure(
+                channel, kwargs.get("client_id" if channel == "web" else "chat_id") or "default",
+                sender=kwargs.get("sender"), topic=kwargs.get("message_thread_id")))
+            pending_scope.enter_context(through_channel(channel))      # H676
+            pending_scope.enter_context(own_message(
+                text if kwargs.get("pending_input_eligible", True) is True and not observe_only else None))
             if (not observe_only and channel == "telegram" and text == "/restart"
                     and chat_type in (None, "private") and current_principal().scope == "dm"):
                 # Fixed control commands read no conversation/project context.
@@ -2476,6 +2939,8 @@ class Orchestrator:
                     await self.channel_manager.send(
                         decision.target.channel, response, **{**kwargs, "voice": False, "plain": True})
                 return response
+            if not observe_only:
+                pending_scope.enter_context(turn_runtime.speaking(self, text))
             pending = self._pending_input_service()
             if pending is not None and not observe_only:
                 pending_scope.enter_context(pending.bind(source, kwargs))
@@ -2511,43 +2976,66 @@ class Orchestrator:
             # written in place as it is produced. The draft exists only when the router
             # would deliver to this source at all, and it sends nothing until the first
             # token, so a silent turn leaves no placeholder behind.
-            cross_channel = self.get_setting("memory.cross_channel_sessions", False)
+            cross_channel = self._cross_channel(channel)
             from . import code_interruptions
             # H414: a /btw side question asks beside the running work; it must not interrupt it.
             if (not observe_only and denied is None and code_interruptions.is_admitted_channel(channel)
                     and side_question_command_name(text) is None):
-                self._interrupt_for_channel_source(source, cross_channel=cross_channel)
+                self._interrupt_for_channel_source(source, cross_channel=cross_channel, principal=principal)
+            form = pending_scope.enter_context(reply_form())    # H065: how the answer must be sent
             draft = (None if observe_only or denied is not None
                      else self._begin_channel_draft(channel, source, kwargs))
+            pending_scope.callback(getattr(draft, "abandon", lambda: None))
+            progress = (None if observe_only or denied is not None
+                        else self._begin_channel_progress(channel, source, kwargs, draft, pending_scope))
             from .channels.outbound_safety import EMPTY_TURN_REPLY, FAILED_TURN_REPLY, is_silence
             from .channels.session_lifecycle import UNAVAILABLE, lifecycle
             from .channels.session_reset import SessionResetError
 
             try:
                 service = lifecycle(self)
-                shared = self.get_setting("memory.cross_channel_sessions", False) or not (
+                shared = cross_channel or not (
                     source.thread_id or source.sender or source.client_id)
                 reset = service.reset_requested(text)
-                undo = text.strip() == "/undo"
+                change, malformed = self._channel_session_change(text, reset=reset)
                 if denied is not None:
                     response = denied.reply
-                elif (reset or undo) and not observe_only and not current_principal().admin:
+                elif (reset or change or malformed) and not observe_only and not current_principal().admin:
                     refused = await self._slash_access_denial(text.strip(), reset_trigger=reset)   # H058
                     response = refused.reply if refused is not None else (
-                        f"{text.strip()} is an owner command — send it from the owner's channel or with an admin token.")
-                elif undo and not observe_only:
-                    response = await service.undo(source, shared=shared)
+                        f"{text.split()[0]} is an owner command — send it from the owner's channel or with an admin token.")
+                elif malformed and not observe_only:
+                    response = malformed
+                elif change is not None and not observe_only:
+                    # H412: a summary can take a while; its steps stand where the answer will.
+                    from .turn_status import written_into
+
+                    async with written_into(draft if change.kind == "compress" else None):
+                        response = await service.change(source, change, shared=shared, draft=draft,
+                                                        authorize=lambda: current_principal().admin)
+                elif not observe_only and (given := self._answered_elsewhere(channel, kwargs.get("chat_id"), text)):
+                    now = turn_key.current()                                         # H085: another hub answers this chat
+                    response = await self.room_relay.answer(
+                        given, text, message_id=now.digest if now is not None else uuid.uuid4().hex,
+                        chat=f"{channel}:{thread_id}")
                 else:
                     response = await service.run(
                         source, text, shared=shared, observe_only=observe_only, draft=draft,
                         authorize_reset=lambda: current_principal().admin)
+                running = turn_key.current()
+                if running is not None:
+                    running.session = self._channel_session_now(source, shared)      # H081
             except (SessionResetError, OSError, OverflowError):
                 logger.warning("channel session lifecycle unavailable", exc_info=True)
                 response = UNAVAILABLE
+            except turn_runtime.TurnStopped as exc:      # H061: logged where it was ended
+                response = None if observe_only else str(exc)
             except Exception:
                 # H069: a failed turn is never invisible on the channel it came from.
                 logger.exception("channel turn failed on %s", channel)
                 response = None if observe_only else FAILED_TURN_REPLY
+            if progress is not None:
+                progress.stop()
             if observe_only:
                 return None
             if is_silence(response):
@@ -2569,13 +3057,61 @@ class Orchestrator:
             # ChannelManager.send's contract gate (_SUPPORTED_SEND_CHANNELS).
             decision = self._delivery_router.resolve(source, text=response or "")
             if decision.send and decision.target:
-                await self.channel_manager.send(decision.target.channel, response, **kwargs)
+                # H065: what the owner approves by is sent exactly as it stands.
+                exact = {"voice": False, "plain": True} if form["literal"] else {}
+                with turn_key.replying():
+                    await self.channel_manager.send(decision.target.channel, response, **{**kwargs, **exact})
             return response
         finally:
-            pending_scope.close()
+            try:
+                if progress is not None:
+                    await progress.close()
+            finally:
+                pending_scope.close()
             _reset_trigger_turn.reset(reset_trigger_token)
             reset_turn_principal(principal_token)
             reset_action_origin(origin_token)
+
+    def _is_command(self, text: str) -> bool:
+        registry = getattr(self, "commands", None)
+        parsed = registry.parse(text) if isinstance(registry, CommandRegistry) else None
+        return bool(parsed and registry.get(parsed[0]) is not None)
+
+    def _answered_elsewhere(self, channel: str, chat, text: str) -> dict | None:
+        """H085: the link of the hub this chat was given to. A command is about this hub and stays here."""
+        relay = getattr(self, "room_relay", None)
+        link = relay.link_for(channel, chat) if relay is not None else None
+        return link if link is not None and not self._is_command(text) else None
+
+    def _conversation_elsewhere(self, text: str, session_id: str | None) -> str:
+        """H085: why this conversation takes no message here, when it went to another hub. A command still
+        works, unless it is a message to the model itself (``/plan``, a bundle)."""
+        moves = getattr(self, "session_moves", None)
+        said = moves.refusal(session_id or getattr(self, "session_id", None)) if moves is not None else ""
+        return "" if said and self._is_command(text) and not held_input.waits(self, text) else said
+
+    @staticmethod
+    def _channel_session_change(text: str, *, reset: bool):
+        """``(change, refusal)`` for a channel message (H064). ``/new`` and ``/reset`` stay
+        what the owner's reset triggers make of them: without one they are a message."""
+        try:
+            change = session_commands.parse(text)
+        except session_commands.ChangeRefused as exc:
+            words = text.split()
+            fresh = words[0].split("@", 1)[0].lower() in {"/new", "/reset"}
+            return None, exc.reply if reset or not fresh else ""
+        return (None, "") if change is not None and change.kind in {"new", "reset"} else (change, "")
+
+    def _channel_session_now(self, source: SessionSource, shared: bool) -> str | None:
+        """The conversation *source* is on: its chat's, or the one all channels share."""
+        from .channels.session import build_session_key
+
+        base = getattr(self, "_session_id_default", None) if shared else build_session_key(source)
+        return self.__dict__.get("_channel_sessions", {}).get(base) or base
+
+    def _cross_channel(self, channel: str) -> bool:
+        """H3.3's opt-in, which H435 never extends to a door the public knocks on."""
+        return bool(self.get_setting("memory.cross_channel_sessions", False)) and not session_access.public_door(channel)
 
     def _route_busy(self, source: SessionSource) -> bool:
         """H058 — whether a turn holds this channel route's session lease right now: the
@@ -2585,7 +3121,7 @@ class Orchestrator:
 
         try:
             default = getattr(self, "_session_id_default", None)
-            shared = (self.get_setting("memory.cross_channel_sessions", False)
+            shared = (self._cross_channel(source.channel)
                       or not (source.thread_id or source.sender or source.client_id))
             base = default if shared else build_session_key(source)
             selected = self.__dict__.get("_channel_sessions", {}).get(base)
@@ -2624,8 +3160,8 @@ class Orchestrator:
             return None
         return await self._slash_access_denial(text) if busy else None
 
-    def interrupt_channel_message(self, *, channel: str, sender: str,
-                                  chat_id=None, message_thread_id=None, text: str = "",
+    def interrupt_channel_message(self, *, channel: str, sender: str | None,
+                                  chat_id=None, client_id=None, message_thread_id=None, text: str = "",
                                   chat_type=None) -> bool:
         """Trusted adapter hook, before its chat lane occupies the turn queue. A ``/btw``
         side question (H414) is asked beside the running work and never interrupts it, and
@@ -2639,11 +3175,12 @@ class Orchestrator:
         thread_id = str(chat_id) if chat_id is not None else None
         if channel == "telegram" and message_thread_id:
             thread_id = f"{thread_id}:topic:{message_thread_id}"
-        source = SessionSource(channel=channel, sender=sender, thread_id=thread_id)
+        source = SessionSource(channel=channel, sender=sender, thread_id=thread_id, client_id=client_id)
         return self._interrupt_for_channel_source(
-            source, cross_channel=self.get_setting("memory.cross_channel_sessions", False))
+            source, cross_channel=self.get_setting("memory.cross_channel_sessions", False),
+            principal=self._channel_principal(channel, sender, chat_id))
 
-    def _interrupt_for_channel_source(self, source: SessionSource, *, cross_channel: bool) -> bool:
+    def _interrupt_for_channel_source(self, source: SessionSource, *, cross_channel: bool, principal=None) -> bool:
         from . import code_interruptions
         from .channels.session import build_session_key
 
@@ -2653,6 +3190,8 @@ class Orchestrator:
         selected = self.__dict__.get("_channel_sessions", {}).get(base)
         if selected is None and base == self._session_id_default:
             selected = base
+        if held_input.paused(self, selected, held_input.scope_for(principal)):
+            return False      # H060: the message waits, so it does not disturb one that was sent
         return code_interruptions.interrupt(str(selected or ""))
 
     async def channel_pending_handler(self, text: str, channel: str = "telegram", **kwargs) -> bool:
@@ -2831,17 +3370,20 @@ class Orchestrator:
             logger.debug("command access probe unavailable; the turn decides", exc_info=True)
             return False
 
-    async def _dispatch_command(self, text: str):
+    async def _dispatch_command(self, text: str, agent_override: str | None = None):
         """Answer a slash command from the registry, or None when *text* is not one."""
+        from .chat_cloud_history import selected_agent
+
         registry = getattr(self, "commands", None)
         # A restart request must never become a model prompt if the command
         # registry disappears or breaks after ingress canonicalization.
-        unavailable = (CommandOutcome("restart", "failed", "Restart command unavailable; nothing queued.")
+        unavailable = (CommandOutcome("restart", "failed", "Restart command unavailable; nothing queued.", own_words=True)
                        if text == "/restart" else None)
         if registry is None:
             return unavailable
         try:
-            outcome = await registry.dispatch(text, orch=self, principal=current_principal())
+            outcome = await registry.dispatch(text, orch=self, principal=current_principal(),
+                                              agent=agent_override or selected_agent() or "")
             return unavailable if outcome is None else outcome
         except Exception:
             logger.warning("slash command dispatch failed closed", exc_info=True)
@@ -2858,7 +3400,27 @@ class Orchestrator:
             from .plan_commands import begin_plan_turn
 
             begin_plan_turn(str(self.session_id or ""), getattr(rewrite, "path", ""))
+        elif outcome.name == "moa":
+            from .chat_cloud_history import command_words
+
+            command_words(prompt)
         return prompt
+
+    def _one_writer(self, intent) -> str:
+        """The one agent that answers a continued command: the best match for its task that uses the
+        model the command chose, when it chose one (``/moa``)."""
+        agents = self._route_candidates(intent) if intent.target_agents else []
+        router = getattr(self, "llm_router", None)
+        return next((agent for agent in agents if agent in self.agents
+                     and session_runtime.takes_the_choice(router, agent)), "jarvis")
+
+    def _committee_agent(self, intent) -> str | None:
+        """The one agent that asks the preset chosen for this turn (``session_runtime.committee_agent``)."""
+        if session_runtime.current() is None:
+            return None
+        agents = [agent for agent in self._route_candidates(intent) if agent in self.agents]
+        return session_runtime.committee_agent(getattr(self, "llm_router", None), agents,
+                                               called=(intent.context or {}).get("source") == "wake_word")
 
     def _command_name_taken(self, word: str) -> bool:
         """Canonical commands, aliases and owner shortcuts precede skill namespaces."""
@@ -2890,7 +3452,7 @@ class Orchestrator:
             return agent_override
         if not agent:
             # The HUD sends no override for Jarvis. Keep its own procedures with it.
-            skill = self.skills.get_skill(load.skill_name)
+            skill = project_skills.turn_view(self.skills).get_skill(load.skill_name)
             if channel == "web" and skill and skill.agents == ["jarvis"]:
                 agent = "jarvis"
             else:
@@ -2903,7 +3465,7 @@ class Orchestrator:
     async def _begin_skill_load(self, text: str, agent_override: str | None = None):
         """Resolve explicit skills through the same owner and per-agent checks."""
         preload = skill_bundles.preload_skills()
-        loader = getattr(self, "skills", None)
+        loader = project_skills.turn_view(getattr(self, "skills", None))
         if current_principal().admin is not True or loader is None:
             if preload:
                 return CommandOutcome("skill", "refused", "The skill could not be loaded; nothing was sent to the model."), False
@@ -2915,7 +3477,9 @@ class Orchestrator:
             inv = (slash_load.resolve_preload(preload, loader, taken=self._command_name_taken)
                    if preload else slash_load.resolve(text, loader, taken=self._command_name_taken))
             if inv is None:
-                return None, False
+                # H343: a project's skill that waits is not "unknown": say what it waits for.
+                held = "" if preload else project_skills.held_answer(text, taken=self._command_name_taken)
+                return (CommandOutcome("skill", "refused", held), False) if held else (None, False)
             answer = slash_load.begin_load(inv, loader, owner=True, agent=agent_override or "",
                                            session=str(self.session_id or ""),
                                            template_vars=self.get_setting(TEMPLATE_VARS_SETTING, {}))
@@ -2941,7 +3505,7 @@ class Orchestrator:
             return None, False
         if current_principal().admin is not True:
             return None, False
-        loader = getattr(self, "skills", None)
+        loader = project_skills.turn_view(getattr(self, "skills", None))
         if loader is None:
             return None, False
 
@@ -2954,7 +3518,7 @@ class Orchestrator:
             word = text.strip().split(None, 1)[0][:65]
             return CommandOutcome(skill_bundles.EXPLICIT_COMMAND, "failed",
                                   f"The skill bundles folder could not be read, so {word} could not be "
-                                  "looked up as a bundle; nothing was loaded."), False
+                                  "looked up as a bundle; nothing was loaded.", own_words=True), False
         if inv is None:
             return None, False
         if inv.bundle is None:
@@ -2963,7 +3527,7 @@ class Orchestrator:
                      "Usage: /bundle <name> [instruction] — load every skill of a bundle into this turn "
                      "(/bundles lists them; /<name> works too when no command has that name).")
             return CommandOutcome(skill_bundles.EXPLICIT_COMMAND, "refused" if inv.named else "answered",
-                                  reply), False
+                                  reply, own_words=True), False
         from .skills.template_vars import SETTING as TEMPLATE_VARS_SETTING
 
         answer = skill_bundles.begin_load(inv, loader, session=str(self.session_id or ""), agent=agent_override or "",
@@ -3019,67 +3583,124 @@ class Orchestrator:
 
     async def _direct_session_command(self, text: str, channel: str, session_id: str | None):
         """Switch web/CLI to a concrete new ID before appending a command turn."""
+        if session_commands.is_retry(text):
+            # A /retry is its own turn (_run_retry). From inside another one (a quick
+            # command) it could only move the conversation and drop the message.
+            return "Type /retry itself to send your last message again. Nothing changed."
+        return await Orchestrator._change_direct_session(self, text, channel, session_id)
+
+    async def _change_direct_session(self, text: str, channel: str, session_id: str | None):
+        """One conversation change (H064) for a door that names its own session: the reply,
+        a :class:`session_commands.RetryTurn` still to run, or None when *text* is none."""
         if channel not in {"web", "cli"} or (session_id is None and _session_is_shared.get() is False):
             return None
         from .validation import is_valid_session_id
-        from uuid import uuid4
 
         base = session_id or self._session_id_default
         if not is_valid_session_id(base):
             return None
-        command = text.strip()
-        if command not in {"/new", "/reset", "/undo"}:
+        refused = None
+        try:
+            change = session_commands.parse(text)
+        except session_commands.ChangeRefused as exc:
+            change, refused = None, exc.reply
+        if change is None and refused is None:
             return None
         if not current_principal().admin:
+            command = text.split()[0]
             denied = await self._slash_access_denial(command)
             return denied.reply if denied is not None else (
                 f"{command} is an owner command — send it from the owner's channel or with an admin token.")
+        if refused is not None:
+            return refused
+        from .foreign_history import ForeignHistoryRefused
+        from .memory.manager import RewindRefused
+        from .session_continuation import ContinuationRefused
+
         try:
             async with self.turn_lease(base) as acquired:
                 if not acquired:
-                    return TURN_BUSY_REPLY
-                turns = await self.memory.get_history(base) if command == "/undo" else []
-                if command == "/undo":
-                    last_user = next((i for i in range(len(turns) - 1, -1, -1)
-                                      if turns[i].get("role") == "user"), None)
-                    if last_user is None:
-                        return "There is no conversation to undo; nothing changed."
-                    turns = turns[:last_user]
-                sid = await self.new_session(f"session_{uuid4().hex}")
-                from .memory.manager import untrusted_embeddings
+                    return turn_runtime.refusal_reply(TURN_BUSY_REPLY)
+                from .after_turn import settled
 
-                # H443: the copy stands as its source does, before any copied turn is stored.
-                unclean = await self.inherit_conversation_standing(base, sid) if turns else False
-                with untrusted_embeddings(unclean):
-                    for turn in turns:
-                        await self.memory.add_turn(sid, turn["role"], turn["content"],
-                                                   agent_id=turn.get("agent_id"), tools=turn.get("tools"),
-                                                   media=turn.get("media"),
-                                                   **({"model_calls": turn["model_calls"]}
-                                                      if not unclean and turn.get("role") == "assistant"
-                                                      and "model_calls" in turn else {}),
-                                                   **({"reply_usage": turn["reply_usage"]}
-                                                      if not unclean and "model_calls" in turn
-                                                      and "reply_usage" in turn else {}),
-                                                   **({"tool_activity": turn["tool_activity"]}
-                                                      if not unclean and turn.get("role") == "assistant"
-                                                      and "tool_activity" in turn else {}))
-                from .session_loops import migrate_session
-
-                # G2: the conversation's loop and plan mode follow it to the new id.
-                migrate_session(base, sid)
-                if base == self._session_id_default:
-                    self._session_id_default = sid
-                from .session_transition import record_new_session
-
-                record_new_session(base, sid, command=command[1:])
-                if command == "/undo":
-                    return f"Removed the last exchange. Earlier conversation is preserved. Session: {sid}."
-                return f"Started a new conversation. Your previous conversation is still saved. Session: {sid}."
-        except (OSError, ValueError, KeyError, TypeError):
+                await settled(self, base)       # H426: what is left, copied or undone is on disk first
+                if change.kind == "open":
+                    return await Orchestrator._open_direct_session(self, base, change)
+                return await Orchestrator._replace_direct_session(self, base, change)
+        except session_commands.ChangeRefused as exc:
+            self.session_id = base
+            return exc.reply
+        except asyncio.CancelledError:
+            self.session_id = base          # stopped halfway: the copy is gone, the chat stays here
+            raise
+        except (OSError, ValueError, KeyError, TypeError, ContinuationRefused, ForeignHistoryRefused, RewindRefused):
             logger.warning("direct session change unavailable", exc_info=True)
             self.session_id = base
-            return "Conversation change unavailable; the previous conversation remains selected."
+            return session_commands.not_done(
+                change, "Conversation change unavailable; the previous conversation remains selected.")
+
+    async def _replace_direct_session(self, base: str, change):
+        """Put what *change* keeps of *base* into a new session and select that one."""
+        from uuid import uuid4
+
+        from .acp.sessions import is_editor_conversation
+        from .session_transition import record_new_session
+
+        if change.kind in {"retry", "branch", "compress"} and is_editor_conversation(base):
+            raise session_commands.ChangeRefused(session_commands.refusal(
+                change, f"An editor holds this conversation by its id, so /{change.kind} cannot move it. "
+                        "Nothing changed."))
+        prepared = await session_commands.prepare(self, base, change)
+        sid = await self.new_session(f"session_{uuid4().hex}")
+        try:
+            await session_commands.fill(self, base, sid, prepared)
+        except BaseException:
+            await asyncio.shield(session_commands.discard(self, sid))
+            raise
+        session_commands.follow(base, sid, prepared)   # G2: its loop and plan mode
+        if prepared.continues:
+            # H060: what waits unsent goes along; the pause too, unless this is a new conversation.
+            held_input.follow(self, base, sid, fresh=change.kind in {"new", "reset", "topic"})
+        if base == self._session_id_default:
+            self._session_id_default = sid
+        record_new_session(base, sid, command="new" if change.kind == "topic" else change.kind)
+        if prepared.retry is not None:
+            return session_commands.RetryTurn(sid, prepared.retry, prepared.lead)
+        return await session_commands.report(self, sid, prepared)
+
+    async def _open_direct_session(self, base: str, change) -> str:
+        """``/open`` for the web and the CLI: select a saved conversation, as Resume does."""
+        from .acp.sessions import is_editor_conversation
+        from .session_transition import record_new_session
+
+        if is_editor_conversation(base):
+            raise session_commands.ChangeRefused(
+                "An editor holds this conversation by its id; open the other one from the hub. Nothing changed.")
+        sid, instance = await session_commands.find(self, change.text)
+        if sid == base:
+            return f"You are already in that conversation. {await session_commands.state_line(self, sid)}"
+        async with self.turn_lease(sid) as acquired:
+            if not acquired:
+                return turn_runtime.refusal_reply(TURN_BUSY_REPLY)
+            await session_commands.load(self, sid, instance)
+            if base == self._session_id_default:
+                self._session_id_default = sid
+            self.session_id = sid
+            self.checkpoints.unarchive(sid)
+            record_new_session(base, sid, instance, command="open")
+            return ("Switched to a saved conversation; the previous one is still saved. "
+                    + await session_commands.state_line(self, sid))
+
+    async def _run_retry(self, retry, turn: Callable, out: "_ReplyOut") -> str:
+        """Run a ``/retry``'s message as its own turn, in the session it was moved to. What
+        is said about it comes last, also when the turn was stopped: the move stands."""
+        held_input.went_on(self, retry.session_id, held_input.scope_for(current_principal()))   # H060
+        turn_interrupts.moved(retry.session_id)            # a Stop holds what is written there
+        try:
+            async with self.turn_lease(retry.session_id) as acquired:
+                return await turn() if acquired else await out.finish(turn_runtime.refusal_reply(TURN_BUSY_REPLY))
+        finally:
+            await session_commands.note_retry(self, retry.session_id, retry.lead)
 
     async def _second_brain_project_reply(self, text: str, channel: str, agent_override: str | None):
         """A bounded project answer from the validated register, before any cloud route."""
@@ -3091,7 +3712,8 @@ class Orchestrator:
         reply = await asyncio.to_thread(project_reply, text)
         if reply is not None:
             if not local_project_view_allowed():
-                await self.memory.add_turn(self.session_id, "assistant", reply, agent_id="second_brain")
+                # Read from the owner's own notes, which the hub did not watch being written.
+                await Orchestrator._store_command_reply(self, reply, "second_brain", "command_unproven")
             record_turn_completion("command")
         return reply
 
@@ -3104,16 +3726,35 @@ class Orchestrator:
             # owner's word: the conversation leaves the clean list before it is stored
             # (the history write guard does too; this holds without it).
             await Orchestrator._note_turn_taint(self, self.session_id, "observed")
-            await self.memory.add_turn(self.session_id, "user", text, channel=channel)
+            await Orchestrator._note_turn_message(self, text, channel)   # H379
+            await self.memory.add_turn(self.session_id, "user", text, channel=channel,
+                                       **({"contributors": []} if isinstance(self.memory, MemoryManager) else {}))
+            own_messages.note_others_later(self.__dict__.get("checkpoints"), self.session_id)
             return None
         async with self.turn_lease() as acquired:
             if not acquired:
-                return TURN_BUSY_REPLY
+                return turn_runtime.refusal_reply(TURN_BUSY_REPLY)
             from agents.core.lifecycle_budget import WARMUP
 
             if WARMUP.warming:   # H677: named, so a slow first reply is not a mystery
                 logger.info("%s turn served while the local model is still warming up", channel)
             from .channels.session_lifecycle import note_session_activity
+            # H060: in a chat paused by a Stop the message waits; ``/queue send N`` runs as the
+            # message it names. No await between the answer and the registration below, so a
+            # Stop either finds this turn or comes before it.
+            entry = held_input.Entry(self, held_input.scope_for(current_principal()), text, surface=channel,
+                                     arrived=MESSAGE_ARRIVED.get())
+            waiting = None
+            if session_commands.retry_lead.get():
+                held_input.went_on(self, self.session_id, entry.scope)     # /retry is asked for by name
+            else:
+                waiting = entry.admit(self.session_id)
+            if waiting is not None:
+                return waiting.text
+            live = turn_interrupts.register(f"channel:{self.session_id}", self.session_id)
+            if live is not None:
+                live.began = True
+            text = entry.text
             from .turn_notices import open_turn_notices, reset_turn_notices
             from . import code_interruptions
             note_session_activity()
@@ -3139,15 +3780,20 @@ class Orchestrator:
                 outcome_sink.observe_progress(
                     lambda: draft.show_footer(describe_recalls(outcome_sink.recall())))
             try:
-                if draft is not None:
-                    async def push(token):
-                        note_session_activity()
-                        await draft.push(token)
-                    reply = await self.handle_input_stream(text, channel, on_token=push)
-                else:
-                    reply = await self.handle_input(text, channel)
+                with entry.running():
+                    try:
+                        reply = await Orchestrator._channel_reply(self, entry, channel, draft)
+                    except asyncio.CancelledError:
+                        if not turn_interrupts.absorb(live):
+                            raise
+                        written = getattr(draft, "text", "") if getattr(draft, "started", False) else ""
+                        reply = (f"{written.rstrip()}\n\n" if written.strip() else "") + CHANNEL_STOPPED
+                if session_commands.retry_lead.get():
+                    await session_commands.note_retry(self, self.session_id, session_commands.retry_lead.get())
             finally:
+                turn_interrupts.unregister(live)
                 recall = outcome_sink.recall() if outcome_sink is not None else []
+                failure = outcome_sink.failure() if outcome_sink is not None else None
                 if outcome_token is not None:
                     outcome_sink.close()
                     reset_turn_outcome(outcome_token)
@@ -3167,21 +3813,55 @@ class Orchestrator:
                 # H069: a turn whose model produced no text is answered, not dropped.
                 logger.warning("%s turn produced no reply text; the sender is told", channel)
                 reply = outbound_safety.EMPTY_TURN_REPLY
-            return self._with_channel_notices(reply, notices, recall=recall)
+            return self._with_channel_notices(reply, notices, recall=recall, failure=failure)
+
+    async def _channel_reply(self, entry, channel: str, draft):
+        """The model's part of a channel turn. A message that waited runs as it was written:
+        for the agent, and with the effort and skills, chosen then (H060)."""
+        from .channels.session_lifecycle import note_session_activity
+        from .llm.request_context import reasoning_scope
+
+        model = None
+        if entry.options.get("model") or entry.options.get("provider"):    # H364: it waited with its model
+            from .runtime_commands import choose_for_message
+
+            try:
+                model = await choose_for_message(self, entry.options.get("model"), entry.options.get("provider"),
+                                                 entry.agent or "jarvis")
+            except session_runtime.RuntimeChoiceError as exc:
+                return str(exc)                      # not begun, so it waits again
+        await entry.note_sent(self.session_id)
+        chosen = {} if entry.agent in ("", "jarvis") else {"agent_override": entry.agent}
+        if entry.options.get("preload_skills"):
+            chosen["preload_skills"] = tuple(entry.options["preload_skills"])
+        effort = entry.options.get("reasoning")
+        with reasoning_scope(effort) if effort else nullcontext(), session_runtime.message_model_scope(model):
+            if draft is None:
+                return await self.handle_input(entry.text, channel, **chosen)
+
+            async def push(token):
+                note_session_activity()
+                if not reply_is_literal():      # H065: a draft formats; this is sent whole
+                    await draft.push(token)
+            return await self.handle_input_stream(entry.text, channel, on_token=push, **chosen)
 
     @staticmethod
-    def _with_channel_notices(reply, notices: list, *, recall: list | None = None) -> Optional[str]:
+    def _with_channel_notices(reply, notices: list, *, recall: list | None = None,
+                              failure: dict | None = None) -> Optional[str]:
         """The turn's notices as system lines under a channel reply (the HUD's ``ℹ``
         lines, H674), after the turn's recall indicator (H430: one line per memory
         provider, e.g. ``🧠 Long-term memory — recalled 2 memories``, rendered by
-        ``recall_admission.describe_recalls`` from each provider's last prefetch). A
+        ``recall_admission.describe_recalls`` from each provider's last prefetch), then why
+        the model gave no answer and what to do (H394, ``failure_surface``). A
         silent turn stays silent, and a typed reply (an ephemeral system notice is a
         ``str`` subclass) is left exactly as it is. Only an owner's turn on a text-chat
         channel collects any (see ``_channel_turn``)."""
+        from .failure_surface import failure_line
         from .memory.recall_admission import describe_recalls
         from .turn_notices import FootedReply
 
-        lines = describe_recalls(recall or []) + [
+        why = failure_line(failure)
+        lines = describe_recalls(recall or []) + ([f"ℹ {why}"] if why else []) + [
             f"ℹ {n['text']}" for n in notices if isinstance(n, dict) and str(n.get("text") or "").strip()]
         if not lines or type(reply) is not str or not reply.strip():
             return reply
@@ -3232,7 +3912,7 @@ class Orchestrator:
                 return await self._channel_turn(text, source.channel, observe_only=True, draft=draft)
             async with self.turn_lease() as acquired:
                 if not acquired:
-                    return TURN_BUSY_REPLY
+                    return turn_runtime.refusal_reply(TURN_BUSY_REPLY)
                 with service.track(self._session_id_default):
                     return await self._channel_turn(text, source.channel, observe_only=False, draft=draft)
         except (SessionResetError, OverflowError, OSError):
@@ -3250,23 +3930,44 @@ class Orchestrator:
 
     def _begin_channel_draft(self, channel: str, source, kwargs: dict):
         """A streaming draft for this turn, or None when the channel cannot edit, the
-        owner turned streaming off, or the router would not deliver to this source."""
+        owner turned streaming off (everywhere or here, H260), or the router would not deliver to this source."""
+        from .channels import reply_stream
+
         try:
-            if self.get_setting("channels.streaming_replies", True) is not True:
+            if (not self._streams_here(channel, kwargs)
+                    or not self._delivery_router.resolve(source, text="probe").send):
                 return None
-            adapter = self.channels.get(channel)
+            return reply_stream.open_draft(self.channels, channel, kwargs)
         except Exception:
+            logger.debug("channel draft unavailable; replying whole", exc_info=True)
             return None
-        begin = getattr(adapter, "begin_stream", None)
-        descriptor = getattr(adapter, "descriptor", None)
-        if begin is None or not getattr(descriptor, "supports_edit", False):
-            return None
+
+    def _streams_here(self, channel: str, options: dict) -> bool:
+        """Whether a reply to the chat of these send options is written in place (H260)."""
+        chat, topic = (None if options.get(name) is None else str(options[name])
+                       for name in ("chat_id", "message_thread_id"))
+        return session_runtime.streams_replies(self, channel=channel, chat=chat, thread=topic) is True
+
+    def _begin_channel_progress(self, channel: str, source, kwargs: dict, draft, scope):
+        """H068: the line that tells this chat a long turn still works, or None when the channel
+        cannot edit a message or the answer would not go to this source."""
+        from .channels import turn_progress
+        from .native_human_wait import person_waits, watch_person_waits
+        from .observability.tool_events import turn_listener
+
         try:
             if not self._delivery_router.resolve(source, text="probe").send:
                 return None
-            return begin(chat_id=kwargs.get("chat_id"))
+            who, chat = current_principal(), kwargs.get("chat_id")
+            level = turn_progress.level_for(self.get_setting, channel, chat, owner=who.admin is True,
+                                            group=who.scope != "dm")
+            waits = person_waits() or scope.enter_context(watch_person_waits())
+            progress = turn_progress.begin(self.channels.get(channel), chat, level=level, draft=draft, waits=waits)
+            if progress is not None:
+                scope.enter_context(turn_listener(progress.tool_event))
+            return progress
         except Exception:
-            logger.debug("channel draft unavailable; replying whole", exc_info=True)
+            logger.debug("no progress line for this turn", exc_info=True)
             return None
 
     def forget_channel_session(self, session_id: str) -> None:
@@ -3274,22 +3975,38 @@ class Orchestrator:
         the chat's next message resumes or starts its session afresh (with its row)
         instead of writing into the deleted id."""
         channel_sessions = self.__dict__.get("_channel_sessions", {})
-        for key in [key for key, sid in channel_sessions.items() if sid == session_id]:
+        bases = [key for key, sid in channel_sessions.items() if sid == session_id]
+        for key in bases:
             del channel_sessions[key]
+        try:  # H081 — nor a reply of it that still waits to be sent again
+            from .channels import delivery_ledger
+
+            ledger = delivery_ledger.store()
+            if ledger is not None:
+                ledger.forget_kept([session_id, *bases])
+        except Exception:
+            logger.warning("a waiting reply of %s was not deleted", session_id, exc_info=True)
         try:  # H592 — nor does it keep a /personality choice
             from .cognition.personality_presets import default_store
 
             default_store().forget(session_id)
         except Exception:
             logger.debug("personality overlay not forgotten for %s", session_id, exc_info=True)
+        try:  # H076 — nor a /model or /reasoning choice
+            from .llm.moa import forget_run
+
+            forget_run(session_id)
+            session_runtime.default_store().forget(session_id)
+        except Exception:
+            logger.debug("model choice not forgotten for %s", session_id, exc_info=True)
 
     def live_session_ids(self) -> set[str]:
         """H262 — every session a chat is on right now: the session in use and each
         channel chat's. The lifecycle sweep never archives or deletes one of them."""
         live = {sid for sid in self.__dict__.get("_channel_sessions", {}).values() if sid}
-        current = getattr(self, "session_id", None)
-        if current:
-            live.add(current)
+        for current in (getattr(self, "session_id", None), self.__dict__.get("_guest_session_id")):
+            if current:
+                live.add(current)
         return live
 
     def _lease_key(self, session_key: Optional[str]) -> str:
@@ -3302,25 +4019,44 @@ class Orchestrator:
         return str(getattr(self, "_session_id_default", None))
 
     @asynccontextmanager
-    async def turn_lease(self, session_key: Optional[str] = None, *, idle_only: bool = False):
+    async def turn_lease(self, session_key: Optional[str] = None, *, idle_only: bool = False,
+                         max_wait: Optional[float] = None, reads: bool = False):
         """One turn at a time per session (Hermes absorption 0.5).
 
         Yields True once this async context holds the session's lease and False when
         another turn held it past the wait bound — the caller answers `TURN_BUSY_REPLY`
         instead of starting a second turn on the same transcript. Re-entrant within one
         turn's context: a workflow step that calls back into the orchestrator inherits the
-        lease rather than deadlocking on it. Never raises.
+        lease rather than deadlocking on it; a task that outlived its turn does not.
+
+        H061: a turn's first lease also takes one of the hub's places
+        (`sessions.max_concurrent_sessions`), waiting for one within the same bound, unless
+        it is a control command's (`turn_runtime.speaking`);
+        `turn_runtime.refusal_reply` says which of the two refused. Leaving the lease
+        raises `TurnStopped` when the sweep ended the turn.
+
+        H435: a guest's turn that waited while the owner wrote in the conversation does not
+        go on in it. One that named no conversation moves to the guests' own; one that named
+        it is refused with the 403 the door gives (the only thing taking the lease raises).
+
+        ``max_wait`` is for a reader that shows a page of a conversation and can go on
+        without it: it waits no longer than that, takes no place (nothing is answered) and
+        leaves a conversation the sweep let go on disk. ``reads`` is for one that needs the
+        conversation and says nothing in it. Neither counts as someone having spoken: a page
+        that reads every second would otherwise keep back whatever waits for an idle chat.
         """
         from .restart_runtime import runtime_for
 
+        asked = time.perf_counter()
+        turn_runtime.note_refusal(capacity=False)
         runtime = runtime_for(self)
         probe = runtime.acquire("turn", allow_reentrant=True)
         if probe is None:
             yield False
             return
         key = self._lease_key(session_key)
-        held = _held_turn_leases.get()
-        if key in held:
+        run = turn_runtime.enclosing_run()
+        if turn_runtime.holds(key):
             try:
                 with probe.bind():
                     yield True
@@ -3331,7 +4067,9 @@ class Orchestrator:
         # Tolerate a bare instance (test doubles build the orchestrator without __init__).
         table = self.__dict__.setdefault("_turn_leases", {})
         finished = self.__dict__.setdefault("_turn_finished_at", {})
-        max_wait = getattr(self, "_turn_lease_max_wait", _TURN_LEASE_MAX_WAIT_SECONDS)
+        longest = getattr(self, "_turn_lease_max_wait", _TURN_LEASE_MAX_WAIT_SECONDS)
+        reader = max_wait is not None
+        max_wait = min(longest, max_wait) if reader else longest
         lock = table.get(key)
         if lock is None:
             if len(table) >= _TURN_LEASE_TABLE_LIMIT:
@@ -3339,59 +4077,119 @@ class Orchestrator:
                     if not stale.locked():
                         del table[stale_key]
                         finished.pop(stale_key, None)
-            lock = asyncio.Lock()
+            lock = turn_runtime.SessionState()
             table[key] = lock
         # Leave the boundary to a follow-up from the person who just spoke.
         if idle_only and (lock.locked() or time.monotonic() - finished.get(key, -10.0) < 2):
             yield False
             return
+        gate = turn_runtime.gate_for(self)
+        deadline = time.monotonic() + max_wait
         try:
             if idle_only:
                 await lock.acquire()
             else:
                 await asyncio.wait_for(lock.acquire(), timeout=max_wait)
         except asyncio.TimeoutError:
-            logger.warning(
-                "turn lease not acquired within %.0fs — answering busy instead of starting "
-                "a concurrent turn on the same session",
-                max_wait,
-            )
+            if reader:
+                logger.debug("a history page went on without a session that is answering (%.1fs)", max_wait)
+            else:
+                logger.warning(
+                    "turn lease not acquired within %.0fs — answering busy instead of starting "
+                    "a concurrent turn on the same session",
+                    max_wait,
+                )
             yield False
             return
+        try:
+            moved = not await session_access.still_the_guests(self, key)
+        except BaseException:
+            lock.release()
+            raise
+        if moved:
+            lock.release()
+            if session_key is not None:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=403, detail="owner required")
+            await session_access.move_guest(self)
+            async with self.turn_lease(idle_only=idle_only) as acquired:
+                yield acquired
+            return
+        placed = False
+        if run is None and not reader and turn_runtime.needs_place():
+            # One place per turn: a lease taken inside one already held (a channel turn
+            # holds its base key, then its session's) is the same turn. The session's lease
+            # comes first, so messages queued in one chat never take more than one place.
+            try:
+                placed = (gate.claim_now() if idle_only
+                          else await gate.claim(max(0.0, deadline - time.monotonic())))
+            except BaseException:
+                lock.release()
+                raise
+            if not placed:
+                lock.release()
+                if not idle_only:
+                    logger.warning("the hub is at its cap of %d running turns — a message was answered "
+                                   "busy after waiting %.0fs", turn_runtime.cap(self), max_wait)
+                turn_runtime.note_refusal(capacity=True)
+                yield False
+                return
         # Closing admission while this coroutine waited must not start a new
         # standalone turn. A live admitted parent in this same task may finish.
         admission = runtime.acquire("turn", allow_reentrant=True)
         if admission is None:
+            if placed:
+                gate.release()
             lock.release()
             yield False
             return
         binding = admission.bind()
         binding.__enter__()
-        token = _held_turn_leases.set(held | {key})
-        # H019: one slot per turn — a lease taken inside one already held (a channel turn
-        # holds its base key, then its session's) is the same turn, not another slot; its
-        # holder row follows it to the session it takes last (the one it runs on).
+        # H072: a door with no queue of its own (the web) dates its message here.
+        arrived_token = MESSAGE_ARRIVED.set(asked) if MESSAGE_ARRIVED.get() is None else None
+        # H019: the turn's holder row names the session it took last (the one it runs on).
         holders = self.__dict__.setdefault("_turn_holders", {})
-        holder = _turn_holder.get() if held else None
-        holder_token = None
-        if not held:
-            holder = {"surface": current_principal().channel, "session_id": key,
-                      "started_at": time.time()}
-            holders[id(holder)] = holder
-            holder_token = _turn_holder.set(holder)
-        elif holder is not None:
-            holder["session_id"] = key
+        outermost = run is None
+        if run is None:
+            run = turn_runtime.TurnRun(current_principal().channel, holders, gate=gate if placed else None)
+        inside = run.enter()
+        run.hold(key, lock)
+        tokens = turn_runtime.bind_lease(run, key)
         try:
-            yield True
+            with run.ending() if outermost else nullcontext():
+                if not reader:
+                    await self._reload_evicted_transcript(key)
+                yield True
         finally:
-            if holder_token is not None:
-                holders.pop(id(holder), None)
-                _turn_holder.reset(holder_token)
-            _held_turn_leases.reset(token)
-            finished[key] = time.monotonic()
-            lock.release()
+            if arrived_token is not None:
+                MESSAGE_ARRIVED.reset(arrived_token)
+            turn_runtime.reset_lease(tokens)
+            if run.owns(key) and not (reader or reads):
+                finished[key] = time.monotonic()
+            run.let_go(key)
+            run.leave(inside)
             binding.__exit__(None, None, None)
             admission.release()
+
+    async def _reload_evicted_transcript(self, key: str) -> None:
+        """H061 — a turn finds its conversation in memory even when the sweep let it go. One
+        that cannot be read back is left out: its next read or write is refused, so the
+        turn fails instead of answering without the history or writing over it."""
+        conversation = getattr(getattr(self, "memory", None), "conversation", None)
+        if key not in (getattr(conversation, "evicted", None) or ()):
+            return
+        try:
+            await conversation.reload_evicted(key)
+        except Exception:
+            logger.warning("an idle conversation could not be read back from disk", exc_info=True)
+
+    def longest_model_call_seconds(self) -> float:
+        """The longest one model call may take with the current settings (``_agent_timeout``)."""
+        flat, reasoning = (
+            _finite_seconds(self.get_setting(key, default), default) or default
+            for key, default in (("agents.agent_timeout_seconds", DEFAULT_AGENT_TIMEOUT),
+                                 ("agents.reasoning_timeout_seconds", DEFAULT_REASONING_TIMEOUT)))
+        return min(max(TIMEOUT_MIN_SECONDS, flat, reasoning), TIMEOUT_MAX_SECONDS)
 
     def restart_work_pending(self) -> bool:
         """Conservative live-work probe; exceptions make the runtime drain refuse.
@@ -3400,7 +4198,7 @@ class Orchestrator:
         queued ingress so their tasks settle through the closed admission gate.
         This is a prerequisite probe, not authority to restart the process.
         """
-        if self.turn_slots()["running"]:
+        if self.__dict__.get("_turn_holders"):
             return True
         manager = getattr(self, "channel_manager", None)
         if manager is not None:
@@ -3430,9 +4228,11 @@ class Orchestrator:
     def turn_slots(self) -> dict:
         """H019 — turn slots in use, for ``nerva status``: how many turns (or session
         changes made under a lease) hold a session's turn lease right now. The lease allows
-        one per session; nothing caps them hub-wide, so ``cap`` is None."""
-        running = len(self.__dict__.get("_turn_holders", {}))
-        return {"running": running, "per_session": 1, "cap": None}
+        one per session; ``cap`` is how many the hub runs at once (H061). A control command
+        and a ``/btw`` side question take none of these places."""
+        running = sum(1 for run in list(self.__dict__.get("_turn_holders", {}).values())
+                      if run.placed and not run.beside)
+        return {"running": running, "per_session": 1, "cap": turn_runtime.cap(self)}
 
     def turn_holders(self, *, now: Optional[float] = None) -> list[dict]:
         """H019 — who holds the turn slots (Hermes' one row per slot holder): for each
@@ -3441,7 +4241,8 @@ class Orchestrator:
         when it took the slot (epoch seconds) and its age in whole seconds; oldest first.
         Raw values: ``GET /api/status/slots`` (user-guarded) filters them for the wire."""
         current = time.time() if now is None else now
-        rows = [dict(row) for row in list(self.__dict__.get("_turn_holders", {}).values())]
+        rows = [{"surface": run.surface, "session_id": run.session_id, "started_at": run.started_at}
+                for run in list(self.__dict__.get("_turn_holders", {}).values()) if not run.beside]
         rows.sort(key=lambda row: row["started_at"])
         for row in rows:
             row["age_s"] = max(0, int(current - row["started_at"]))
@@ -3526,15 +4327,22 @@ class Orchestrator:
             logger.warning(f"process(): no agent available for completion (agent={agent})")
             return "", "no agent available"
         awake = power.hold_for_turn(self)        # H182: a one-shot completion is a turn too
+        off = agent_overrides.refusal_here(self, agent_id, channel)   # H260: never another agent instead
+        if off:
+            power.release_for_turn(awake)
+            return off, off
         # H586: the completion reads this session's history too, so an image reading in it
         # taints this call's action origin; scoped here, it never leaks to the caller.
         origin_token = bind_action_origin(current_action_origin())
         inner_origin = current_action_origin()
         try:
             await Orchestrator._guard_media_history(self, getattr(self, "session_id", None) or "default")
-            responses = await self._call_agents_parallel([agent_id], prompt, {}, {})
+            with session_runtime.surface_scope(channel):
+                async with Orchestrator._own_bill(self, prompt, channel):
+                    responses = await self._call_agents_parallel([agent_id], prompt, {}, {})
             inner_origin = current_action_origin()
-        except CompactionClockRefused:
+        except CompactionClockRefused as exc:
+            await compaction_lineage.refuse(self, exc, getattr(self, "session_id", ""), agent=agent_id)
             return CONTEXT_REFUSED_REPLY, CONTEXT_REFUSED_REPLY
         except DataHandlingRefused as exc:
             return exc.reply(), str(exc)
@@ -3633,6 +4441,28 @@ class Orchestrator:
         self._meter_store()["_last_latencies"] = dict(value or {})
 
     @property
+    def _last_metered_calls(self) -> dict:
+        """What each agent's answer cost, as the meter took it. The trace written after the
+        meter reads it, so /api/cost, the neural mesh and the ledger state one amount."""
+        return self._meter_store().setdefault("_last_metered_calls", {})
+
+    @_last_metered_calls.setter
+    def _last_metered_calls(self, value) -> None:
+        self._meter_store()["_last_metered_calls"] = value
+
+    @property
+    def _last_endpoints(self) -> dict:
+        """Who bills for each agent's call: a named owner endpoint with its declared price, or
+        the id of the built-in cloud provider that answered.
+        Two endpoints may serve one model name, so ``_last_models`` alone cannot tell the
+        cost meter who bills for a call."""
+        return self._meter_store().setdefault("_last_endpoints", {})
+
+    @_last_endpoints.setter
+    def _last_endpoints(self, value) -> None:
+        self._meter_store()["_last_endpoints"] = dict(value or {})
+
+    @property
     def _last_cached_tokens(self) -> dict:
         return self._meter_store().setdefault("_last_cached_tokens", {})
 
@@ -3654,11 +4484,172 @@ class Orchestrator:
         # had.
         self._meter_store()["_last_reported_usage"] = dict(value or {})
 
+    @property
+    def _last_model_calls(self) -> dict:
+        """H374: ``{agent_id: [ModelCalls]}``, what this turn's runs used and no cost row
+        holds yet. Added to by every run, so an agent that ran twice is billed twice."""
+        return self._meter_store().setdefault("_last_model_calls", {})
+
+    @_last_model_calls.setter
+    def _last_model_calls(self, value) -> None:
+        self._meter_store()["_last_model_calls"] = dict(value or {})
+
+    @property
+    def _last_merge_calls(self) -> list:
+        """H374: the models that joined this turn's answers."""
+        return self._meter_store().setdefault("_last_merge_calls", [])
+
+    @_last_merge_calls.setter
+    def _last_merge_calls(self, value) -> None:
+        self._meter_store()["_last_merge_calls"] = list(value or ())
+
+    def _note_model_calls(self, agent_id: str, answer, model: str, route_name: str, usage, reply=None,
+                          *, endpoint=None) -> None:
+        """One run of an agent ended, with *reply* or with an error: keep what each model it
+        used did, for the turn's bill."""
+        from .llm.local_fallback import ModelCalls
+
+        rows = (turn_meter() or {}).get("_committee_calls", {}).pop(agent_id, None) or (   # H599: each member's own
+            answer.billed(route_name) if answer is not None else [
+                ModelCalls(model, route_name, usage, endpoint=endpoint)])
+        last = rows[-1]
+        if isinstance(reply, str) and reply.strip() and not is_failed_turn_reply(agent_id, reply.lstrip()):
+            last.answered = True
+            if _billable_from_usage(last.usage) is None:
+                known = last.usage.output_tokens if last.usage is not None else 0
+                last.unreported = max(last.unreported, estimate_tokens(reply) - known)
+        # Without a turn's own maps nothing settles the bill, so only the latest run is kept.
+        earlier = self._last_model_calls.get(agent_id, []) if turn_meter() is not None else []
+        self._last_model_calls[agent_id] = [*earlier, *rows]
+
+    def _unbilled_rows(self, text: str, purpose: str = "turn") -> dict[str, list[dict]]:
+        """Take the cost rows nobody wrote off this turn: of one that was cancelled or refused
+        before its answer, and of a completion that records none. Money already spent counts
+        toward the daily cap however the turn ended."""
+        from .cost_tracker import route_bills_nothing
+
+        maps = turn_meter() or {}
+        runs = [*maps.pop("_last_model_calls", {}).items(), *maps.pop("_committee_calls", {}).items()]
+        if merged := maps.pop("_last_merge_calls", None):
+            runs.append(("jarvis", merged))
+        bill: dict[str, list[dict]] = {}
+        try:
+            for agent_id, rows in runs:
+                paid = [row for row in rows if not route_bills_nothing(row.route)
+                        and (row.answered or (row.usage is not None and row.usage.reported))]
+                if paid:
+                    bill.setdefault(agent_id, []).extend(Orchestrator._model_call_rows(
+                        self, agent_id, paid, estimate_tokens(text), 0, purpose))
+        except Exception:
+            logger.warning("cost record of an unrecorded turn skipped", exc_info=True)
+        return bill
+
+    def _queue_bill(self, bill: dict, metered: dict | None = None) -> "asyncio.Task | None":
+        """H426: write a bill's rows into the cost ledger off the turn, behind no save and no other
+        record: only bills wait for bills. The daily limit counts them from this moment. *metered*
+        is given each part as it was metered."""
+        if not bill:
+            return None
+        from agents.core import cost_tracker
+
+        from . import after_turn
+
+        written = {} if metered is None else metered
+        ticket = cost_tracker.expect([row for rows in bill.values() for row in rows if "unanswered" not in row])
+
+        def write():
+            try:
+                for name, rows in bill.items():
+                    written[name] = Orchestrator._write_call_rows(rows, ticket)
+            finally:
+                cost_tracker.arrived(ticket)
+
+        return after_turn.bills_of(self).submit(self.session_id, [("cost", lambda: asyncio.to_thread(write))])
+
+    @asynccontextmanager
+    async def _own_bill(self, text: str, purpose: str):
+        """A completion outside the conversation pipeline: meter maps and cost rows of its own."""
+        from . import after_turn
+        from .turn_usage import separately_billed_run
+
+        token, bill = _TURN_METER_MAPS.set({}), None
+        try:
+            with separately_billed_run():
+                try:
+                    yield
+                finally:
+                    bill = Orchestrator._queue_bill(self, Orchestrator._unbilled_rows(self, text, purpose))
+        finally:
+            _TURN_METER_MAPS.reset(token)
+            await after_turn.moment(bill)
+
+    def _record_model_calls(self, agent_id: str, rows, prompt_tokens: int, reply_tokens: int,
+                            purpose: str = "turn") -> dict | None:
+        """One ledger row per model, each priced as itself (H374). Returns them as one call,
+        named after the model that finished; it has a known price only when every row has."""
+        return Orchestrator._write_call_rows(
+            Orchestrator._model_call_rows(self, agent_id, rows, prompt_tokens, reply_tokens, purpose))
+
+    def _model_call_rows(self, agent_id: str, rows, prompt_tokens: int, reply_tokens: int,
+                         purpose: str = "turn") -> list[dict]:
+        """:meth:`_record_model_calls`, not written yet: the arguments of ``cost_tracker.record``."""
+        from agents.core import cost_tracker
+
+        # A background completion that no turn bound to a session belongs to none.
+        session = ("" if purpose != "turn" and _active_session.get() is _SESSION_UNSET
+                   else Orchestrator._review_key(getattr(self, "session_id", None)))
+        bill = []
+        for index, row in enumerate(rows, 1):
+            inputs, outputs, counted = _billable_calls(
+                row, prompt_tokens, reply_tokens if index == len(rows) else 0)
+            bill.append({"agent_name": agent_id, "input_tokens": inputs, "output_tokens": outputs,
+                         "model": row.model or cost_tracker.UNPRICED_MODEL, "provider_usage": counted,
+                         "route": row.route or "", "endpoint": row.endpoint,
+                         "requests": getattr(row.usage, "each", ()), "session_id": session, "purpose": purpose})
+        return bill
+
+    @staticmethod
+    def _write_call_rows(rows: list[dict], ticket: object = None) -> dict | None:
+        """Write one answer's rows; the call as it was metered, None without one. *ticket* is the
+        one they were expected under."""
+        from agents.core import cost_tracker
+
+        metered = nothing = None
+        for row in rows:
+            given = dict(row)
+            if "unanswered" in given:           # H370: made in ``_answer_rows``
+                nothing = Orchestrator._write_unanswered(given)
+                continue
+            agent, inputs, outputs = (given.pop(key) for key in ("agent_name", "input_tokens", "output_tokens"))
+            try:
+                with cost_tracker.landing(ticket):
+                    taken = cost_tracker.record(agent, inputs, outputs, **given)
+            except Exception:
+                logger.debug("cost record skipped", exc_info=True)
+                taken = None
+            metered = _joined_metered(metered, taken or _unmetered_call(inputs, outputs))
+        return metered or nothing
+
+    @staticmethod
+    def _write_unanswered(row: dict) -> dict:
+        """Count cloud calls without an answer; one the daily limit held was never made."""
+        from agents.core import cost_tracker
+
+        if not row["held"]:
+            try:
+                cost_tracker.record_unmeasured(row["agent_name"], purpose=row["purpose"], calls=row["unanswered"],
+                                               session_id=row["session_id"])
+            except Exception:
+                logger.debug("record of an unanswered call skipped", exc_info=True)
+        return {**_unmetered_call(0, 0), "model": row["model"], "locality": "cloud", "priced": row["held"]}
+
     async def _guard_foreign_turn(self, sid: str) -> None:
         """Check server-owned lineage before even a direct command reads history."""
         from .foreign_history import ForeignHistoryRefused, status
         from .security.recall_taint import mark_turn_recall_tainted
 
+        if not await session_access.still_the_guests(self, sid):
+            raise ForeignHistoryRefused("owner_required", 403)   # H435: the owner wrote here since
         manager = getattr(self, "checkpoints", None)
         if manager is None:
             if sid in getattr(getattr(self.memory, "conversation", None), "foreign_origins", {}):
@@ -3697,9 +4688,31 @@ class Orchestrator:
         turns = getattr(conversation, "sessions", {}).get(sid) or []
         return any(getattr(turn, "media", None) for turn in turns)
 
-    @measure_turn_latency
+    @_chat_turn
     async def handle_input(self, text: str, channel: str = "voice", agent_override: str = None,
                            session_id: str = None, preload_skills: tuple[str, ...] = ()) -> str:
+        return await Orchestrator._run_turn(
+            self, text, channel, session_id, preload_skills, _ReplyOut(),
+            lambda: self._handle_input(text, channel, agent_override, session_id),
+            lambda retry: self.handle_input(
+                retry.text, channel, agent_override, retry.session_id, preload_skills))
+
+    async def _run_turn(self, text: str, channel: str, session_id: Optional[str],
+                        preload_skills: tuple[str, ...], out: "_ReplyOut",
+                        turn: Callable, again: Callable) -> str:
+        """One chat turn, plain or streamed, inside every per-turn scope: *turn* runs it,
+        *again* runs a ``/retry`` as its own turn, *out* takes a streamed turn's words. A new
+        guard goes here, so no chat mode can miss it. The order of the scopes matters."""
+        retry = (await Orchestrator._change_direct_session(self, text, channel, session_id)
+                 if session_commands.is_retry(text) else None)
+        if isinstance(retry, session_commands.RetryTurn):
+            return await self._run_retry(retry, lambda: again(retry), out)
+        if retry is not None:
+            record_turn_completion("command")
+            return await out.finish(retry)
+        if elsewhere := Orchestrator._conversation_elsewhere(self, text, session_id):
+            record_turn_completion("refused")
+            return await out.finish(elsewhere)
         from .session_continuation import CONTINUATION_REFUSED_REPLY, ContinuationRefused
         from .approval_outcomes import bind_approval_turn, close_approval_turn
 
@@ -3720,12 +4733,15 @@ class Orchestrator:
         meter_token = _TURN_METER_MAPS.set({})
         unproven_token = open_unproven_reads()     # H443: read an unproven conversation
         title_token = _TURN_TITLE.set([])
+        mark_token = TURN_MARK.set(uuid.uuid4().hex[:16])
         _taint_attached_context()   # H579: attached file content taints the turn
         project_token = project_context.bind()   # H594: begun once the session is known
+        project_skills_token = project_skills.bind_turn()   # H343: with it
         awake = power.hold_for_turn(self)        # H182: off unless JARVIS_KEEP_AWAKE=1
         hook_turn = _owner_hook_turn_started(text, channel, session_id)
         try:
             from .turn_compaction import TurnCompaction, compaction_scope
+            from .turn_usage import receipt_scope
 
             settings = getattr(self, "get_setting", None)
             settings = settings if callable(settings) else lambda _key, default: default
@@ -3755,33 +4771,37 @@ class Orchestrator:
                     owner=current_principal().admin is True,
                 )
             )
-            with compaction_scope(state), steer_scope:
-                reply = await self._handle_input(text, channel, agent_override, session_id)
+            # H676: a webhook, a visitor or an API client is a door nobody answers at.
+            with (compaction_scope(state), steer_scope, receipt_scope(), through_channel(channel),
+                  session_runtime.turn_scope(channel) as choices):
+                reply = await turn()
+                choices.replied = not is_failed_turn_reply(None, reply)
             settle_agent_turn()
             if _TURN_CHAT_OUTCOMES.get() is not None:
                 self._ack_chat_outcomes(reply)
             hook_turn["status"] = "ok"
             return reply
-        except (DataHandlingRefused, skill_bundles.SkillUnavailable) as exc:
+        except (DataHandlingRefused, ReasoningEffortRefused, skill_bundles.SkillUnavailable) as exc:
             record_runtime_stop("generation_refused")
             record_turn_completion("refused")
             hook_turn["status"] = "refused"
-            return exc.reply()
-        except CompactionClockRefused:
+            return await out.finish(exc.reply())
+        except CompactionClockRefused as exc:
+            await compaction_lineage.refuse(self, exc, session_id or getattr(self, "session_id", ""))
             record_runtime_stop("context_refused")
             record_turn_completion("refused")
             hook_turn["status"] = "refused"
-            return CONTEXT_REFUSED_REPLY
+            return await out.finish(CONTEXT_REFUSED_REPLY)
         except ContinuationRefused:
             record_runtime_stop("continuation_refused")
             record_turn_completion("refused")
             hook_turn["status"] = "refused"
-            return CONTINUATION_REFUSED_REPLY
+            return await out.finish(CONTINUATION_REFUSED_REPLY)
         except ForeignHistoryRefused:
             record_runtime_stop("continuation_refused")
             record_turn_completion("refused")
             hook_turn["status"] = "refused"
-            return CONTINUATION_REFUSED_REPLY
+            return await out.finish(CONTINUATION_REFUSED_REPLY)
         finally:
             _owner_hook_turn_ended(hook_turn)
             # H443: read before the origin is reset, saved after every reset below.
@@ -3801,8 +4821,12 @@ class Orchestrator:
             skill_bundles.reset_turn(bundle_token)
             reset_carry_turn(carry_token)
             reset_action_origin(origin_token)
+            # H374: paid calls of a turn that ended early
+            bill = Orchestrator._queue_bill(self, Orchestrator._unbilled_rows(self, text))
             _TURN_METER_MAPS.reset(meter_token)
             project_context.reset(project_token)
+            project_skills.reset_turn(project_skills_token)
+            TURN_MARK.reset(mark_token)
             titles = _TURN_TITLE.get()
             _TURN_TITLE.reset(title_token)
             if titles:
@@ -3812,11 +4836,18 @@ class Orchestrator:
                     await Orchestrator._note_turn_taint(self, session_id, taint_reason)
                 elif read_unproven:
                     await Orchestrator._note_turn_taint(self, session_id, RECALLED_UNPROVEN)
+                from . import after_turn
+
+                await after_turn.moment(bill)
             finally:
                 turn_tools.end()
 
-    async def _handle_input(self, text: str, channel: str = "voice", agent_override: str = None,
-                            session_id: str = None) -> str:
+    async def _preprocess_turn(self, text: str, channel: str, agent_override: Optional[str],
+                               session_id: Optional[str]) -> "str | _PreparedTurn":
+        """Everything a turn does before a model is asked, for plain and streamed chat alike:
+        the session guards, the commands, skills, control phrases and refusals that answer
+        without one, then the routing and the plugin data. A finished reply (already kept in
+        the conversation where it belongs there), or the turn to hand to the model."""
         reply_language = requested_reply_language(own_words(text))
         # BUG-5: pin this turn to its own session for the whole call. Resolving
         # the session into the async-context-local `_active_session` here means
@@ -3857,34 +4888,42 @@ class Orchestrator:
 
         await prepare_continuation_turn(self, self.session_id)
         self._last_channel = channel  # captured for H9.2 tracer
-        await self.memory.add_turn(self.session_id, "user", text, channel=channel)
+        await Orchestrator._note_turn_message(self, text, channel)   # H379
+        await self.memory.add_turn(self.session_id, "user", local_turn.storable(text), channel=channel,
+                                   **Orchestrator._exchange_mark(self, local_hold.ask))
+        if not local_turn.held():               # /retry sends a message again, to any model
+            self._note_own_message(text)
         self._begin_chat_outcomes()
-        self._title_session(text, channel)   # H413: a first message names the session
+        self._title_session(scrub_stored_text(local_turn.storable(text)), channel)   # H413: a first message names the session
         turn_tools.begin()          # H441: the reply records the tools this turn calls
         await _begin_project_context(self)   # H594: the project's convention files
 
+        task: str | None = None
         outcome, bundle_loaded = await self._begin_bundle_load(text, agent_override)
         if outcome is None and not bundle_loaded:
             outcome, bundle_loaded = await self._begin_skill_load(text, agent_override)
         if outcome is None and not bundle_loaded:
-            outcome = await self._dispatch_command(text)
+            outcome = await self._dispatch_command(text, agent_override)
         if outcome is not None and getattr(outcome, "status", None) == "continue":
             # H668: a command that hands the model a prompt as an ordinary turn (/plan).
+            task = getattr(outcome.continuation, "task", None)
             text, outcome, bundle_loaded = self._continue_command_turn(outcome), None, True
         if outcome is not None:
-            await self.memory.add_turn(self.session_id, "assistant", outcome.reply, agent_id="commands")
+            await Orchestrator._store_command_reply(self, outcome.reply, "commands",
+                                                    getattr(outcome, "taint", "command_reply"))
             self.last_cognition = self._command_cognition(outcome)
             record_turn_completion("command")
             return outcome.reply
 
-        skill_cmd = None if bundle_loaded else self.skills.parse_command(text)
+        skills = project_skills.turn_view(self.skills)      # H343: with the project's own
+        skill_cmd = None if bundle_loaded else skills.parse_command(text)
         if skill_cmd:
             skill_name, command, args = skill_cmd
-            skill = self.skills.get_skill(skill_name)
+            skill = skills.get_skill(skill_name)
             if skill:
-                result = await skill.execute(command, args, {"channel": channel})
+                result = await skill.execute(command, args, {"channel": channel, "agent": agent_override})
                 if result:
-                    await self.memory.add_turn(self.session_id, "assistant", result, agent_id=skill_name)
+                    await Orchestrator._store_command_reply(self, result, skill_name)
                     self.last_cognition = {
                         "scoring": [],
                         "decision": {
@@ -3914,18 +4953,52 @@ class Orchestrator:
         if project_reply is not None:
             return project_reply
 
+        refused = await self._begin_runtime_choices(channel, agent_override)   # H076
+        if refused is not None:
+            return refused
+
         t_c0 = time.perf_counter()
         classify = self.router.classify_deterministic if skill_bundles.preload_skills() else self.router.classify
-        intent = await classify(text, self.agents)
+        intent = await classify(text if task is None else task, self.agents)
+        if agent_override not in self.agents:   # H260: the agents that are off here take nothing
+            intent, off = agent_overrides.narrow(self, intent, channel)
+            if off:
+                return await self._refuse_turn(off)
         if reply_language:
             intent.context = {**(intent.context or {}), "_reply_language": reply_language}
         t_classify = int((time.perf_counter() - t_c0) * 1000)
         t_route = 5
 
         agent_override = self._skill_turn_agent(channel, agent_override, intent)
+        if task is not None:
+            agent_override = agent_override or self._one_writer(intent)
+            intent.context = {**(intent.context or {}), "_answers_alone": True}
+        elif not agent_override and (writer := Orchestrator._committee_agent(self, intent)):
+            agent_override = writer
+            intent.context = {**(intent.context or {}), "_answers_alone": True}
+        await refresh_for(self.llm_router, [agent_override] if agent_override else intent.target_agents or [])
+        # H412: the pages the owner named with @url:, once it is sure that a model answers.
+        from .context_pages import read_pages
+
+        if await read_pages(self):
+            _taint_attached_context()       # the turn began before anything of them was here
         t_p0 = time.perf_counter()
         plugin_data = await self._gather_plugin_data(text, intent)
         t_plugin = int((time.perf_counter() - t_p0) * 1000)
+
+        if channel == "web" and agent_override and agent_override not in self.agents:
+            return _retired_chat_agent_reply()
+        return _PreparedTurn(text=text, intent=intent, plugin_data=plugin_data, agent_override=agent_override,
+                             t_classify=t_classify, t_route=t_route, t_plugin=t_plugin)
+
+    async def _handle_input(self, text: str, channel: str = "voice", agent_override: str = None,
+                            session_id: str = None) -> str:
+        prepared = await Orchestrator._preprocess_turn(self, text, channel, agent_override, session_id)
+        if not isinstance(prepared, _PreparedTurn):
+            return prepared
+        text, intent, plugin_data = prepared.text, prepared.intent, prepared.plugin_data
+        agent_override = prepared.agent_override
+        t_classify, t_route, t_plugin = prepared.t_classify, prepared.t_route, prepared.t_plugin
 
         if agent_override and agent_override in self.agents:
             try:
@@ -3942,6 +5015,8 @@ class Orchestrator:
                 for k, v in (responses or {}).items()
             }
             synthesized = list(responses.values())[0] if responses else ""
+            if not (synthesized or "").strip():
+                synthesized = _unanswered(agent_override)
             t_synthesize = int((time.perf_counter() - t_s0) * 1000)
             await self._complete_llm_turn(
                 text=text,
@@ -3959,9 +5034,6 @@ class Orchestrator:
                 t_synthesize=t_synthesize,
             )
             return synthesized
-
-        if channel == "web" and agent_override:
-            return _retired_chat_agent_reply()
 
         # Determine route for the primary target agent
         primary_agent = (intent.target_agents or ["jarvis"])[0]
@@ -3987,9 +5059,17 @@ class Orchestrator:
         handoff_target = self._detect_handoff(responses)
         if handoff_target:
             logger.info(f"Handoff detected: {handoff_target}")
+            if set(responses) == {"jarvis"}:   # its words are not in the merged reply
+                session_runtime.note_no_answer()
+            # The second call rebuilds the per-agent maps; the agent that handed over still
+            # used a model, and its route and counts stay with it.
+            kept = {name: dict(getattr(self, name)) for name in (
+                "_last_models", "_last_endpoints", "_last_routes", "_last_reported_usage")}
             handoff_responses = await self._call_agents_parallel(
                 [handoff_target], text, response_context, plugin_data
             )
+            for name, before in kept.items():
+                setattr(self, name, {**before, **getattr(self, name)})
             responses.update(handoff_responses)
 
         was_synthesized = len(responses) > 1 or "jarvis" not in responses
@@ -4011,11 +5091,13 @@ class Orchestrator:
         except RuntimeError:
             record_runtime_stop("generation_failed")
             record_synthesis_observation(success=False)
+            session_runtime.note_no_answer()
             synthesized = "I'm sorry, sir — my language backend is not available. Please start Ollama or LM Studio and try again."
             log_error(logger, E_LLM_BACKEND_MISSING, backend="synthesize")
         except Exception as e:
             record_runtime_stop("generation_failed")
             record_synthesis_observation(success=False)
+            session_runtime.note_no_answer()
             synthesized = f"I hit an issue processing that: {e}"
             log_error(logger, E_INTERNAL_UNEXPECTED, component="synthesize", detail=str(e))
         t_synthesize = int((time.perf_counter() - t_s0) * 1000)
@@ -4027,10 +5109,16 @@ class Orchestrator:
             k: (strip_egress_memory_fences(v) if isinstance(v, str) else v)
             for k, v in (responses or {}).items()
         }
+        if not (synthesized or "").strip():
+            synthesized = _unanswered(responder_id)
 
-        skill_name = self._detect_skill_learning(responses, synthesized, intent)
+        # H332: in a thread, because a learned skill is scored before it is written.
+        skill_name = await asyncio.to_thread(self._detect_skill_learning, responses, synthesized, intent)
         if skill_name:
             logger.info(f"Learned new skill: {skill_name}")
+        from .plan_commands import without_end_notes
+
+        synthesized = without_end_notes(synthesized) or synthesized      # a note for the hub is no part of the answer
 
         await self._complete_llm_turn(
             text=text,
@@ -4049,117 +5137,19 @@ class Orchestrator:
         )
         return synthesized
 
-    @measure_turn_latency
+    @_chat_turn
     async def handle_input_stream(self, text: str, channel: str = "voice", on_token: Callable = None,
                                   agent_override: str = None, session_id: str = None,
                                   preload_skills: tuple[str, ...] = ()) -> str:
-        from .session_continuation import CONTINUATION_REFUSED_REPLY, ContinuationRefused
-        from .approval_outcomes import bind_approval_turn, close_approval_turn
-
-        outcome_token = bind_approval_turn(None)
-        snapshot_token = _TURN_CHAT_OUTCOMES.set(None)
-        origin_token = bind_turn_action_origin(channel)
-        channel_token = skill_switches.bind_turn_channel(channel)   # see handle_input
-        carry_token = bind_carry_turn()          # H326: see handle_input
-        bundle_token = skill_bundles.bind_turn(preload_skills)   # H026: see handle_input
-        approvals_token = bind_turn_approvals()  # see handle_input
-        meter_token = _TURN_METER_MAPS.set({})
-        unproven_token = open_unproven_reads()     # H443: read an unproven conversation
-        title_token = _TURN_TITLE.set([])
-        _taint_attached_context()   # H579: attached file content taints the turn
-        project_token = project_context.bind()   # H594: begun once the session is known
-        awake = power.hold_for_turn(self)        # H182: see handle_input
-        hook_turn = _owner_hook_turn_started(text, channel, session_id)
-        try:
-            from .turn_compaction import TurnCompaction, compaction_scope
-
-            settings = getattr(self, "get_setting", None)
-            settings = settings if callable(settings) else lambda _key, default: default
-            attempts = settings("memory.compression_max_attempts", 3)
-            attempts = attempts if type(attempts) is int and 1 <= attempts <= 10 else 3
-            from collections import OrderedDict
-
-            sid = str(session_id or getattr(self, "session_id", ""))
-            cache = getattr(self, "_h391_pressure", None)
-            if not isinstance(cache, OrderedDict):
-                cache = self._h391_pressure = OrderedDict()
-            state = TurnCompaction(sid,
-                                   settings("memory.context_compression", False) is True,
-                                   attempts, previous=cache.get(sid))
-            cache[sid] = state
-            cache.move_to_end(sid)
-            if len(cache) > 128:
-                cache.popitem(last=False)
-            from . import turn_steer
-            from .commands import preappend_command_name
-
-            steer_scope = (
-                nullcontext()
-                if preappend_command_name(text) is not None
-                else turn_steer.track_turn_steer(
-                    session_id=sid or "default",
-                    owner=current_principal().admin is True,
-                )
-            )
-            with compaction_scope(state), steer_scope:
-                reply = await self._handle_input_stream(text, channel, on_token, agent_override, session_id)
-            settle_agent_turn()
-            if _TURN_CHAT_OUTCOMES.get() is not None:
-                self._ack_chat_outcomes(reply)
-            hook_turn["status"] = "ok"
+        out = _ReplyOut(on_token)
+        with out.heard(self, channel):
+            reply = await Orchestrator._run_turn(
+                self, text, channel, session_id, preload_skills, out,
+                lambda: self._handle_input_stream(text, channel, out.on_token, agent_override, session_id),
+                lambda retry: self.handle_input_stream(
+                    retry.text, channel, out.on_token, agent_override, retry.session_id, preload_skills))
+            out.status = "failed" if is_failed_turn_reply(None, reply) else "done"
             return reply
-        except (DataHandlingRefused, skill_bundles.SkillUnavailable) as exc:
-            record_runtime_stop("generation_refused")
-            record_turn_completion("refused")
-            hook_turn["status"] = "refused"
-            return exc.reply()
-        except CompactionClockRefused:
-            record_runtime_stop("context_refused")
-            record_turn_completion("refused")
-            hook_turn["status"] = "refused"
-            return CONTEXT_REFUSED_REPLY
-        except ContinuationRefused:
-            record_runtime_stop("continuation_refused")
-            record_turn_completion("refused")
-            hook_turn["status"] = "refused"
-            return CONTINUATION_REFUSED_REPLY
-        except ForeignHistoryRefused:
-            record_runtime_stop("continuation_refused")
-            record_turn_completion("refused")
-            hook_turn["status"] = "refused"
-            return CONTINUATION_REFUSED_REPLY
-        finally:
-            _owner_hook_turn_ended(hook_turn)
-            # H443: read before the origin is reset, saved after every reset below.
-            read_untrusted = _turn_is_untrusted()
-            # The reason is read now: the turn's origin and principal are reset below.
-            taint_reason = _turn_taint_reason() if read_untrusted else None
-            read_unproven = turn_read_unproven()
-            close_unproven_reads(unproven_token)
-            state = _TURN_CHAT_OUTCOMES.get()
-            close_approval_turn(state["context"] if state else None, outcome_token)
-            _TURN_CHAT_OUTCOMES.reset(snapshot_token)
-            power.release_for_turn(awake)
-            mem_trim.after_turn(self)            # H448: at most every cooldown, off the loop
-            reset_turn_approvals(approvals_token)
-            skill_switches.reset_turn_channel(channel_token)
-            _commit_bundle_load()                    # H026: before the carry turn closes
-            skill_bundles.reset_turn(bundle_token)
-            reset_carry_turn(carry_token)
-            reset_action_origin(origin_token)
-            _TURN_METER_MAPS.reset(meter_token)
-            project_context.reset(project_token)
-            titles = _TURN_TITLE.get()
-            _TURN_TITLE.reset(title_token)
-            if titles:
-                self._start_title_upgrades(titles)
-            try:
-                if read_untrusted:
-                    await Orchestrator._note_turn_taint(self, session_id, taint_reason)
-                elif read_unproven:
-                    await Orchestrator._note_turn_taint(self, session_id, RECALLED_UNPROVEN)
-            finally:
-                turn_tools.end()
 
     async def _handle_input_stream(self, text: str, channel: str = "voice", on_token: Callable = None,
                                    agent_override: str = None, session_id: str = None) -> str:
@@ -4169,139 +5159,20 @@ class Orchestrator:
 
     async def _handle_input_stream_prepared(self, text: str, channel: str = "voice", on_token: Callable = None,
                                    agent_override: str = None, session_id: str = None) -> str:
-        reply_language = requested_reply_language(own_words(text))
-        # BUG-5: see handle_input — pin this turn to its own session so it can
-        # never read or write another concurrent request's conversation.
-        self._resolve_session(session_id)
-        await self._settle_background_review(self.session_id)   # H403: see _handle_input
-        await self._guard_foreign_turn(self.session_id)
-        await self._guard_media_history(self.session_id)
-        from .turn_usage import current_turn_usage
-
-        collector = current_turn_usage()
-        if collector is not None:
-            collector.claim_session(self.session_id)
-        session_reply = await self._direct_session_command(text, channel, session_id)
-        if session_reply is not None:
-            record_turn_completion("command")
+        prepared = await Orchestrator._preprocess_turn(self, text, channel, agent_override, session_id)
+        if not isinstance(prepared, _PreparedTurn):
             if on_token:
-                emitted = on_token(session_reply)
-                if inspect.isawaitable(emitted):
-                    await emitted
-            return session_reply
-
-        outcome = await self._dispatch_preappend_command(text)
-        if outcome is not None:
-            record_turn_completion("command")
-            if on_token:
-                emitted = on_token(outcome.reply)
-                if inspect.isawaitable(emitted):
-                    await emitted
-            self.last_cognition = self._command_cognition(outcome)
-            return outcome.reply
-        from . import turn_steer
-
-        turn_steer.update_session_id(self.session_id)
-        from .session_continuation import prepare_continuation_turn
-        from .security.rag_guard import strip_ingress_memory_fences
-
-        if isinstance(text, str) and not text.lstrip().startswith("/"):
-            text = strip_ingress_memory_fences(text)
-
-        await prepare_continuation_turn(self, self.session_id)
-        self._last_channel = channel  # captured for H9.2 tracer
-        await self.memory.add_turn(self.session_id, "user", text, channel=channel)
-        self._begin_chat_outcomes()
-        self._title_session(text, channel)   # H413: a first message names the session
-        turn_tools.begin()          # H441: the reply records the tools this turn calls
-        await _begin_project_context(self)   # H594: the project's convention files
-
-        outcome, bundle_loaded = await self._begin_bundle_load(text, agent_override)
-        if outcome is None and not bundle_loaded:
-            outcome, bundle_loaded = await self._begin_skill_load(text, agent_override)
-        if outcome is None and not bundle_loaded:
-            outcome = await self._dispatch_command(text)
-        if outcome is not None and getattr(outcome, "status", None) == "continue":
-            # H668: a command that hands the model a prompt as an ordinary turn (/plan).
-            text, outcome, bundle_loaded = self._continue_command_turn(outcome), None, True
-        if outcome is not None:
-            record_turn_completion("command")
-            await self.memory.add_turn(self.session_id, "assistant", outcome.reply, agent_id="commands")
-            if on_token:
-                emitted = on_token(outcome.reply)
-                if inspect.isawaitable(emitted):
-                    await emitted
-            self.last_cognition = self._command_cognition(outcome)
-            return outcome.reply
-
-        skill_cmd = None if bundle_loaded else self.skills.parse_command(text)
-        if skill_cmd:
-            skill_name, command, args = skill_cmd
-            skill = self.skills.get_skill(skill_name)
-            if skill:
-                result = await skill.execute(command, args, {"channel": channel})
-                if result:
-                    record_turn_completion("command")
-                    await self.memory.add_turn(self.session_id, "assistant", result, agent_id=skill_name)
-                    if on_token:
-                        emitted = on_token(result)
-                        if inspect.isawaitable(emitted):
-                            await emitted
-                    self.last_cognition = {
-                        "scoring": [],
-                        "decision": {
-                            "source": "skill",
-                            "confidence": 1.0,
-                            "agents_selected": [skill_name],
-                            "alternatives": [],
-                            "timing": {"classify": 0, "route": 0, "total": 0}
-                        },
-                        "trace": [{"step": "skill_execution", "duration_ms": 10, "result": skill_name}]
-                    }
-                    return result
-
-        # Natural-language LLM-backend control (start / load / unload / status).
-        if not bundle_loaded and self._chat_control_enabled():
-            llm_ctl = detect_llm_control(text)
-            if llm_ctl:
-                reply = await self._run_llm_control(*llm_ctl, channel=channel)
-                if reply:
-                    record_turn_completion("command")
-                    await self.memory.add_turn(self.session_id, "assistant", reply, agent_id="jarvis")
-                    if on_token:
-                        emitted = on_token(reply)
-                        if inspect.isawaitable(emitted):
-                            await emitted
-                    self.last_cognition = self._control_cognition(llm_ctl[0])
-                    return reply
-
-        project_reply = await self._second_brain_project_reply(text, channel, agent_override)
-        if project_reply is not None:
-            if on_token:
-                emitted = on_token(project_reply)
-                if inspect.isawaitable(emitted):
-                    await emitted
-            return project_reply
-
-        t_c0 = time.perf_counter()
-        classify = self.router.classify_deterministic if skill_bundles.preload_skills() else self.router.classify
-        intent = await classify(text, self.agents)
-        t_classify = int((time.perf_counter() - t_c0) * 1000)
-        t_route = 5
-        if reply_language:
-            intent.context = {**(intent.context or {}), "_reply_language": reply_language}
-
-        agent_override = self._skill_turn_agent(channel, agent_override, intent)
-        t_p0 = time.perf_counter()
-        plugin_data = await self._gather_plugin_data(text, intent)
-        t_plugin = int((time.perf_counter() - t_p0) * 1000)
+                await _say(on_token, prepared)
+            return prepared
+        text, intent, plugin_data = prepared.text, prepared.intent, prepared.plugin_data
+        agent_override = prepared.agent_override
+        t_classify, t_route, t_plugin = prepared.t_classify, prepared.t_route, prepared.t_plugin
 
         if agent_override and agent_override in self.agents:
             target = [agent_override]
-        elif channel == "web" and agent_override:
-            return _retired_chat_agent_reply()
         else:
             target = self._route_candidates(intent) if intent.target_agents else ["jarvis"]
+        Orchestrator._note_turn_agents(self, target)                # H379
 
         context_window = self.get_setting("memory.context_window", 6)
         managed = self.get_setting("memory.context_compression", False)
@@ -4312,8 +5183,21 @@ class Orchestrator:
         plugin_block = self._format_plugin_data(plugin_data)
         recall_block = await self._recall_block(text)
         runtime_block = self._runtime_state_block() + self._language_block() + self._data_grounding_block(plugin_data)
-        plan = await self._shared_route_plan([aid for aid in target if aid in self.agents], text,
-            intent.context, plugin_block, recall_block, runtime_block, stream=True) if managed else None
+        try:
+            plan = await self._shared_route_plan([aid for aid in target if aid in self.agents], text,
+                intent.context, plugin_block, recall_block, runtime_block, stream=True) if managed else None
+        except LocalBackendUnavailableError as exc:
+            # The plan picks a model for every agent before any runs: the same refusal, and
+            # the same words, as the selection below.
+            record_runtime_stop("generation_failed")
+            for aid in target:
+                record_agent_observation(aid, "unavailable")
+            log_error(logger, E_LLM_BACKEND_MISSING, backend="stream-plan")
+            if on_token:
+                emitted = on_token(exc.public_reply)
+                if inspect.isawaitable(emitted):
+                    await emitted
+            return exc.public_reply
         if plan is not None:
             history, history_parts = plan.history, self._split_prompt_history(plan.history)
         synthesized = ""
@@ -4332,6 +5216,7 @@ class Orchestrator:
         # an absent entry must read as "we do not know what ran", never as last turn's
         # model. `_record_interactions` meters an absent entry as unpriced.
         self._last_models = {}
+        self._last_endpoints = {}
         # DRA-24: the per-turn cost inputs. `_record_interactions` used to write a
         # literal cached_tokens=0 / cache_hit=False on every turn and price the input at
         # `estimate_tokens(text)` — the user's raw words only. That under-reported what a
@@ -4376,8 +5261,7 @@ class Orchestrator:
                 model = self._agent_default_model(agent_id, agent)
 
                 checkpoint = self.checkpoints.load(agent_id, self.session_id)
-                if checkpoint:
-                    prompt = f"[RESUMED FROM CHECKPOINT]\n{checkpoint['prompt']}\n---\n{prompt}"
+                prompt = self._resumed_prompt(checkpoint, text, prompt)
 
                 prepared = plan.routes[agent_id] if plan is not None else None
                 if prepared is not None:
@@ -4386,6 +5270,7 @@ class Orchestrator:
                 # Tokens served from a Gemini context cache this turn (0 unless a
                 # cache binding is actually acquired below).
                 cached_tok = 0
+                uncached_prompt = None   # H374: a fallback model has no use for the cached tail
                 try:
                     if prepared is not None:
                         prepared.check(self.llm_router, agent_id, prepared.prompt, self.session_id)
@@ -4437,7 +5322,7 @@ class Orchestrator:
                         from .chat_cloud_history import web_turn_active
                         # One immutable lease owns both this generation and any
                         # cache lookup/create decision made for it.
-                        lease = backend.acquire_lease()
+                        lease = backend.acquire_lease(self.session_id)
                         request_binding = GeminiRequestBinding(
                             lease=lease,
                             session_id=self.session_id,
@@ -4474,6 +5359,7 @@ class Orchestrator:
                             )
                             if cache_binding is not None:
                                 request_binding = cache_binding
+                                uncached_prompt = prompt
                                 tail_history = "\n".join(
                                     history_parts[cache_binding.cached_prefix_count :]
                                 )
@@ -4490,11 +5376,7 @@ class Orchestrator:
                                     cached_turn_text,
                                     intent.context,
                                 )
-                                if checkpoint:
-                                    prompt = (
-                                        "[RESUMED FROM CHECKPOINT]\n"
-                                        f"{checkpoint['prompt']}\n---\n{prompt}"
-                                    )
+                                prompt = self._resumed_prompt(checkpoint, text, prompt)
                                 # DRA-24: what the cache is actually serving. The
                                 # binding was granted only after `_entry_matches`
                                 # verified the prefix digest and that
@@ -4595,22 +5477,32 @@ class Orchestrator:
                             agent_id=getattr(agent, "id", None) or agent_id,
                             context_window=(effective_window.authoritative_tokens()
                                             if effective_window is not None else None)):
-                        response = await agent.generate_response(
-                            backend=guarded_backend,
-                            effective_window=effective_window,
-                            model=model,
-                            prompt=prompt,
-                            system=system_prompt,
-                            max_tokens=eff_max_tokens,
-                            temperature=temperature,
-                            on_token=on_token,
-                            wall_seconds=wall_seconds,
-                            usage_sink=_meter,
-                            session_id=self.session_id,
-                            clock_snapshot=prompt_clock.get(),
-                            **({"prepared_route": prepared, "cached_input_tokens": cached_tok}
-                               if prepared is not None else {}),
-                        )
+                        stream_observers.answering(agent_id, model)      # H414
+                        try:
+                            response = await agent.generate_response(
+                                backend=guarded_backend,
+                                effective_window=effective_window,
+                                model=model,
+                                prompt=prompt,
+                                system=system_prompt,
+                                max_tokens=eff_max_tokens,
+                                temperature=temperature,
+                                on_token=on_token,
+                                wall_seconds=wall_seconds,
+                                usage_sink=_meter,
+                                session_id=self.session_id,
+                                clock_snapshot=prompt_clock.get(),
+                                **({"prepared_route": prepared, "cached_input_tokens": cached_tok}
+                                   if prepared is not None else {}),
+                                **({"uncached_prompt": uncached_prompt} if uncached_prompt is not None else {}),
+                            )
+                            if checkpoint:      # read once, as Agent.process does after a reply
+                                self.checkpoints.clear_agent_checkpoint(agent_id, self.session_id)
+                        except BaseException:
+                            self._note_model_calls(agent_id, alternatives.get(agent_id), model, route_name,
+                                                   self._last_reported_usage.get(agent_id),
+                                                   endpoint=billed_by(backend))
+                            raise
                 synthesized = response
                 record_agent_observation(
                     agent_id, 'answered' if isinstance(response, str) and response.strip()
@@ -4620,7 +5512,20 @@ class Orchestrator:
                 # is the thing that ran — not the agent's configured model, which no
                 # agents.yaml entry sets and which therefore reads as a local id for
                 # every agent on every route.
-                self._last_models[agent_id] = alternatives.get(agent_id, model or "")
+                self._last_models[agent_id] = model or ""
+                self._last_endpoints[agent_id] = billed_by(backend)
+                self._note_model_calls(agent_id, alternatives.get(agent_id), model, route_name,
+                                       self._last_reported_usage.get(agent_id), response,
+                                       endpoint=billed_by(backend))
+                if agent_id in alternatives:
+                    # H374: label the turn by the fallback model that served it; every
+                    # model is billed for its own calls.
+                    route_name = self._last_routes[agent_id] = alternatives[agent_id].route
+                    self._last_models[agent_id] = alternatives[agent_id].model
+                    # Another model that answered instead is not the endpoint's call.
+                    self._last_endpoints[agent_id] = None
+                    stream_observers.answered(alternatives[agent_id].model)
+                    prompt, cached_tok = uncached_prompt or prompt, 0
                 self._last_latencies[agent_id] = (time.perf_counter() - t_s0) * 1000
                 # DRA-24: the real size of the request that just went out. With a cache
                 # bound, `prompt` was rebuilt from tail history only and the system
@@ -4651,10 +5556,12 @@ class Orchestrator:
         if secondaries:
             primary_route = route_name or ""
             primary_model = self._last_models.get(agent_id, "")
+            primary_endpoint = self._last_endpoints.get(agent_id)
             primary_latency = self._last_latencies.get(agent_id, 0.0)
             primary_floor = self._last_timeout_floor.get(agent_id)
             primary_cached = self._last_cached_tokens.get(agent_id, 0)
             primary_prompt = self._last_prompt_tokens.get(agent_id, 0)
+            primary_usage = self._last_reported_usage.get(agent_id)
             if plan is not None:
                 secondary_responses = await self._call_agents_parallel_prepared(
                     secondaries, text, intent.context, plugin_data, prepared_plan=plan)
@@ -4662,18 +5569,21 @@ class Orchestrator:
                 secondary_responses = await self._call_agents_parallel(
                     secondaries, text, intent.context, plugin_data
                 )
-            # _call_agents_parallel rebuilds all five per-agent maps — re-insert the
+            # _call_agents_parallel rebuilds the per-agent maps — re-insert the
             # primary so _record_interactions scores it with its real route, its real
-            # model and the real size of the request it streamed. Secondaries stay on
-            # the fallback estimate: that path bills them uncached, which is what they
-            # are.
+            # model, what its provider reported and the real size of the request it
+            # streamed. Secondaries stay on the fallback estimate: that path bills them
+            # uncached, which is what they are.
             self._last_routes[agent_id] = primary_route
             self._last_models[agent_id] = primary_model
+            self._last_endpoints[agent_id] = primary_endpoint
             self._last_latencies[agent_id] = primary_latency
             if primary_floor is not None:
                 self._last_timeout_floor[agent_id] = primary_floor
             self._last_cached_tokens[agent_id] = primary_cached
             self._last_prompt_tokens[agent_id] = primary_prompt
+            if primary_usage is not None:
+                self._last_reported_usage[agent_id] = primary_usage
             responses = {agent_id: synthesized, **secondary_responses}
             try:
                 synthesized = await self._synthesize(responses, intent)
@@ -4698,12 +5608,15 @@ class Orchestrator:
             for k, v in (_stream_responses or {}).items()
         }
 
+        from .plan_commands import without_end_notes
+        if isinstance(synthesized, str):
+            synthesized = without_end_notes(synthesized) or synthesized
+
         # Truncated-before-answer (or otherwise empty) replies must not surface
         # as a blank bubble. The backend already refuses to leak raw reasoning,
         # so an empty string here means "no answer was produced".
         if not (synthesized or "").strip():
-            record_agent_observation(agent_id or "jarvis", "failed")
-            synthesized = "My reply was cut short before I finished, sir — the model ran out of context while thinking. Try again, simplify the request, or load a larger-context model in LM Studio."
+            synthesized = _unanswered(agent_id)
             if on_token:
                 emitted = on_token(synthesized)
                 if inspect.isawaitable(emitted):
@@ -4739,7 +5652,12 @@ class Orchestrator:
                 end = resp.index("]", start) if "]" in resp[start:] else len(resp)
                 target = resp[start:end].strip()
                 if target in self.agents:
-                    return target
+                    if agent_overrides.is_on(self, target, session_runtime.surface()):
+                        return target
+                    from .turn_notices import record_turn_notice   # H260
+
+                    record_turn_notice(f"agent_off_{target}", f"{target} is turned off here, so it did not take "
+                                                              "the part that was handed to it.")
         return None
 
     def _detect_skill_learning(self, responses: dict, synthesized: str, intent) -> Optional[str]:
@@ -4788,7 +5706,12 @@ class Orchestrator:
         if _turn_is_guest() or skill_bundles.preload_skills():
             # Keep automatic lookups out of explicitly local skill turns.
             return {}
-        return await plugin_gatherer.gather_plugin_data(self, text, intent)
+        found = await plugin_gatherer.gather_plugin_data(self, text, intent)
+        if found:
+            from .llm.auxiliary_routes import note_other_source
+
+            note_other_source("lookup")     # H066: before the model runs, so the reason is known
+        return found
 
     def _extract_location(self, text: str) -> str:
         return plugin_gatherer.extract_location(text)
@@ -4814,13 +5737,11 @@ class Orchestrator:
         if not env_flag("JARVIS_DRIVE_AI_INDEX", True):
             return
         try:
-            from agents.core.local_docs import LocalDocsIndexer
+            from .learning.direct_memory import index_folder
 
-            async def _remember(text: str, metadata: dict):
-                return await self.memory.remember(text, metadata=metadata)
-
-            result = await LocalDocsIndexer(_remember).index(summary["dest"])
-            logger.info("Drive AI indexed into memory: %s", result)
+            # H424: with memory.write_approval on, indexing waits for the owner.
+            status, result = await index_folder(self, summary["dest"], origin="drive_import")
+            logger.info("Drive AI index (%s): %s", status, result)
         except Exception as e:  # pragma: no cover - defensive
             logger.warning("Drive AI index failed: %s", e)
 
@@ -4983,12 +5904,14 @@ class Orchestrator:
 
         Only a conversation's own opening words name it: an internal turn (a notes
         rewrite, a workflow step, an eval) never does, nor does an inbound turn from
-        anyone but the owner on the shared session (a widget visitor, a webhook). The
+        anyone but the owner on the shared session. A website visitor's or a webhook's own
+        conversation keeps its first words: what a stranger wrote starts no model call. The
         words are the owner's own (``session_titles.own_words``), never the session notes
         or attached files a chat route composed around them."""
         from . import session_titles
         from .action_origin import INBOUND_ACTION_ORIGIN, INTERNAL_TURN_CHANNELS
 
+        _TURN_NAMED.set(None)
         try:
             if str(channel or "").strip().lower() in INTERNAL_TURN_CHANNELS:
                 return
@@ -5000,12 +5923,13 @@ class Orchestrator:
             session = str(getattr(self, "session_id", "") or "")
             if manager is None or not session or self.get_setting(session_titles.SETTING, True) is False:
                 return
-            if manager.session_title(session).get("title"):
+            if session_titles.on_its_way(manager, session) or manager.session_title(session).get("title"):
                 return
             title = session_titles.instant_title(text)
-            if not title or not manager.set_session_title(session, title, session_titles.FIRST_WORDS):
+            if not title:
                 return
-            generate = self._session_titler()
+            _TURN_NAMED.set((session, session_titles.set_later(manager, session, title)))   # H426
+            generate = None if session_access.public_session(session) else self._session_titler()
         except Exception:
             logger.warning("session title skipped", exc_info=True)
             return
@@ -5042,6 +5966,8 @@ class Orchestrator:
         """The local model's name replaces the first-words title, and only that one."""
         from . import session_titles
 
+        if not await session_titles.replaceable(manager, session):      # H426: written by now, or lost
+            return False
         title = await session_titles.model_title(text, generate)
         if not title:
             return False
@@ -5049,29 +5975,68 @@ class Orchestrator:
             manager.set_session_title, session, title, session_titles.MODEL,
             replace=(session_titles.FIRST_WORDS,)))
 
+    def _conversation_tracker(self):
+        """H379 — whose words each conversation holds, for the background cloud routes."""
+        tracker = self.__dict__.get("_conversation_agents")
+        if tracker is None:
+            from .llm.auxiliary_routes import ConversationAgents
+
+            tracker = self._conversation_agents = ConversationAgents()
+        return tracker
+
+    async def _note_turn_message(self, text: str, channel: str) -> None:
+        """H379 — called before a user message is stored: a message that is not the owner's
+        own, or a web chat's, keeps this conversation's summaries on this machine."""
+        await Orchestrator._conversation_tracker(self).note_message(
+            getattr(self, "memory", None), getattr(self, "session_id", None), text, channel,
+            owner=current_principal().admin is True)
+
+    def _note_turn_agents(self, agent_ids) -> None:
+        """H379 — remember who answers in this conversation, before any background work
+        reads it: a cloud background route needs every one of them to allow a cloud."""
+        Orchestrator._conversation_tracker(self).note_agents(getattr(self, "session_id", None), agent_ids)
+
+    def _conversation_agents_of(self, session_id: str, *, history: bool = False):
+        """An async callable naming the agents of *session_id*, or None when unknown.
+        *history* also checks every stored turn (a summary reads them all)."""
+        async def agents():
+            tracker = Orchestrator._conversation_tracker(self)
+            if not history:
+                return tracker.of(session_id)
+            return await tracker.in_history(self.memory, session_id, self.agents)
+        return agents
+
     def _session_titler(self):
-        """Strict-local generate() for the H413 session title, or ``None`` (as the H433
-        query rewrite: ``LLMRouter.local_backend`` only, never a cloud backend)."""
+        """generate() for the H413 session title, or ``None``. Strict-local
+        (``LLMRouter.local_backend`` only) unless the owner chose a cloud for this task
+        and every agent of the conversation may use one (H379)."""
         router = getattr(self, "llm_router", None)
         if router is None:
             return None
+        from .llm.auxiliary_routes import capture_caller, cloud_route, generate_auxiliary
+
+        # The upgrade runs after the reply, when the turn's principal is gone.
+        caller, session = capture_caller(), str(getattr(self, "session_id", "") or "")
 
         def _supports_json_schema() -> bool:
             """H440 — whether the strict-local backend constrains an answer to a schema for
             the title model configured right now (a refusal is remembered per model and
-            server address, so a model swap asks again)."""
+            server address, so a model swap asks again). Not with a list of other models
+            (H635): the one that answers may not take a schema, and the prompt asks for one."""
             try:
                 from .llm.auxiliary_text import local_json_schema_supported
-                return local_json_schema_supported(router, "session_title")
+                from .llm.fallback_settings import task_fallbacks
+                return (cloud_route("session_title") is None and not task_fallbacks("session_title")
+                        and local_json_schema_supported(router, "session_title"))
             except Exception:           # no local backend, a bad override: no schema
                 return False
 
         async def _generate(*, system: str, prompt: str, json_schema: dict | None = None) -> str:
-            from .llm.auxiliary_text import generate_local_auxiliary
             from .session_titles import MAX_TOKENS, SCHEMA_MAX_TOKENS, TEMPERATURE
             constrained = json_schema is not None and _supports_json_schema()
-            return await generate_local_auxiliary(
-                router, "session_title", system=system, prompt=prompt,
+            return await generate_auxiliary(
+                router, "session_title", agents=self._conversation_agents_of(session), caller=caller,
+                session_id=session, system=system, prompt=prompt,
                 max_tokens=SCHEMA_MAX_TOKENS if constrained else MAX_TOKENS, temperature=TEMPERATURE,
                 json_schema=json_schema if constrained else None)
 
@@ -5079,22 +6044,30 @@ class Orchestrator:
         return _generate
 
     def _query_rewriter(self):
-        """Strict-local generate() for the H433 query rewrite, or ``None``.
+        """generate() for the H433 query rewrite, or ``None``.
 
         The message is raw conversation content, so like _compression_summarizer
         this uses ``LLMRouter.local_backend`` only — the fail-closed accessor that
         never falls through to a cloud backend (no local backend ⇒ it raises and
-        the rewrite returns ""). Temperature 0 and 96 tokens, as in Hermes.
+        the rewrite returns "") — unless the owner chose a cloud for this task, the message is
+        exactly what came through the chat route or a channel, and every agent it goes to may
+        use a cloud (H379).
+        Temperature 0 and 96 tokens, as in Hermes.
         """
         router = getattr(self, "llm_router", None)
         if router is None:
             return None
 
+        async def _turn_agents():
+            from .llm.auxiliary_routes import turn_agents
+            return turn_agents()
+
         async def _generate(*, system: str, prompt: str) -> str:
-            from .llm.auxiliary_text import generate_local_auxiliary
+            from .llm.auxiliary_routes import generate_auxiliary
             from .memory.query_rewrite import MAX_TOKENS, TEMPERATURE
-            return await generate_local_auxiliary(
-                router, "query_rewrite", system=system, prompt=prompt,
+            return await generate_auxiliary(
+                router, "query_rewrite", agents=_turn_agents,
+                session_id=str(getattr(self, "session_id", "") or ""), system=system, prompt=prompt,
                 max_tokens=MAX_TOKENS, temperature=TEMPERATURE)
 
         return _generate
@@ -5458,6 +6431,34 @@ class Orchestrator:
             logger.debug("persona prompt block skipped for %s", agent_id, exc_info=True)
             return ""
 
+    async def _begin_runtime_choices(self, channel: str, agent: str | None) -> str | None:
+        """H076 — bind the model, effort, voice and channel instructions chosen for this turn.
+
+        The refusal to give instead of a turn, when the chosen model cannot answer: nothing
+        of the message has gone to any model, and no other route takes it. It is kept in the
+        conversation like a command's reply, so it is not read back as the assistant's."""
+        from .llm.hybrid_router import RuntimeChoiceRefused
+
+        principal = current_principal()
+        off = agent_overrides.refusal_here(self, agent, channel) if agent in self.agents else None   # H260
+        if off:
+            return await self._refuse_turn(off)
+        try:
+            session_runtime.begin(self, channel=channel, chat=principal.chat, thread=principal.thread,
+                                  session=self.session_id or "default",
+                                  owner=principal.admin is True,
+                                  private=principal.scope == "dm", agent=agent)
+        except RuntimeChoiceRefused as exc:
+            return await self._refuse_turn(exc.public_reply)
+        return None
+
+    async def _refuse_turn(self, reply: str) -> str:
+        """End a turn no model was asked for with the hub's own words."""
+        record_runtime_stop("generation_refused")
+        record_turn_completion("refused")
+        await self.memory.add_turn(self.session_id, "assistant", reply, agent_id="commands")
+        return reply
+
     def _personality_overlay_block(self) -> str:
         """H592 — this conversation's ``/personality`` preset, or ``""``. Never fails a turn."""
         try:
@@ -5467,6 +6468,16 @@ class Orchestrator:
         except Exception:
             logger.debug("personality overlay skipped", exc_info=True)
             return ""
+
+    def _note_own_message(self, text) -> None:
+        """H064: only a message the owner sent may be run again by ``/retry``; one from
+        anyone else is remembered of the conversation (a chat's ``/open`` asks). A turn
+        with no speaker is the hub's own, unless another person's request started it."""
+        checkpoints = self.__dict__.get("checkpoints")
+        if _turn_is_guest() or (_turn_principal.get() is None and own_messages.requested_by_another()):
+            own_messages.note_others_later(checkpoints, self.session_id)
+        elif current_principal().admin is True and isinstance(text, str):
+            own_messages.note_later(checkpoints, self.session_id, text)
 
     def _begin_chat_outcomes(self):
         """Freeze authoritative observations only after accepting a real user turn."""
@@ -5488,24 +6499,31 @@ class Orchestrator:
             if snapshot is None:
                 return
             context = open_approval_turn(session_id=sid, session_instance=snapshot.instance_id,
-                                         principal=current_principal(), session_is_live=live)
+                                         principal=current_principal(), session_is_live=live,
+                                         denial_stop=getattr(queue, "chat_denial_stop", None))
             if context is None:
                 return
             observations = queue.chat_outcome_snapshot(context)
+            # H487: the tool cards earlier turns asked for answer the same way.
+            cards = getattr(self, "action_approvals", None)
+            card_outcomes = getattr(cards, "chat_outcome_snapshot", None)
+            if callable(card_outcomes):
+                observations = [*card_outcomes(context), *observations]
             bind_approval_turn(context)
             from .turn_outcome import bind_approval_origin
             bind_approval_origin(context.turn_id)
-            _TURN_CHAT_OUTCOMES.set({"queue": queue, "context": context, "observations": observations,
+            _TURN_CHAT_OUTCOMES.set({"queue": queue, "cards": cards, "context": context, "observations": observations,
                                      "included": [], "persisted": False})
         except Exception:
             logger.warning("chat approval observation binding unavailable", exc_info=True)
 
     def _chat_outcome_block(self):
-        from .approval_outcomes import current_approval_turn, render_chat_outcomes
+        from .approval_outcomes import current_approval_turn, denial_stop, render_chat_outcomes
 
         state = _TURN_CHAT_OUTCOMES.get()
         if state is None or current_approval_turn() is not state["context"]:
             return ""
+        denial_stop()          # H486: the turn that is told to stop is the one that is held
         block, included = render_chat_outcomes(state["observations"])
         state["included"] = included
         return block
@@ -5522,7 +6540,11 @@ class Orchestrator:
         if not observations:
             return
         try:
-            state["queue"].ack_chat_outcomes(state["context"], observations)
+            tasks = [row for row in observations if "card" not in row]
+            if tasks:
+                state["queue"].ack_chat_outcomes(state["context"], tasks)
+            if len(tasks) != len(observations):
+                state["cards"].ack_chat_outcomes(state["context"], observations)
         except Exception:
             # A persisted answer may safely repeat the observation on a later turn.
             logger.warning("chat approval observation acknowledgment unavailable", exc_info=True)
@@ -5548,10 +6570,17 @@ class Orchestrator:
         from .context_refs import attached_block
 
         from .chat_cloud_history import remember_current_inputs
-        remember_current_inputs(agent_id, text, plugin_block, runtime_block)
+        overlay = self._personality_overlay_block()   # H592: after the SOUL, before project files
+        channel_block = session_runtime.instructions_block()   # H076: this turn's prompt only
+        remember_current_inputs(agent_id, text, plugin_block, runtime_block,
+                                "\n\n".join(b for b in (overlay, channel_block) if b))
+        message = text
         attachments = attached_block()   # H579: this turn's @file: section, never stored with the message
         if attachments:
             text = f"{text}\n\n{attachments}"
+        sent = session_runtime.sent_line()   # H076: "" unless memory.message_timestamps is on
+        if sent:
+            text = f"{text}\n\n[{sent}]"
         base = text
         if history:
             base = f"Context:\n{history}\n\nUser: {text}"
@@ -5560,11 +6589,11 @@ class Orchestrator:
         persona_block = self._persona_prompt_block(agent_id)
         if persona_block:
             parts.append(persona_block)
-        overlay = self._personality_overlay_block()   # H592: after the SOUL, before project files
-        if overlay:
-            parts.append(overlay)
+        parts.extend(block for block in (overlay, channel_block) if block)
 
-        agent_context = await self.memory.get_agent_context(agent_id)
+        # H648 review: what an agent keeps about the owner is not a guest's either.
+        agent_context = None if _turn_is_guest() else await self.memory.get_agent_context(agent_id)
+        from .llm.auxiliary_routes import note_other_text, turn_text_built
         if agent_context:
             parts.append(f"Agent context: {agent_context}")
 
@@ -5578,6 +6607,7 @@ class Orchestrator:
         turn_project = project_context.current()   # H594: begun (and tainted) at turn start
         if turn_project is not None and turn_project.block:
             parts.append(turn_project.block)
+            note_other_text("project")
 
         for block in (plugin_block, recall_block, runtime_block):
             block = (block or "").strip()
@@ -5600,8 +6630,15 @@ class Orchestrator:
         outcome_block = self._chat_outcome_block() if freeze_core else ""
         if outcome_block:
             parts.append(outcome_block)
+        # H379: only the hub's own fixed notes may stand beside the message and its history in a
+        # turn whose reply a cloud may later summarise; a part added above counts as mixed in.
+        fixed = {persona_block, runtime_block.strip()}
+        added = [attachments, *(part for part in parts if part not in fixed)]
         parts.append(base)
-        return "\n\n".join(parts)
+        built = "\n\n".join(parts)
+        remembered = agent_context or core_memory_block or (recall_block or "").strip()
+        turn_text_built(built, message, added, approvals=outcome_block, why="memory" if remembered else "")
+        return built
 
     def _build_agent_prompt(self, agent, text: str, context: dict) -> str:
         from .prompt_builder import PromptBuilder
@@ -5609,19 +6646,9 @@ class Orchestrator:
         return PromptBuilder.build_agent_prompt(self, agent, text, context)
 
     def _prompt_context(self, agent, context: dict) -> dict:
-        """The per-agent prompt context (:meth:`_skills_prompt_context`), with this turn's
-        ``/<bundle>`` load (H026) ahead of the session's carried skills in ``skills_loaded``."""
+        from .prompt_builder import PromptBuilder
 
-        # Called on the class: a caller may hand in a bare stand-in for the orchestrator.
-        merged = Orchestrator._skills_prompt_context(self, agent, context)
-        loaded = Orchestrator._bundle_prompt_block(self, agent)
-        if not loaded:
-            return merged
-        merged = dict(merged)
-        carried = merged.get("skills_loaded")
-        merged["skills_loaded"] = "\n\n".join(
-            block for block in (loaded, carried if isinstance(carried, str) else "") if block)
-        return merged
+        return PromptBuilder.prompt_context(self, agent, context)
 
     def _skills_prompt_context(self, agent, context: dict) -> dict:
         """The per-agent prompt context: the intent context plus the skills the model may name."""
@@ -5636,13 +6663,9 @@ class Orchestrator:
         return PromptBuilder.bundle_prompt_block(self, agent)
 
     def _agent_default_model(self, agent_id: str, agent) -> str:
-        default_model = getattr(agent, "default_model", None)
-        if callable(default_model):
-            return default_model()
-        if agent_id == "howard" and hasattr(self.llm_router, "get_howard_model"):
-            return self.llm_router.get_howard_model()
-        config = getattr(agent, "config", {}) or {}
-        return config.get("model", "google/gemma-4-31b-a4b")
+        from .prompt_builder import PromptBuilder
+
+        return PromptBuilder.agent_default_model(self, agent_id, agent)
 
     def _agent_gen_params(self, agent, route_name: str) -> tuple[int, float]:
         gen_params = getattr(agent, "_gen_params", None)
@@ -5682,17 +6705,80 @@ class Orchestrator:
     _REVIEW_SKIP_CHANNELS = frozenset(
         {"reflection", "autonomy", "learning_review", "subagent"})
 
+    _FACT_EXTRACTION_SETTING = "memory.fact_extraction"
+    _FACT_EXTRACTION_LIMIT = 4           # passes waiting on the local model at once
+    _FACT_EXTRACTION_TIMEOUT_S = 60.0
+
+    def _spawn_fact_extraction(self, text: str, synthesized: str, channel: str) -> None:
+        """H447: have the strict-local model read the owner's own message for lasting facts
+        and hold each one for the owner (fire-and-forget; ``memory.fact_extraction``, off by
+        default). Same admission as the per-turn review: the owner's clean turn, nothing
+        imported, no media, not with the approval dial on ``off``."""
+        try:
+            from . import safe_mode
+
+            facts = getattr(self, "bitemporal", None)
+            generate = self._fact_extractor()
+            if (facts is None or generate is None or safe_mode.enabled()
+                    or self.get_setting(self._FACT_EXTRACTION_SETTING, False) is not True):
+                return
+            if (self.session_id in self.memory.conversation.foreign_origins
+                    or self._session_has_media(self.session_id or "default")
+                    or is_degraded_reply(synthesized) or channel in self._REVIEW_SKIP_CHANNELS
+                    or _turn_is_untrusted() or _turn_is_guest()):
+                return
+            scope = self._review_scope(channel)
+            tasks = self.__dict__.setdefault("_fact_tasks", set())
+            if not scope.admitted or scope.mode == "off" or len(tasks) >= self._FACT_EXTRACTION_LIMIT:
+                return
+            from .turn_usage import detached_turn_usage
+            with detached_turn_usage():
+                task = asyncio.create_task(self._extract_facts(text, facts, generate))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+            task.add_done_callback(_log_task_result)
+        except Exception:
+            logger.debug("fact extraction spawn skipped", exc_info=True)
+
+    async def _extract_facts(self, text: str, facts, generate) -> int:
+        """How many proposals one message added. Nothing is filed here."""
+        from . import estop
+        from .memory.fact_extraction import extract_facts
+
+        if await asyncio.to_thread(estop.check_paused, "fact_extraction", logger):
+            return 0
+        found = await asyncio.wait_for(extract_facts(text, generate), self._FACT_EXTRACTION_TIMEOUT_S)
+        held = 0
+        for fact in found:
+            held += await asyncio.to_thread(functools.partial(
+                facts.propose, fact["subject"], fact["predicate"], fact["object"],
+                multi=fact["multi"], source="conversation")) is not None
+        return held
+
+    def _fact_extractor(self):
+        """Strict-local generate() for the H447 extraction, or ``None`` (as the H433 query
+        rewrite: ``LLMRouter.local_backend`` only, never a cloud backend). On the ``review``
+        task, whose private route binds the exact request and carries no schema."""
+        router = getattr(self, "llm_router", None)
+        if router is None:
+            return None
+
+        async def _generate(*, system: str, prompt: str) -> str:
+            from .llm.auxiliary_text import generate_local_auxiliary
+            from .memory.fact_extraction import MAX_TOKENS, TEMPERATURE
+            return await generate_local_auxiliary(
+                router, "review", system=system, prompt=prompt,
+                max_tokens=MAX_TOKENS, temperature=TEMPERATURE)
+
+        return _generate
+
     def _spawn_background_review(self, text: str, synthesized: str, channel: str,
                                  agents: tuple = ()) -> None:
         """H20: spawn the per-turn learning distiller (fire-and-forget, gated). *agents*:
         the agents that answered the turn, which bound what its review may do (H675)."""
         try:
-            if self.session_id in self.memory.conversation.foreign_origins:
-                return
-            if self._session_has_media(self.session_id or "default"):
-                return
-            if is_degraded_reply(synthesized):
-                return
+            imported = self.session_id in self.memory.conversation.foreign_origins
+            images = self._session_has_media(self.session_id or "default")
             cog = getattr(self, "cognition", None)
             if cog is None or not cog.sub_enabled("review_enabled"):
                 return
@@ -5709,7 +6795,19 @@ class Orchestrator:
             if not scope.admitted:
                 logger.debug("background review skipped (not the owner's turn)")
                 return
+            # Why an owner's turn is not reviewed is kept for the learning screens.
+            if imported or images:
+                reviewer.note_skip("imported" if imported else "images")
+                return
+            if is_degraded_reply(synthesized):
+                reviewer.note_skip("reply_failed")
+                return
+            if not scope.granted:
+                reviewer.note_skip("no_tools")
+                logger.debug("background review skipped (learning.review_tools grants it no tool)")
+                return
             if scope.mode == "off":
+                reviewer.note_skip("approvals_off")
                 logger.debug("background review skipped (the approval dial is off)")
                 return
             ok, reason = reviewer.should_run()
@@ -5787,7 +6885,7 @@ class Orchestrator:
             logger.debug("background review cancel skipped", exc_info=True)
             cancelled = False
         principal = current_principal()
-        bound = _turn_principal.get()
+        bound = bound_principal()
         # H443: a turn nobody signed in to on the hub's own machine (the local voice loop,
         # the terminal) is shown counts only — never a fact, never a preview.
         local_unbound = bound is None and not _turn_is_untrusted()
@@ -5813,15 +6911,8 @@ class Orchestrator:
         local = str(principal.channel or "").strip().lower() in OPERATOR_TURN_CHANNELS
 
         def line_for(sid: str) -> str:
-            notice = notices[sid]
-            verbose = (mode == "verbose" and (sid == key or local) and not local_unbound
-                       and getattr(notice, "counts_only", False) is not True)
-            line = str(getattr(notice, "verbose", notice)) if verbose else str(notice)
-            if line and sid != key:
-                # The conversation is named on the summary line, before the explanation.
-                line = f"{line} (conversation {sid})"
-            explain = getattr(notice, "explain", "")
-            return f"{line}\n{explain}" if line and explain else line
+            return Orchestrator._review_notice_line(
+                notices[sid], mode, "" if sid == key else sid, previews=(sid == key or local) and not local_unbound)
 
         # H403: what this turn takes off the waiting list is taken off the disk too.
         changed = False
@@ -5841,17 +6932,55 @@ class Orchestrator:
         shown = ready[:_REVIEW_NOTICE_LINES]
         lines = [line_for(sid) for sid in shown]
         if lines and record_turn_notice("background_review", "\n".join(lines)):
-            explained = self.__dict__.setdefault("_unclean_explained", set())
             for sid in shown:
-                if getattr(notices.get(sid), "explain", ""):
-                    explained.add(sid)
-                    while len(explained) > 4096:
-                        explained.pop()
-                notices.pop(sid, None)
+                Orchestrator._review_notice_shown(self, sid)
                 changed = True
         if changed:
             await self._save_review_notices()
         return cancelled
+
+    @staticmethod
+    def _review_notice_line(notice, mode: str, conversation: str, *, previews: bool) -> str:
+        """What a waiting review summary says to this reader; "" when *mode* shows nothing of it.
+        *conversation* names the one it is about, when that is not the one being read."""
+        verbose = mode == "verbose" and previews and getattr(notice, "counts_only", False) is not True
+        line = str(getattr(notice, "verbose", notice)) if verbose else str(notice)
+        if line and conversation:
+            # The conversation is named on the summary line, before the explanation.
+            line = f"{line} (conversation {conversation})"
+        explain = getattr(notice, "explain", "")
+        return f"{line}\n{explain}" if line and explain else line
+
+    def _review_notice_shown(self, sid: str) -> None:
+        """The owner has read it: it waits no longer, and its explanation is not given again."""
+        notice = self._review_notices.pop(sid, None)
+        if getattr(notice, "explain", ""):
+            explained = self.__dict__.setdefault("_unclean_explained", set())
+            explained.add(sid)
+            while len(explained) > 4096:
+                explained.pop()
+
+    def waiting_review_notices(self) -> list[dict]:
+        """H403 — the finished reviews the owner has not read about yet, newest first, for the
+        hub's own pages: no chat turn is needed, and reading them here uses none up."""
+        from .learning.review_policy import notification_mode
+
+        mode = notification_mode(getattr(self, "get_setting", None), "web")
+        notices = {} if mode == "off" else self.__dict__.get("_review_notices") or {}
+        lines = [(sid, notice, Orchestrator._review_notice_line(notice, mode, sid, previews=True))
+                 for sid, notice in reversed(notices.items())]
+        return [{"id": getattr(notice, "id", ""), "session_id": sid, "line": line,
+                 "finished_at": getattr(notice, "finished_at", 0)} for sid, notice, line in lines if line]
+
+    async def review_notice_read(self, notice_id: str) -> bool:
+        """The owner dismissed that summary. By its own ID: a newer review of the same conversation
+        that nobody has read stays. Whether it was still waiting."""
+        for sid, notice in (self.__dict__.get("_review_notices") or {}).items():
+            if notice_id and getattr(notice, "id", "") == notice_id:
+                Orchestrator._review_notice_shown(self, sid)
+                await self._save_review_notices()
+                return True
+        return False
 
     async def refine(self, focus: str = "", session_id: Optional[str] = None) -> dict:
         """H465 — review this conversation now (``/refine [focus]``), as Hermes' /refine does.
@@ -5866,7 +6995,7 @@ class Orchestrator:
         (critic note 1). It runs whether or not the per-turn learning loop
         (``cognition.review_enabled``) is on: the owner asked. Returns the reviewer's
         result; the command reports it."""
-        from .learning.background_review import conversation_snapshot
+        from .learning.background_review import conversation_snapshot, snapshot_agents
         from .foreign_history import status
 
         reviewer = getattr(self, "reviewer", None)
@@ -5878,7 +7007,7 @@ class Orchestrator:
         if self._session_has_media(key):
             return {"ran": False, "reason": "image_history_not_promotable", "actions": []}
         lock = self.__dict__.get("_turn_leases", {}).get(key)
-        if lock is not None and lock.locked() and key not in _held_turn_leases.get():
+        if lock is not None and lock.locked() and not turn_runtime.holds(key):
             return {"ran": False, "reason": "turn_in_flight", "actions": []}
         try:
             turns = await self.memory.get_history(key, last_n=None)
@@ -5893,8 +7022,11 @@ class Orchestrator:
         # the hub's own machine: its writes are held for the owner.
         import dataclasses
 
-        principal = _turn_principal.get()
-        scope = self._review_scope(principal.channel if principal is not None else "web", key)
+        principal = bound_principal()
+        # H675: bounded by every agent whose answers it reads.
+        table = getattr(getattr(self, "config", None), "agents", None) or {}
+        scope = self._review_scope(principal.channel if principal is not None else "web", key,
+                                   agents=snapshot_agents(turns, table))
         store = getattr(self, "memory_proposals", None)
         if not scope.tainted and (store is None or not store.session_clean(key, turns)):
             scope = dataclasses.replace(scope, tainted=True)
@@ -5949,10 +7081,13 @@ class Orchestrator:
             return
         # The e-stop pauses the machine's own new work; the check stats files.
         if await asyncio.to_thread(estop.check_paused, "background_review", logger):
+            self.reviewer.note_skip("paused")
             return
         if (await asyncio.to_thread(status, self.checkpoints, sid)).tainted:
+            self.reviewer.note_skip("imported")
             return
         if self._session_has_media(sid):
+            self.reviewer.note_skip("images")
             return
         turns: list = []
         readable = True
@@ -6150,7 +7285,7 @@ class Orchestrator:
         if living is None:
             return
         session_id = self.session_id or "default"
-        mem_id = f"turn:{session_id}:{int(time.time() * 1000)}:{uuid.uuid4().hex[:8]}"
+        mem_id = f"turn:{session_id}:{int(time.time() * 1000)}:{TURN_MARK.get() or uuid.uuid4().hex[:16]}"
         input_text = user_text or ""
         output_text = assistant_text or ""
         turn_text = "\n".join(part for part in (input_text, output_text) if part)
@@ -6195,7 +7330,8 @@ class Orchestrator:
         """Advance an opt-in rolling prompt view after the assistant turn is durable."""
         if (self.get_setting("memory.context_compression", False) is not True
                 or self.get_setting("memory.compression_micro_compact", False) is not True
-                or self.get_setting("memory.compression_checkpoint_required", False) is True
+                or self.get_setting("memory.context_engine", "summary") != "summary"        # H434: nothing would read it
+                or _checkpoint_comes_first(self)
                 or not getattr(getattr(self.memory, "conversation", None), "persist", False)
                 or not isinstance(reply, str) or not reply.strip()
                 or (responder_id is not None and is_failed_turn_reply(responder_id, reply))):
@@ -6232,8 +7368,7 @@ class Orchestrator:
                     or _digest(turns[-1]) != append_receipt.tail_digest):
                 return False
             if (document.get("rewound") is True or document.get("foreign_history")
-                    or len(turns) < 4 or len(turns) % 2
-                    or (len(turns) // 2) % cadence):
+                    or len(turns) < 4 or (len(turns) // 2) % cadence):
                 return False
             # A session at memory.max_turns drops its oldest turn on the next append, so a
             # view committed now never loads: every turn bumped the clock, counted a
@@ -6243,41 +7378,56 @@ class Orchestrator:
                 return False
             if any(type(turn) is not dict or turn.get("media") for turn in turns):
                 return False
-            if any(turns[i].get("role") != "user" or turns[i + 1].get("role") != "assistant"
-                   for i in range(0, len(turns), 2)):
+            # A message may have had no reply (the hub stopped): only the last exchange is a pair.
+            if (turns[-2].get("role") != "user"
+                    or any(turn.get("role") not in ("user", "assistant") for turn in turns)):
                 return False
             previous = await asyncio.to_thread(cp.load_micro_view, sid)
             protected = self.get_setting("memory.compression_keep_first", 0)
             protected = protected if type(protected) is int and protected >= 0 else 0
             protected += protected % 2
-            covered = (previous["covered_count"] + 2 if previous else protected + 2)
-            if covered > len(turns) - 2:
+            # Everything before the last exchange, not one exchange at a time: a view that starts
+            # late, or was lost to another compaction, would never reach the recent turns.
+            folded = previous["covered_count"] if previous else protected
+            covered = (len(turns) - 2) // 2 * 2
+            if covered < folded + 2:
                 return False
             threshold = self.get_setting("memory.compression_micro_defrag_threshold_tokens", 2000)
+            local = (self._compression_summarizer()
+                     if self.get_setting("memory.compression_summarizer", False) is True else None)
+            # Only replies are folded: the prompt takes the user's messages from the history.
             summary = ContextCompressor().micro_summary(
                 turns[protected:covered], prior=previous["summary"] if previous else "",
-                new_turns=turns[covered - 2:covered],
-                defrag_threshold_tokens=threshold,
+                new_turns=turns[folded:covered],
+                defrag_threshold_tokens=threshold, keep_prior=local is not None,
             )
-            summary_tier = "local-digest"
-            if self.get_setting("memory.compression_summarizer", False) is True:
-                local = self._compression_summarizer()
-                if local is not None:
+            summary_tier, fallback = "local-digest", "paused" if local is not None else ""
+            if self.get_setting("memory.compression_summarizer", False) is True and local is None:
+                fallback = "no_model"
+            if local is not None:
+                holds = self._summary_holder()
+                if not holds.paused(sid):
+                    turn_status.say("compaction", "summarising", "A model is adding the older replies to the "
+                                                                 "rolling summary")
                     from .compaction_hold import HOLD_SETTING, hold_seconds
 
                     source = ContextCompressor(structured=True)
                     prompt = source._summarizer_input(
-                        turns[covered - 2:covered], previous["summary"] if previous else "")
+                        turns[folded:covered], previous["summary"] if previous else "")
                     try:
                         candidate = await asyncio.wait_for(
                             local(prompt), timeout=hold_seconds(self.get_setting(HOLD_SETTING, 10)))
+                        fallback = "unusable"
                         if (isinstance(candidate, str) and candidate.strip()
                                 and len(candidate.encode("utf-8")) <= 8192):
                             summary = candidate
-                            summary_tier = "local-auxiliary"
+                            summary_tier, fallback = getattr(local, "tier", "local-auxiliary"), ""
                     except asyncio.CancelledError:
                         raise
-                    except Exception:
+                    except Exception as exc:
+                        fallback = compaction_lineage.fallback_reason(exc)
+                        if not isinstance(exc, TimeoutError):      # slow is not down
+                            holds.failed(sid)
                         logger.warning("micro summary used local digest after auxiliary failure")
             clock = await asyncio.to_thread(cp.clock_snapshot, sid)
             if clock is None or clock.instance_id != document.get("instance_id"):
@@ -6286,7 +7436,8 @@ class Orchestrator:
                 cp.commit_micro_view, clock, history_revision=document["revision"],
                 history_digest=digest, covered_count=covered, summary=summary,
                 protected_count=protected, lifetime=lifetime, tier=summary_tier,
-                append_revision=append_receipt.revision,
+                append_revision=append_receipt.revision, fallback=fallback,
+                prior_summary=previous["summary"] if previous else "",
             ))
             try:
                 committed = await asyncio.shield(worker)
@@ -6303,11 +7454,17 @@ class Orchestrator:
                             continue
                 if worker.result():
                     record_accepted_compression(clock.session_id, clock.instance_id)
+                    compaction_lineage.begin_rolling(self, cp, clock, summary, fallback)
                 raise
             if committed and hasattr(self, "agents"):
                 _refresh_souls_at_boundary(self)
             if committed:
                 record_accepted_compression(clock.session_id, clock.instance_id)
+                if turn_status.unfinished("compaction"):
+                    turn_status.say("compaction", "done", "The rolling summary holds the older replies"
+                                    if not fallback else f"{compaction_lineage.FALLBACKS[fallback]}; a fixed digest "
+                                    "of the older replies was kept instead", outcome="fallback" if fallback else "compacted")
+                await compaction_lineage.settle(compaction_lineage.begin_rolling(self, cp, clock, summary, fallback))
             return bool(committed)
         except asyncio.CancelledError:
             raise
@@ -6315,8 +7472,37 @@ class Orchestrator:
             logger.warning("post-turn micro-compaction deferred", exc_info=True)
             return False
         finally:
+            if turn_status.unfinished("compaction"):
+                turn_status.say("compaction", "done", "The rolling summary stays as it was", outcome="no_op")
             if owned_lifetime:
                 lifetime.close()
+
+    def _exchange_mark(self, mark: Callable) -> dict:
+        """The field that says which question a reply answers (``memory.local_hold``): *mark*
+        is ``ask`` where the question is saved and ``answer`` where its reply is."""
+        value = mark()
+        return {"exchange": value} if value is not None and isinstance(self.memory, MemoryManager) else {}
+
+    @staticmethod
+    def _reply_contributors(responder_id: Optional[str], responses: dict) -> list[str] | None:
+        """Every agent this turn's question was put to, for the saved reply
+        (``memory.local_hold``): the saved name alone is Jarvis's for a reply that others
+        wrote. None (not known, so the text is held) when the turn could read held history or
+        its question may quote it."""
+        if turn_tools.held_read() or local_hold.run_held() or env_flag("JARVIS_STRICT_LOCAL", False):
+            return None
+        names = {responder_id, *(responses if isinstance(responses, dict) else ())}
+        return sorted(name for name in names if name) or None
+
+    async def _open_turn_title(self, contributors: list[str] | None) -> None:
+        """Record that a title made from this turn's question may be shown, once the reply
+        says that no strictly local agent took part."""
+        from . import session_titles
+
+        named, written = _TURN_NAMED.get() or ("", None)
+        if (named and named == str(self.session_id or "") and local_hold.open_contributors(contributors)
+                and await session_titles.taken(written)):
+            await asyncio.to_thread(self.checkpoints.open_session_title, named)
 
     async def _complete_llm_turn(
         self,
@@ -6351,6 +7537,11 @@ class Orchestrator:
             # A raw-derived answer is shown only in this owner turn; it cannot enter
             # chat history, embeddings, checkpoints, logs, reviews or later cloud prompts.
             return
+        if local_turn.held():
+            # The same for bank figures, with a line that says a reply was here.
+            await self.memory.add_turn(
+                self.session_id, "assistant", local_turn.kept_reply(synthesized), agent_id=responder_id)
+            return
         untrusted = _turn_is_untrusted()
         if untrusted:
             # H443: the conversation leaves the clean list before this reply is stored in
@@ -6362,6 +7553,14 @@ class Orchestrator:
             # automatic review is held, nothing else changes.
             await Orchestrator._note_turn_taint(self, self.session_id, RECALLED_UNPROVEN)
         called = turn_tools.collected()
+        if plugin_data:
+            from .llm.auxiliary_routes import note_other_text
+
+            note_other_text("lookup")
+        # H379: a reply made with a tool, a lookup or anything else from outside the
+        # conversation keeps its summaries on this machine.
+        Orchestrator._conversation_tracker(self).note_reply(
+            getattr(self, "session_id", None), synthesized, plain=not called and not plugin_data)
         from .turn_usage import current_turn_usage
 
         from .turn_outcome import current_turn_outcome
@@ -6384,49 +7583,109 @@ class Orchestrator:
             turn_fields.update(media=media, tools=called or None)
         elif called:
             turn_fields["tools"] = called
+        contributors = Orchestrator._reply_contributors(responder_id, responses)
+        if contributors is not None and isinstance(self.memory, MemoryManager):
+            turn_fields["contributors"] = contributors
+        turn_fields.update(Orchestrator._exchange_mark(self, local_hold.answer))
+        # H426: the money is written down first, and waits for nobody's save.
+        metered, bill, billing = {}, None, turn_meter()
+        if billing is not None:
+            due = Orchestrator._turn_bill(self, text, responses, synthesized, route_name)
+            due.update({f"{name} (no answer)": rows for name, rows in Orchestrator._unbilled_rows(self, text).items()})
+            bill = Orchestrator._queue_bill(self, due, metered)
+            billing["_turn_bill"] = metered
+            if bill is not None and (usage := current_turn_usage()) is not None:
+                usage.billed()
         append_receipt = await self.memory.add_turn(
             self.session_id, "assistant", synthesized, agent_id=responder_id, **turn_fields)
+        local_hold.note_reply(contributors)
+        # H495: the conversation masked its copy; so does everything kept or logged from here
+        # on (the plan, the checkpoint, the traces, the lessons). The caller still has the reply.
+        text, synthesized, responses = await asyncio.to_thread(scrub_record, (text, synthesized, responses))
+        conversation = getattr(self.memory, "conversation", None)
+        busy = getattr(conversation, "saving", None)
+        saving = callable(busy) and busy(self.session_id) is True
         state = _TURN_CHAT_OUTCOMES.get()
-        if state is not None and not failed:
+        if state is not None and not failed and not saving:
             state["persisted"] = True
-        from .plan_commands import finish_plan_turn
-
-        # H668: no-op unless /plan; a failed plan turn clears its mark and saves nothing.
-        await finish_plan_turn(str(self.session_id or ""), synthesized, failed=failed)
         await self._maybe_micro_compact(
             synthesized, responder_id=responder_id, append_receipt=append_receipt)
-        await self._maybe_checkpoint()
-        await asyncio.to_thread(self._log_session, text, intent, responses, synthesized)
-        await asyncio.to_thread(
-            self._record_interactions, text, responses, synthesized, route_name, channel
-        )
-        event = SecurityEvent(
-            event_type=SecurityEventType.LLM_CALL,
-            timestamp=time.time(),
-            findings=[],
-            # SEC-071: redact BEFORE the 100-char cap — truncating first can
-            # split a key so no scanner pattern matches the remainder.
-            content_preview=self.audit.preview(synthesized, 100),
-            action_taken=action_taken,
-        )
-        await asyncio.to_thread(self.audit.log, event)
-        self._nudge_persona_after_turn(responder_id, synthesized)
-        await self._record_living_memory_after_turn(
-            user_text=text,
-            assistant_text=synthesized,
-            responder_id=responder_id,
-            channel=channel,
-        )
-        self._update_cognition(
-            text, intent, plugin_data, synthesized,
-            t_classify, t_route, t_plugin, t_synthesize,
-        )
+        from . import after_turn
+        from .memory import persist_lane
+
+        steps = Orchestrator._turn_records(
+            self, text=text, intent=intent, plugin_data=plugin_data, responses=responses,
+            synthesized=synthesized, responder_id=responder_id, route_name=route_name, channel=channel,
+            action_taken=action_taken, contributors=contributors, failed=failed,
+            timings=(t_classify, t_route, t_plugin, t_synthesize), bill=bill)
+        queue = after_turn.queue_of(self)
+        records = queue.submit(
+            self.session_id, steps,
+            first=functools.partial(conversation.settled, self.session_id, None) if saving else None)
+        # H426: on an ordinary disk they are in place when the reply is handed over.
+        awaited = set() if saving or queue.behind() else {records}
+        if bill is not None and not after_turn.bills_of(self).behind():
+            awaited.add(bill)
+        if awaited:
+            await asyncio.wait(awaited, timeout=persist_lane.SAVE_GRACE)
         # H20 learning loop: fire-and-forget per-turn review (default-off, gated
         # inside — cognition.review_enabled + cadence/daily budget). Never blocks
         # the turn; never raises into the seam. H675: bounded by every agent that
         # answered (the responder, and each agent a synthesized reply was made from).
         answered = (responder_id, *(responses if isinstance(responses, dict) else ()))
         self._spawn_background_review(text, synthesized, channel, agents=answered)
+        self._spawn_fact_extraction(text, synthesized, channel)
+
+    def _turn_records(self, *, text, intent, plugin_data, responses, synthesized, responder_id, route_name,
+                      channel, action_taken, contributors, failed, timings, bill=None) -> list:
+        """H426 — what a finished turn leaves in the hub's stores, as ordered steps for
+        ``after_turn``. They may run when the turn is over, so what belongs to the turn alone (its
+        session, its plan mark, its meters) is handed to them here. *bill* is its queued bill."""
+        from .plan_commands import finish_plan_turn, give_plan_turn, take_plan_turn
+
+        sid, plan = self.session_id, take_plan_turn()
+        meters = None if turn_meter() is None else dict(turn_meter())
+
+        def hand_over():
+            _active_session.set(sid)
+            if meters is not None:
+                _TURN_METER_MAPS.set(meters)
+
+        async def save_plan():
+            # H668: no-op unless /plan; a failed plan turn clears its mark and saves nothing.
+            give_plan_turn(plan)
+            await finish_plan_turn(str(sid or ""), synthesized, failed=failed)
+
+        def audit():
+            event = SecurityEvent(
+                event_type=SecurityEventType.LLM_CALL,
+                timestamp=time.time(),
+                findings=[],
+                # SEC-071: redact BEFORE the 100-char cap — truncating first can
+                # split a key so no scanner pattern matches the remainder.
+                content_preview=self.audit.preview(synthesized, 100),
+                action_taken=action_taken,
+            )
+            return asyncio.to_thread(self.audit.log, event)
+
+        async def interactions():
+            if bill is not None:            # what the turn cost is part of what is recorded
+                await asyncio.wait({bill})
+            await asyncio.to_thread(self._record_interactions, text, responses, synthesized, route_name, channel)
+
+        return [
+            ("turn", hand_over),
+            ("title", lambda: Orchestrator._open_turn_title(self, contributors)),
+            ("plan", save_plan),
+            ("checkpoint", lambda: self._maybe_checkpoint()),
+            ("log", lambda: asyncio.to_thread(self._log_session, text, intent, responses, synthesized)),
+            ("interactions", interactions),
+            ("audit", audit),
+            ("persona", lambda: self._nudge_persona_after_turn(responder_id, synthesized)),
+            ("living memory", lambda: self._record_living_memory_after_turn(
+                user_text=text, assistant_text=synthesized, responder_id=responder_id, channel=channel)),
+            ("trace", lambda: self._update_cognition(text, intent, plugin_data, synthesized, *timings)),
+        ]
 
     async def complete_selected_image_turn(
         self, *, session_id: str, agent_id: str, question: str, answer: str,
@@ -6457,6 +7716,7 @@ class Orchestrator:
             turn_tools.begin()
             intent = await self.router.classify_deterministic(question, self.agents)
             self._last_models = {agent_id: model}
+            self._last_endpoints = {} if local else {agent_id: backend}
             self._last_routes = {agent_id: route_name}
             self._last_latencies = {agent_id: max(0.0, latency)}
             self._last_cached_tokens = {}
@@ -6470,8 +7730,11 @@ class Orchestrator:
                 markers.append(f"[{reused_image_count} previous "
                                f"{'image' if reused_image_count == 1 else 'images'} referenced]")
             user_text = f"{question}\n" + "\n".join(markers)
-            await self.memory.add_turn(session_id, "user", user_text, channel="web", media=media)
-            self._title_session(question, "web")
+            await Orchestrator._note_turn_message(self, user_text, "web")   # H379
+            await self.memory.add_turn(session_id, "user", user_text, channel="web", media=media,
+                                       **Orchestrator._exchange_mark(self, local_hold.ask))
+            Orchestrator._note_turn_agents(self, [agent_id])
+            self._title_session(scrub_stored_text(question), "web")
             await self._complete_llm_turn(
                 text=question, intent=intent, plugin_data={},
                 responses={agent_id: answer}, synthesized=answer,
@@ -6481,6 +7744,7 @@ class Orchestrator:
                 t_synthesize=max(0, int(latency * 1000)),
                 media=media,
             )
+            session_runtime.use_up_once(session_id)   # H076: the picture was the next message
         finally:
             reset_action_origin(origin_token)
             titles = _TURN_TITLE.get()
@@ -6515,9 +7779,8 @@ class Orchestrator:
 
         Stated cost of the floor: a reasoning turn longer than the turn lease's wait
         (``_TURN_LEASE_MAX_WAIT_SECONDS``) makes a second message on the same channel
-        session — ``/stop`` included — answer ``TURN_BUSY_REPLY`` until the deep turn
-        ends; the e-stop stays reachable through ``nerva estop`` and the API. Dispatching
-        the admin slash commands ahead of the lease is the named follow-up.
+        session answer ``TURN_BUSY_REPLY`` until the deep turn
+        ends. ``/stop`` and the other brakes do not wait for the lease (H060).
         """
         base = _finite_seconds(
             self.get_setting("agents.agent_timeout_seconds", DEFAULT_AGENT_TIMEOUT),
@@ -6525,6 +7788,11 @@ class Orchestrator:
         )
         base = min(max(TIMEOUT_MIN_SECONDS, base), TIMEOUT_MAX_SECONDS)
         from .llm.base import OllamaBackend
+        from .llm.moa import committee_of
+
+        committee = committee_of(backend)
+        if committee is not None:       # H599: its own limits are per model; the turn outlasts them
+            base = min(max(base, committee.longest_answer_seconds + COMMITTEE_SLACK_SECONDS), TIMEOUT_MAX_SECONDS)
 
         native = backend._backend if isinstance(backend, GuardrailsEngine) else backend
         known_alias = isinstance(native, OllamaBackend) and model in native.reasoning_models
@@ -6581,54 +7849,84 @@ class Orchestrator:
         return route_name, model, backend
 
     def _compression_summarizer(self):
-        """Strict-local LLM summarizer for context compression, or ``None``.
+        """LLM summarizer for context compression, or ``None``.
 
         Only built when ``memory.compression_summarizer`` is on (default OFF).
         Mirrors the H20 background-review rail: the summarizer reads raw
         conversation content, so it uses ``LLMRouter.local_backend`` ONLY —
         the fail-closed accessor that never falls through to a cloud backend.
         No local backend ⇒ the call raises inside the compressor, which
-        degrades to its deterministic offline digest. Never cloud, never raises
-        into the turn.
+        degrades to its deterministic offline digest. Never raises into the turn.
+        H379: a cloud is used only when the owner chose one for this task, every agent that
+        ever answered in the conversation may use one, every message in it was sent by the
+        owner on a channel, and every answer was made from that conversation alone. ``tier`` on the returned callable says
+        where its last summary was written.
         """
         router = getattr(self, "llm_router", None)
         if router is None:
             return None
+        session = str(getattr(self, "session_id", "") or "")
 
         async def _summarize(prompt: str) -> str:
-            from .llm.auxiliary_text import generate_local_auxiliary
+            from .llm.auxiliary_routes import generate_auxiliary
             max_tokens = int(self.get_setting(
                 "memory.compression_summary_max_tokens", 256) or 256)
             # H674: streamed, and cut after the inactivity deadline with nothing
             # received, instead of holding the backend's whole read budget; a
             # degraded reply raises here, so it never becomes the summary.
             from .compaction_hold import IDLE_SETTING, idle_seconds
-            return await generate_local_auxiliary(
-                router, "compression", prompt=prompt,
-                system="You compress conversation context. Output only the summary.",
-                max_tokens=max_tokens, temperature=0.2,
-                summary_idle=idle_seconds(self.get_setting(IDLE_SETTING, 60)))
+            _summarize.tier = "local-auxiliary"
+            try:
+                return await generate_auxiliary(
+                    router, "compression", agents=self._conversation_agents_of(session, history=True),
+                    session_id=session, prompt=prompt,
+                    system="You compress conversation context. Output only the summary.",
+                    max_tokens=max_tokens, temperature=0.2,
+                    summary_idle=idle_seconds(self.get_setting(IDLE_SETTING, 60)),
+                    on_cloud=lambda: setattr(_summarize, "tier", "cloud-auxiliary"))
+            except RuntimeError as exc:
+                try:
+                    there = router.local_backend is not None
+                except RuntimeError:
+                    there = False
+                if not there:
+                    from .compaction_hold import NoSummaryModel
+                    raise NoSummaryModel("no local model server") from exc
+                raise
 
         return _summarize
 
-    def _summary_gate(self, sid: str, cache: dict, prior, *, tainted: bool = False):
-        """H674 — the bounded hold for this turn's LLM summary (see ``compaction_hold``).
-
-        A summary that lands after the turn went on seeds this session's merge prior —
-        only if no newer turn has replaced the prior this one started from — and is
-        never published through the compaction clock: no prompt was built from it."""
-        from .compaction_hold import HOLD_SETTING, SummaryHold, hold_seconds
+    def _summary_holder(self):
+        """This hub's one record of summaries being written and of conversations that wait
+        after a failed one (``compaction_hold``)."""
+        from .compaction_hold import SummaryHold
 
         holds = getattr(self, "_summary_holds", None)
         if holds is None:
             holds = self._summary_holds = SummaryHold()
+        return holds
+
+    def _summary_gate(self, sid: str, cache: dict, prior, *, tainted: bool = False, through=None, after: int = 0):
+        """H674 — the bounded hold for this turn's LLM summary (see ``compaction_hold``).
+
+        A summary that lands after the turn went on seeds this session's merge prior —
+        only if no newer turn has replaced the prior this one started from — and is
+        never published through the compaction clock: no prompt was built from it.
+        *through* names the last turn a summary of that many older turns covers; it reads
+        what comes after the conversation's first *after* turns."""
+        from .compaction_hold import HOLD_SETTING, hold_seconds
+
+        holds = self._summary_holder()
         hold = hold_seconds(self.get_setting(HOLD_SETTING, 10))
 
         async def gate(make, covered):
+            last = through(covered) if through is not None else None
+
             def seed(summary: str) -> None:
                 if cache.get(sid) is prior:
-                    cache[sid] = {"summary": summary, "covered": covered,
-                                  "summary_tainted": tainted}
+                    cache[sid] = {"summary": summary, "covered": covered, "through": last,
+                                  "after": after, "summary_tainted": tainted}
+                    self.__dict__.get("_ctx_summary_unread", {}).pop(sid, None)
                     logger.info("deferred compaction summary landed; it seeds the next turn")
 
             return await holds.wait(sid, make, hold, seed)
@@ -6647,6 +7945,9 @@ class Orchestrator:
         if selection is not None:
             selected_window()  # Fail explicitly if called before job preflight.
             return selection.lifetime.resolved[1]
+        chosen = session_runtime.chosen_model()   # H076
+        if chosen:
+            return chosen
         router = getattr(self, "llm_router", None)
         for attr in ("active_model", "current_model", "model"):
             value = getattr(router, attr, None)
@@ -6669,6 +7970,7 @@ class Orchestrator:
                 hard=float(self.get_setting("memory.compaction_hard", 0.85) or 0.85),
                 protect_head=int(self.get_setting("memory.compression_keep_first", 0) or 0),
                 protect_last_n=int(self.get_setting("memory.compaction_protect_last", 4) or 4),
+                per_model=session_runtime.chosen_window(),     # H369: as the model list has it
             )
         except (TypeError, ValueError):
             logger.warning("compaction thresholds are unusable; falling back to defaults")
@@ -6738,7 +8040,41 @@ class Orchestrator:
             return None
         return UsageAnchor(prompt_tokens=best[0], covers=best[1])
 
-    async def _history_for_prompt(self, last_n: int, *, shared_budget=None, shared_anchor=None, staged=False, raw=False) -> str:
+    async def _withheld_from_job(self, sid: str) -> bool:
+        """H457: whether a scheduled job's turn must leave out conversation *sid*, the one that is open.
+
+        Nobody chose that conversation for the job. One that read a page, or was imported, or came from
+        a channel would put those words into the job's prompt as if they were the owner's, so it stays
+        out; tainting the run instead would hold back a job that needs none of it. A standing that
+        cannot be read counts as untrusted."""
+        from .autonomy.jobs_guard import in_job_turn
+
+        if not in_job_turn():
+            return False
+        from .learning.memory_proposals import TRUST_UNCLEAN
+
+        try:
+            return await asyncio.to_thread(self.session_trust, Orchestrator._review_key(sid)) == TRUST_UNCLEAN
+        except Exception:
+            logger.warning("the open conversation's standing could not be read; a job leaves it out", exc_info=True)
+            return True
+
+    async def _history_for_prompt(self, last_n: int, *, staged=False, **how):
+        """:meth:`_open_history_for_prompt`, without a conversation this turn must not read. Asked again
+        after the read: a conversation leaves the clean list before the words that taint it are stored.
+        The conversation that was asked about is the one read, also when the owner opens another meanwhile."""
+        sid = str(self.session_id or "")
+        if not await Orchestrator._withheld_from_job(self, sid):
+            history = await Orchestrator._open_history_for_prompt(self, sid, last_n, staged=staged, **how)
+            if not await Orchestrator._withheld_from_job(self, sid):
+                return history
+        if not staged:
+            return ""
+        from .route_compaction import HistoryStage
+
+        return HistoryStage("", lambda: None)
+
+    async def _open_history_for_prompt(self, sid: str, last_n: int, *, shared_budget=None, shared_anchor=None, staged=False, raw=False) -> str:
         """Conversation history for a prompt, optionally token-budget compressed.
 
         Default (``memory.context_compression`` off): byte-identical to
@@ -6758,18 +8094,25 @@ class Orchestrator:
         """
         import json
 
-        sid = str(self.session_id or "")
         from .session_continuation import prepare_continuation_turn
 
+        if not await session_access.still_the_guests(self, sid):
+            return ""        # H435: the owner has written here since this guest's step was let in
         await prepare_continuation_turn(self, sid)
-        from .foreign_history import render_summary, render_turn
+        from .compaction_hold import opening, reach_back, turn_mark
+        from .foreign_history import REFERENCE_ONLY, render_summary, render_turn
         tainted_history = sid in getattr(getattr(self.memory, "conversation", None), "foreign_origins", {})
         manager = getattr(self, "checkpoints", None)
         snapshot = capture_clock(manager, sid)
         prompt_clock.set(snapshot)
         if raw or not self.get_setting("memory.context_compression", False):
             return await self.memory.get_context(sid, last_n=last_n)
-        micro_enabled = self.get_setting("memory.compression_micro_compact", False) is True
+        from . import context_engines
+
+        engine = context_engines.chosen(self)            # H434: read for each request
+        summarises = engine == context_engines.DEFAULT
+        micro_enabled = (summarises and self.get_setting("memory.compression_micro_compact", False) is True
+                         and not _checkpoint_comes_first(self))
         micro = None
         if micro_enabled and manager is not None and callable(getattr(manager, "load_micro_view", None)):
             micro = await asyncio.to_thread(manager.load_micro_view, sid)
@@ -6795,12 +8138,6 @@ class Orchestrator:
                 f"{sid}:{len(source_turns)}:{current_user.get('timestamp', '')}:"
                 f"{current_user.get('content', '')}".encode()).hexdigest()
             source_turns[-1] = current_user
-        if micro is not None:
-            protected, covered = micro["protected_count"], micro["covered_count"]
-            turns = [*turns[:protected],
-                     {"role": "assistant", "agent_id": "summary",
-                      "content": micro["summary"], "synthetic_summary": True},
-                     *turns[covered:]]
         # H673 — where measurement stops and estimation resumes on the next turn.
         self._ctx_turns_at_build = len(turns)
         if not turns:
@@ -6810,23 +8147,45 @@ class Orchestrator:
             return ""
         from .context_compressor import ContextCompressor
         summarizer = None
-        if self.get_setting("memory.compression_summarizer", False):
+        wanted = bool(summarises and self.get_setting("memory.compression_summarizer", False))
+        if wanted:
             summarizer = self._compression_summarizer()
         cache = getattr(self, "_ctx_summary_cache", None)
         if cache is None:
             cache = self._ctx_summary_cache = {}
-        prior = cache.get(sid) if summarizer is not None and micro is None else None
-        if tainted_history and prior is not None and prior.get("summary_tainted") is not True:
-            prior = None
+        entry = cache.get(sid) if summarizer is not None and micro is None else None
+        # D43: the first turn no summary covers, while a conversation has no good one yet.
+        unread = self.__dict__.setdefault("_ctx_summary_unread", {})
+        good = entry
+        if tainted_history and good is not None and good.get("summary_tainted") is not True:
+            good = None
+        rows_in_play: list[dict] = []      # what the summary being asked for was made from
+
+        def through(covered: int) -> str | None:
+            """The mark of the last turn a summary of *covered* older rows reaches."""
+            at = int(policy.protect_head) + covered - 1
+            if not 0 <= at < len(rows_in_play) or rows_in_play[at].get("synthetic_summary"):
+                return None
+            return turn_mark(rows_in_play[at])
+        keep_first = int(self.get_setting("memory.compression_keep_first", 0) or 0)
         compressor = ContextCompressor(
             summarizer=summarizer,
             max_tokens=int(self.get_setting("memory.compression_max_tokens", 2000)),
-            keep_first=int(self.get_setting("memory.compression_keep_first", 0) or 0),
+            keep_first=keep_first,
             structured=summarizer is not None,
             checkpoint=_precompress_checkpoint(self, sid),   # H427
-            gate=self._summary_gate(sid, cache, prior, tainted=tainted_history) if summarizer is not None else None,   # H674
+            gate=(self._summary_gate(sid, cache, entry, tainted=tainted_history, through=through, after=keep_first)
+                  if summarizer is not None else None),   # H674
             untrusted_history=tainted_history,
         )
+        saved = []
+        if not summarises:
+            saved = await self.memory.get_history(sid, None)
+            compressor = context_engines.Guarded(
+                engine, compressor, question=str((current_user or {}).get("content") or ""), saved=len(saved),
+                max_tokens=compressor.max_tokens, keep_first=compressor.keep_first,
+                keep_recent=max(1, self._compaction_policy().protect_last_n),
+                checkpoint=compressor._checkpoint, untrusted_history=tainted_history)
         # The compaction path knows the model's own window, so a long run on a
         # local 32k model is bounded by the thing that actually limits it rather
         # than by a fixed token budget that is wrong for every model but one.
@@ -6860,21 +8219,28 @@ class Orchestrator:
                 policy = replace(policy, output_reserve=cloud_cap(
                     self.get_setting("llm.max_tokens", 0)
                 ))
+        threshold = min(
+            compressor.max_tokens if compressor.max_tokens > 0 else policy.window(model),
+            max(1, int(policy.soft * policy.window(model))),
+        )
         if micro is not None:
-            policy = replace(policy, protect_head=max(policy.protect_head,
-                                                      micro["protected_count"] + 1))
-        anchor = (None if micro is not None else shared_anchor) if shared_budget is not None else (
-            None if micro is not None or pinned_window is not None else self._usage_anchor(len(turns)))
+            turns, pinned = compressor.micro_view(turns, micro, threshold)
+            self._ctx_turns_at_build = len(turns)
+            policy = replace(policy, protect_head=max(policy.protect_head, pinned))
+        if not summarises:
+            turns = await compressor.select(turns, saved, threshold)
+        # A measured request says what the latest messages cost, not other ones an engine chose.
+        measurable = micro is None and summarises
+        anchor = (shared_anchor if measurable else None) if shared_budget is not None else (
+            self._usage_anchor(len(turns)) if measurable and pinned_window is None else None)
         from .turn_compaction import (active_compaction, idle_should_compact,
                                       material_progress, preflight_worth_estimating)
 
         turn_state = active_compaction()
         if turn_state is not None and turn_state.session_id != sid:
             turn_state = None
-        threshold = min(
-            compressor.max_tokens if compressor.max_tokens > 0 else policy.window(model),
-            max(1, int(policy.soft * policy.window(model))),
-        )
+        # H673: a budget below this is an aim; what is longer than it and fits here is not refused.
+        room = turn_state.room if shared_budget is not None and turn_state is not None else 0
         pressure = compressor._used(turns, anchor)
         idle = False
         if turn_state is not None:
@@ -6897,6 +8263,20 @@ class Orchestrator:
                         floor_tokens=max(1, threshold // 2),
                         cooldown=turn_state.attempts.completed_pending,
                     )
+        prior = None
+        if summarises and micro is None and (
+                idle or policy.tier(pressure, model) == "summarize"
+                or 0 < compressor.max_tokens < pressure):
+            # A turn no summary has read may have left the window: it is compacted with it. The
+            # conversation's first turns stay, when they are to stay, however far it has moved.
+            keep = max(0, int(policy.protect_head))
+            missed = unread.get(sid) if summarizer is not None and good is None else None
+            if keep or good is not None or missed is not None:
+                whole = await self.memory.get_history(sid, None)
+                turns = [*opening(whole, turns, keep), *turns]
+                turns, prior = reach_back(whole, turns, good, missed, keep)
+                pressure = compressor._used(turns, anchor)
+        rows_in_play = turns
         preflight = (turn_state is not None and turn_state.enabled
                      and preflight_worth_estimating(
                          turns, threshold_tokens=threshold,
@@ -6905,6 +8285,8 @@ class Orchestrator:
                      ) and pressure >= threshold)
         attempt_needed = bool(preflight or idle)
         async def bounded_compact(rows, *, retry=False, **kwargs):
+            nonlocal rows_in_play
+            rows_in_play = rows
             value = self.get_setting("memory.compression_preflight_timeout_seconds", 120)
             timeout = float(value) if type(value) in (int, float) and 0 < value <= 600 else 120.0
             args = ({**compact_args, "prior": None, "anchor": None} if retry else compact_args)
@@ -6925,7 +8307,10 @@ class Orchestrator:
                 task.add_done_callback(consume_late_result)
                 if turn_state is not None:
                     turn_state.warn_blocked("timeout", tokens=pressure, threshold=threshold)
-                raise CompactionClockRefused(CONTEXT_REFUSED_REPLY)
+                if policy.window(model) < room and pressure < room:
+                    return {"compressed": False, "kept": rows, "kept_first": [], "summary": "",
+                            "tokens": compressor._used(rows)}
+                raise CompactionClockRefused(CONTEXT_REFUSED_REPLY, reason="timeout")
             return task.result()
         if attempt_needed and not turn_state.attempts.take():
             reason = "cooldown" if turn_state.attempts.completed_pending else "attempt_limit"
@@ -7001,61 +8386,108 @@ class Orchestrator:
                 turn_state.current_user_index = index
             elif view and view[-1].get("synthetic_handoff"):
                 turn_state.warn_blocked("handoff", tokens=pressure, threshold=threshold)
-                raise CompactionClockRefused(CONTEXT_REFUSED_REPLY)
-        if result.get("checkpoint_aborted") and int(result.get("tokens") or 0) >= int(result.get("window") or 0):
+                raise CompactionClockRefused(CONTEXT_REFUSED_REPLY, reason="handoff")
+        if result.get("checkpoint_aborted") and int(result.get("tokens") or 0) >= max(
+                int(result.get("window") or 0), room):
             # H427 — a required checkpoint did not land, so no turn was evicted (old images
             # may be); a prompt that cannot fit unsummarised is refused rather than sent over
             # the window.
-            raise CompactionClockRefused(CONTEXT_REFUSED_REPLY)
+            raise CompactionClockRefused(CONTEXT_REFUSED_REPLY, reason="checkpoint")
+        original = turns
+        receipt = None
         def publish():
+            nonlocal rows_in_play, receipt
+            committed, body = None, ""
             if result["compressed"] and snapshot is not None:
                 # This synchronous CAS and publication have no cancellation point between
                 # them. A stale/failed commit cannot publish an unaccepted summary.
-                committed = manager.commit_clock(snapshot, json.dumps(result, sort_keys=True, default=str))
+                body = json.dumps(result, sort_keys=True, default=str)
+                committed = manager.commit_clock(snapshot, body)
                 if committed is None:
-                    raise CompactionClockRefused(CONTEXT_REFUSED_REPLY)
+                    raise CompactionClockRefused(CONTEXT_REFUSED_REPLY, reason="changed")
                 prompt_clock.set(committed)
                 # Count the accepted publication even when a synthetic clock lacks
                 # durable identity; only attributable IDs invalidate other viewers.
                 record_accepted_compression(getattr(committed, "session_id", None),
                                             getattr(committed, "instance_id", None))
+            lineage = dict(result.get("lineage") or {})
+            if result["compressed"] and lineage:
+                # H390 — the compressor counts rows, a rolling summary among them; here messages are counted.
+                shown = sum(not row.get("synthetic_summary")
+                            for part in ("kept_first", "kept") for row in result.get(part, ()))
+                left = sum(not row.get("synthetic_summary") for row in original) - shown
+                if wanted and summarizer is None and lineage.get("method") == "digest":
+                    lineage["fallback"] = "no_model"
+                sha, stored = compaction_lineage.sha(body), getattr(manager, "holds_compaction", None)
+                receipt = compaction_lineage.begin(self, compaction_lineage.Receipt(
+                    compaction_lineage.row_for(
+                        lineage, kind="turn", session=sid, evicted_turns=max(0, left),
+                        clock_revision=getattr(committed, "revision", None), compaction_sha256=sha if committed else ""),
+                    result["summary"], held=lambda: callable(stored) and stored(committed, sha),
+                    quiet=bool(result.get("summary_deferred"))))
+                turn_status.say("compaction", "done", compaction_lineage.done_line(receipt.row),
+                                outcome="fallback" if lineage.get("fallback") else "compacted")
+            elif not result["compressed"] and turn_status.unfinished("compaction"):
+                turn_status.say("compaction", "done", "Nothing was compacted; the conversation goes to the model "
+                                                      "as it is", outcome="no_op")
             if result.get("summary_deferred"):
                 # H674 — the turn went on without its summary: say so, and leave the
                 # merge prior to the summary still being written (a digest here would
                 # overwrite it).
-                from .compaction_hold import DEFERRED_NOTICE, NOTICE_CODE
-                from .turn_notices import record_turn_notice
                 logger.info("compaction summary deferred for this turn (%s); the turn used %s",
                             "memory.compression_max_turn_hold_seconds",
                             "the digest" if result["summary"] else "its turns verbatim")
-                record_turn_notice(NOTICE_CODE, DEFERRED_NOTICE)
+            elif result.get("summary_failed"):
+                # D43 — this turn used a digest. It is not a summary to build on: the last
+                # good one stays, and the turns it does not cover are read again later.
+                logger.info("the conversation summary failed; the last good one is kept")
             elif summarizer is not None and result["compressed"]:
                 # Iterative merge state (bounded: one entry per live session key).
                 if not attempt_needed or accepted_on_original:
+                    rows_in_play = original
                     cache[sid] = {"summary": result["summary"],
                                   "covered": result["covered"],
+                                  "through": through(int(result["covered"])),
+                                  "after": int(policy.protect_head),
                                   "summary_tainted": tainted_history}
+                    unread.pop(sid, None)
                 else:
                     cache.pop(sid, None)  # Retry coverage is relative to its candidate.
+            if (micro is None and sid not in cache
+                    and (result.get("summary_failed") or result.get("summary_deferred"))):
+                first = int(policy.protect_head)
+                if sid not in unread and first < len(original):
+                    unread[sid] = turn_mark(original[first])
             if result["compressed"]:
                 # H672 — the commit is the boundary: the persona the next prompt is
                 # built from is re-read here, after the CAS above, never before it.
                 _refresh_souls_at_boundary(self)
                 if turn_state is not None and attempt_needed:
                     turn_state.attempts.mark_completed()
+        async def told():
+            await compaction_lineage.settle(receipt)
+            if result.get("summary_deferred") and self.get_setting("memory.compaction_notices", True) is not False:
+                from .compaction_hold import DEFERRED_NOTICE, NOTICE_CODE
+                from .turn_notices import record_turn_notice
+                digest = receipt is not None and receipt.row.get("fallback")
+                record_turn_notice(NOTICE_CODE, DEFERRED_NOTICE
+                                   + (f" {compaction_lineage.proof(receipt)}" if digest else ""))
+
         def _fmt(ts):
-            return [render_turn(t, tainted=tainted_history) for t in ts]
+            return [(f"{REFERENCE_ONLY}\n" if summarises and not tainted_history and t.get("synthetic_summary") else "")
+                    + render_turn(t, tainted=tainted_history) for t in ts]
 
         if result["compressed"] and result["summary"]:
             rendered = "\n".join(_fmt(result.get("kept_first", []))
-                             + [render_summary(result["summary"], tainted=tainted_history)]
+                             + [render_summary(result["summary"], tainted=tainted_history, reference=summarises)]
                              + _fmt(result["kept"]))
         else:
             rendered = "\n".join(_fmt(result["kept"]))
         if staged:
             from .route_compaction import HistoryStage
-            return HistoryStage(rendered, publish)
+            return HistoryStage(rendered, publish, after=told)
         publish()
+        await told()
         return rendered
 
     async def _shared_route_plan(self, agent_ids, text, context, plugin_block, recall_block, runtime_block, *, stream=False):
@@ -7066,19 +8498,10 @@ class Orchestrator:
 
         last_n = self.get_setting("memory.context_window", 6)
         def prior(value):
-            if not stream:
-                return value
-            entry = f"[user]: {text}"
-            if value == entry:
-                return ""
-            return value[:-len(entry)-1] if value.endswith("\n" + entry) else value
+            return self._without_current_message(value, text)
 
         history = prior(await self._history_for_prompt(last_n, raw=True))
         rows = await self.memory.get_history(self.session_id, last_n)
-        if self.session_id in getattr(getattr(self.memory, "conversation", None), "foreign_origins", {}) and rows and rows[-1].get("role") == "user" and rows[-1].get("content") == text:
-            from .foreign_history import render_turn
-            last = render_turn(rows[-1], tainted=True)
-            history = history[:-len(last)-1] if history.endswith("\n" + last) else ("" if history == last else history)
         snapshot = prompt_clock.get()
         instance = snapshot.instance_id if snapshot is not None else ""
         async def build(value):
@@ -7090,21 +8513,22 @@ class Orchestrator:
                 # H326: stream or not, the same prompt context (skills index and carry).
                 prompt = self._build_agent_prompt(agent, enriched, context)
                 if stream:
-                    checkpoint = self.checkpoints.load(aid, self.session_id)
-                    if checkpoint:
-                        prompt = f"[RESUMED FROM CHECKPOINT]\n{checkpoint['prompt']}\n---\n{prompt}"
+                    prompt = self._resumed_prompt(self.checkpoints.load(aid, self.session_id), text, prompt)
                 system = render_snapshot(append_reply_language(
                     _system_prompt_of(agent), (context or {}).get("_reply_language")), prompt_clock.get())
                 overhead = max(0, estimate_tokens(prompt) - estimate_tokens(value)) + estimate_tokens(system) + 64
                 # The accepted rebuild may add the second clock line after planning.
-                runtime = getattr(agent, "tool_runtime", None)
+                runtime, tools = getattr(agent, "tool_runtime", None), 0
                 if runtime is not None:
                     # A conservative superset: profile filtering can only remove tools.
-                    overhead += estimate_tokens(json.dumps(runtime._server.tools()))
+                    tools = estimate_tokens(json.dumps(runtime._server.tools()))
+                    overhead += tools
                     guidance_budget = getattr(runtime, "guidance_budget_tokens", None)
                     if callable(guidance_budget):
                         overhead += guidance_budget(aid)
-                prompts[aid] = (prompt, overhead, enriched, runtime is not None)
+                def not_offered(backend, runtime=runtime, tools=tools, aid=aid):
+                    return 0 if runtime is None or runtime.can_run(backend, agent_id=aid) else tools
+                prompts[aid] = (prompt, overhead, enriched, runtime is not None, not_offered)
             return prompts
 
         async def stage(budget, routes):
@@ -7121,11 +8545,15 @@ class Orchestrator:
                 if current != rows:
                     raise RouteRefused()
                 result.publish()
-            return HistoryStage(prior(result.text), accept)
+            return HistoryStage(prior(result.text), accept, after=result.after)
 
         planned = await plan_shared(history, self.llm_router, build, stage,
             lambda aid, route: self._agent_gen_params(self.agents[aid], route), self.session_id)
-        return replace(planned, anchor_rows=tuple(rows), instance=instance)
+        from . import context_engines
+
+        # H434: only the default engine sends exactly these rows, so only its request measures them.
+        measured = instance if context_engines.chosen(self) == context_engines.DEFAULT else ""
+        return replace(planned, anchor_rows=tuple(rows), instance=measured)
 
     @staticmethod
     def _split_prompt_history(history_text: str) -> tuple[str, ...]:
@@ -7160,25 +8588,51 @@ class Orchestrator:
         """
         history_text = await self._history_for_prompt(last_n)
         if current_user_text is not None:
-            sid = self.session_id if "_session_id_default" in self.__dict__ else None
-            if sid in getattr(
-                    getattr(getattr(self, "memory", None), "conversation", None), "foreign_origins", {}):
-                from .foreign_history import render_turn
-                current_entry = render_turn({"role": "user", "content": current_user_text}, tainted=True)
-            else:
-                current_entry = f"[user]: {current_user_text}"
-            if history_text == current_entry:
-                history_text = ""
-            else:
-                suffix = f"\n{current_entry}"
-                if history_text.endswith(suffix):
-                    history_text = history_text[: -len(suffix)]
+            history_text = self._without_current_message(history_text, current_user_text)
         return history_text, self._split_prompt_history(history_text)
+
+    def _without_current_message(self, history: str, text: str) -> str:
+        """Rendered history without *text* at its end.
+
+        A message is saved before its prompt is built, and the prompt ends with it: as the
+        last line of the history it would be there twice (D44). The same message sent just
+        before and never answered (the hub stopped in the middle) is the same request, so it
+        goes as well. Anything with a reply after it stays. The history holds the message
+        without its credentials (H495)."""
+        text = scrub_stored_text(text)
+        sid = self.session_id if "_session_id_default" in self.__dict__ else None
+        if sid in getattr(getattr(getattr(self, "memory", None), "conversation", None), "foreign_origins", {}):
+            from .foreign_history import render_turn
+            entry = render_turn({"role": "user", "content": text}, tainted=True)
+        else:
+            entry = f"[user]: {text}"
+        while history:
+            shorter = session_runtime.without_current(history, text)
+            if shorter is None:
+                if history == entry:
+                    return ""
+                if not history.endswith(f"\n{entry}"):
+                    break
+                shorter = history[:-len(entry) - 1]
+            history = shorter
+        return history
+
+    @staticmethod
+    def _resumed_prompt(checkpoint: Optional[dict], text: str, prompt: str) -> str:
+        """*prompt* after the one an interrupted turn left behind, unless that turn was asked
+        the same thing: then *prompt* already holds the request and its history. The request
+        is the whole last message of a prompt, with or without the time it was sent (H076)."""
+        same = (r"(?:User said: |\nUser: |\n\n)" + re.escape(text)
+                + r"(?:\n\n\[This message was sent: [^\]\n]*\])?\nRespond as ")
+        if not checkpoint or re.search(same, checkpoint["prompt"]):
+            return prompt
+        return f"[RESUMED FROM CHECKPOINT]\n{checkpoint['prompt']}\n---\n{prompt}"
 
     async def _call_agents_parallel(
         self, agent_ids: list[str], text: str, context: dict, plugin_data: dict = None
     ) -> dict[str, str]:
         from .route_compaction import planning_scope
+        Orchestrator._note_turn_agents(self, agent_ids)             # H379
         with planning_scope(self.session_id, enabled=bool(self.get_setting("memory.context_compression", False))):
             return await self._call_agents_parallel_prepared(agent_ids, text, context, plugin_data)
 
@@ -7188,15 +8642,25 @@ class Orchestrator:
         # CDX-3: honor memory.context_window like the main per-agent path (:850);
         # was a hard-coded 6, so changing the setting silently left this tail behind.
         managed = self.get_setting("memory.context_compression", False)
-        history = "" if managed else await self._history_for_prompt(
-            self.get_setting("memory.context_window", 6))
+        history = "" if managed else self._without_current_message(
+            await self._history_for_prompt(self.get_setting("memory.context_window", 6)), text)
         plugin_block = self._format_plugin_data(plugin_data or {})
         recall_block = "" if prepared_plan is not None else await self._recall_block(text)
         runtime_block = self._runtime_state_block() + self._language_block() + self._data_grounding_block(plugin_data or {})
         valid_ids = [aid for aid in agent_ids if aid in self.agents]
         plan = prepared_plan
         if plan is None and managed and valid_ids:
-            plan = await self._shared_route_plan(valid_ids, text, context, plugin_block, recall_block, runtime_block)
+            try:
+                plan = await self._shared_route_plan(valid_ids, text, context, plugin_block, recall_block,
+                                                     runtime_block)
+            except LocalBackendUnavailableError as exc:
+                record_runtime_stop("generation_failed")
+                self._last_timeout_floor, self._last_models = {}, {}
+                self._last_routes, self._last_latencies = {}, {}
+                for aid in valid_ids:
+                    record_agent_observation(aid, "unavailable")
+                log_error(logger, E_LLM_BACKEND_MISSING, backend="route-plan")
+                return dict.fromkeys(valid_ids, exc.public_reply)
         if plan is not None:
             history = plan.history
         clock_snapshot = prompt_clock.get()
@@ -7209,11 +8673,14 @@ class Orchestrator:
         # reached an agent leaves the map empty — `_record_interactions` then meters
         # that agent as unpriced instead of at some other turn's model.
         self._last_models = {}
+        self._last_endpoints = {}
 
         from .llm.local_fallback import fallback_models
         from .llm.usage_context import observer_scope
 
         reported_usage = {}
+        fallback_routes: dict[str, str] = {}   # H374: the route that really served an agent
+        selected_routes: dict[str, str] = {}   # what the router answered before the agent's request
 
         async def _run_agent(agent_id: str) -> tuple[str, str, float, str]:
             prepared = plan.routes[agent_id] if plan is not None else None
@@ -7253,6 +8720,8 @@ class Orchestrator:
             # "unknowable", the same signal `_route_for_agent` reports; leaving the
             # entry blank makes the meter say unpriced rather than free.
             self._last_models[agent_id] = model if route_name else ""
+            self._last_endpoints[agent_id] = billed_by(timeout_backend) if route_name else None
+            selected_routes[agent_id] = route_name
             # A per-agent copy: the tool loop reads its wall clock from here, and the
             # shared turn context must not carry one agent's budget into another's.
             agent_context = prompt_context
@@ -7270,17 +8739,29 @@ class Orchestrator:
             try:
                 with fallback_models() as alternatives, observer_scope(meter):
                     from .restart_runtime import runtime_for
+                    from .trajectory import time_limit
 
-                    resp = await asyncio.wait_for(
-                        runtime_for(self).bind_child_operation(
-                            lambda: self.agents[agent_id].process(enriched_text, agent_context,
-                            **({"prepared": prepared} if prepared is not None else {}))),
-                        timeout=seconds,
-                    )
-                if agent_id in alternatives:
-                    self._last_models[agent_id] = alternatives[agent_id]
+                    resp = None
+                    try:
+                        with time_limit(seconds):
+                            resp = await asyncio.wait_for(
+                                runtime_for(self).bind_child_operation(
+                                    lambda: self.agents[agent_id].process(enriched_text, agent_context,
+                                    **({"prepared": prepared} if prepared is not None else {}))),
+                                timeout=seconds,
+                            )
+                    finally:   # a turn that ran out of time or failed still used these models
+                        if agent_id in alternatives:
+                            self._last_models[agent_id] = alternatives[agent_id].model
+                            self._last_endpoints[agent_id] = None
+                            fallback_routes[agent_id] = alternatives[agent_id].route
+                        self._note_model_calls(
+                            agent_id, alternatives.get(agent_id), self._last_models[agent_id], route_name,
+                            reported_usage.get(agent_id), resp,
+                            endpoint=billed_by(timeout_backend) if route_name else None)
                 if isinstance(resp, str) and resp.strip():
-                    if (resp in (LOCAL_SELECTION_UNAVAILABLE_REPLY, CLOUD_SELECTION_UNAVAILABLE_REPLY)
+                    if (resp in (LOCAL_SELECTION_UNAVAILABLE_REPLY, CLOUD_SELECTION_UNAVAILABLE_REPLY,
+                                 *BANK_FIGURES_REPLIES)
                             or resp.startswith(f"[{agent_id} no LLM backend]")):
                         record_agent_observation(agent_id, "unavailable")
                     elif is_backend_failure_reply(resp.lstrip()):
@@ -7303,13 +8784,19 @@ class Orchestrator:
                 else:
                     reply = f"[{agent_id} timeout]"
                 return agent_id, reply, 0.0, current_action_origin()
-            except CompactionClockRefused:
+            except CompactionClockRefused as exc:
+                await compaction_lineage.refuse(self, exc, self.session_id, agent=agent_id)
                 record_runtime_stop("context_refused")
                 record_agent_observation(agent_id, "refused")
                 return agent_id, CONTEXT_REFUSED_REPLY, 0.0, current_action_origin()
+            except (ReasoningEffortRefused, DailyLimitRefused) as e:     # H364, H370: the owner's choice, not a failure
+                record_runtime_stop("generation_refused")
+                record_agent_observation(agent_id, "refused")
+                return agent_id, e.reply(), 0.0, current_action_origin()
             except Exception as e:
                 record_runtime_stop("generation_failed")
                 record_agent_observation(agent_id, "failed")
+                record_failed_call(raised_failure(e))
                 self.agents[agent_id]._record_failure(str(e))
                 log_error(logger, E_INTERNAL_UNEXPECTED, component=f"agent:{agent_id}", detail=str(e))
                 # First-run UX: "no model loaded" is the single most common failure,
@@ -7365,7 +8852,10 @@ class Orchestrator:
         for agent_id, resp, latency, _origin in results_list:
             results[agent_id] = resp
             self._last_latencies[agent_id] = latency
-            route = plan.routes[agent_id].route if plan is not None else self._route_for_agent(agent_id, text)
+            # Not asked again after the turn: by then this turn's own cost can have reached the daily cap, and
+            # the router answers with the local fallback for a reply that a cloud model was paid for.
+            route = fallback_routes.get(agent_id) or selected_routes.get(agent_id) or (
+                "" if agent_id in selected_routes else self._route_for_agent(agent_id, text))
             if route:
                 self._last_routes[agent_id] = route
         return results
@@ -7402,13 +8892,30 @@ class Orchestrator:
         in_character = bool(cog is not None and cog.sub_enabled("honesty_enabled"))
         block = self._chat_outcome_block()
         if block:
+            from .llm.auxiliary_routes import turn_sources_mixed
+
+            turn_sources_mixed()    # H379; the owner's own answers to cards, so not H066
             responses = dict(responses)
             # Retain actual contributor IDs so SEC-B1's local synthesis floor stands.
             for aid, response in responses.items():
                 if aid != "jarvis" and response:
                     responses[aid] = f"{response}\n\n{block}"
                     break
-        return await jarvis.synthesize(responses, intent, in_character=in_character)
+        from .cost_tracker import _route_locality
+        from .llm.fallback_settings import local_fallbacks
+        from .llm.local_fallback import merge_meter
+
+        # H374: a cloud row may not join what a local model wrote. A route nobody recorded
+        # counts as local.
+        routes = getattr(self, "_last_routes", {})
+        local_work = bool(local_fallbacks()) and any(
+            _route_locality(routes.get(aid, "")) != "cloud" for aid, reply in responses.items() if reply)
+        with merge_meter() as calls:
+            try:
+                return await jarvis.synthesize(responses, intent, in_character=in_character,
+                                               **({"local_work": True} if local_work else {}))
+            finally:
+                self._last_merge_calls = calls
 
     async def run_heartbeat(self, agent_id: str) -> Optional[str]:
         # 0.62: a system profile with background_autonomy=False (gaming/multimedia)
@@ -7418,11 +8925,15 @@ class Orchestrator:
         from .system_profiles import active_posture
         if not active_posture().get("background_autonomy", True):
             return None
+        if not agent_overrides.is_on(self, agent_id, "heartbeat"):   # H260
+            logger.debug("heartbeat skipped: %s is turned off", agent_id)
+            return None
         agent = self.agents.get(agent_id)
         if agent and agent.has_heartbeat:
             if agent._heartbeat_config is None:
                 agent._heartbeat_config = self.heartbeat_scheduler._heartbeat_configs.get(agent_id, {})
-            return await agent.run_heartbeat(orchestrator=self)
+            with through_door("heartbeat"):      # H676: nobody is there to answer an approval
+                return await agent.run_heartbeat(orchestrator=self)
         return None
 
     def promote_bench_agent(self, bench_id: str) -> bool:
@@ -7458,7 +8969,7 @@ class Orchestrator:
 
         agent_dict = {
             "name": name,
-            "model": "google/gemma-4-31b-a4b",
+            "model": DEFAULT_AGENT_MODEL,
             "heartbeat": False,
             "channel": "web-dashboard",
             "plugins": [],
@@ -7518,13 +9029,159 @@ class Orchestrator:
         logger.info(f"retire_live_agent: {agent_id} is no longer live")
         return agent
 
+    def _wire_fact_memory(self) -> None:
+        """H447 — recall reads the fact timeline, and the entity index knows a name the owner
+        merged into another."""
+        facts = getattr(self, "bitemporal", None)
+        self.memory.facts = facts
+        entities = getattr(self, "entities", None)
+        if facts is not None and entities is not None:
+            entities.resolver = facts.resolve
+        updater = getattr(self, "kg_updater", None)
+        if updater is None:
+            return
+        graph, edits = self.memory.graph, self.memory.graph_edits
+        behind = edits.started(graph, self.memory.graph_was_empty)
+        updater.followed = edits.followed
+        if not keeps_its_own_data(graph):
+            updater.redraw()                     # H432: the default map starts empty, the timeline does not
+        elif behind:
+            try:
+                caught_up = updater.catch_up()
+            except Exception:
+                logger.warning("the facts Neo4j missed could not be compared", exc_info=True)
+                caught_up = False
+            if caught_up:
+                edits.caught_up()
+            else:
+                logger.warning("Neo4j does not hold every fact learned without it; the next start tries again")
+
+    def _answer_tokens(self, agent_id: str, resp: str, text: str) -> tuple:
+        """``(usage, what of it can be billed or None, input, output, cached tokens)`` of one answer."""
+        cached_prefix = getattr(self, "_last_cached_tokens", {}).get(agent_id, 0)
+        # H363: a provider that told us what the turn cost outranks every
+        # estimate below. Before this the meter had no way to hear it — the
+        # Anthropic client never read `usage` and Gemini's is dropped in
+        # `_extract_text` — so `cached` was a rate no cloud route could earn.
+        observed = getattr(self, "_last_reported_usage", {}).get(agent_id)
+        reported = _billable_from_usage(observed)
+        incomplete = getattr(observed, "counts_complete", None) is False
+        if reported is not None:
+            input_tokens, output_tokens = reported[:2]
+        else:
+            input_tokens = (getattr(self, "_last_prompt_tokens", {}).get(agent_id)
+                            or estimate_tokens(text))
+            output_tokens = estimate_tokens(resp)
+            if incomplete:
+                known_input = sum(getattr(observed, key, 0) for key in
+                                  ("input_tokens", "cache_read", "cache_write"))
+                input_tokens = max(input_tokens, known_input)
+                output_tokens = max(output_tokens, observed.output_tokens)
+        cached_tokens = (reported[2] if reported is not None
+                         else 0 if incomplete else cached_prefix)
+        return observed, reported, input_tokens, output_tokens, cached_tokens
+
+    def _turn_bill(self, text: str, responses: dict, synthesized: str, route_name: str = "") -> dict[str, list[dict]]:
+        """The cost rows of a finished turn, not written yet: ``{agent: rows}``, and under ``""`` those
+        of the models that joined the answers. Takes the calls off the turn."""
+        bill: dict[str, list[dict]] = {}
+        for agent_id, resp in responses.items():
+            if agent_id not in self.agents or not resp:
+                continue
+            try:
+                bill[agent_id] = Orchestrator._answer_rows(self, agent_id, resp, text, route_name)
+            except Exception:
+                logger.debug("cost record skipped", exc_info=True)
+        # H374: a cloud model that joined the answers is a paid call of this turn too.
+        try:
+            merged, self._last_merge_calls = getattr(self, "_last_merge_calls", ()), []
+            if merged:
+                bill[""] = Orchestrator._model_call_rows(
+                    self, "jarvis", merged, estimate_tokens(text), estimate_tokens(synthesized))
+        except Exception:
+            logger.debug("cost record of the joined answer skipped", exc_info=True)
+        return bill
+
+    def _answer_rows(self, agent_id: str, resp: str, text: str, route_name: str) -> list[dict]:
+        # ADV-078: feed the cost meter. GET /api/cost, /api/analytics/cost and
+        # /api/admin/apm all read cost_tracker and NOTHING wrote to it, so every
+        # one of them rendered a confident 0.00 forever. This is the natural
+        # producer: `_answer_tokens` has the counts.
+        #
+        # 2026-09-18: the model came from the wrong place. This used to pass
+        # `configured_model or agent_route or "default"`, and `AgentConfig.model`
+        # defaults to DEFAULT_AGENT_MODEL while not one of the 18 agents in
+        # agents/_system/agents.yaml declares a `model` — so the first term was
+        # ALWAYS truthy, the two fallbacks were dead code, and every cloud turn
+        # priced at the local rate of $0.00. The meter was fed and still read
+        # zero. `agent_route` would not have saved it either: it is a route NAME
+        # ("cloud", "cloud-flash"), which matches no price row, and pricing one
+        # through the model table landed on the $3/$15 default — 4x over the real
+        # Flash rate. `_last_models` carries the id the router actually bound.
+        #
+        # When the router could not tell us, we say so: UNPRICED_MODEL counts the
+        # tokens and keeps the dollars out, because an honest "unknown" beats a
+        # confident wrong figure. A local route still prices at a measured zero.
+        from agents.core import cost_tracker
+
+        served = getattr(self, "_last_model_calls", {}).pop(agent_id, None) or ()
+        failed = _is_failed_agent_reply(agent_id, resp)
+        unanswered = [row for row in served if failed and _uncounted_cloud_call(row)]
+        bill = []
+        if unanswered:
+            # H370: a cloud call that failed or was held gets no invented price. What it may
+            # have cost is set aside per request (``llm/cloud_ledger``).
+            served = [row for row in served if row not in unanswered]
+            bill.append({"agent_name": agent_id, "unanswered": len(unanswered), "model": unanswered[-1].model,
+                         "held": resp.startswith(DailyLimitRefused.PREFIX), "purpose": "turn",
+                         "session_id": Orchestrator._review_key(getattr(self, "session_id", None))})
+        if served:
+            # H374: several models may have served this agent; a free one that
+            # finished must not hide what a paid one cost, nor the other way round.
+            bill.extend(Orchestrator._model_call_rows(
+                self, agent_id, served,
+                getattr(self, "_last_prompt_tokens", {}).get(agent_id) or estimate_tokens(text),
+                estimate_tokens(resp)))
+        if bill:
+            return bill
+        observed, reported, inputs, outputs, _cached = Orchestrator._answer_tokens(self, agent_id, resp, text)
+        return [{
+            "agent_name": agent_id, "input_tokens": inputs, "output_tokens": outputs,
+            "model": getattr(self, "_last_models", {}).get(agent_id) or cost_tracker.UNPRICED_MODEL,
+            "provider_usage": reported is not None,
+            "endpoint": getattr(self, "_last_endpoints", {}).get(agent_id),
+            "requests": getattr(observed, "each", ()),
+            # The route decides whether money moved; the id cannot. A paid
+            # OpenRouter id like "deepseek/deepseek-chat" reads exactly like
+            # an Ollama tag, and pricing the local families on the string
+            # alone metered a whole provider class at a measured $0.00.
+            "route": getattr(self, "_last_routes", {}).get(agent_id) or route_name or "",
+            # H403: the conversation this turn served, under the key its
+            # background review records under, so what a session cost —
+            # reviews included — is one row.
+            "session_id": Orchestrator._review_key(getattr(self, "session_id", None)), "purpose": "turn",
+        }]
+
     def _record_interactions(self, text: str, responses: dict, synthesized: str, route_name: str = "", channel: str = "web"):
         # G12 review: a turn that is not the owner's own word (a guest, an inbound channel,
-        # an untrusted read — H443's predicate) writes nothing into the owner's entity index,
-        # knowledge graph or learning ledger text. Its metrics (latency, tokens, cost) are
-        # still recorded, without the words.
-        untrusted = _turn_is_untrusted()
-        text_for_memory = "" if untrusted else text
+        # an untrusted read — H443's predicate), or that runs in a conversation such text
+        # entered earlier, writes nothing into the owner's entity index, knowledge graph or
+        # learning ledger text on its own: the names and relations it mentions wait for the
+        # owner. Its metrics (latency, tokens, cost) are still recorded, without the words.
+        untrusted = _turn_is_untrusted() or not Orchestrator.conversation_clean(self)
+        text_for_memory = text
+        if text_for_memory:
+            # H424: with memory.write_approval on, what the turn names waits for the owner.
+            # H443: an untrusted turn's or conversation's names wait whatever the switch says.
+            from .learning.held_writes import hold_turn_index
+            if hold_turn_index(self, text_for_memory, str(getattr(self, "session_id", "") or ""),
+                               tainted=untrusted) or untrusted:
+                text_for_memory = ""
+        bill = (turn_meter() or {}).pop("_turn_bill", None)
+        if bill is None:                # not a turn of the pipeline: nobody has billed it
+            bill = {name: Orchestrator._write_call_rows(rows)
+                    for name, rows in Orchestrator._turn_bill(self, text, responses, synthesized, route_name).items()}
+        self._last_metered_calls = {}
         # H8.1b: index named entities from the user's turn (best-effort, offline).
         if getattr(self, "entities", None) is not None and text_for_memory:
             try:
@@ -7551,27 +9208,7 @@ class Orchestrator:
                 # Prefer THIS agent's route over the turn-level scalar, which is computed
                 # from target_agents[0] and is only right for the primary responder.
                 agent_route = getattr(self, "_last_routes", {}).get(agent_id) or route_name
-                cached_prefix = getattr(self, "_last_cached_tokens", {}).get(agent_id, 0)
-                # H363: a provider that told us what the turn cost outranks every
-                # estimate below. Before this the meter had no way to hear it — the
-                # Anthropic client never read `usage` and Gemini's is dropped in
-                # `_extract_text` — so `cached` was a rate no cloud route could earn.
-                observed = getattr(self, "_last_reported_usage", {}).get(agent_id)
-                reported = _billable_from_usage(observed)
-                incomplete = getattr(observed, "counts_complete", None) is False
-                if reported is not None:
-                    input_tokens, output_tokens = reported[:2]
-                else:
-                    input_tokens = (getattr(self, "_last_prompt_tokens", {}).get(agent_id)
-                                    or estimate_tokens(text))
-                    output_tokens = estimate_tokens(resp)
-                    if incomplete:
-                        known_input = sum(getattr(observed, key, 0) for key in
-                                          ("input_tokens", "cache_read", "cache_write"))
-                        input_tokens = max(input_tokens, known_input)
-                        output_tokens = max(output_tokens, observed.output_tokens)
-                cached_tokens = (reported[2] if reported is not None
-                                 else 0 if incomplete else cached_prefix)
+                reported, input_tokens, output_tokens, cached_tokens = Orchestrator._answer_tokens(self, agent_id, resp, text)[1:]
                 metadata = {
                     # CDX-2: record the real origin (web/telegram/voice/
                     # autonomy/…) instead of always "web", so the %-local/cloud
@@ -7609,46 +9246,11 @@ class Orchestrator:
                     output_length=len(resp),
                     model=configured_model,
                 )
-                # ADV-078: feed the cost meter. GET /api/cost, /api/analytics/cost and
-                # /api/admin/apm all read cost_tracker and NOTHING wrote to it, so every
-                # one of them rendered a confident 0.00 forever. This is the natural
-                # producer: the token counts are already in `metadata` above.
-                #
-                # 2026-09-18: the model came from the wrong place. This used to pass
-                # `configured_model or agent_route or "default"`, and `AgentConfig.model`
-                # defaults to "google/gemma-4-31b-a4b" while not one of the 18 agents in
-                # agents/_system/agents.yaml declares a `model` — so the first term was
-                # ALWAYS truthy, the two fallbacks were dead code, and every cloud turn
-                # priced at the local rate of $0.00. The meter was fed and still read
-                # zero. `agent_route` would not have saved it either: it is a route NAME
-                # ("cloud", "cloud-flash"), which matches no price row, and pricing one
-                # through the model table landed on the $3/$15 default — 4x over the real
-                # Flash rate. `_last_models` carries the id the router actually bound.
-                #
-                # When the router could not tell us, we say so: UNPRICED_MODEL counts the
-                # tokens and keeps the dollars out, because an honest "unknown" beats a
-                # confident wrong figure. A local route still prices at a measured zero.
-                try:
-                    from agents.core import cost_tracker
-                    routed_model = getattr(self, "_last_models", {}).get(agent_id) or ""
-                    cost_tracker.record(
-                        agent_id,
-                        metadata["input_tokens"],
-                        metadata["output_tokens"],
-                        model=routed_model or cost_tracker.UNPRICED_MODEL,
-                        provider_usage=reported is not None,
-                        # The route decides whether money moved; the id cannot. A paid
-                        # OpenRouter id like "deepseek/deepseek-chat" reads exactly like
-                        # an Ollama tag, and pricing the local families on the string
-                        # alone metered a whole provider class at a measured $0.00.
-                        route=agent_route or "",
-                        # H403: the conversation this turn served, under the key its
-                        # background review records under, so what a session cost —
-                        # reviews included — is one row.
-                        session_id=Orchestrator._review_key(getattr(self, "session_id", None)), purpose="turn",
-                    )
-                except Exception:
-                    logger.debug("cost record skipped", exc_info=True)
+                # H426: a turn wrote its bill before this (``_queue_bill``); this only reads it.
+                metered = bill.get(agent_id)
+                # A call the ledger did not take is a call without a known price, not a free one.
+                self._last_metered_calls[agent_id] = metered = metered or _unmetered_call(
+                    metadata["input_tokens"], metadata["output_tokens"])
                 # H10.17: append to the per-agent run-history timeline.
                 if getattr(self, "run_history", None) is not None:
                     try:
@@ -7658,6 +9260,8 @@ class Orchestrator:
                             output_text=resp,
                             latency_ms=latency * 1000,
                             ok=success,
+                            cost=metered["cost_usd"],
+                            priced=metered["priced"],
                             route=agent_route,
                         )
                     except Exception:
@@ -7670,6 +9274,14 @@ class Orchestrator:
                         old_cfg = dict(agent.config)
                         old_cfg["tier"] = target
                         agent.config = old_cfg
+
+        # H374: a cloud model that joined the answers is a paid call of this turn too.
+        if joined := bill.get(""):
+            # What a page says the turn cost includes it.
+            own = self._last_metered_calls.get("jarvis")
+            self._last_metered_calls["jarvis"] = (
+                {**_joined_metered(own, joined), "model": own["model"], "locality": own["locality"]}
+                if own else joined)
 
         # Auto-promotion: only when learning.auto_promote is ON (default OFF).
         if self.get_setting("learning.auto_promote", False):
@@ -7787,10 +9399,33 @@ class Orchestrator:
         extensions are told the old one ended and the new one began — ids only, in
         that order, and after the checkpoint is safely on disk.
         """
-        from .extensions.events import EXTENSION_EVENTS
+        # H426: one boundary at a time. The conversation that ends is closed behind its last
+        # turn's records, and only then does the next one begin.
+        async with self.__dict__.setdefault("_session_boundary", asyncio.Lock()):
+            return await Orchestrator._cross_session_boundary(self, session_id)
 
-        await self._flush_checkpoint()
+    async def _cross_session_boundary(self, session_id: str | None) -> str:
+        from . import after_turn
+        from .extensions.events import EXTENSION_EVENTS
+        from .memory.persist_lane import SETTLE_BUDGET
+
         previous = self.session_id
+        ending = getattr(self, "_session_id_default", None) or previous
+
+        async def close():
+            if (getattr(self, "_session_id_default", None) or previous) == ending:
+                await self._flush_checkpoint()
+            else:           # it took too long to wait for: the hub is on the next one by now
+                await asyncio.to_thread(self.checkpoints.save, self, ending)
+
+        conversation = getattr(self.memory, "conversation", None)
+        saved = getattr(conversation, "settled", None)
+        closing = after_turn.queue_of(self).submit(
+            previous, [("closing checkpoint", close)],
+            first=functools.partial(saved, previous, None) if previous and callable(saved) else None)
+        await asyncio.wait({closing}, timeout=SETTLE_BUDGET)
+        if not closing.done():
+            logger.warning("the conversation that ends is still being saved; the new one starts without waiting longer")
         if session_id is not None:
             from .memory.persistence import load_memory_snapshot, memory_dir
             from .validation import is_valid_session_id
@@ -7804,7 +9439,7 @@ class Orchestrator:
         capture_created_session(sid, current_instance(getattr(self, "checkpoints", None), sid))
         conversation = getattr(self.memory, "conversation", None)
         if session_id is not None and getattr(conversation, "persist", False):
-            conversation._save_snapshot(sid)
+            await asyncio.to_thread(conversation._save_snapshot, sid)
             snapshot = load_memory_snapshot(sid)
             if snapshot.get("session_id") != sid or snapshot.get("turns") != []:
                 raise OSError("new session transcript could not be saved")
@@ -7837,6 +9472,10 @@ class Orchestrator:
         from agents.core.lifecycle_budget import CLOSE_STEP_BUDGET, TASK_CANCEL_BUDGET, bounded, wait_task
 
         await bounded(self._flush_checkpoint(), CLOSE_STEP_BUDGET, "checkpoint flush")
+        # H459: whoever starts the hub for its next job is told the time once more.
+        wake = getattr(getattr(self, "jobs", None), "wake", None)
+        if wake is not None:
+            await bounded(asyncio.to_thread(wake.settle, stopping=True), CLOSE_STEP_BUDGET, "wake-up for the next job")
         cache_tasks = getattr(self, "_cache_tasks", None)
         if cache_tasks:
             for task in tuple(cache_tasks):
@@ -7848,6 +9487,9 @@ class Orchestrator:
         summary_holds = getattr(self, "_summary_holds", None)
         if summary_holds is not None:
             await summary_holds.aclose(TASK_CANCEL_BUDGET)   # H674: deferred summaries
+        fact_checkpoint = getattr(self, "_facts_before_compaction", None)
+        if fact_checkpoint is not None:
+            await fact_checkpoint.aclose(TASK_CANCEL_BUDGET)   # H427: older messages being read
         router = getattr(self, "llm_router", None)
         if router is not None:
             await bounded(router.aclose(), CLOSE_STEP_BUDGET, "LLM router close")
@@ -7860,6 +9502,10 @@ class Orchestrator:
         close_all = getattr(mcp, "close_all", None)
         if close_all is not None:
             await bounded(close_all(), CLOSE_STEP_BUDGET, "MCP session close")
+        # H302: no program that was started in the background outlives the hub that holds its output.
+        end_programs = getattr(getattr(self, "processes", None), "shutdown", None)
+        if end_programs is not None:
+            await bounded(end_programs(), CLOSE_STEP_BUDGET, "background program stop")
         # Close the autonomy sqlite queue connection.
         queue = getattr(self, "autonomy_queue", None)
         queue_close = getattr(queue, "close", None)
@@ -7878,6 +9524,10 @@ class Orchestrator:
         from . import http_client as _http_client
 
         await bounded(_http_client.close_all(), CLOSE_STEP_BUDGET, "plugin HTTP client close")
+        # AUD-18: the vector store's client (Qdrant).
+        vectors_close = getattr(getattr(self, "memory", None), "close_vectors", None)
+        if vectors_close is not None:
+            await bounded(vectors_close(), CLOSE_STEP_BUDGET, "vector store close")
         # AUD-18: close channel transports that hold a long-lived client (e.g. the
         # Telegram httpx client). Only the async `aclose` convention is honored;
         # best-effort so one channel can't abort the rest of shutdown.

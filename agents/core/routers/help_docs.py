@@ -30,10 +30,13 @@ _ROOT = Path(__file__).resolve().parents[3]
 # slug → (title, path under the install root). Order is the order the HUD lists them.
 DOCS: dict[str, tuple[str, str]] = {
     "user-guide": ("User guide", "docs/USER_GUIDE.md"),
+    "configuration": ("Where every setting and secret lives", "docs/CONFIGURATION.md"),
     "flags": ("Feature flags — what each switch costs", "docs/FLAGS.md"),
     "privacy": ("Privacy", "docs/PRIVACY.md"),
+    "phone-access": ("Nerva from your phone", "docs/PHONE_ACCESS.md"),
+    "skill-authoring": ("Write a skill", "docs/SKILL_AUTHORING.md"),
 }
-MAX_DOC_CHARS = 256_000
+MAX_DOC_CHARS = 400_000      # the longest of them, docs/FLAGS.md, passed 256,000 on 2026-12-24
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")

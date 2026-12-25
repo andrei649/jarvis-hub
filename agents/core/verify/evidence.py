@@ -40,6 +40,9 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from agents.core.persistence.shared_file import one_writer
+from agents.core.security.store_seal import SealedConnection
+
 logger = logging.getLogger("jarvis.verify.evidence")
 
 MAX_EVENTS = 5_000
@@ -122,14 +125,19 @@ def set_db_path(path: Path | None) -> None:
 def _connect() -> sqlite3.Connection:
     path = db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=5)
+    conn = sqlite3.connect(str(path), timeout=5, factory=SealedConnection)
     conn.row_factory = sqlite3.Row
     for ddl in _SCHEMA:
         conn.execute(ddl)
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
-    if "tree" not in cols:     # a ledger written before the fingerprint column
-        conn.execute("ALTER TABLE events ADD COLUMN tree TEXT NOT NULL DEFAULT ''")
+    if not _has_tree(conn):     # a ledger written before the fingerprint column
+        with one_writer(conn):
+            if not _has_tree(conn):
+                conn.execute("ALTER TABLE events ADD COLUMN tree TEXT NOT NULL DEFAULT ''")
     return conn
+
+
+def _has_tree(conn: sqlite3.Connection) -> bool:
+    return "tree" in {row[1] for row in conn.execute("PRAGMA table_info(events)")}
 
 
 # ── the project's file fingerprint ──────────────────────────────────────────
@@ -393,6 +401,32 @@ def record_terminal(task_id: object, args: dict, result: dict, *, audit=None, no
         "exit_code": exit_code, "output_tail": _tail(result), "tree": tree_fingerprint(facts.root),
     }
     return _insert(row, audit)
+
+
+def record_start(record: dict, tail: str, *, audit=None, now: float | None = None, scope=None) -> dict[str, Any] | None:
+    """H023: a program in the background (``environments/processes``) answered on its port, or ended before
+    it did. Recorded when it was started as its project's app, or is the start command of the recipe now; it
+    proves that the project starts and nothing about its tests, so it is never a full check."""
+    from .project import facts_for, load_recipe
+
+    root = record.get("project") or ""
+    if not root:
+        facts = facts_for(record["cwd"], scope)
+        recipe = load_recipe(Path(facts.root))[0] if facts is not None else None
+        if recipe is None or not recipe.start or _tokens(recipe.start) != _tokens(record["command"]):
+            return None
+        root = facts.root
+    with _lock:
+        session = _tasks.pop(record["task_id"], "")
+    answered = bool(record["ready_at"])
+    code = record["exit_code"]
+    return _insert({
+        "created_at": float(now if now is not None else time.time()), "session_id": session, "task_id": record["task_id"],
+        "root": root, "cwd": record["cwd"], "command": record["command"][:1000], "canonical": record["command"][:1000],
+        "kind": "start", "scope": "start", "status": "passed" if answered else "failed",
+        "exit_code": 0 if answered else code if isinstance(code, int) and code else 1,
+        "output_tail": tail[-MAX_OUTPUT_CHARS:], "tree": tree_fingerprint(root),
+    }, audit)
 
 
 def mark_edited(task_id: object, path: object, *, now: float | None = None, scope=None) -> dict[str, Any] | None:

@@ -1,5 +1,6 @@
 import logging
 from ..http_client import PluginHTTPClient
+from ..secret_refs import Configured
 from ..resilience import resilient_call
 from .degradation import degraded
 
@@ -10,6 +11,9 @@ _NEEDS = ["plugins.notion_integration_token", "plugins.notion_database_id"]
 
 
 class CRMSyncPlugin:
+    # H272: written as a reference to a stored secret, it is read there at each use.
+    integration_token = Configured(setting="plugins.notion_integration_token")
+
     def __init__(self, integration_token: str = "", database_id: str = ""):
         self.integration_token = integration_token.strip()
         self.database_id = database_id.strip()

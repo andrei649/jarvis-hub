@@ -34,8 +34,14 @@ Containment, in the same spirit as the file tools:
 * the scan has a wall-clock deadline; either path reports ``truncated`` when a cap
   stopped it.
 
-Guests cannot use this tool. Strictly local owner web turns also search unopened
-imports through the desktop transcript reader and keep the answer private.
+H437 - in the hub the tool has four shapes, told apart by which arguments are set: a
+``query`` searches, a ``session_id`` alone reads that conversation from its start, with
+``around_turn`` it reads the messages around one of them, and no argument at all lists
+conversations. Every shape is paged, under the caller's own authority (``history_search``):
+guests cannot use the tool (a voice turn is one), a strictly local owner web turn also
+reaches unopened imports and keeps the answer private, and any other permitted turn reaches
+saved snapshots only. Unless the turn is bound to this machine, what was said with a
+strictly local agent is held back from it.
 """
 
 from __future__ import annotations
@@ -49,7 +55,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from agents.core.memory import session_index
+from agents.core.memory import local_hold, session_index
 from agents.core.memory.cjk_fts import has_cjk, match_expression, normalize, split_script_boundaries
 from agents.core.memory.persistence import memory_dir
 from agents.core.security.quarantine import detect_injection
@@ -67,6 +73,10 @@ MAX_QUERY_CHARS = 256
 MAX_TERMS = 8
 DEFAULT_LIMIT = 5
 MAX_LIMIT = 20
+#: Messages in a page read around one of them: five on each side.
+WINDOW_LIMIT = 11
+MAX_AROUND_TURN = 1_000_000
+MAX_TIMESTAMP_CHARS = 64
 MAX_SESSIONS = 200
 MAX_SNAPSHOT_BYTES = 8_000_000
 MAX_TURN_CHARS = session_index.MAX_TURN_CHARS
@@ -89,18 +99,25 @@ INPUT_SCHEMA: dict[str, Any] = {
         "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT},
         "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
         "role": {"type": "string", "enum": list(ROLES)},
+        "around_turn": {"type": "integer", "minimum": 0, "maximum": MAX_AROUND_TURN},
+        "around_timestamp": {"type": "string", "minLength": 1, "maxLength": MAX_TIMESTAMP_CHARS},
         "cursor": {"type": "string", "maxLength": 74},
     },
-    "required": ["query"],
     "additionalProperties": False,
 }
 
 DESCRIPTION = (
-    "Search saved conversation text for all query words in one turn. In a strictly local "
-    "owner web chat, this includes unopened imports and returns a private, unsaved reply. "
+    "Find and read past conversations. With query, search saved text for all its words in "
+    "one turn. With session_id alone, read that conversation from the start; add around_turn "
+    "and around_timestamp (a hit's turn and timestamp) to read the messages around it. With no arguments, list conversations. "
     "Pass next_cursor as cursor with the same query and filters to continue. Restart on "
-    "search_changed. Other allowed callers search snapshots only."
+    "search_changed. In a strictly local owner web chat, this includes unopened imports and "
+    "returns a private, unsaved reply. Other allowed callers reach saved snapshots only."
 )
+
+#: On every page for a model that may answer from elsewhere (``history_search``).
+NOT_INCLUDED = ("what was said with a strictly local agent, questions that got no reply, and replies "
+                "that do not record which agents took part")
 
 
 # ── validation ───────────────────────────────────────────────────────────────
@@ -125,8 +142,10 @@ def _terms(query: object) -> list[str]:
 
 def preflight(args: dict) -> Mapping:
     """Shape check shared by the ToolRPC seam and the function itself."""
-    clean: dict[str, Any] = {"query": args.get("query")}
-    _terms(clean["query"])
+    clean: dict[str, Any] = {}
+    if "query" in args:
+        clean["query"] = args["query"]
+        _terms(clean["query"])
     if "limit" in args:
         value = args["limit"]
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -139,12 +158,24 @@ def preflight(args: dict) -> Mapping:
         clean["session_id"] = sid
     if args.get("role") is not None:
         role = args["role"]
-        if role not in ROLES:
+        if role not in ROLES or not {"query", "session_id"} & clean.keys():
             raise ToolRPCValidationError("bad_role")
         clean["role"] = role
+    if args.get("around_turn") is not None:
+        turn = args["around_turn"]
+        if (isinstance(turn, bool) or not isinstance(turn, int) or not 0 <= turn <= MAX_AROUND_TURN
+                or "query" in clean or "session_id" not in clean):
+            raise ToolRPCValidationError("bad_around_turn")
+        clean["around_turn"] = turn
+    if args.get("around_timestamp") is not None:
+        stamp = args["around_timestamp"]
+        if not isinstance(stamp, str) or not 0 < len(stamp) <= MAX_TIMESTAMP_CHARS or "around_turn" not in clean:
+            raise ToolRPCValidationError("bad_around_timestamp")
+        clean["around_timestamp"] = stamp
     if "cursor" in args:
         cursor = args["cursor"]
-        if not isinstance(cursor, str) or not re.fullmatch(CURSOR_PATTERN, cursor):
+        if (not isinstance(cursor, str) or not re.fullmatch(CURSOR_PATTERN, cursor)
+                or "around_turn" in clean):
             raise ToolRPCValidationError("bad_cursor")
         clean["cursor"] = cursor
     return clean
@@ -247,7 +278,7 @@ Ranked = list[tuple[int, int, int, dict]]
 
 def _scan(root: Path, terms: list[str], role: str | None, session_id: str | None, *,
           paths: list[Path] | None = None,
-          deadline: float | None = None) -> tuple[Ranked, int, int, str | None]:
+          deadline: float | None = None, open_only: bool = False) -> tuple[Ranked, int, int, str | None]:
     """The bounded scan of the newest snapshots: the whole answer when there is no FTS5,
     and the index path's answer for the snapshots its sync did not reach (*paths*)."""
     if deadline is None:
@@ -262,23 +293,36 @@ def _scan(root: Path, terms: list[str], role: str | None, session_id: str | None
         if scanned >= MAX_SESSIONS:
             stopped_by = "max_sessions"
             break
-        payload, classification = session_index.read_snapshot(path, MAX_SNAPSHOT_BYTES)
+        payload, classification = session_index.read_history(path, MAX_SNAPSHOT_BYTES)
         if payload is None:
             skipped += classification == "skipped"
             continue
         scanned += 1
+        skipped += payload["partial"]
         try:
             mtime = path.stat().st_mtime_ns
         except OSError:
             mtime = 0
         sid = str(payload.get("session_id"))
+        held = local_hold.held_turns(payload["turns"]) if open_only else None
         for index, turn in enumerate(payload["turns"]):
+            if held is not None and held[index]:
+                continue
             matched = _match_turn(turn, terms, role)
             if matched is None:
                 continue
             score, first, hay = matched
             ranked.append((score, mtime, index, _hit(sid, index, turn, score, first, hay)))
     return ranked, scanned, skipped, stopped_by
+
+
+#: H693 — what a search says about the index: it was in step, it is still being filled (the
+#: rest was read from the saved chats), it was damaged (every match comes from the saved chats
+#: and it is made again), this computer or another program keeps it from being used, or the
+#: words asked for do not need it.
+INDEX_STATES = ("current", "filling", "damaged", "unavailable", "unused")
+#: The states a reader is told about.
+INDEX_TOLD = ("filling", "damaged", "unavailable")
 
 
 def match_for_terms(terms: list[str]) -> str | None:
@@ -300,10 +344,11 @@ def match_for_terms(terms: list[str]) -> str | None:
 
 
 def _search_index(root: Path, terms: list[str], role: str | None,
-                  session_id: str | None) -> tuple[str, Ranked, int, int, str | None] | None:
+                  session_id: str | None, open_only: bool = False,
+                  ) -> tuple[tuple[str, Ranked, int, int, str | None] | None, str]:
     """The FTS5 path: ``(match, ranked, scanned, skipped, stopped_by)``, or None when the
-    index cannot answer (no FTS5, a busy lock, no matchable term, an SQLite error) and the
-    scan must.
+    index cannot answer (no FTS5, a busy lock, no matchable term, an SQLite error, lost rows)
+    and the scan must; and what the index was good for (:data:`INDEX_STATES`).
 
     The sync that brings the index in step is bounded by :data:`MAX_INDEX_SECONDS`: the
     snapshots it did not reach (a first search over a large history) are answered by the
@@ -311,39 +356,48 @@ def _search_index(root: Path, terms: list[str], role: str | None,
     rows, and ``stopped_by="indexing"`` says when even that scan could not cover them."""
     match = match_for_terms(terms)
     if match is None:
-        return None
+        return None, "unused"
     started = time.monotonic()
     try:
         conn = session_index.open_index(root, timeout=INDEX_BUSY_SECONDS)
     except session_index.IndexUnavailable as exc:
         logger.info("session index unavailable, scanning instead: %s", exc)
-        return None
+        return None, "unavailable"
     if conn is None:
-        return None
+        return None, "unused"
+    state = "damaged" if conn.replaced else "current"
     try:
         synced = session_index.sync(conn, root, deadline=started + MAX_INDEX_SECONDS)
+        if session_index.lost_rows(conn):
+            logger.warning("the session index lost rows; scanning instead, and it is made again")
+            session_index.condemn(conn)
+            return None, "damaged"
         rows = conn.execute(
             "SELECT t.stem, t.session_id, t.turn_idx, t.role, t.content, t.ts, t.agent_id, t.media,"
             " s.mtime_ns FROM turn_fts JOIN turns t ON t.id = turn_fts.rowid"
             " JOIN sessions s ON s.stem = t.stem"
             " WHERE turn_fts MATCH ? AND t.role IN ('user','assistant')"
             " AND (? IS NULL OR t.stem = ?) AND (? IS NULL OR t.role = ?)"
+            + (f" AND {session_index.OPEN_TURN}" if open_only else "") +  # nosec B608 - a constant; values bound
             " ORDER BY s.mtime_ns DESC, t.turn_idx DESC, t.session_id DESC LIMIT ?",
             (match, session_id, session_id, role, role, MAX_INDEX_CANDIDATES + 1),
         ).fetchall()
         recorded = conn.execute(
-            "SELECT stem, indexed, digest FROM sessions WHERE ? IS NULL OR stem = ?",
+            "SELECT stem, indexed, digest, partial FROM sessions WHERE ? IS NULL OR stem = ?",
             (session_id, session_id),
         ).fetchall()
     except sqlite3.Error as exc:
         logger.warning("session index query failed (%s); scanning instead", type(exc).__name__)
-        return None
+        if not session_index.is_damage(exc):
+            return None, "unavailable"
+        session_index.condemn(conn)
+        return None, "damaged"
     finally:
         conn.close()
     pending = [stem for stem in synced["pending"] if session_id is None or stem == session_id]
     unsynced = set(pending)
     scanned = sum(1 for row in recorded if row["indexed"] and row["stem"] not in unsynced)
-    skipped = sum(1 for row in recorded if not row["indexed"]
+    skipped = sum(1 for row in recorded if (row["partial"] or not row["indexed"])
                   and row["digest"] != session_index.NON_SESSION_DIGEST
                   and row["stem"] not in unsynced)
     stopped_by = None
@@ -373,30 +427,33 @@ def _search_index(root: Path, terms: list[str], role: str | None,
     if pending:
         extra, extra_scanned, extra_skipped, scan_stop = _scan(
             root, terms, role, session_id, paths=[root / f"{stem}.json" for stem in pending],
-            deadline=started + MAX_SEARCH_SECONDS)
+            deadline=started + MAX_SEARCH_SECONDS, open_only=open_only)
         ranked.extend(extra)
         scanned += extra_scanned
         skipped += extra_skipped
         if scan_stop is not None:
             stopped_by = "indexing"
-    return match, ranked, scanned, skipped, stopped_by
+        state = "filling" if state == "current" else state
+    return (match, ranked, scanned, skipped, stopped_by), state
 
 
-def _ranked_search(clean: Mapping, directory: Path | None) -> tuple[Ranked, dict]:
+def _ranked_search(clean: Mapping, directory: Path | None, *, open_only: bool = False) -> tuple[Ranked, dict]:
     terms = _terms(clean["query"])
     role = clean.get("role")
     root = Path(directory) if directory is not None else memory_dir()
-    indexed = _search_index(root, terms, role, clean.get("session_id"))
+    indexed, state = _search_index(root, terms, role, clean.get("session_id"), open_only)
     if indexed is not None:
         engine = "fts5"
         match, ranked, scanned, skipped, stopped_by = indexed
     else:
         engine, match = "scan", None
-        ranked, scanned, skipped, stopped_by = _scan(root, terms, role, clean.get("session_id"))
+        ranked, scanned, skipped, stopped_by = _scan(root, terms, role, clean.get("session_id"),
+                                                      open_only=open_only)
     ranked.sort(key=lambda row: (row[0], row[1], row[2], row[3]["session_id"]), reverse=True)
     out = {
         "ok": True,
         "engine": engine,
+        "index": state,
         "query": clean["query"],
         "terms": terms,
         "total_matches": len(ranked),
@@ -410,14 +467,18 @@ def _ranked_search(clean: Mapping, directory: Path | None) -> tuple[Ranked, dict
     return ranked, out
 
 
-def owner_candidates(query: str, *, session_id: str | None = None, role: str | None = None) -> dict:
+def owner_candidates(query: str, *, session_id: str | None = None, role: str | None = None,
+                     open_only: bool = False) -> dict:
     """Rank the bounded snapshot pool before the owner route checks readable turns.
 
-    Only the durable transcript reader may supply text to this route.
+    Only the durable transcript reader may supply text to this route. *open_only* leaves held
+    turns (``local_hold``) out here, so that neither a position nor a cap counts them.
     """
-    ranked, result = _ranked_search({"query": query, "session_id": session_id, "role": role}, None)
+    ranked, result = _ranked_search({"query": query, "session_id": session_id, "role": role}, None,
+                                    open_only=open_only)
     return {
         "terms": result["terms"],
+        "index": result["index"],
         "stopped_by": result["stopped_by"] or ("history_unavailable" if result["sessions_skipped"] else None),
         "hits": [{key: hit[key] for key in ("session_id", "turn", "role", "injection_flagged") if key in hit}
                  for _, _, _, hit in ranked],
@@ -450,6 +511,45 @@ def search_sessions(
     if len(ranked) > limit and out["stopped_by"] is None:
         out.update(truncated=True, stopped_by="limit")
     return out
+
+
+async def _page(orch: Any, args: Mapping, *, saved_only: bool, local_reader: bool) -> dict:
+    """One page of the shape *args* ask for, or the reason there is none."""
+    from .history_search import (
+        HistoryUnavailable,
+        SearchChanged,
+        TurnNotFound,
+        list_page,
+        read_page,
+        search_page,
+    )
+
+    session_id, cursor, around = args.get("session_id"), args.get("cursor"), args.get("around_turn")
+    limit = args.get("limit", DEFAULT_LIMIT if around is None else WINDOW_LIMIT)
+    scope = {"saved_only": saved_only, "local_reader": local_reader}
+    try:
+        if "query" in args:
+            page = await search_page(orch, args["query"], limit=limit, cursor=cursor, session_id=session_id,
+                                     role=args.get("role"), for_model=True, **scope)
+        elif session_id is not None:
+            page = await read_page(orch, session_id, limit=limit, cursor=cursor, around_turn=around,
+                                   around_timestamp=args.get("around_timestamp"), role=args.get("role"), **scope)
+        else:
+            page = await list_page(orch, limit=limit, cursor=cursor, **scope)
+    except SearchChanged:
+        return {"ok": False, "reason": "search_changed"}
+    except HistoryUnavailable:
+        return {"ok": False, "reason": "session_unavailable"}
+    except TurnNotFound:
+        return {"ok": False, "reason": "turn_not_found"}
+    except Exception:
+        logger.warning("Retained conversation pages unavailable")
+        return {"ok": False, "reason": "session_search_unavailable"}
+    if not local_reader:
+        # Said on every such page, matching or not: a flag only when something was held
+        # back would tell the model that the words it asked for occur there.
+        page["not_included"] = NOT_INCLUDED
+    return {"ok": True, **page}
 
 
 # ── the ToolRPC seam ─────────────────────────────────────────────────────────
@@ -485,29 +585,25 @@ def register_session_search(server: Any, *, directory: Path | None = None, orch:
         return posture()[1].principal != "guest"
 
     async def _handle(args: dict) -> dict:
+        from ..llm.physical_local import physical_local_required
+        from . import turn_tools
         from .second_brain import begin_private_read, history_backend_local
 
         principal, caller = posture()
         if caller.principal == "guest":
             return {"ok": False, "reason": "tool_not_allowed"}
-        if (orch is not None and caller.key == "operator/owner" and principal.channel == "web"
-                and principal.admin is True and history_backend_local()):
-            from .history_search import SearchChanged, search_page
-
-            if not begin_private_read(TOOL_NAME, history_backend_local):
+        if orch is not None:
+            private = (caller.key == "operator/owner" and principal.channel == "web"
+                       and principal.admin is True and history_backend_local())
+            if private and not begin_private_read(TOOL_NAME, history_backend_local):
                 return {"ok": False, "reason": "private_history_unavailable"}
-            try:
-                page = await search_page(orch, args["query"], limit=args.get("limit", DEFAULT_LIMIT),
-                                         cursor=args.get("cursor"), session_id=args.get("session_id"),
-                                         role=args.get("role"), for_model=True)
-            except SearchChanged:
-                return {"ok": False, "reason": "search_changed"}
-            except Exception:
-                logger.warning("Retained conversation search unavailable")
-                return {"ok": False, "reason": "session_search_unavailable"}
-            result = {"ok": True, "private": True, **page}
-        elif "cursor" in args:
-            return {"ok": False, "reason": "private_history_unavailable"}
+            result = await _page(orch, args, saved_only=not private, local_reader=physical_local_required())
+            if private and result["ok"]:
+                result["private"] = True
+            if physical_local_required():
+                turn_tools.mark_held_read()     # its reply may repeat what is held elsewhere
+        elif "query" not in args or "cursor" in args:
+            return {"ok": False, "reason": "session_search_unavailable"}   # no hub to page through
         else:
             result = await asyncio.to_thread(
                 search_sessions, args.get("query"), directory=directory,
@@ -517,7 +613,7 @@ def register_session_search(server: Any, *, directory: Path | None = None, orch:
         # the turn; declare it on the result, as search_memory does, so the tool loop and
         # the ToolRPC broker raise the turn's origin (H586 image readings, SEC-B5 flags).
         if result.get("ok"):
-            hits = result.get("hits", [])
+            hits = [row for key in ("hits", "messages", "sessions") for row in result.get(key, [])]
             verdict = await asyncio.to_thread(hits_trust, hits, standing) if hits else "clean"
             result["tainted"] = (any(hit.get("image_derived") or hit.get("injection_flagged")
                                      or hit.get("untrusted_source") for hit in hits)

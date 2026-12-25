@@ -25,6 +25,7 @@ by forcing the site's decision and watching the probe fail).
 import hashlib
 import hmac
 import json
+from functools import partial
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -49,6 +50,9 @@ class _Tokens:
     revoked = False
 
     def verify(self, token):
+        return None
+
+    def scope_of_hash(self, token_hash):
         return None
 
     def env_revoked(self, scope):
@@ -128,6 +132,7 @@ def _probe_a2a(client, monkeypatch, tmp_path):
     from agents.core.routers import a2a as a2a_router
 
     monkeypatch.setenv("JARVIS_A2A_ENABLED", "1")
+    monkeypatch.setenv("JARVIS_A2A_HOST", "0.0.0.0")   # H563: the peer comes from another computer
     registry = a2a.A2ARegistry(tmp_path / "a2a.json", identity_secret="h511-identity")  # nosec
     secret = "h511-peer-secret"  # nosec
     registry.add_peer("peer", secret=secret, name="h511")
@@ -141,6 +146,33 @@ def _probe_a2a(client, monkeypatch, tmp_path):
                        headers={**hdr, "x-a2a-peer": "stranger", "x-signature-256": sig}).status_code == 401
     return (client.post("/api/a2a/task", content=body, headers=hdr),
             client.post("/api/a2a/task", content=body, headers={**hdr, "x-signature-256": sig}))
+
+
+def _probe_a2a_state(client, monkeypatch, tmp_path, step="state"):
+    from types import SimpleNamespace
+
+    from agents import web
+    from agents.core import a2a
+    from agents.core.a2a_outbound import A2AOutbound
+    from agents.core.a2a_tasks import A2ATasks
+    from agents.core.routers import a2a as a2a_router
+    from agents.core.security.secret_broker import SecretBroker
+
+    monkeypatch.setenv("JARVIS_A2A_ENABLED", "1")
+    monkeypatch.setenv("JARVIS_A2A_HOST", "0.0.0.0")
+    registry = a2a.A2ARegistry(tmp_path / "a2a.json", identity_secret="h246-identity")  # nosec
+    secret, broker = registry.add_peer("peer")["secret"], SecretBroker()
+    registry.set_outbound("peer", "https://peer.example", token=secret, known_as="peer", secret_broker=broker)
+    monkeypatch.setattr(a2a_router, "_get_a2a_registry", lambda: registry)
+    orch = SimpleNamespace(autonomy_queue=None)
+    orch.a2a_tasks = A2ATasks(lambda: orch, lambda: registry)
+    orch.a2a_outbound = A2AOutbound(lambda: registry, secret_broker=lambda: broker, home=tmp_path, sent_path=tmp_path / "sent.json")
+    monkeypatch.setattr(web, "orch", orch)
+    body, path = json.dumps({"tasks": ["h246"]}).encode(), f"/api/a2a/task/{step}"
+    good = a2a.signed_headers("peer", secret, body)
+    assert client.post(path, content=body, headers={**good, "X-A2A-Peer": "stranger"}).status_code == 401
+    return (client.post(path, content=body, headers={**good, "X-Signature-256": "sha256=" + "0" * 64}),
+            client.post(path, content=body, headers=good))
 
 
 class _McpServer:
@@ -279,7 +311,7 @@ def _probe_widget_message(client, monkeypatch, tmp_path):
     from agents.core import app_state
 
     class Gateway:
-        async def route(self, message, channel=None):
+        async def route(self, message, channel=None, client_id=None):
             return "hello"
 
     token, revoked = _real_widgets(monkeypatch, tmp_path)
@@ -287,6 +319,20 @@ def _probe_widget_message(client, monkeypatch, tmp_path):
     assert client.post(f"/api/widget/{revoked}/message", json={"message": "hi"}).status_code == 404
     return (client.post("/api/widget/guess/message", json={"message": "hi"}),
             client.post(f"/api/widget/{token}/message", json={"message": "hi"}))
+
+
+def _probe_backup_ticket(client, monkeypatch, tmp_path):
+    from agents.core.routers import backup
+
+    archive = tmp_path / "jarvis-backup-h511.tar.gz.enc"
+    archive.write_bytes(b"synthetic archive")
+    monkeypatch.setattr(backup._backup, "resolve_backup_arg",
+                        lambda name: archive if name == archive.name else None)
+    monkeypatch.setattr(backup, "DOWNLOAD_TICKETS", backup.DownloadTickets())
+    issued = client.post("/api/admin/backup/download-ticket", json={"name": archive.name},
+                         headers={"X-Admin-Token": ADMIN})
+    return (client.post("/api/backup/download", data={"ticket": "a" * 43}),
+            client.post("/api/backup/download", data={"ticket": issued.json()["ticket"]}))
 
 
 def _probe_widget_snippet(client, monkeypatch, tmp_path):
@@ -405,11 +451,15 @@ def _room_peer_grant_probe(path, body):
 HTTP_PROBES = {
     "POST /api/webhooks/{hook_id}": (_probe_webhook, {401}),
     "POST /api/a2a/task": (_probe_a2a, {401}),
+    "POST /api/a2a/task/state": (_probe_a2a_state, {401}),
+    "POST /api/a2a/task/cancel": (partial(_probe_a2a_state, step="cancel"), {401}),
+    "POST /api/a2a/task/answer": (partial(_probe_a2a_state, step="answer"), {401}),
     "POST /api/mcp/server/rpc": (_probe_mcp_rpc, {401}),
     "POST /api/oauth/callback": (_probe_oauth_callback, {400}),
     "GET /api/oauth/mcp/callback": (_probe_mcp_oauth_callback, {403}),
     "GET /api/oauth/chatgpt/callback": (_probe_chatgpt_callback, {403}),
     "POST /api/widget/{token}/message": (_probe_widget_message, {404}),
+    "POST /api/backup/download": (_probe_backup_ticket, {404}),
     "GET /api/widget/{token}": (_probe_widget_snippet, {404}),
     "GET /api/widget/{token}/config": (_probe_widget_config, {404}),
     "POST /v1/chat/completions": (_api_probe("post", "/v1/chat/completions", _CHAT), {401}),
@@ -462,7 +512,7 @@ def test_in_handler_guards_admit_the_credential(client, monkeypatch, tmp_path):
     assert _probe_mcp_rpc(client, monkeypatch, tmp_path)[1].json()["result"]["identity"] == ADMIN
     assert _probe_mcp_rpc_oauth(client, monkeypatch, tmp_path)[1].json()["result"]["identity"] == "owner"
     assert _probe_oauth_callback(client, monkeypatch, tmp_path)[1].json() == {
-        "ok": True, "service": "spotify", "has_refresh": False}
+        "ok": True, "service": "spotify", "has_refresh": False, "connected": ["Spotify"], "missing": []}
     assert _probe_widget_message(client, monkeypatch, tmp_path)[1].json() == {"reply": "hello"}
     snippet = _probe_widget_snippet(client, monkeypatch, tmp_path)[1]
     assert snippet.headers["content-type"].startswith("application/javascript")
@@ -540,7 +590,7 @@ def test_step_up_refuses_a_user_tier_caller(route, client, monkeypatch):
         from agents.core.routers import memory_kg
 
         change = AsyncMock(return_value=None)
-        memory = SimpleNamespace(vector_backend="sqlite", remember=AsyncMock(), change_local_vector=change)
+        memory = SimpleNamespace(vector_backend="sqlite", remember=AsyncMock(), change_vector=change)
         orch = SimpleNamespace(memory=memory)
         monkeypatch.setattr(memory_kg, "require_component", lambda *_: (orch, ConsolidationEngine(), None))
         monkeypatch.setattr(safe_mode, "enabled", lambda: False)
@@ -625,28 +675,58 @@ def _ws_setup_kanban(monkeypatch, live=False):
     monkeypatch.setattr(dashboard_api, "_EventTail", Tail)
 
 
+def _ws_setup_wire(monkeypatch, live=False):
+    from agents import web
+    from agents.core import chat_wire
+
+    monkeypatch.setattr(web, "USER_TOKEN", "synthetic-h177-user")   # user routes ask for a sign-in
+    monkeypatch.setattr(chat_wire, "HEARTBEAT_SECONDS", 0.2)   # the sign-in is judged again at each one
+    if not live:
+        monkeypatch.setattr(chat_wire, "MAX_WIRES", 0)
+
+
 WS_PROBES = {
     "WS /api/kanban/events": ("/api/kanban/events", _ws_setup_kanban),
     "WS /api/hermes/ws": ("/api/hermes/ws", _ws_setup_hermes),
+    "WS /chat/wire": ("/chat/wire", _ws_setup_wire),
 }
 
 
+def _ws_credential(route, client):
+    """What a caller brings to *route* to be the owner: the header or, for the chat wire (H177),
+    a ticket the hub gave for that header."""
+    owner = {"x-admin-token": ADMIN}
+    if route != "WS /chat/wire":
+        return {"headers": owner}
+    answer = client.post("/chat/wire/ticket", headers=owner)
+    assert answer.status_code == 200, answer.text
+    return {"subprotocols": ["nerva.chat.v1", "nerva-ticket." + answer.json()["ticket"]]}
+
+
 @pytest.mark.parametrize("route", sorted(WS_PROBES))
-def test_websocket_in_handler_guard_refuses_unauthenticated(route, client, monkeypatch):
+def test_websocket_in_handler_guard_refuses_unauthenticated(route, client, monkeypatch, tokens):
     path, setup = WS_PROBES[route]
     tier = WS_GUARDED_IN_HANDLER[route]
     other = "user" if tier == "admin" else "admin"
     setup(monkeypatch)
+    # Only the wire's own door stops an upgrade without a ticket, so what its guard has to
+    # refuse is a ticket whose sign-in was revoked before the socket opened.
+    ticketed = route == "WS /chat/wire"
+    anonymous = _ws_credential(route, client) if ticketed else {}
+    admitted = _ws_credential(route, client)
     verdicts = _spy_guards(monkeypatch)
-    with pytest.raises(WebSocketDisconnect) as caught, client.websocket_connect(path):
+    tokens.revoked = ticketed
+    with pytest.raises(WebSocketDisconnect) as caught, client.websocket_connect(path, **anonymous):
         pass
+    tokens.revoked = False
     assert caught.value.code == 1008
     assert verdicts[tier] == [401], f"{route} closed, but not because its {tier} guard refused: {verdicts}"
     assert verdicts[other] == [], f"{route} consulted the {other} guard: {verdicts}"
     # The same upgrade with the owner credential passes that guard; the stubbed
-    # surface (disabled Kanban, unready Hermes) then closes it before accept().
+    # surface (disabled Kanban, unready Hermes, a wire with no place left) then closes it
+    # before accept().
     verdicts[tier].clear()
-    with pytest.raises(WebSocketDisconnect), client.websocket_connect(path, headers={"x-admin-token": ADMIN}):
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect(path, **admitted):
         pass
     assert verdicts[tier] == ["ok"], f"{route} did not admit the owner credential: {verdicts}"
 
@@ -658,9 +738,10 @@ def test_websocket_closes_when_credential_is_revoked_mid_stream(route, client, m
     (env admin token rotated) closes with 1008 on the next guard pass."""
     path, setup = WS_PROBES[route]
     setup(monkeypatch, live=True)
+    admitted = _ws_credential(route, client)
     verdicts = _spy_guards(monkeypatch)
     tier = WS_GUARDED_IN_HANDLER[route]
-    with client.websocket_connect(path, headers={"x-admin-token": ADMIN}) as ws:
+    with client.websocket_connect(path, **admitted) as ws:
         assert verdicts[tier][0] == "ok"
         tokens.revoked = True
         # Wake the loop: an RPC frame for Hermes, any frame for the Kanban tail.
@@ -669,7 +750,10 @@ def test_websocket_closes_when_credential_is_revoked_mid_stream(route, client, m
             for _ in range(10):
                 ws.receive_text()
     assert caught.value.code == 1008
-    assert verdicts[tier][-1] == 401, f"{route} closed, but not on a refused re-check: {verdicts}"
+    if route == "WS /chat/wire":   # judged again by the caller it names (http_actor), not by the guard
+        assert verdicts == {"admin": [], "user": ["ok"]}
+    else:
+        assert verdicts[tier][-1] == 401, f"{route} closed, but not on a refused re-check: {verdicts}"
 
 
 @pytest.mark.timeout(20)

@@ -1,6 +1,8 @@
 """WorkflowStore — persist user-defined Pipeline definitions as JSON (H9.1)."""
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import os
 import tempfile
@@ -9,6 +11,8 @@ from pathlib import Path
 from typing import Optional
 
 from agents.core.paths import data_path
+from agents.core.security.store_scrub import holds_credential
+from agents.core.security.store_seal import open_text, seal_text
 
 from .pipeline import Pipeline
 
@@ -31,7 +35,15 @@ class WorkflowStore:
     def _file(self, pipeline_id: str) -> Path:
         # Sanitise: only allow alphanumerics, hyphens and underscores.
         safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in pipeline_id)
-        return self._dir / f"{safe}.json"
+        path = self._dir / f"{safe}.json"
+        if not holds_credential([pipeline_id, safe]):
+            return path
+        # H495: a file name cannot be encrypted, so this one is a digest of the id.
+        named = self._dir / f"wf-{hashlib.sha256(pipeline_id.encode('utf-8', 'surrogatepass')).hexdigest()[:32]}.json"
+        with contextlib.suppress(FileNotFoundError):
+            if not named.exists():
+                os.replace(path, named)                      # saved under its id before
+        return named
 
     def _write_atomic(self, path: Path, data: dict) -> None:
         """Write *data* as JSON to *path* atomically."""
@@ -39,7 +51,7 @@ class WorkflowStore:
         fd, tmp = tempfile.mkstemp(dir=dir_, suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, indent=2, ensure_ascii=False)
+                fh.write(seal_text(json.dumps(data, indent=2, ensure_ascii=False)))      # H495
             os.replace(tmp, path)
         except Exception:
             try:
@@ -55,7 +67,7 @@ class WorkflowStore:
         result = []
         for f in sorted(self._dir.glob("*.json")):
             try:
-                data = json.loads(f.read_text(encoding="utf-8"))
+                data = json.loads(open_text(f.read_text(encoding="utf-8")))
                 result.append(data)
             except Exception:
                 pass
@@ -67,7 +79,7 @@ class WorkflowStore:
         if not path.exists():
             return None
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            return json.loads(open_text(path.read_text(encoding="utf-8")))
         except Exception:
             return None
 

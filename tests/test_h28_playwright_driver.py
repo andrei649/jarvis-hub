@@ -63,6 +63,9 @@ class FakeLocator:
         self.selector = selector
         self.first = self
 
+    async def evaluate(self, _script):
+        return None                               # not a form field
+
     async def inner_text(self):
         self.page.calls.append(("inner_text", self.selector))
         return "abcdefghij"

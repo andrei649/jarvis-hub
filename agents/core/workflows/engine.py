@@ -14,6 +14,9 @@ import time
 from collections import deque
 from typing import TYPE_CHECKING
 
+from ..llm import local_turn
+from ..memory import local_hold
+from ..turn_runtime import TURN_CAPACITY_REPLY, not_answered, place
 from .pipeline import Pipeline, WorkflowStep
 from .structured import extract_json, validate_output
 
@@ -55,6 +58,16 @@ def persist_enabled() -> bool:
     return env_flag("JARVIS_WORKFLOW_PERSIST")
 
 
+class _NoPlace(RuntimeError):
+    """A step got no place under the hub's cap on turns, so its agent was never asked (H061)."""
+
+
+def never_started(result: object) -> bool:
+    """Whether a run asked no agent at all because the hub was full: running it again repeats
+    nothing."""
+    return isinstance(result, dict) and bool(result.get("_hub_full")) and not result.get("_turns")
+
+
 class WorkflowEngine:
     """Run a Pipeline against the live orchestrator, sharing results between steps."""
 
@@ -78,12 +91,23 @@ class WorkflowEngine:
             except Exception:
                 logger.warning("workflow run-store seed failed", exc_info=True)
 
+    @local_turn.scoped                  # a step that read bank figures holds the steps after it
     async def run(self, pipeline: Pipeline, initial_input: str, _depth: int = 0) -> dict:
-        """Execute *pipeline* and return {step_id: response, ..., _elapsed, _ok}."""
+        """Execute *pipeline* and return {step_id: response, ..., _elapsed, _ok}.
+
+        A run whose step finds no place on a full hub stops there (``_hub_full``): the
+        refusal is not an answer a later step may work with, and each of them would wait
+        for a place in turn. ``_turns`` counts the agent turns that did start.
+        """
+        with local_hold.hub_run():
+            return await self._run_batches(pipeline, initial_input, _depth)
+
+    async def _run_batches(self, pipeline: Pipeline, initial_input: str, _depth: int) -> dict:
         t0 = time.monotonic()
         ctx: dict[str, str] = {"_input": initial_input}
         ctx["_structured"] = {}
         ctx["_depth"] = _depth
+        ctx["_turns"] = 0
         errors: list[str] = []
 
         terminated_by: str = ""
@@ -120,6 +144,9 @@ class WorkflowEngine:
                         # failed inner steps must fail the run in both serial and parallel.
                         if _step_failed(step, out, ctx):
                             errors.append(step.id)
+
+            if ctx.get("_hub_full"):
+                break
 
             # H10.10: validate + expose structured fields for any schema'd step.
             for step in batch:
@@ -158,7 +185,9 @@ class WorkflowEngine:
         decoupled from the registry/store. Returns a summary; **nothing calls this on the
         default path** — a caller (e.g. the autonomy coordinator, a deliberate later wave)
         opts in by passing a queue. A run that raises or returns ``_ok=False`` is retried
-        with backoff until its attempt cap, then parked ``dead`` (never silently dropped)."""
+        with backoff until its attempt cap, then parked ``dead`` (never silently dropped).
+        A run a full hub never started keeps its attempts and ends the pass (``skipped``):
+        it and the runs behind it are due again at the next one."""
         now = float(now if now is not None else time.time())
         summary = {"ran": 0, "done": 0, "retried": 0, "dead": 0, "skipped": 0}
         for item in queue.due(now)[:max(1, int(max_runs))]:
@@ -169,13 +198,16 @@ class WorkflowEngine:
                 res = queue.fail(item["id"], "pipeline not found", now=now)
                 summary["dead" if (res or {}).get("status") == "dead" else "retried"] += 1
                 continue
-            summary["ran"] += 1
             try:
                 result = await self.run(pipeline, item.get("input", ""))
+                if never_started(result):
+                    summary["skipped"] += 1
+                    break
                 ok = bool(result.get("_ok"))
                 err = "" if ok else "; ".join(result.get("_errors", []) or []) or "workflow reported failure"
             except Exception as e:  # a crashing run must retry, not vanish
                 ok, err = False, f"{type(e).__name__}: {e}"
+            summary["ran"] += 1
             if ok:
                 queue.complete(item["id"])
                 summary["done"] += 1
@@ -199,13 +231,20 @@ class WorkflowEngine:
         """H10.2 — time a step and append a trace entry (input/output/status)."""
         t = time.monotonic()
         input_preview = _render(step.prompt_template, ctx)[:160]
-        out = await self._execute_step(step, ctx, step_map)
+        try:
+            out = await self._execute_step(step, ctx, step_map)
+        except _NoPlace as exc:
+            ctx["_hub_full"] = True
+            out = f"[error:{exc}]"
+        output_preview = (out or "")[:160]
+        if local_turn.held():
+            input_preview = output_preview = "(bank figures, not kept)"
         entry = {
             "step": step.id,
             "kind": step.kind,
             "agent": step.agent_id,
             "input_preview": input_preview,
-            "output_preview": (out or "")[:160],
+            "output_preview": output_preview,
             "elapsed_ms": round((time.monotonic() - t) * 1000, 1),
             "ok": not _step_failed(step, out, ctx),
         }
@@ -267,6 +306,9 @@ class WorkflowEngine:
             "ok": sub_ctx.get("_ok", True),
             "steps": sub_ctx.get("_trace", []),
         }
+        ctx["_turns"] = ctx.get("_turns", 0) + sub_ctx.get("_turns", 0)
+        if sub_ctx.get("_hub_full"):
+            raise _NoPlace(TURN_CAPACITY_REPLY)
         output_key = cfg.get("output") or sub.steps[-1].id
         return sub_ctx.get(output_key, "")
 
@@ -429,11 +471,24 @@ class WorkflowEngine:
         prompt = _render(step.prompt_template, ctx)
         if not step.agent_id or step.agent_id == "_passthrough":
             return prompt
+        from ..agent_overrides import refusal_here
+
+        if off := refusal_here(self._orch, step.agent_id, "workflow"):   # H260: the step fails, and says why
+            return f"[error:{off}]"
         try:
-            return await asyncio.wait_for(
-                self._orch.handle_input(prompt, channel="workflow", agent_override=step.agent_id),
-                timeout=_TIMEOUT,
-            )
+            # H061: the wait for one of the hub's places is not the step's own time.
+            async with place(self._orch, prompt, surface="workflow") as admitted:
+                if not admitted:
+                    raise _NoPlace(TURN_CAPACITY_REPLY)
+                ctx["_turns"] = ctx.get("_turns", 0) + 1
+                with local_hold.run_step():
+                    reply = await asyncio.wait_for(
+                        self._orch.handle_input(prompt, channel="workflow", agent_override=step.agent_id),
+                        timeout=_TIMEOUT,
+                    )
+                return f"[error:{reply}]" if not_answered(reply) else reply
+        except _NoPlace:
+            raise                         # past a loop, a router or a critic: _traced_execute ends the run
         except asyncio.TimeoutError:
             logger.warning("Step %r timed out after %ss", step.id, _TIMEOUT)
             return f"[error:timeout after {_TIMEOUT}s]"

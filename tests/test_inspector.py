@@ -142,6 +142,7 @@ def _expected(o, principal, origin="generated"):
         principal=lambda: principal,
         origin=lambda: origin,
         shared_session=lambda: True,
+        check_fns=o.tool_rpc.availability_checks,        # H294: no search service and no container here
     )
     registry = [t for t in o.tool_rpc.tools() if allows(str(t.get("name") or ""))]
     offered, _decision = resolver("jarvis", registry)
@@ -188,9 +189,11 @@ async def test_every_view_is_the_posture_it_names(tmp_path, view, principal, ori
 async def test_the_owner_on_the_hud_is_offered_the_enabled_registry(tmp_path):
     o = _orch(tmp_path)
     payload = await ins.build_inspector(o, "jarvis", view="owner", sections=["tools"])
+    # H294: what this hub lacks for now, a container for one, is withheld and named.
+    lacks = {name for name, check in o.tool_rpc.availability_checks().items() if allows(name) and not check()}
     assert _names(payload) == [t["name"] for t in o.tool_rpc.tools()
-                               if allows(t["name"]) and not t["name"].startswith("kanban_")]
-    assert set(payload["tools"]["withheld"]) == {
+                               if allows(t["name"]) and not t["name"].startswith("kanban_") and t["name"] not in lacks]
+    assert set(payload["tools"]["withheld"]) == lacks | {
         t["name"] for t in o.tool_rpc.tools() if t["name"].startswith("kanban_")}
 
 
@@ -201,14 +204,19 @@ async def test_the_agents_own_list_narrows_the_offer(tmp_path):
     assert "file_write" not in _names(payload)           # gated: the guest posture dropped it first
 
 
-async def test_rows_say_gated_and_untrusted_output(tmp_path):
+async def test_rows_say_gated_untrusted_output_and_what_the_definition_costs(tmp_path):
+    from agents.core.tool_search import estimate_rows_tokens
+
     o = _orch(tmp_path)
-    rows = {r["name"]: r for r in (await ins.build_inspector(o, "jarvis", sections=["tools"]))["tools"]["offered"]}
+    tools = (await ins.build_inspector(o, "jarvis", sections=["tools"]))["tools"]
+    rows = {r["name"]: r for r in tools["offered"]}
+    assert tools["offer_tokens"] == sum(row["tokens"] for row in rows.values()) > 0
     registry = {t["name"]: t for t in o.tool_rpc.tools()}
     for name, row in rows.items():
         assert row["gated"] is bool(registry[name].get("gated"))
         assert row["untrusted_output"] is (registry[name].get("untrusted_output") is True)
-        assert set(row) == {"name", "gated", "untrusted_output", "description"}
+        assert row["tokens"] == estimate_rows_tokens([registry[name]])
+        assert set(row) == {"name", "gated", "untrusted_output", "description", "tokens"}
         assert len(row["description"]) <= ins.DESCRIPTION_CHARS
     assert rows["file_write"]["gated"] is True and rows["time"]["gated"] is False
     assert any(r["untrusted_output"] for r in rows.values())

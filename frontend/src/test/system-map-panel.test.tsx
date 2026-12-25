@@ -58,6 +58,18 @@ describe('SystemMapPanel — the architecture lit by live health', () => {
     expect(screen.getByText('1/4 ok · 1 attention')).toBeTruthy();
   });
 
+  it('names the source of a node\'s status in its tooltip, and none where the feed names none', async () => {
+    mockFetch(feed({
+      local: { status: 'attention', stats: { available: false }, evidence: 'hybrid_router.local' },
+      memory: { status: 'unknown', stats: {}, evidence: null },
+    }));
+    render(<SystemMapPanel />);
+    const tooltip = (label) => screen.getByText(label, { selector: 'text' }).parentElement.querySelector('title').textContent;
+    await waitFor(() => expect(screen.getByText('Local LLM', { selector: 'text' })).toBeTruthy());
+    expect(tooltip('Local LLM')).toBe('Local LLM — attention\navailable: false\nevidence: hybrid_router.local');
+    expect(tooltip('Memory')).not.toContain('evidence');
+  });
+
   it('keeps off, unknown, and unmapped status text readable while outlines stay dim', async () => {
     mockFetch(feed({
       local: { status: 'off', stats: {}, evidence: null },

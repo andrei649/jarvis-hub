@@ -25,8 +25,9 @@ def parse_frontmatter(text: str) -> "tuple[dict, str]":
     raw = rest[:end]
     body = rest[end + 4:].lstrip("\n")
     try:
-        import yaml
-        meta = yaml.safe_load(raw)
+        from agents.core.yaml_fast import safe_load
+
+        meta = safe_load(raw)
         if not isinstance(meta, dict):
             return {}, text
         return meta, body

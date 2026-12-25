@@ -15,8 +15,8 @@ script builds the environment the lane needs from nothing but the run directory:
 
 The hub's stdout and stderr are copied line by line to ``<run>/hub.log`` (the journey's last
 step reads it for tracebacks) and to this process's stdout. SIGTERM and SIGINT are forwarded
-to the hub, and the launcher exits with the hub's exit code; when that is not 0 it prints the
-end of the log to stderr, the stream the Playwright config shows.
+to the hub, and the launcher exits with the hub's exit code; when the hub stopped on its own with
+another code than 0 it prints the end of the log to stderr, the stream the Playwright config shows.
 
 Usage (from the repository root): ``python frontend/e2e/support/workspace_hub.py`` with
 ``WS_E2E_RUN_DIR``, ``WS_E2E_HUB_PORT``, ``WS_E2E_MODEL_PORT`` and ``WS_E2E_SETUP_CODE`` set.
@@ -85,15 +85,17 @@ def hub_environment(run_dir: Path) -> dict[str, str]:
     return env
 
 
-def main() -> int:
-    run_dir = Path(required("WS_E2E_RUN_DIR"))
-    log_path = run_dir / "hub.log"
+def run_hub(env: dict[str, str], log_path: Path, launcher: str) -> int:
+    """Run serve.py with *env* until it stops, copying its output to *log_path*; its exit code."""
     hub = subprocess.Popen(  # noqa: S603 — fixed argv: this interpreter and the repo's serve.py
-        [sys.executable, str(REPO / "serve.py")], cwd=REPO, env=hub_environment(run_dir),
+        [sys.executable, str(REPO / "serve.py")], cwd=REPO, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
     )
 
+    stopping = threading.Event()
+
     def forward(signum: int, _frame: object) -> None:
+        stopping.set()
         if hub.poll() is None:
             hub.send_signal(signum)
 
@@ -115,12 +117,17 @@ def main() -> int:
     copier.start()
     code = hub.wait()
     copier.join(timeout=5)
-    if code:
+    if code and not stopping.is_set():  # asked to stop, it reports the signal: nothing to explain
         # Playwright shows this process's stderr only: say why the hub stopped and where to look.
         tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
-        print(f"workspace_hub.py: the hub exited with code {code}; last lines of {log_path}:",
+        print(f"{launcher}: the hub exited with code {code}; last lines of {log_path}:",
               *tail, sep="\n", file=sys.stderr)
     return code
+
+
+def main() -> int:
+    run_dir = Path(required("WS_E2E_RUN_DIR"))
+    return run_hub(hub_environment(run_dir), run_dir / "hub.log", "workspace_hub.py")
 
 
 if __name__ == "__main__":

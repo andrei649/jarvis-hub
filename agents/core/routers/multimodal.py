@@ -29,7 +29,7 @@ from agents.core.env_config import env_flag
 from agents.core.image_generation_view import ImageTaskView, project_image_task
 from agents.core.media_backends.comfyui import ImageEditRegion
 from agents.core.routers._deps import admin_guard, user_guard
-from agents.core.web_helpers import error_json, nocache_json
+from agents.core.web_helpers import error_json, nocache_json, shown_json
 
 router = APIRouter(tags=["multimodal"])
 
@@ -224,6 +224,21 @@ def desktop_host_enabled() -> bool:
     return env_flag("JARVIS_DESKTOP_HOST") and env_flag("JARVIS_DESKTOP_ISOLATED")
 
 
+def desktop_launch_refusal(steps) -> dict | None:
+    """Why a launch among *steps* could not start here, before anyone is asked to approve it.
+
+    ``{"reason", "detail"}`` from the driver this host would run (Windows: no program is set
+    for the app), or None. The approved run asks again, with the setting as it is then.
+    """
+    apps = [step["args"]["app"] for step in steps if step["action"] == "launch"]
+    if not apps or not desktop_host_enabled():
+        return None
+    refusal = getattr(driver_for_host().driver, "launch_refusal", None)
+    if not callable(refusal):
+        return None
+    return next((refused for refused in map(refusal, apps) if refused is not None), None)
+
+
 def build_desktop_runtime(orch, *, authorizer=None, context=None):
     """Bind the driver THIS host can actually run to the live Action Kernel.
 
@@ -308,9 +323,9 @@ async def desktop_plan(body: DesktopPlanBody):
     comes back `{"ok": false, "reason": ...}` with 200: a refusal is a real
     answer from this surface, not a transport error.
 
-    A returned step is **not** directly postable to `/api/desktop/run`; see
-    `desktop_control.plan` for why, and the pinned gap in
-    `tests/test_desktop_control.py`.
+    A returned step can be sent to `/api/desktop/run` unchanged, where a launch
+    waits for approval. An allowlisted action that no desktop driver performs yet
+    is refused with that reason.
     """
     from agents.core.desktop_control import plan
 
@@ -458,7 +473,7 @@ async def media_status():
 
 
 @router.post("/api/media/generate", dependencies=[Depends(user_guard)], responses={
-    202: {"description": "Image proposal queued for human approval"},
+    202: {"description": "Image or video proposal queued for human approval"},
 })
 async def media_generate(body: MediaGenBody):
     """Propose a local image through ToolRPC or use the existing cloud approval queue.
@@ -481,6 +496,7 @@ async def media_generate(body: MediaGenBody):
         )
     if body.cloud and body.kind == "image":
         from agents.core.action_origin import current_action_origin
+        from agents.core.llm.provider_routing import ProviderRoutingInvalid
         runtime = getattr(get_orch(), 'cloud_images', None)
         if runtime is None:
             return nocache_json({'ok': False, 'reason': 'cloud image runtime unavailable'}, status_code=503)
@@ -505,6 +521,8 @@ async def media_generate(body: MediaGenBody):
                 task_id = runtime.refresh_catalog('deepinfra', current_action_origin())
             else:
                 task_id = runtime.submit(body.prompt, options, current_action_origin())
+        except ProviderRoutingInvalid as exc:      # H583: names the setting, never its value
+            return nocache_json({'ok': False, 'reason': exc.why}, status_code=422)
         except Exception:
             return nocache_json({'ok': False, 'reason': 'cloud image proposal refused'}, status_code=422)
         return nocache_json({'ok': False, 'reason': 'approval_required', 'task_id': task_id}, status_code=202)
@@ -531,13 +549,14 @@ async def media_generate(body: MediaGenBody):
     orch = get_orch()
     from agents.core.media_catalog import default_catalog_if_enabled
     from agents.core.media_gen import MediaGenManager
-    q = getattr(orch, "autonomy_queue", None) if orch else None
+    from agents.core.routers._component import task_intake
     # 0.46 (opt-in): catalog the generation when JARVIS_MEDIA_CATALOG is set; else
     # catalog=None → byte-identical (no prompt history written).
-    m = MediaGenManager(enqueue=q.enqueue if q is not None else None,
+    m = MediaGenManager(enqueue=task_intake(orch),
                         catalog=default_catalog_if_enabled())
     result = await m.generate(body.kind, body.prompt, cloud=body.cloud)
-    return nocache_json(result, status_code=200 if result.get("ok") else 422)
+    queued = result.get("reason") == "approval_required" and "task_id" in result
+    return nocache_json(result, status_code=200 if result.get("ok") else 202 if queued else 422)
 
 
 @router.get("/api/media/generated/{artifact_id}", dependencies=[Depends(user_guard)],
@@ -582,12 +601,18 @@ def media_catalog(
     metadata, not all filtered matches or an exact ingestion snapshot.
     """
     from agents.core.media_library import gallery_page
+    from agents.core.session_access import HOUSE_GUEST, kept_apart
+
     generated, attached = env_flag("JARVIS_MEDIA_CATALOG"), env_flag("JARVIS_BINARY_ARTIFACTS")
+    # H435: a generated item carries the words it was asked for with and no author, so guests
+    # see only the attachments guests uploaded.
+    guest = kept_apart()
     try:
-        result = gallery_page(generated=generated, attached=attached, q=q or '', kind=kind or '', limit=limit, cursor=cursor)
+        result = gallery_page(generated=generated and not guest, attached=attached, q=q or '', kind=kind or '',
+                              limit=limit, cursor=cursor, agent=HOUSE_GUEST if guest else None)
     except ValueError:
         return nocache_json({'error': 'Invalid gallery request; refresh the catalog.'}, status_code=400)
-    return nocache_json({"enabled": generated or attached, **result})
+    return shown_json({"enabled": generated or attached, **result})
 
 
 @router.get("/api/media/generation-tasks/{task_id}", dependencies=[Depends(admin_guard)],

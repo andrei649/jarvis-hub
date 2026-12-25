@@ -121,15 +121,22 @@ def test_openai_stream_waits_for_final_prose_and_suppresses_markers(
 
 
 @pytest.mark.parametrize("path", ["chat", "responses"])
-@pytest.mark.parametrize("reply_text", [
-    "[SILENT]",
-    "[Claude API error: Error code: 401 - private request_id]",
-])
-def test_openai_final_marker_is_safe_in_json_and_stream(
-        enabled, store, hub, client, path, reply_text):
+def test_openai_failure_marker_is_an_error_without_its_text(enabled, store, hub, client, path):
+    """H277: a failed model's message is no answer."""
     key, _ = _key(store, owner=True)
-    hub.reply = reply_text
-    expected = "" if reply_text == "[SILENT]" else outbound_safety.sanitize_text(reply_text)
+    hub.reply = "[Claude API error: Error code: 401 - private request_id]"
+    for stream in (False, True):
+        address, body = (("/v1/chat/completions", _chat(stream=stream)) if path == "chat"
+                         else ("/v1/responses", {"input": "x", "stream": stream}))
+        reply = client.post(address, json=body, headers=_auth(key))
+        assert reply.status_code == (200 if stream else 503)
+        assert "request_id" not in reply.text and "model_unavailable" in reply.text
+
+
+@pytest.mark.parametrize("path", ["chat", "responses"])
+def test_openai_final_marker_is_safe_in_json_and_stream(enabled, store, hub, client, path):
+    key, _ = _key(store, owner=True)
+    hub.reply = "[SILENT]"
     for stream in (False, True):
         if path == "chat":
             reply = client.post("/v1/chat/completions", json=_chat(stream=stream), headers=_auth(key))
@@ -139,8 +146,7 @@ def test_openai_final_marker_is_safe_in_json_and_stream(
                                 headers=_auth(key))
             shown = _responses_text(reply.text)[0] if stream else reply.json()["output_text"]
         assert reply.status_code == 200
-        assert shown == expected
-        assert "request_id" not in reply.text and "[SILENT]" not in reply.text
+        assert shown == "" and "[SILENT]" not in reply.text
 
 
 def test_openai_get_rechecks_late_credential_without_rewriting_client_fields(
@@ -185,8 +191,12 @@ def test_openai_failed_stream_never_replays_provisional_text(
 
 def test_openai_opaque_redactor_failure_withholds_stream_prose(
         enabled, store, hub, client, monkeypatch):
-    def broken(_text):
-        raise RuntimeError("redactor offline")
+    real = outbound_safety._known_redactor
+
+    def broken(text):
+        if "unclassified" in str(text):            # the hub's own rows about the key are masked with it too
+            raise RuntimeError("redactor offline")
+        return real(text) if real is not None else text
 
     monkeypatch.setattr(outbound_safety, "_known_redactor", broken)
     hub.reply = "private unclassified credential"

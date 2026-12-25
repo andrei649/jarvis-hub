@@ -1,0 +1,70 @@
+name: H302 background programs (macOS, Linux and Windows native)
+
+# agents/core/environments/processes.py ends a program with everything it started: through a process group, a
+# job object on Windows, and a start time that tells its pid from a later one. Only each system can say
+# whether that holds. The hub is booted too: an approved command, a run that waits for it, and a project's server.
+# A skipped case is not a pass, so this job fails on any.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "agents/core/environments/processes.py"
+      - "agents/core/environments/local_transport.py"
+      - "agents/core/exec_cache.py"
+      - "agents/core/process_commands.py"
+      - "agents/core/autonomy/goal_programs.py"
+      - "agents/core/verify/command.py"
+      - "agents/core/verify/project.py"
+      - "agents/core/verify/runner.py"
+      - "tests/test_h302_*.py"
+      - "tests/test_h023_start_a_project.py"
+      - "tests/test_h464_run_programs.py"
+      - ".github/workflows/h302-processes-native.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: h302-processes-native-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  programs:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-beta.lock
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install --require-hashes -r requirements-beta.lock
+      - run: pip install --require-hashes -r requirements-dev.lock
+      - name: Real programs, their children, and how each one ends
+        run: >-
+          python -m pytest tests/test_h302_process_tree.py tests/test_h302_background_processes.py
+          tests/test_h464_run_programs.py tests/test_h023_start_a_project.py -v --tb=short --timeout=180
+          --junitxml=h302-native-junit.xml
+        env:
+          JARVIS_TESTING: "1"
+      - name: Require that every case ran here
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('h302-native-junit.xml').getroot()
+          suite = root if root.tag == 'testsuite' else root.find('testsuite')
+          counts = {key: int(suite.get(key, '-1')) for key in ('tests', 'failures', 'errors', 'skipped')}
+          print('H302 native JUnit:', counts)
+          assert counts['tests'] >= 35 and all(counts[key] == 0 for key in ('failures', 'errors', 'skipped'))
+          PY

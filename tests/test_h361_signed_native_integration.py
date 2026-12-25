@@ -108,7 +108,7 @@ async def test_provider_error_echo_is_scrubbed_with_status_retained(tmp_path, mo
         wire.append(request) or httpx.Response(401, json={
             'error': 'host-secret was echoed by the synthetic provider'})))
     try:
-        assert await backend.generate(model, 'hello') == '[OpenRouter error]'
+        assert await backend.generate(model, 'hello') == f'[Endpoint error: {backend.profile.id}]'
         assert len(wire) == len(actions) == 1
         assert 'host-secret' not in caplog.text
     finally:

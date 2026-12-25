@@ -2,6 +2,7 @@
 
 import atexit
 import importlib.util
+import itertools
 import os
 import subprocess
 import sys
@@ -36,6 +37,11 @@ def _launch_pytest_root_cleanup() -> None:
 
 
 atexit.register(_launch_pytest_root_cleanup)
+
+from tests.support.time_limit import (  # noqa: E402, F401 - hooks of this conftest
+    pytest_exception_interact,
+    pytest_timeout_set_timer,
+)
 
 
 def pytest_runtest_logstart(nodeid, location):
@@ -76,6 +82,9 @@ os.environ.setdefault("JARVIS_STRICT_EGRESS", "0")
 # H055/H564: a file write would otherwise start whatever language server the developer's
 # PATH holds. The suite's LSP tests opt back in with a fake server (tests/test_lsp_rows.py).
 os.environ.setdefault("JARVIS_LSP", "0")
+# H432: search memory is kept in a file by default. The suite shares one data root, so a store that
+# outlives its hub would carry the texts of one test into the next. The tests of that default unset it.
+os.environ.setdefault("VECTOR_BACKEND", "memory")
 
 from fastapi import APIRouter, FastAPI
 
@@ -174,6 +183,20 @@ def _disable_user_guard():
             web.app.dependency_overrides.pop(_ru, None)
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _a_turn_waits_for_its_save():
+    """H426: a turn ends without its save once the disk has not answered for a quarter of a
+    second. A suite on a loaded machine can be that slow, and most tests read the files a turn
+    wrote as soon as it returns, so here the turn waits longer. What the short wait is for
+    (tests/test_h426_off_turn_persistence.py) puts the product's own value back."""
+    from agents.core.memory import persist_lane
+
+    shipped = persist_lane.SAVE_GRACE
+    persist_lane.SAVE_GRACE = 20.0
+    yield
+    persist_lane.SAVE_GRACE = shipped
+
+
 @pytest.fixture(autouse=True)
 def _isolate_gpu_probe_cache():
     """Keep one test's fabricated GPU probe out of the next one.
@@ -207,7 +230,9 @@ def _fresh_hub_env_load():
     The hub loads them once per process (H273 third review: serve.py, the lifespan and the
     plugin manager all ask, a named pipe is read once). A pytest worker runs many lifespans
     in one process, so without this the first one would be the only load, and a later test
-    that points the data home at a .env of its own would start without it."""
+    that points the data home at a .env of its own would start without it. What a load put in
+    the environment goes with the test too: a command run in one test once left another file's
+    embedding model to the next."""
     try:
         from agents.core import env_provenance
     except Exception:
@@ -217,7 +242,11 @@ def _fresh_hub_env_load():
     # What the loads recorded is put back as it was, so a test that loads a .env of its own
     # (a named pipe included) leaves no record of it for the next test (review-H273i n6).
     files, loaded = dict(env_provenance._FILES), dict(env_provenance._LOADED)
+    environ = {name: value for name, value in os.environ.items() if name != "PYTEST_CURRENT_TEST"}
     yield
+    for name in os.environ.keys() - environ.keys() - {"PYTEST_CURRENT_TEST"}:
+        del os.environ[name]
+    os.environ.update(environ)
     env_provenance._HUB_LOADED = None
     env_provenance._FILES.clear()
     env_provenance._FILES.update(files)
@@ -243,6 +272,34 @@ def _isolate_provider_quota(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_cloud_requests(tmp_path_factory):
+    """H370: a cloud request one test left without an answer stays set aside against the daily
+    limit, on purpose. Every test counts in a file of its own, made when it is first needed."""
+    try:
+        from agents.core.llm import cloud_ledger
+    except Exception:
+        yield
+        return
+    cloud_ledger.set_path(tmp_path_factory.mktemp("cloud") / "cloud_requests.db")
+    yield
+    cloud_ledger.set_path(None)
+
+
+@pytest.fixture(autouse=True)
+def _forget_silent_models():
+    """H392: a model whose answer ended empty is asked once per message for ten minutes. Many
+    tests call theirs "test-model", so one test's silent model must not be another's."""
+    try:
+        from agents.core.llm import empty_replies
+    except Exception:
+        yield
+        return
+    empty_replies._recent.clear()
+    yield
+    empty_replies._recent.clear()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_channel_reliability(tmp_path_factory):
     """Each test gets its own delivery ledger, dead targets and inbound cursors (G15):
     a Telegram offset one test saved must not become another test's backfill start."""
@@ -257,6 +314,29 @@ def _isolate_channel_reliability(tmp_path_factory):
     yield
     delivery_ledger.set_store(None)
     store.close()
+
+
+_PLAN_MODE_HOMES = itertools.count()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_plan_mode(tmp_path_factory):
+    """Keep a conversation one test left in plan mode out of the next one (H668).
+
+    The process store resolves its file once, at first use, so every later test of a pytest
+    worker shared the first one's: a conversation "s" left in plan mode refused the gated
+    tools of every later test that also calls its conversation "s". Each test gets a store
+    of its own; a test that swaps the store itself puts this one back."""
+    try:
+        from agents.core.kernel import plan_mode
+    except Exception:
+        yield
+        return
+    # A name only: no directory is made until a test enters plan mode.
+    home = tmp_path_factory.getbasetemp() / "plan_mode" / str(next(_PLAN_MODE_HOMES))
+    previous = plan_mode.set_default_store(plan_mode.PlanModeStore(home / "plan_mode.json"))
+    yield
+    plan_mode.set_default_store(previous)
 
 
 @pytest.fixture(autouse=True)

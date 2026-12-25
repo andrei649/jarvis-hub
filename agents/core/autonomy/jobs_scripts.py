@@ -19,6 +19,8 @@ from pathlib import Path
 
 from agents.core.paths import data_path
 
+from .queue import UnattendedRefused
+
 MAX_SOURCE = 2000
 LEASE_SECONDS = 300
 # Sources are read through no-follow directory/NTFS descriptors and run on the governed local rail.
@@ -318,7 +320,7 @@ class ScriptRuntime:
     def __init__(self, runner):
         self.runner = runner
         self.attempts = runner.store.script_attempts
-        self.submit = self.get = self.find = self.url_adapter = None
+        self.submit = self.get = self.find = self.intake_off = self.url_adapter = None
         self._cursor = 0
 
     def finish(self, row, *, error=None):
@@ -335,8 +337,8 @@ class ScriptRuntime:
                 self.runner._incident(job, str(error), job.consecutive_failures)
         return changed
 
-    def bind(self, *, submit, get, find):
-        self.submit, self.get, self.find = submit, get, find
+    def bind(self, *, submit, get, find, problem=None):
+        self.submit, self.get, self.find, self.intake_off = submit, get, find, problem
 
     def row(self, run_id):
         with self.runner.store._lock:
@@ -399,7 +401,7 @@ class ScriptRuntime:
             if type(task_id) is not int or task_id <= 0:
                 raise ValueError('governed script intake returned no task')
             self.attempts.transition(row, 'pending', {**data, 'task_id': task_id})
-        except ScriptSubmissionRefused as exc:
+        except (ScriptSubmissionRefused, UnattendedRefused) as exc:      # H676: nothing was queued
             self.finish(row, error=str(exc))
         except Exception as exc:
             # Enqueue may have persisted before raising. Leave its correlation
@@ -424,6 +426,8 @@ class ScriptRuntime:
             if type(task_id) is not int or task_id <= 0:
                 raise ValueError('URL monitor intake returned no task')
             self.attempts.transition(row, 'pending', {**data, 'task_id': task_id})
+        except UnattendedRefused as exc:      # H676: the owner refuses these; nothing was queued
+            self.finish(row, error=str(exc))
         except ScriptSubmissionRefused:
             self.finish(row, error='URL monitor proposal refused')
         except Exception:
@@ -544,10 +548,13 @@ class ScriptRuntime:
                                    if not monitor and context_truncated else '') + fenced}
                         origin_token = bind_turn_action_origin('job')
                         candidates = []
+
+                        def publish(reply, tainted=True, kept=candidates):
+                            kept.append(reply)      # it speaks of a script's output, so it is kept as tainted
                         try:
                             summary, notes = await asyncio.wait_for(
                                 self.runner._ask(replace(frozen, action=action), action,
-                                                 publish_candidate=candidates.append), 120)
+                                                 publish_candidate=publish), 120)
                         finally:
                             reset_action_origin(origin_token)
                         final = {**data, 'output': summary, 'notepad': notes,

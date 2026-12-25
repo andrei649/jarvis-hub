@@ -7,7 +7,7 @@ ran, and a fine-tune built from it never sees a tool call. Hermes saves the whol
 that, for Nerva.
 
 **What is captured.** One record per model turn that :meth:`Agent.generate_response`
-completes on a bound session: the system prompt the model saw (the tool loop's guided
+runs on a bound session: the system prompt the model saw (the tool loop's guided
 one when the loop ran, re-noted when a fold rebuilds it), the **tool definitions it was
 offered** (name, description, parameters — the union over the turn, since an H672
 compaction fold can refresh the offer mid-turn; a name's latest definition wins), the
@@ -16,6 +16,21 @@ mid-turn, every tool result the loop fed back (as the model read it: fenced,
 deduplicated, with its stall notice), the final reply and the loop's exit reason. A
 plain (tool-less) turn is captured too, as system / human / gpt, with the prompt as it
 was sent — steering folded into it included.
+
+**The outcome.** ``completed`` is true only when the turn ended on the model's own answer;
+``exit_reason`` says how it ended. A turn that stops part-way is kept too, with the steps
+it reached, ``completed: false``, ``reply: null`` and one of these reasons, and the
+cancellation or error then goes on to the caller unchanged:
+
+* ``interrupted`` — cancelled from outside: the owner's Stop, a dropped connection, a
+  shutdown, or the time limit of a longer task it was part of (a job, a workflow step);
+* ``deadline`` — cancelled because the agent's time limit (:func:`time_limit`) ran out; the
+  tool loop's own time limit ends with the same reason and a reply that says so;
+* ``error`` — an exception ended it (its text is not kept: it can quote a request).
+
+A call the model never got a result for carries ``unanswered: true``. That is about the
+model, not the tool: the tool may have run, or still be running. Words a plain turn had
+streamed before it was stopped are not kept. ``completed_only`` leaves all of these out.
 
 **Off by default.** ``NERVA_SAVE_TRAJECTORIES=1`` turns it on, as ``save_trajectories``
 is off by default in Hermes. Tool results can carry what the owner read through the
@@ -49,16 +64,19 @@ serve them.
 ``AgentToolRuntime`` notes its system prompt, steps and exit reason into whichever
 recorder is active (the loop runs in a copied context, which shares the recorder object).
 A nested turn — a sub-agent answering inside a tool call — opens a recorder of its own and
-is saved as its own record, so it never folds into its caller's steps. A turn that raises
-writes nothing; a turn on no session writes nothing (there is nothing to export it under).
+is saved as its own record, so it never folds into its caller's steps. However it ends, a
+turn that read private memory or held bank figures writes nothing, and neither does a turn
+on no session (there is nothing to export it under).
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import threading
+import time
 import uuid
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
@@ -90,9 +108,13 @@ MAX_SESSION_BYTES = 16 * 1024 * 1024
 MAX_EXPORT_RECORDS = 1000
 #: Exits the loop reports for a turn that ended on the model's own answer.
 COMPLETED_EXITS = frozenset({"", "model_response"})
+#: Exits of a turn that raised instead of returning a reply (``deadline`` is the loop's own word).
+INTERRUPTED, DEADLINE, ERROR = "interrupted", "deadline", "error"
 FORMATS = ("sharegpt", "messages")
 
 _active: ContextVar[TrajectoryRecorder | None] = ContextVar("nerva_trajectory", default=None)
+#: ``time.monotonic()`` at which the agent call running now is cancelled for running too long.
+_cancelled_at: ContextVar[float | None] = ContextVar("nerva_trajectory_time_limit", default=None)
 _write_lock = threading.Lock()
 _full_warned: set[str] = set()
 PRIVATE_DIR_MODE = 0o700
@@ -160,6 +182,8 @@ class TrajectoryRecorder:
     #: OpenAI-shape specs (``{"type": "function", "function": {...}}``), one per name.
     tools: list[dict[str, Any]] = field(default_factory=list)
     suppressed: bool = False
+    #: The noted calls no tool result has answered yet (the same dicts ``steps`` holds).
+    open_calls: list[dict[str, Any]] = field(default_factory=list)
 
     def note_prompt(self, prompt: Any) -> None:
         """The prompt the model was actually sent (the plain path folds steering into it)."""
@@ -201,6 +225,12 @@ class TrajectoryRecorder:
         role = message.get("role")
         if role not in ("assistant", "tool", "user"):
             return
+        if role == "tool":      # before the step cap: a result left out still answered its call
+            call_id = str(message.get("tool_call_id") or "")
+            for index, call in enumerate(self.open_calls):
+                if call["id"] == call_id:
+                    del self.open_calls[index]
+                    break
         if len(self.steps) >= MAX_STEPS:
             self.dropped_steps += 1
             return
@@ -218,6 +248,7 @@ class TrajectoryRecorder:
                     entry["bridged_tool"] = call["bridged_tool"][:64]
                 calls.append(entry)
             step["tool_calls"] = calls
+            self.open_calls.extend(calls)
         elif role == "tool":
             step["tool_call_id"] = str(message.get("tool_call_id") or "")
             images = message.get("images")
@@ -228,17 +259,28 @@ class TrajectoryRecorder:
     def note_exit(self, reason: Any) -> None:
         self.exit_reason = str(getattr(reason, "value", reason) or "")
 
+    def note_raised(self, exc: BaseException) -> None:
+        """The turn is ending in *exc*. A reason it already had for not completing stays."""
+        if self.exit_reason not in COMPLETED_EXITS:
+            return
+        if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt)):
+            self.exit_reason = DEADLINE if limit_passed() else INTERRUPTED
+        else:
+            self.exit_reason = ERROR
+
     def finish(self, reply: Any) -> None:
         self.reply = reply if isinstance(reply, str) else ("" if reply is None else str(reply))
 
     def to_record(self, session_id: str) -> dict[str, Any]:
         names = {call["id"]: call["name"] for step in self.steps if step["role"] == "assistant"
                  for call in step["tool_calls"]}
+        unanswered = {id(call) for call in self.open_calls}
         steps = []
         for step in self.steps:
             out = {**step, "content": _scrub(step["content"])}
             if step["role"] == "assistant":
-                out["tool_calls"] = [{**call, "arguments": _scrub(call["arguments"])}
+                out["tool_calls"] = [{**call, "arguments": _scrub(call["arguments"]),
+                                      **({"unanswered": True} if id(call) in unanswered else {})}
                                      for call in step["tool_calls"]]
             elif step["role"] == "tool":
                 out["name"] = names.get(step["tool_call_id"], "")
@@ -258,7 +300,7 @@ class TrajectoryRecorder:
             "prompt": _scrub(self.prompt),
             "steps": steps,
             "dropped_steps": self.dropped_steps,
-            "reply": _scrub(self.reply),
+            "reply": None if self.reply is None else _scrub(self.reply),
             "exit_reason": self.exit_reason,
             "completed": self.exit_reason in COMPLETED_EXITS,
         }
@@ -277,6 +319,7 @@ def suppress_current() -> None:
     recorder.system = recorder.prompt = ""
     recorder.steps.clear()
     recorder.tools.clear()
+    recorder.open_calls.clear()
     recorder.reply = None
 
 
@@ -327,16 +370,32 @@ def note_exit(reason: Any) -> None:
 
 
 @contextmanager
+def time_limit(seconds: float | None) -> Iterator[None]:
+    """Around an agent call its caller cancels after *seconds*, so that a turn cut there is
+    saved as ``deadline``, not as ``interrupted``. ``None``: no such limit."""
+    token = _cancelled_at.set(None if seconds is None else time.monotonic() + seconds)
+    try:
+        yield
+    finally:
+        _cancelled_at.reset(token)
+
+
+def limit_passed() -> bool:
+    """Whether the :func:`time_limit` around this code ran out."""
+    limit = _cancelled_at.get()
+    # An event loop may fire a timer one clock step early (about 16 ms on Windows).
+    return limit is not None and time.monotonic() + time.get_clock_info("monotonic").resolution >= limit
+
+
+@contextmanager
 def capture(*, agent_id: Any, model: Any, system: Any, prompt: Any) -> Iterator[TrajectoryRecorder | None]:
     """Open this turn's recorder (``None`` when capture is off).
 
     The record is written when the block exits normally and
-    :meth:`TrajectoryRecorder.finish` was called; an exception writes nothing and
-    propagates unchanged.
+    :meth:`TrajectoryRecorder.finish` was called, or when it raises: then with what was
+    noted so far and why it did not complete, before the exception propagates unchanged.
     """
-    from .memory.second_brain import private_context_active
-
-    if not capture_enabled() or private_context_active():
+    if not capture_enabled() or _private_turn():
         yield None
         return
     recorder = TrajectoryRecorder(agent_id=str(agent_id or ""), model=str(model or ""),
@@ -345,15 +404,33 @@ def capture(*, agent_id: Any, model: Any, system: Any, prompt: Any) -> Iterator[
     token = _active.set(recorder)
     try:
         yield recorder
+    except GeneratorExit:       # the coroutine was thrown away, not stopped: no turn to report
+        raise
+    except BaseException as exc:
+        recorder.note_raised(exc)
+        _keep(recorder)
+        raise
+    else:
+        if recorder.reply is not None:
+            _keep(recorder)
     finally:
         _active.reset(token)
-    if recorder.reply is None or recorder.suppressed or private_context_active():
-        return
+
+
+def _private_turn() -> bool:
+    from .llm.local_turn import held
+    from .memory.second_brain import private_context_active
+
+    return private_context_active() or held()
+
+
+def _keep(recorder: TrajectoryRecorder) -> None:
+    """Save an ended turn unless it is private; a failure to save never reaches the turn."""
     from .llm.request_context import current_session
 
-    session_id = current_session()
     try:
-        save(session_id, recorder)
+        if not recorder.suppressed and not _private_turn():
+            save(current_session(), recorder)
     except Exception:
         logger.warning("trajectory not saved", exc_info=True)
 
@@ -492,11 +569,14 @@ def _tools_block(tools: list[Mapping[str, Any]]) -> str:
 
 def _metadata(record: Mapping[str, Any]) -> dict[str, Any]:
     return {key: record.get(key) for key in ("id", "session_id", "agent_id", "model", "exit_reason", "completed")} | {
-        "timestamp": record.get("ts")}
+        "timestamp": record.get("ts"),
+        "unanswered_tool_calls": [call.get("id", "") for step in record.get("steps") or []
+                                  for call in step.get("tool_calls") or [] if call.get("unanswered")]}
 
 
 def to_sharegpt(record: Mapping[str, Any]) -> dict[str, Any]:
-    """One record in the Hermes trajectory shape (``conversations`` of from/value)."""
+    """One record in the Hermes trajectory shape (``conversations`` of from/value). A turn
+    that ended without a reply has no closing gpt message; none is made up for it."""
     conversations: list[dict[str, str]] = []
     system = [record["system"]] if record.get("system") else []
     tools = _tools(record)
@@ -518,7 +598,8 @@ def to_sharegpt(record: Mapping[str, Any]) -> dict[str, Any]:
                 conversations.append({"from": "tool", "value": response})
         elif step.get("role") == "user":
             conversations.append({"from": "human", "value": step.get("content", "")})
-    conversations.append({"from": "gpt", "value": _EMPTY_THINK + (record.get("reply") or "")})
+    if record.get("reply") is not None:
+        conversations.append({"from": "gpt", "value": _EMPTY_THINK + record["reply"]})
     return {"conversations": conversations, **_metadata(record)}
 
 
@@ -541,7 +622,8 @@ def to_messages(record: Mapping[str, Any]) -> dict[str, Any]:
                              "name": step.get("name", ""), "content": step.get("content", "")})
         elif step.get("role") == "user":
             messages.append({"role": "user", "content": step.get("content", "")})
-    messages.append({"role": "assistant", "content": record.get("reply", "")})
+    if record.get("reply") is not None:
+        messages.append({"role": "assistant", "content": record["reply"]})
     tools = [{"type": "function", "function": {"name": tool.get("name", ""), "description": tool.get("description", ""),
                                                "parameters": tool.get("parameters") or {}}}
              for tool in _tools(record)]

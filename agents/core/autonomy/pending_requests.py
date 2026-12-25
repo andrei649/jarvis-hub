@@ -240,9 +240,13 @@ class PendingRequests:
         ledger: Any,
         *,
         read_task: Callable[[int], Any],
+        withdraw: Callable[[int], Any] | None = None,
     ) -> None:
         self._ledger = ledger
         self._read_task = read_task
+        # H073: takes one unanswered request out of the owner's inbox. Optional; without
+        # it the request of a finished run stays there until it is answered.
+        self._withdraw = withdraw
 
     # ── one run ──────────────────────────────────────────────────────────
 
@@ -450,6 +454,27 @@ class PendingRequests:
                 logger.warning("reconcile failed for %s", run.id, exc_info=True)
                 errors.append(f"{run.id}: {exc.__class__.__name__}")
         return SweepReport(tuple(results), tuple(errors))
+
+    def close_ended(self, *, limit: int = 50) -> int:
+        """Take back what finished runs still ask the owner, and close those steps (H073).
+
+        Accepting a request of a run that is over would still do its step, for a goal nobody
+        works any more, and a repeating goal would leave one more request each time. Only an
+        unanswered request is withdrawn; one the owner answered is recorded as answered. Read
+        from the ledger, so it covers every way a run ends and a restart in between. Returns
+        how many runs it closed asks of."""
+        closed = 0
+        for run_id in self._ledger.ended_with_asks(limit=limit):
+            try:
+                for step in self._ledger.outstanding_asks(run_id):
+                    if step.task_id is not None and self._withdraw is not None and (
+                            classify(self._read_task(step.task_id))[0] == "waiting"):
+                        self._withdraw(step.task_id)
+                closed += self.reconcile(run_id).answered > 0
+            except Exception as exc:
+                # Answered or expired this very moment, or a queue that is locked: the next sweep looks again.
+                logger.info("could not close the open requests of finished run %s (%s)", run_id, type(exc).__name__)
+        return closed
 
 
 def waiting_summary(report: SweepReport | ReconcileResult) -> str:

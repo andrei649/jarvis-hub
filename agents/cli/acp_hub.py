@@ -26,13 +26,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import os
 import socket
 import sys
 import threading
-import urllib.error
-import urllib.request
+import uuid
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -94,9 +92,17 @@ class HubBackend:
         return reply if isinstance(reply, dict) else {}
 
     async def transcript(self, session_id: str) -> list[dict[str, Any]]:
-        reply = await self._call("GET", f"/sessions/{quote(session_id, safe='')}/transcript")
-        turns = reply.get("turns") if isinstance(reply, dict) else None
-        return [t for t in turns if isinstance(t, dict)] if isinstance(turns, list) else []
+        """Every message of the conversation, a page at a time (``session/load`` replays it all)."""
+        rows: list[dict[str, Any]] = []
+        start = 0
+        while True:
+            reply = await self._call("GET", f"/sessions/{quote(session_id, safe='')}/transcript?from_turn={start}")
+            turns = reply.get("turns") if isinstance(reply, dict) else None
+            rows += [t for t in turns if isinstance(t, dict)] if isinstance(turns, list) else []
+            following = reply.get("next_turn") if isinstance(reply, dict) else None
+            if type(following) is not int or following <= start:
+                return rows
+            start = following
 
     async def close_session(self, session_id: str) -> None:
         try:
@@ -170,53 +176,44 @@ class HubBackend:
     async def stream_turn(self, session_id: str, message: str, on_event, cancel: asyncio.Event, *,
                           attachments=None):
         """``POST /chat/stream`` read event by event on a worker thread. A cancel closes
-        the connection; the hub cancels a turn whose stream went away."""
+        the connection and tells the hub to drop the turn."""
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
         holder: dict[str, Any] = {}
         payload: dict[str, Any] = {"message": message, "session_id": session_id, "tool_events": True}
         if attachments:
             payload["attachments"] = list(attachments)
-        body = json.dumps(payload).encode("utf-8")
-        headers = self.client._headers()
-        headers["Accept"] = "text/event-stream"
-        request = urllib.request.Request(f"{self.client.base_url}/chat/stream", data=body, method="POST",
-                                         headers=headers)
+        stopping = threading.Event()
 
         def put(item):
             loop.call_soon_threadsafe(queue.put_nowait, item)
 
-        def reader():
-            try:
-                response = self.client.open_request(request, timeout=STREAM_TIMEOUT_SECONDS, opener=self._opener)
-            except HubError as exc:
-                put(("refused", exc.status))
-                return
-            except urllib.error.HTTPError as exc:
-                put(("refused", exc.code))
-                return
-            except Exception:  # noqa: BLE001 - the hub is unreachable
-                put(("refused", 0))
-                return
+        def opened(response):
             holder["response"] = response
+            if stopping.is_set():   # cancelled while the hub was still answering
+                _hang_up(response)
+
+        def reader():
+            # H177: the client picks a dropped connection up again after the last event.
+            events = self.client.stream(
+                "/chat/stream", payload, timeout=STREAM_TIMEOUT_SECONDS, opener=self._opener,
+                headers={"X-Nerva-Turn-Id": uuid.uuid4().hex}, stopped=stopping.is_set,
+                on_response=opened, largest=MAX_MESSAGE_BYTES)
+            answered = False
             try:
-                with response:
-                    while True:
-                        line = response.readline(MAX_MESSAGE_BYTES)
-                        if not line:
-                            break
-                        if not line.startswith(b"data:"):
-                            continue
-                        try:
-                            event = json.loads(line[5:].strip() or b"null")
-                        except ValueError:
-                            continue
-                        if isinstance(event, dict):
+                with contextlib.closing(events):
+                    for event in events:
+                        answered = True   # also when only the hub's answer was lost: it may have the prompt
+                        if event.get("type") != "reconnecting":
                             put(("event", event))
+            except HubError as exc:
+                if not answered and "response" not in holder:
+                    put(("refused", exc.status))
+                    return
+                print(f"nerva acp: the turn's stream ended ({type(exc).__name__})", file=sys.stderr)
             except Exception as exc:  # noqa: BLE001 - a closed or broken stream ends the turn
                 print(f"nerva acp: the turn's stream ended ({type(exc).__name__})", file=sys.stderr)
-            finally:
-                put(("eof", None))
+            put(("eof", None))
 
         worker = threading.Thread(target=reader, name="nerva-acp-turn", daemon=True)
         worker.start()
@@ -228,6 +225,7 @@ class HubBackend:
                 done, _ = await asyncio.wait({getter, waiter}, return_when=asyncio.FIRST_COMPLETED)
                 if getter not in done:
                     getter.cancel()
+                    stopping.set()
                     _hang_up(holder.get("response"))
                     return None
                 kind, data = getter.result()

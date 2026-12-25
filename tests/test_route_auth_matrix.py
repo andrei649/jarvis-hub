@@ -34,7 +34,9 @@ The hub tokens never open a workspace route, and a workspace session never opens
 route. The workspace's public routes are classified below like any other open route.
 """
 import json
+import re
 import sys
+import unicodedata
 from pathlib import Path
 
 repo_root = Path(__file__).resolve().parent.parent
@@ -49,6 +51,9 @@ MUTATING = {"POST", "PUT", "DELETE", "PATCH"}
 INTENTIONALLY_OPEN = {
     "POST /api/webhooks/{hook_id}",        # per-webhook token or HMAC over the body
     "POST /api/a2a/task",                   # peer HMAC signature; off unless a2a enabled
+    "POST /api/a2a/task/state",             # the same, with timestamp and nonce
+    "POST /api/a2a/task/cancel",            # the same
+    "POST /api/a2a/task/answer",            # the same, with the secret of a peer this hub gave a task
     "POST /api/mcp/server/rpc",             # disabled by default; optional OAuth bearer
     "POST /api/oauth/callback",             # provider redirect; verify_state() gates it
     "POST /api/widget/{token}/message",     # widget capability token in the path
@@ -73,11 +78,17 @@ INTENTIONALLY_OPEN = {
     "POST /api/workspace/login/sso",        # trusted-proxy peer + shared secret (compare_digest) + active user only
     "POST /api/workspace/invites/lookup",   # 32-byte single-use token authenticates; 30 tries/h/IP
     "POST /api/workspace/invites/accept",   # same token; consumes it, sets the password, mints the session
+    # H162: a one-use ticket (32 random bytes, 60 s) an owner request has just been given for
+    # one archive; not from another site, and only while the sign-in it was issued to holds.
+    "POST /api/backup/download",
     # H509 owner browser sign-in (routers/browser_auth.py): same-origin + JSON only, the
     # owner secret checked in constant time after a per-IP and global failure throttle;
     # sign-out can only revoke the session cookie it is shown, same-origin only.
     "POST /api/auth/login",
     "POST /api/auth/logout",
+    # H159: asks the identity provider the owner set up for a page to sign in on. It opens
+    # nothing (tests/test_h159_identity_provider.py proves what the way back takes).
+    "POST /api/auth/oidc/start",
 }
 
 # Open mutating routes still awaiting a guard — SEC-3 backlog. Listed explicitly
@@ -114,6 +125,7 @@ PUBLIC_READS = {
     "GET /openapi.json",
     # Public protocol surfaces / self-authenticating token in the path.
     "GET /.well-known/agent-card",
+    "GET /.well-known/agent-card.json",
     "GET /.well-known/oauth-protected-resource",
     "GET /api/mcp/server",               # status of a disabled-by-default surface
     # Liveness / ops meters (aggregate counters, degradation flags).
@@ -177,6 +189,11 @@ PUBLIC_READS = {
     # H509: signed_in false + whether an owner credential exists for an anonymous caller;
     # the CSRF token only for a live same-origin owner session cookie.
     "GET /api/auth/session",
+    # H159: the names of the ways to sign in, which the sign-in screen shows; and the way back
+    # from the identity provider, which opens a session only for the owner's account in the
+    # browser that asked (tests/test_h159_identity_provider.py).
+    "GET /api/auth/providers",
+    "GET /api/auth/oidc/callback",
 }
 # (The widget capability-token reads are open too, but their handler checks a
 # credential, so they are listed in IN_HANDLER_GUARDED below and folded in there.)
@@ -194,6 +211,9 @@ PENDING_READ_GUARD = set()  # Known content reads are guarded; substance evidenc
 IN_HANDLER_GUARDED = {
     "POST /api/webhooks/{hook_id}": "x-webhook-token, or HMAC x-signature-256 for a signed hook",
     "POST /api/a2a/task": "allowlisted peer's HMAC x-signature-256",
+    "POST /api/a2a/task/state": "allowlisted peer's HMAC x-signature-256 over the moment and the body",
+    "POST /api/a2a/task/cancel": "allowlisted peer's HMAC x-signature-256 over the moment and the body",
+    "POST /api/a2a/task/answer": "the HMAC of a peer this hub gave a task, over the moment and the body",
     "POST /api/mcp/server/rpc": "OAuth bearer, or the HF-1 user/admin token posture",
     "POST /api/oauth/callback": "a state minted by this hub (verify_state)",
     # G9 / H692: a browser redirect carries no admin token; the start's binding cookie and
@@ -201,6 +221,7 @@ IN_HANDLER_GUARDED = {
     "GET /api/oauth/mcp/callback": "a waiting MCP sign-in's state plus its owner-binding cookie",
     "GET /api/oauth/chatgpt/callback": "an owner-started, unexpired ChatGPT sign-in and its local browser cookie",
     "POST /api/widget/{token}/message": "widget capability token in the path",
+    "POST /api/backup/download": "one-use download ticket issued to the owner, in the form body",
     "GET /api/widget/{token}": "widget capability token in the path",
     "GET /api/widget/{token}/config": "widget capability token in the path",
     # G12: an OpenAI-compatible API key (Authorization: Bearer), never the hub tokens.
@@ -238,15 +259,20 @@ PUBLIC_BY_DESIGN = {
     # cookie's session — both proved in tests/test_g13_browser_signin.py.
     "POST /api/auth/login",
     "POST /api/auth/logout",
+    # H159: asks the identity provider the owner set up for a page to sign in on. It opens
+    # nothing (tests/test_h159_identity_provider.py proves what the way back takes).
+    "POST /api/auth/oidc/start",
 }
 
 # WebSocket upgrades whose guard runs in the handler body (an upgrade has no
-# Request for a dependency to receive, so both build one and call admin_guard
+# Request for a dependency to receive, so each builds one and calls its guard
 # before accept()). Value = the tier the in-handler check enforces; each is
 # connected to unauthenticated by tests/test_route_inhandler_guards.py.
 WS_GUARDED_IN_HANDLER = {
     "WS /api/kanban/events": "admin",
     "WS /api/hermes/ws": "admin",
+    # H177: the credential arrives inside a single-use ticket, so the probe asks for one first.
+    "WS /chat/wire": "user",
 }
 
 # H511 review: a step-up — a route the dependant graph classifies as "user" whose
@@ -283,6 +309,11 @@ IN_HANDLER_GUARD_SITES = {
     "agents/core/routers/hermes_runtime.py:websocket_rpc": (
         _INH + "test_websocket_in_handler_guard_refuses_unauthenticated[WS /api/hermes/ws]",
         _INH + "test_websocket_closes_when_credential_is_revoked_mid_stream[WS /api/hermes/ws]"),
+    # H177: the guard judges the sign-in a ticket stands for, at the moment its socket opens.
+    "agents/core/chat_wire.py:_ticketed_request": (
+        _INH + "test_websocket_in_handler_guard_refuses_unauthenticated[WS /chat/wire]",
+        "tests/test_h177_reconnect_replay.py::"
+        "test_the_sign_in_audit_says_why_a_socket_was_let_in_or_refused"),
     # The per-event re-check on the push path (not the receive loop's).
     "agents/core/routers/hermes_runtime.py:_send_events": (
         _INH + "test_hermes_event_push_stops_when_credential_is_revoked",),
@@ -306,22 +337,53 @@ _TIER_CALLS = {"_web_principal", "owner_web_principal", "_admin_credential_ok", 
                "_mcp_identity_check", "_mcp_agent_identity_check"}
 _DEPENDENCY_WRAPPERS = {"Depends", "Security"}
 _H441 = "tests/test_h441_foreign_access_review.py::"
+_H060 = ("tests/test_h060_hold_after_stop.py::"
+         "test_another_sign_in_neither_sees_sends_nor_drops_it_and_is_not_paused")
 IN_HANDLER_TIER_SITES = {
     # The primitives themselves (agents/web.py).
     "agents/web.py:_admin_guard": ("tests/test_admin_guard_hf7.py::test_admin_guard_token_path_unaffected",),
     "agents/web.py:_user_credential_ok": ("tests/test_user_guard_hf1.py::test_user_guard_admin_token_is_superset",),
-    "agents/web.py:_user_guard": ("tests/test_user_guard_hf1.py::test_user_guard_token",),
+    # H435: which side a signed-in request is recorded on; ``_authorize_user`` let it in.
+    "agents/web.py:_user_guard": (
+        "tests/test_h435_transcript_surfaces.py::"
+        "test_a_message_through_every_door_is_kept_with_who_said_it_and_only_the_owner_finds_it",),
+    "agents/core/routers/memory_hud.py:_own_current": (
+        "tests/test_h435_transcript_surfaces.py::"
+        "test_the_memory_figures_name_the_callers_own_conversation",),
+    "agents/web.py:_authorize_user": ("tests/test_user_guard_hf1.py::test_user_guard_token",),
+    # H435: decides nothing about entry, only that a guest reads no conversation of the owner's.
+    "agents/web.py:_separated_guest": (
+        "tests/test_h435_transcript_surfaces.py::"
+        "test_a_guest_cannot_open_continue_name_clear_or_speak_in_the_owners_conversation",),
     "agents/web.py:_web_principal": (
         "tests/test_commands_catalog.py::test_bad_owner_token_and_query_flag_cannot_reveal_owner_commands",),
+    "agents/web.py:_message_model": (
+        "tests/test_h364_message_model.py::"
+        "test_a_message_that_cannot_have_its_model_is_refused_before_anything_is_kept_or_sent",),
+    # H412: a guest's message names neither a page to read nor a file of the owner's.
+    "agents/web.py:_expand_references": (
+        "tests/test_h412_page_refs.py::"
+        "test_a_guest_makes_the_hub_read_neither_an_address_nor_the_owners_file",),
     "agents/web.py:_history_source": (
         "tests/test_session_transcript.py::test_history_reference_owner_cloud_command_and_stale_refusals_before_model",),
     "agents/web.py:_pin_sourced_destination": (
         "tests/test_board_chat_reference_api.py::test_source_denials_and_digest_race_never_start_a_turn",),
     "agents/web.py:_request_is_authed": ("tests/test_rate_limit_hf2.py::test_request_is_authed_requires_valid_token",),
+    # H512: which header secret of a request is wrong; decides the audit row and, for an owner
+    # secret, that a valid guest token beside it does not exempt the caller from the limiter.
+    "agents/web.py:_wrong_header": (
+        "tests/test_h512_wrong_secrets_at_the_default_limit.py::"
+        "test_a_guest_who_guesses_the_owner_secret_is_counted_and_the_right_one_still_passes",),
     "agents/web.py:_mcp_identity_check": (
         "tests/test_h273e_provenance_review.py::"
         "test_the_mcp_identity_check_refuses_a_revoked_credential_as_the_guard_does",),
     # Step-ups inside user-tier routes.
+    # H203: every user sees which profile the hub runs, only the owner the names of the others.
+    "agents/core/routers/profile_bundles.py:profile_scope_view": (
+        "tests/test_h203_profile_scope.py::"
+        "test_whoever_may_write_here_learns_which_profile_that_is_and_a_stranger_does_not",),
+    "agents/core/routers/memory_kg.py:_is_owner": (
+        "tests/test_h447_fact_memory.py::test_a_user_token_is_not_the_owner_even_on_the_open_write_route",),
     "agents/web.py:chat": (
         "tests/test_chat_cloud_history.py::test_cloud_sees_only_this_send_or_confirmed_same_chat",),
     "agents/web.py:_chat_with_usage": (
@@ -333,6 +395,14 @@ IN_HANDLER_TIER_SITES = {
     # H058: the web door's busy path judges a command as the credentialed principal.
     "agents/web.py:_busy_command_refusal": (
         "tests/test_h058_slash_access.py::test_the_web_door_refuses_a_command_at_once_while_its_session_runs_a_turn",),
+    # H060: whose waiting messages, and whose pause, a request is about. A look at the list, the
+    # sending of one, and an image question in a paused chat: each is the signed-in person's own.
+    "agents/core/routers/chat_pending.py:_held_scope": (_H060,),
+    "agents/web.py:_held_request": (_H060,),
+    "agents/web.py:_held_entry": (_H060,),
+    "agents/core/image_reply.py:_paused": (
+        "tests/test_h060_hold_after_stop.py::"
+        "test_an_image_question_is_refused_to_the_one_who_paused_the_chat_and_to_nobody_else",),
     # H441 foreign-history fences: an imported (tainted) session is owner-only.
     "agents/core/foreign_history.py:http_owner_guard": (
         _H441 + "test_explicit_and_effective_default_chat_stream_and_active_memory_are_private",),
@@ -364,6 +434,11 @@ IN_HANDLER_TIER_SITES = {
         "tests/test_pending_input_http_poll.py::test_revocation_retires_polled_or_unpolled_wait",
         _INH + "test_pending_input_actor_follows_the_credential"),
     "agents/core/routers/autonomy.py:_consent_admin_current": (_INH + "test_consent_recheck_follows_the_credential",),
+    # H162: which sign-in a backup download ticket belongs to (it ends with that sign-in).
+    "agents/core/routers/backup.py:_ticket_holder": (
+        "tests/test_h162_backup_auth_modes.py::test_a_session_ticket_works_only_in_that_signed_in_browser",
+        "tests/test_h162_backup_auth_modes.py::"
+        "test_a_ticket_from_a_hub_without_a_credential_stays_on_the_hub_machine"),
     # H509: the owner browser sign-in opens a session only for an admin credential.
     "agents/core/routers/browser_auth.py:auth_login": (
         "tests/test_g13_browser_signin.py::test_wrong_secret_is_refused_and_opens_nothing",
@@ -378,6 +453,10 @@ IN_HANDLER_TIER_SITES = {
         _INH + "test_in_handler_guard_refuses_without_credential[POST /api/mcp/server/rpc [oauth]]"),
     "agents/web.py:_mcp_agent_identity_check": (
         "tests/test_h10_5_mcp_server.py::test_production_agent_guard_requires_owner_identity_for_model_lifecycle",),
+    # H155: admits nobody; tells a direct local caller which kind of key this hub takes.
+    "agents/web.py:_no_store_for_polling": (
+        "tests/test_h155_profile_screen.py::test_a_hub_says_which_kind_of_key_it_takes_and_accepts_that_one",
+        "tests/test_h155_profile_screen.py::test_only_this_computer_is_told_which_kind_of_key_a_hub_takes"),
     "agents/web.py:_mcp_agent_request_guard": (
         "tests/test_h10_5_mcp_server.py::test_production_agent_guard_requires_owner_identity_for_model_lifecycle",),
     "agents/web.py:_build_mcp_mutating_route_tools": (
@@ -756,30 +835,64 @@ def _scan_in_body_guard_calls(root=None, rel_to=None):
     def ref_name(node):
         return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ""
 
-    def rebindings(tree, base):
+    # The ways a string constant can equal a watched name without showing it in the source: an
+    # escape that stands for one of its characters (they are all lower-case letters and "_"), or
+    # the name's first part before a line continuation, or in one literal and the rest in the next.
+    assert all(re.fullmatch(r"[a-z_]+", name) for name in watched)
+    firsts = tuple({name[:i] for name in watched for i in range(1, len(name))})
+    char = "(?:5[fF]|[67][0-9a-fA-F])"
+    escape = re.compile(rf"""\\(?:x{char}|u00{char}|U000000{char}|1[3-7][0-7]|N\{{|(\r?\n))""")
+    two_literals = re.compile(rf"""["'](?:{"|".join(sorted(firsts, reverse=True))})["']"""
+                              r"""\s*(?:#[^\n]*\n\s*)*[rRbBuUfF]{0,2}["']""")
+
+    def may_be_spelled_apart(text):
+        return any(not m[1] or text.endswith(firsts, 0, m.start()) for m in escape.finditer(text)) \
+            or bool(two_literals.search(text))
+
+    def tree_with_a_site(text):
+        """The parsed file, or None for one no site can be in: every call, reference and alias
+        spells a watched name (compared after NFKC, as Python does), and so does a lookup
+        string, unless it is spelled apart; those files are checked constant by constant.
+        Most files are neither, and parsing the whole tree is most of what this scan costs."""
+        spelled = text if text.isascii() else unicodedata.normalize("NFKC", text)
+        named = any(name in spelled for name in watched)
+        if not named and not may_be_spelled_apart(text):
+            return None
+        tree = ast.parse(text)
+        if named or any(isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in watched
+                        for n in ast.walk(tree)):
+            return tree
+        return None
+
+    def bindings(tree):
+        """Every import alias and every (target, value) assignment of the file, in one walk."""
+        imported, pairs = [], []
+        for n in ast.walk(tree):
+            if isinstance(n, ast.ImportFrom):
+                imported += [(a.asname, a.name) for a in n.names if a.asname]
+            elif isinstance(n, ast.Assign):
+                pairs += [(ref_name(t), ref_name(n.value)) for t in n.targets]
+            elif isinstance(n, (ast.AnnAssign, ast.NamedExpr)) and n.value is not None:
+                pairs.append((ref_name(n.target), ref_name(n.value)))
+        # An assignment that names nothing on one side cannot rebind anything.
+        return imported, [(dst, src) for dst, src in pairs if dst and src]
+
+    def rebindings(found, base):
         """name -> set of base names it may mean, for `from x import B as n` and any
         `n = <ref to B or to another such n>` (plain, annotated or walrus). The map is
         file-global, so one name bound to two bases (`g = web._admin_guard` in one
         handler, `g = web._user_guard` in another) means both: sets only grow, so the
         fixed point is reached; the pass cap is a backstop (round 5)."""
         out = {}
-        for n in ast.walk(tree):
-            if isinstance(n, ast.ImportFrom):
-                for a in n.names:
-                    if a.asname and a.name in base:
-                        out.setdefault(a.asname, set()).add(a.name)
-        pairs = []
-        for n in ast.walk(tree):
-            if isinstance(n, ast.Assign):
-                pairs += [(t, n.value) for t in n.targets]
-            elif isinstance(n, (ast.AnnAssign, ast.NamedExpr)) and n.value is not None:
-                pairs.append((n.target, n.value))
+        imported, pairs = found
+        for alias, name in imported:
+            if name in base:
+                out.setdefault(alias, set()).add(name)
         for _ in range(len(pairs) + 1):
             changed = False
-            for target, value in pairs:
-                src, dst = ref_name(value), ref_name(target)
+            for dst, src in pairs:
                 resolved = {src} if src in base else out.get(src, set())
-                if resolved and dst and dst not in base and not resolved <= out.get(dst, set()):
+                if resolved and dst not in base and not resolved <= out.get(dst, set()):
                     out.setdefault(dst, set()).update(resolved)
                     changed = True
             if not changed:
@@ -897,12 +1010,15 @@ def _scan_in_body_guard_calls(root=None, rel_to=None):
         if rel == "agents/core/routers/_deps.py":   # the lazy wrappers themselves
             continue
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
+            tree = tree_with_a_site(path.read_text(encoding="utf-8"))
         except (SyntaxError, UnicodeDecodeError):
             continue
-        aliases = rebindings(tree, watched)
-        refusals = base_refusals | set(rebindings(tree, base_refusals))
-        file_state["suppressors"] = {"suppress"} | set(rebindings(tree, {"suppress"}))
+        if tree is None:
+            continue
+        found = bindings(tree)
+        aliases = rebindings(found, watched)
+        refusals = base_refusals | set(rebindings(found, base_refusals))
+        file_state["suppressors"] = {"suppress"} | set(rebindings(found, {"suppress"}))
         callee_funcs.clear()    # node ids are only meaningful while this tree is alive
         visit(tree, module, rel, aliases, refusals, False, False)
     return guard_sites, tier_sites, suspicious
@@ -971,6 +1087,27 @@ def test_guard_scan_flags_aliases_lookups_and_inert_calls(tmp_path):
     assert {s.split()[0] for s in suspicious} == {
         "agents/mod.py:8", "agents/mod.py:11", "agents/mod.py:15", "agents/mod.py:28",
         "agents/mod.py:34"}
+
+
+def test_guard_scan_reads_a_name_that_the_source_does_not_show(tmp_path):
+    """Most files are skipped because they spell no watched name. A lookup string split over
+    two literals, one written with any escape or continued on the next line, and an identifier in
+    compatibility characters are the same name to Python, so none of them gets a file skipped."""
+    pkg = tmp_path / "agents"
+    pkg.mkdir()
+    (pkg / "split.py").write_text(
+        'def a(web, r):\n    return getattr(web, "_web_"  # the rest follows\n                   "principal")(r)\n',
+        encoding="utf-8")
+    escaped = {"hex": "\\x5fweb_principal", "hex_letter": "_\\x77eb_principal", "octal": "\\137web_principal",
+               "octal_letter": "_we\\142_principal", "short": "_web\\u005Fprincipal", "long": "_web\\U0000005fprincipal",
+               "named": "_web\\N{LOW LINE}principal", "continued": "_web_\\\nprincipal", "windows": "_web_\\\r\nprincipal"}
+    for name, spelled in escaped.items():
+        (pkg / f"{name}.py").write_bytes(f'def b(web, r):\n    return getattr(web, "{spelled}")(r)\n'.encode())
+    (pkg / "wide.py").write_text(
+        "def c(web, r):\n    return web._web_\uff50rincipal(r)\n", encoding="utf-8")
+    (pkg / "plain.py").write_text('def d(web, r):\n    return getattr(web, "_web_" "page")(r)\n', encoding="utf-8")
+    _, tiers, _ = _scan_in_body_guard_calls(pkg, tmp_path)
+    assert tiers == {"agents/split.py:a", "agents/wide.py:c", *(f"agents/{name}.py:b" for name in escaped)}
 
 
 def test_guard_scan_sees_module_aliases_and_every_swallowing_path(tmp_path):

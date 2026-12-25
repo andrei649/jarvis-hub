@@ -38,6 +38,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from typing import Any
 
+from . import judge
 from .context import current_context, require_context
 from .schemas import (
     KANBAN_ATTACH_SCHEMA,
@@ -55,6 +56,7 @@ from .schemas import (
     KANBAN_SHOW_SCHEMA,
     KANBAN_UNBLOCK_SCHEMA,
 )
+from .task_creation import refuse_unfit_model
 from .tool_compat import (
     cfg_get,
     load_config,
@@ -172,6 +174,8 @@ def _kanban_handler(tool_name: str) -> Callable:
                 return fn(args, **kw)
             except _Reject as e:
                 return e.args[0]
+            except judge.VerdictNeeded:
+                raise
             except Exception as e:
                 if not isinstance(e, ValueError):
                     logger.exception(f"{tool_name} failed")
@@ -424,12 +428,7 @@ def _task_summary_dict(kb, conn, task) -> dict[str, Any]:
 _GOAL_MODE_BLOCK_ALLOWED_KINDS = frozenset({"dependency", "needs_input"})
 
 
-def _goal_judge_available() -> bool:
-    return False  # Nerva goal-judge binding is an explicit remaining integration.
-
-def _goal_gate(tool_name: str, task, tid: str, evidence: str) -> None:
-    if task and task.goal_mode:
-        raise _Reject(f"{tool_name}: goal judge is not bound to the Nerva board; task remains in flight")
+# The gate itself is ``judge.settle``, inside the board write; ``runtime`` asks the judge and calls again.
 
 # --- Runtime-activity → board bridges (auto-heartbeat, live comment injection) ---
 # The dispatcher watchdog reads ``tasks.last_heartbeat_at``, not the agent's in-process
@@ -590,7 +589,8 @@ def _handle_show(args: dict, **kw) -> str:
             "children": kb.child_ids(conn, tid),
             "comments": [_fields(c, _COMMENT_FIELDS) for c in kb.list_comments(conn, tid)],
             # Capped; full log via CLI.
-            "events": [_fields(e, _EVENT_FIELDS) for e in kb.list_events(conn, tid)[-50:]],
+            "events": [{**_fields(e, _EVENT_FIELDS), "payload": judge.shown(e.payload)}
+                       for e in kb.list_events(conn, tid)[-50:]],
             "runs": [_fields(r, _RUN_FIELDS) for r in kb.list_runs(conn, tid)],
             # Same string build_worker_context hands the dispatcher at spawn time.
             "worker_context": kb.build_worker_context(conn, tid)})
@@ -645,15 +645,10 @@ def _handle_complete(args: dict, **kw) -> str:
     _require_dict_metadata(metadata)
     metadata = _stamp_worker_session_metadata(tid, metadata)
     with _board(args.get("board")) as (kb, conn):
-        # Goal-mode pre-completion judge gate (Issue #38367). Prevent workers from bypassing the auxiliary
-        # judge by calling kanban_complete before acceptance criteria are met. Only enforce when a judge is
-        # actually reachable — see _goal_judge_available for why an unavailable judge fails open.
-        task = kb.get_task(conn, tid)
-        _goal_gate("kanban_complete", task, tid, (summary or result or "").strip())
         try:
             ok = kb.complete_task(
                 conn, tid, result=result, summary=summary, metadata=metadata,
-                created_cards=created_cards, expected_run_id=_worker_run_id(tid))
+                created_cards=created_cards, expected_run_id=_worker_run_id(tid), goal=kw.get("goal"))
         except kb.ArtifactPreservationError as artifact_err:
             # Structured rejection — surface the phantom ids so the worker can retry with a corrected list
             # or drop the field. Audit event already landed in the DB. The task itself was NOT mutated (the
@@ -665,12 +660,12 @@ def _handle_complete(args: dict, **kw) -> str:
                 f"Your task is still in-flight and its scratch workspace was kept. Fix the "
                 f"artifact path or storage error, then retry kanban_complete with the same "
                 f"handoff.")
-        except kb.LiveClaimError as claim_err:
+        except kb.LiveClaimError:
             # Env-less caller (orchestrator, another session) on a card a dispatcher
             # worker is executing: refusing here is what keeps that worker's run open.
             return tool_error(
-                f"kanban_complete refused: {claim_err}. Nothing changed. Wait for the worker "
-                f"to finish, or an operator can run `nerva kanban complete --force {tid}`.")
+                f"kanban_complete refused: a worker is on {tid}. Nothing changed. Wait for the worker "
+                f"to finish, or the owner takes the card back with `nerva kanban reclaim {tid}`.")
         except kb.HallucinatedCardsError as hall_err:
             # The gate runs before the write txn, so the task was NOT mutated;
             # say so explicitly or the model treats the error as terminal and
@@ -780,11 +775,10 @@ def _handle_request_review(args: dict, **kw) -> str:
                f"reviewer profile {reviewer!r} is not installed. "
                f"Installed profiles: {', '.join(list_profile_names())}")
     with _board(args.get("board")) as (kb, conn):
-        _goal_gate("kanban_request_review", kb.get_task(conn, tid), tid, summary)
         try:
             ok, fail_reason = kb.request_review(
                 conn, tid, summary=summary, metadata=metadata, reviewer=reviewer,
-                expected_run_id=_worker_run_id(tid), with_reason=True)
+                expected_run_id=_worker_run_id(tid), with_reason=True, goal=kw.get("goal"))
         except kb.ArtifactPreservationError as artifact_err:
             # Same contract as kanban_complete (#22923): the transition rolled
             # back, the task is untouched and retryable — say so explicitly or
@@ -851,14 +845,14 @@ def _handle_comment(args: dict, **kw) -> str:
         return _ok(task_id=tid, comment_id=cid)
 
 
-def _store_attachment(board, tid, filename, data, content_type) -> str:
+def _store_attachment(board, tid, filename, data, content_type, **extra) -> str:
     """Store via ``kanban_db.store_attachment_bytes`` (shared size cap, per-task
     dir, metadata row) so agent, dashboard, and CLI surfaces stay in lockstep."""
     with _board(board) as (kb, conn):
         att_id = kb.store_attachment_bytes(
             conn, tid, str(filename), data,
             content_type=content_type, uploaded_by="agent", board=board)
-        return _ok(task_id=tid, attachment_id=att_id, size=len(data))
+        return _ok(task_id=tid, attachment_id=att_id, size=len(data), **extra)
 
 
 @_kanban_handler("kanban_attach")
@@ -888,6 +882,8 @@ def _handle_attach(args: dict, **kw) -> str:
             allowed_xlsx = {"format", "rows", "sheets", "freeze_header", "bold_header", "allow_safe_formulas"}
             _check(set(office) <= allowed_xlsx and ("rows" in office) != ("sheets" in office),
                    "office xlsx requires format plus either rows or sheets")
+            _check(type(office.get("allow_safe_formulas", False)) is bool,
+                   "office allow_safe_formulas must be true or false")
             mime, extension = EXCEL_MIME, ".xlsx"
         else:
             raise _Reject("office format must be docx or xlsx")
@@ -899,6 +895,7 @@ def _handle_attach(args: dict, **kw) -> str:
                f"office filename must be a leaf name ending in {extension}")
         _check("content_type" not in args or args["content_type"] == mime,
                f"office content_type must be {mime}")
+        kept_as_text: list[str] = []
         if kind == "docx":
             data = create_docx(office["text"])
         elif "sheets" in office:
@@ -912,6 +909,7 @@ def _handle_attach(args: dict, **kw) -> str:
                 freeze_header=bool(office.get("freeze_header", True)),
                 bold_header=bool(office.get("bold_header", True)),
                 allow_safe_formulas=bool(office.get("allow_safe_formulas", False)),
+                kept_as_text=kept_as_text,
             )
         else:
             data = create_xlsx(
@@ -919,8 +917,11 @@ def _handle_attach(args: dict, **kw) -> str:
                 freeze_header=bool(office.get("freeze_header", False)),
                 bold_header=bool(office.get("bold_header", False)),
                 allow_safe_formulas=bool(office.get("allow_safe_formulas", False)),
+                kept_as_text=kept_as_text,
             )
-        return _store_attachment(args.get("board"), tid, filename, data, mime)
+        extra = {"formulas_kept_as_text": kept_as_text[:50],
+                 "formulas_kept_as_text_total": len(kept_as_text)} if kept_as_text else {}
+        return _store_attachment(args.get("board"), tid, filename, data, mime, **extra)
 
     content_b64 = _require_text(args, "content_base64")
     import base64
@@ -979,8 +980,11 @@ def _handle_create(args: dict, **kw) -> str:
     triage, skills, goal_mode = (
         _parse_bool_arg(args, "triage"), _coerce_str_list(args.get("skills"), "skills", "skill names"),
         _parse_bool_arg(args, "goal_mode"))
+    goal_max_turns = _opt_int(args.get("goal_max_turns"))
+    judge.check_turns(goal_mode, goal_max_turns)
     model_override, provider_override = args.get("model"), args.get("provider")
     _check(model_override or not provider_override, "'provider' requires 'model' to be set as well")
+    refuse_unfit_model(model_override, provider_override)
     parents = _coerce_str_list(args.get("parents") or [], "parents", "task ids")
     with _board(args.get("board")) as (kb, conn):
         from .tool_compat import _current_origin_session_id
@@ -1012,7 +1016,7 @@ def _handle_create(args: dict, **kw) -> str:
             idempotency_key=args.get("idempotency_key"),
             max_runtime_seconds=_opt_int(args.get("max_runtime_seconds")), skills=skills,
             model_override=model_override, provider_override=provider_override,
-            goal_mode=goal_mode, goal_max_turns=_opt_int(args.get("goal_max_turns")),
+            goal_mode=goal_mode, goal_max_turns=goal_max_turns,
             completion_contract=args.get("completion_contract"),
             initial_status=str(args.get("initial_status") or "running"),
             created_by=_persisted_identity(), session_id=session_id)

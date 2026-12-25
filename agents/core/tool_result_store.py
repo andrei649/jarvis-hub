@@ -321,6 +321,8 @@ class SpilledResult:
     capped: bool = False
     readable: bool = True
     kept_bytes: int | None = None
+    #: H495: the file holds the result with its credentials masked.
+    masked: bool = False
 
     def __post_init__(self) -> None:
         if self.stored_bytes is None:
@@ -332,7 +334,8 @@ class SpilledResult:
         return {"reference": self.reference, "path": self.path,
                 "original_bytes": self.original_bytes, "sha256": self.sha256,
                 "stored_bytes": self.stored_bytes, "kept_bytes": self.kept_bytes,
-                "capped": self.capped, "readable": self.readable}
+                "capped": self.capped, "readable": self.readable,
+                **({"masked": True} if self.masked else {})}
 
 
 class ToolResultStore:
@@ -398,7 +401,11 @@ class ToolResultStore:
         a correct, bounded answer to give the model. It is a warning and a fall back
         to the old behaviour, never a lost turn.
         """
-        body = str(encoded or "")
+        from .security.store_scrub import scrub_stored_text
+
+        # H495: the turn that asked has the result; the copy on disk does not hold its credentials.
+        body = scrub_stored_text(str(encoded or ""))
+        masked = body != str(encoded or "")
         raw = body.encode("utf-8")
         digest = hashlib.sha256(raw).hexdigest()
         reference = _spill_name(tool, digest, "json")
@@ -431,7 +438,7 @@ class ToolResultStore:
         path = _landed_path(target)
         return SpilledResult(reference=reference, path=path,
                              original_bytes=len(raw), sha256=digest,
-                             stored_bytes=len(raw), readable=self.readable(path))
+                             stored_bytes=len(raw), readable=self.readable(path), masked=masked)
 
     def open_stream(self, *, tool: str, suffix: str = "txt",
                     max_bytes: int | None = None) -> StreamSpill | None:
@@ -548,6 +555,26 @@ class ToolResultStore:
             return 0
 
 
+#: A stream is checked for credentials in steps of this many bytes, whole lines at a time, and
+#: holds back an unfinished line up to this many.
+_STEP = 32 * 1024
+_HELD = 256 * 1024
+
+
+def whole_lines(pending: bytes, *, least: int = _STEP) -> int:
+    """How much of *pending* can be checked for credentials and written now: up to the last line's
+    end, and not from inside a private key block. 0 while it has fewer than *least* bytes."""
+    if len(pending) < least:
+        return 0
+    held, begun = pending, pending.rfind(b"-----BEGIN ")
+    if begun >= 0 and held.find(b"-----END ", begun) < 0 and len(held) - begun < _HELD:
+        held = held[:begun]
+    end = held.rfind(b"\n") + 1
+    if end or len(pending) < _HELD:
+        return end
+    return held.rfind(b" ") + 1 or len(pending)      # one endless line
+
+
 class StreamSpill:
     """The open half of a streaming spill. Feed it chunks; :meth:`close` names the file.
 
@@ -557,7 +584,7 @@ class StreamSpill:
     the naming.
     """
 
-    __slots__ = ("_store", "_handle", "_temporary", "_tool", "_suffix",
+    __slots__ = ("_store", "_handle", "_temporary", "_tool", "_suffix", "_pending", "_stored", "_masked",
                  "_digest", "_written", "_kept", "_cap", "_capped", "_failed", "_closed")
 
     def __init__(self, *, store: ToolResultStore, handle, temporary: Path,
@@ -570,6 +597,11 @@ class StreamSpill:
         self._digest = hashlib.sha256()
         self._written = 0
         self._kept = 0
+        #: H495: what arrived and is not on disk yet, so that a credential which came in two
+        #: chunks is masked whole. At most :data:`_HELD` bytes of one unfinished line.
+        self._pending = b""
+        self._stored = 0
+        self._masked = False
         self._cap = max(1, int(max_bytes))
         self._capped = False
         self._failed = False
@@ -617,6 +649,21 @@ class StreamSpill:
             chunk = chunk[:room]
             if not chunk:
                 return
+        self._kept += len(chunk)
+        self._pending += chunk
+        self._flush(whole_lines(self._pending))
+
+    def _flush(self, upto: int) -> None:
+        if upto <= 0 or self._failed:
+            return
+        from .security.store_scrub import scrub_stored_text
+
+        raw, self._pending = self._pending[:upto], self._pending[upto:]
+        # Bytes that are not UTF-8 stay as they are: surrogateescape writes them back.
+        text = raw.decode("utf-8", "surrogateescape")
+        kept = scrub_stored_text(text)
+        self._masked = self._masked or kept != text
+        chunk = kept.encode("utf-8", "surrogateescape")
         try:
             self._handle.write(chunk)
         except (OSError, ValueError):
@@ -624,7 +671,7 @@ class StreamSpill:
             self._failed = True
             return
         self._digest.update(chunk)
-        self._kept += len(chunk)
+        self._stored += len(chunk)
 
     def discard(self) -> None:
         """Close and remove, for a stream the model already has in full.
@@ -653,7 +700,8 @@ class StreamSpill:
         if self._closed:
             return None
         self._closed = True
-        stored = self._kept
+        self._flush(len(self._pending))
+        stored = self._stored
         if self._capped and not self._failed and self._kept > 0:
             marker = self._marker()
             try:
@@ -695,7 +743,8 @@ class StreamSpill:
         return SpilledResult(reference=reference, path=path,
                              original_bytes=self._written, sha256=digest,
                              stored_bytes=stored, capped=self._capped,
-                             readable=self._store.readable(path), kept_bytes=self._kept)
+                             readable=self._store.readable(path), kept_bytes=self._kept,
+                             masked=self._masked)
 
 
 def preview_envelope(
@@ -740,6 +789,8 @@ def preview_envelope(
             f"paged from here. If the omitted part matters, ask for a narrower result "
             f"rather than repeating the same call."
         )
+    if spill.masked:
+        notice += " Credentials in that copy are masked as [REDACTED:...]; do not write one back as a value."
     payload: dict[str, object] = {
         "ok": bool(ok),
         "tool": str(tool or "")[:64],

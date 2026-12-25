@@ -38,7 +38,9 @@ from email.utils import formatdate, make_msgid
 from typing import Any
 
 from agents.core import tls_trust
+from agents.core.env_config import names_secret
 from agents.core.paths import data_path
+from agents.core.secret_refs import HOLDS_THE_VALUE
 from agents.core.secrets import SecretStore, SecretStoreError
 from agents.core.workspace import config, db, identity
 from agents.core.workspace.errors import WorkspaceError
@@ -259,6 +261,8 @@ def parse_update(body: Mapping[str, Any], *, password_stored: bool) -> tuple[dic
     password_given = body.get("password") is not None
     password = (_ascii_login(require_str(body, "password", max_len=MAX_CREDENTIAL, strip=False),
                              "password") if password_given else None)
+    if names_secret(password):                  # H272: the mail server would be sent the name
+        raise invalid("password", "names_a_stored_secret", f"password: {HOLDS_THE_VALUE}")
     settings = {"host": host, "port": port, "security": security, "username": username,
                 "from_address": from_address, "from_name": from_name,
                 "allowed_domains": _clean_domains(body)}

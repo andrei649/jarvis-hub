@@ -6,7 +6,7 @@ skills/`` and ``optional-skills/``) and indexed with every other upstream skill 
 through ``POST /skills/import`` (source ``hermes-catalog``) into the importer's own
 ``_save_skill``: the same DEV_MODE gate, validator, folder and name-holder checks, install
 id and provenance sidecar as any import, and no more trust than one. A skill that carries
-code is listed, never installed from the catalog. No test touches the network.
+code is installed another way (tests/test_h336_catalog_packages.py). No test touches the network.
 """
 
 from __future__ import annotations
@@ -210,12 +210,12 @@ def test_the_catalog_lane_of_skills_import_is_admin_only(owner, monkeypatch):
     assert not (owner.home / INSTRUCTION).exists()
 
 
-def test_a_skill_that_carries_code_is_refused_and_nothing_is_written(owner):
+def test_a_skill_with_code_that_is_left_out_is_refused_and_nothing_is_written(owner):
     before = _tree(owner.home, owner.shipped)
-    reply = owner.client.post(IMPORT, json={"source": "hermes-catalog", "skill": WITH_CODE}, headers=ADMIN)
+    reply = owner.client.post(IMPORT, json={"source": "hermes-catalog", "skill": "godmode"}, headers=ADMIN)
     assert reply.status_code == 422, reply.text
     body = reply.json()
-    assert body["reason"] == "upstream_only" and body["code_files"]
+    assert body["reason"] == "excluded" and body["code_files"]
     assert all(hermes_catalog.is_executable_file(p) for p in body["code_files"])
     assert _tree(owner.home, owner.shipped) == before
     missing = owner.client.post(IMPORT, json={"source": "hermes-catalog", "skill": "no-such-skill"}, headers=ADMIN)
@@ -323,7 +323,7 @@ def test_frontmatter_hermes_keys_are_kept_and_named_and_credentials_declared(syn
     assert row["undeclared_env_mentions"] == ["OTHER_TOKEN"]
     assert row["platforms"] == ["linux"]
     runner = next(r for r in listed["skills"] if r["slug"] == "runner")
-    assert runner["installable"] is False and runner["code_files"] == ["scripts/run.py"]
+    assert runner["installable"] and runner["carries_code"] and runner["code_files"] == ["scripts/run.py"]
 
 
 def test_injected_text_gets_the_treatment_of_any_imported_text(synthetic, owner, monkeypatch):
@@ -344,8 +344,12 @@ def test_injected_text_gets_the_treatment_of_any_imported_text(synthetic, owner,
         skill = owner.loader.skills[name]
         assert skill.external and not skill.owner_vouched and not skill.trusted
         assert not _named(index, name) and not _named(catalog_rows, name)
-        view, _skill, _ = read_skill(owner.loader, name)
-        assert view["tainted"] and "injection patterns" in view["warning"] and "outside Nerva" in view["warning"]
+    view, _skill, _ = read_skill(owner.loader, "sneaky")
+    assert view["tainted"] and "injection patterns" in view["warning"] and "outside Nerva" in view["warning"]
+    # H332: from a source nobody vouches for, the same text also waits for the owner's review.
+    assert (owner.home / "sneaky-twin" / "PENDING_REVIEW").is_file()
+    view, _skill, _ = read_skill(owner.loader, "sneaky-twin")
+    assert "instructions" not in view and "ignore" not in str(view).lower()
     assert owner.loader.skills["sneaky"].required_env == ["SNEAKY_API_KEY"]
 
 

@@ -28,6 +28,8 @@ class _PrivateFlag:
 
 
 _PRIVATE: ContextVar[_PrivateFlag | None] = ContextVar("nerva_turn_private_memory", default=None)
+#: The turn read history that is held from models elsewhere, so its reply is held too.
+_HELD_READ: ContextVar[_PrivateFlag | None] = ContextVar("nerva_turn_held_history", default=None)
 
 
 def begin() -> list[str]:
@@ -35,6 +37,7 @@ def begin() -> list[str]:
     names: list[str] = []
     _CURRENT.set(names)
     _PRIVATE.set(_PrivateFlag())
+    _HELD_READ.set(_PrivateFlag())
     return names
 
 
@@ -42,6 +45,7 @@ def end() -> None:
     """Close this context's collection after a turn or test finishes."""
     _CURRENT.set(None)
     _PRIVATE.set(None)
+    _HELD_READ.set(None)
 
 
 def active() -> bool:
@@ -60,6 +64,17 @@ def mark_private() -> bool:
 def private() -> bool:
     flag = _PRIVATE.get()
     return active() and flag is not None and flag.value
+
+
+def mark_held_read() -> None:
+    flag = _HELD_READ.get()
+    if flag is not None:
+        flag.value = True
+
+
+def held_read() -> bool:
+    flag = _HELD_READ.get()
+    return flag is not None and flag.value
 
 
 def note(event: object) -> None:

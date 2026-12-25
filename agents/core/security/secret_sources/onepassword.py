@@ -37,6 +37,7 @@ def fetch(cfg: dict, token: str, runner: Runner = subprocess.run, *, session: bo
         ref = refs[name]
         if not valid_env_name(name) or not valid_reference(ref):
             result.warnings.append("1Password reference skipped: invalid name or URI")
+            result.name_errors[name] = ErrorKind.REF_INVALID
             continue
         argv = [binary, "read"]
         if cfg.get("account"):
@@ -60,14 +61,20 @@ def fetch(cfg: dict, token: str, runner: Runner = subprocess.run, *, session: bo
                     result.secrets.clear()
                     return result
                 result.warnings.append(f"1Password read failed for {name}")
+                result.name_errors[name] = (ErrorKind.NETWORK if any(
+                    marker in message for marker in ("network", "connection", "dial tcp", "no such host"))
+                    else ErrorKind.MISSING)
                 continue
             value = (proc.stdout or "").rstrip("\r\n")
             if value.strip():
                 result.secrets[name] = value
             else:
                 result.warnings.append(f"1Password returned empty value for {name}")
+                result.name_errors[name] = ErrorKind.MISSING
         except subprocess.TimeoutExpired:
             result.warnings.append(f"1Password read timed out for {name}")
+            result.name_errors[name] = ErrorKind.TIMEOUT
         except (OSError, TypeError, ValueError):
             result.warnings.append(f"1Password read failed for {name}")
+            result.name_errors[name] = ErrorKind.INTERNAL
     return result

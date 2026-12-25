@@ -9,6 +9,8 @@ configured), and the keyless-plugin path.
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'agents'))
 
@@ -86,3 +88,120 @@ class TestConfiguredDetection:
         v = honesty_for("iot-control", configured, source)
         assert v["status"] == "needs_config"
         assert "plugins.tuya_secret" in v["needs"]
+
+
+class TestHealthBridge:
+    """An address is not a connection: live only after the bridge answered with records."""
+
+    ADDRESS = "http://192.168.1.50:8081"
+
+    def _row(self, monkeypatch, address, handler=None, times=1):
+        """The apple-health row the Health and Plugins pages read, and the requests made."""
+        from types import SimpleNamespace
+
+        import httpx
+        from fastapi.testclient import TestClient
+
+        from agents import web
+        from agents.core.plugin_gate import PermissionGate
+        from agents.core.plugins.apple_health import AppleHealthPlugin
+
+        asked = []
+
+        async def get(url, **kwargs):
+            asked.append(url)
+            answer = handler(url)
+            if isinstance(answer, Exception):
+                raise answer
+            return httpx.Response(answer[0], json=answer[1], request=httpx.Request("GET", url))
+
+        monkeypatch.delenv("APPLE_HEALTH_BRIDGE_URL", raising=False)
+        plugin = AppleHealthPlugin(bridge_url=address, configured=bool(address))
+        plugin.client = SimpleNamespace(get=get)
+        orch = SimpleNamespace(plugins={"apple-health": plugin}, permission_gate=PermissionGate())
+        monkeypatch.setattr(web, "orch", orch)
+        client = TestClient(web.app)
+        rows = [{"id": "apple-health"}]
+        for _ in range(times):
+            rows = client.get("/plugins").json()["plugins"]
+        return next(r for r in rows if r["id"] == "apple-health"), asked, plugin
+
+    def test_an_address_with_a_silent_bridge_is_not_live(self, monkeypatch):
+        import httpx
+        row, asked, _ = self._row(monkeypatch, self.ADDRESS, lambda url: httpx.ConnectError("no route"), times=3)
+        assert row["configured"] is True and row["degraded"] is True
+        assert row["honesty"]["status"] != "live"
+        assert "did not answer" in row["degraded_reason"] and "did not answer" in row["honesty"]["reason"]
+        assert len(asked) == 1          # a page that polls does not wait on it each time
+
+    def test_a_server_that_is_not_the_bridge_is_not_live(self, monkeypatch):
+        for answer in ((200, {"hello": "router"}), (404, {}), (500, [])):
+            row, _, _ = self._row(monkeypatch, self.ADDRESS, lambda url, a=answer: a)
+            assert row["honesty"]["status"] != "live", answer
+
+    def test_a_bridge_that_answered_is_live_even_with_no_records_today(self, monkeypatch):
+        for answer in ((200, []), (200, {"data": [{"steps": 10}]})):
+            row, _, _ = self._row(monkeypatch, self.ADDRESS, lambda url, a=answer: a)
+            assert row["honesty"]["status"] == "live" and row["degraded"] is False
+
+    def test_no_address_is_not_configured_and_nothing_is_asked(self, monkeypatch):
+        row, asked, _ = self._row(monkeypatch, "", lambda url: (200, []))
+        assert row["configured"] is False and row["honesty"]["status"] == "needs_config"
+        assert asked == []
+
+    async def test_a_bridge_that_stops_answering_stops_being_live(self, monkeypatch):
+        import httpx
+        now = {"answer": (200, [])}
+        _, _, plugin = self._row(monkeypatch, self.ADDRESS, lambda url: now["answer"])
+        assert plugin.degradation_info() is None
+        now["answer"] = httpx.ReadTimeout("slow")
+        assert await plugin.get_sleep() == []
+        assert plugin.degradation_info() is not None
+
+    @pytest.mark.parametrize("path", ["/api/system-map", "/api/capabilities", "/api/metrics/capabilities"])
+    @pytest.mark.parametrize("live", [True, False])
+    def test_the_other_pages_ask_the_bridge_too_after_a_restart(self, monkeypatch, path, live):
+        """These build their own plugin rows, and said needs_config for a working bridge
+        until somebody opened the Plugins page."""
+        import httpx
+        from fastapi.testclient import TestClient
+
+        from agents import web
+        answer = (200, []) if live else httpx.ConnectError("no route")
+        _, asked, _ = self._row(monkeypatch, self.ADDRESS, lambda url: answer, times=0)
+        assert asked == []
+        body = TestClient(web.app).get(path, headers={"X-Admin-Token": "t"}).json()
+        assert asked
+        if path == "/api/system-map":
+            stats = body["nodes"]["plugins"]["stats"]
+            assert (stats["live"], stats["needs_config"]) == ((1, 0) if live else (0, 1))
+            return
+        row = next(r for r in body["capabilities"] if r["id"] == "plugin:apple-health")
+        verdict = row["detail"]["honesty"]
+        assert (verdict["status"] == "live") is live
+        if not live:        # the address is set, so it is not what is missing
+            assert "did not answer" in verdict["reason"]
+            assert verdict["needs"] == ["the bridge running at the address in APPLE_HEALTH_BRIDGE_URL"]
+
+    def test_a_bridge_that_sends_a_byte_at_a_time_does_not_hold_the_page(self, monkeypatch):
+        import asyncio
+        import time
+        from types import SimpleNamespace
+
+        from agents.core.plugins.apple_health import AppleHealthPlugin
+
+        async def drip(url, **kwargs):      # each read is quick, the answer never ends
+            for _ in range(200):
+                await asyncio.sleep(0.05)
+        monkeypatch.setattr(AppleHealthPlugin, "CHECK_SECONDS", 0.2, raising=False)
+        plugin = AppleHealthPlugin(bridge_url=self.ADDRESS, configured=True)
+        plugin.client = SimpleNamespace(get=drip)
+        start = time.monotonic()
+        asyncio.run(asyncio.wait_for(plugin.check(), 3))
+        assert time.monotonic() - start < 1.5
+        assert "did not answer" in plugin.degradation_info()["reason"]
+
+    def test_a_copied_example_file_sets_no_address(self):
+        from pathlib import Path
+        lines = (Path(__file__).resolve().parent.parent / ".env.example").read_text(encoding="utf-8").splitlines()
+        assert not [ln for ln in lines if ln.startswith("APPLE_HEALTH_BRIDGE_URL=http")]

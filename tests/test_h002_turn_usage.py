@@ -29,7 +29,7 @@ def test_model_calls_require_complete_bounded_physical_breakdown():
                    {"breakdown": usage["breakdown"] * 2}):
         assert model_calls_from_snapshot({**usage, **change}) is None
     for row in ({"provider": None}, {"model": ""}, {"api_calls": 0},
-                {"api_calls": 1.0}, {"provider": "x" * 65}, {"model": "x" * 121}):
+                {"api_calls": 1.0}, {"provider": "x" * 72}, {"model": "x" * 257}):
         assert model_calls_from_snapshot({**usage, "breakdown": [{**usage["breakdown"][0], **row},
                                                        usage["breakdown"][1]]}) is None
     assert model_calls_from_snapshot({**usage, "breakdown": usage["breakdown"] * 5,
@@ -50,8 +50,10 @@ async def test_daily_cap_counts_an_earlier_request_before_the_turn_finishes(monk
         assert not refusal(router)
         await _send()
         assert "daily cloud limit was reached" in refusal(router)
-    # Admission never adds the same charge to the persistent meter.
-    assert not refusal(router)
+    # H370: the request stays counted, once, although nothing recorded the turn that sent it.
+    from agents.core.llm import cloud_ledger
+    assert cloud_ledger.standing()["counted_usd"] == pytest.approx(0.99007)
+    assert "daily cloud limit was reached" in refusal(router)
 
 
 @pytest.mark.asyncio
@@ -237,21 +239,25 @@ async def test_local_alias_on_remote_compatible_endpoint_is_not_zero_price():
 
 
 @pytest.mark.asyncio
-async def test_cache_write_without_exact_premium_is_unpriced():
+@pytest.mark.parametrize("vendor,url,model,cost", [
+    ("anthropic", "https://api.anthropic.com/v1/messages", "claude-sonnet-5", (5 * 2 + 10 * 2.5 + 2 * 10) / 1e6),
+    ("openai-responses", "https://api.openai.com/v1/responses", "gpt-5", None),
+])
+async def test_a_cache_write_costs_its_premium_and_is_unpriced_where_none_is_known(vendor, url, model, cost):
     with turn_usage_scope() as collector:
-        client = llm_async_client("anthropic", transport=httpx.MockTransport(
+        client = llm_async_client(vendor, transport=httpx.MockTransport(
             lambda request: httpx.Response(200, json={})))
         try:
-            with model_usage_scope(model="claude-sonnet-5", route="cloud"):
-                await client.post("https://api.anthropic.com/v1/messages", json={})
+            with model_usage_scope(model=model, route="cloud"):
+                await client.post(url, json={"model": model})
                 report_text_usage(TokenUsage(input_tokens=5, output_tokens=2, cache_write=10,
                                              counts_complete=True))
         finally:
             await client.aclose()
         value = collector.snapshot()
     assert value["input_tokens"] == 15
-    assert value["estimated_cost_usd"] is None
-    assert value["cost_basis"] == "unknown"
+    assert value["estimated_cost_usd"] == (None if cost is None else pytest.approx(cost))
+    assert value["cost_basis"] == ("unknown" if cost is None else "price_table")
 
 
 @pytest.mark.asyncio

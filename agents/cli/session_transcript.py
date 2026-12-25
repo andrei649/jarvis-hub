@@ -6,6 +6,7 @@ session storage nor resumes a session.
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import tempfile
@@ -28,6 +29,31 @@ valid_session_id = is_valid_session_id
 
 def encode_transcript(raw: Any, session_id: str, *, transfer: bool = False) -> bytes:
     return encode_document(project_transcript(raw, session_id, transfer=transfer))
+
+
+def whole_transcript(client: Any, session_id: str) -> bytes:
+    """Every message of a chat, those that left its window included, page by page."""
+    invalid = "Invalid retained session transcript received from the hub"
+    turns: list[dict] = []
+    start = 0
+    while True:
+        raw = client.get(f"/sessions/{session_id}/transcript?from_turn={start}")
+        page = project_transcript(raw, session_id)
+        # A hub that does not know pages answers with the newest messages instead.
+        if type(raw.get("from_turn")) is not int or raw["from_turn"] != start or (start == 0 and raw.get("earlier_turns")):
+            raise ValueError(invalid)
+        if any(type(row.get("turn")) is not int for row in raw["turns"]):
+            raise ValueError(invalid)
+        turns += [{"turn": row["turn"], **kept} for row, kept in zip(raw["turns"], page["turns"], strict=True)]
+        following = raw.get("next_turn")
+        if following is None:
+            break
+        if type(following) is not int or following <= start:
+            raise ValueError(invalid)
+        start = following
+    return json.dumps({"schema_version": 1, "session_id": session_id, "scope": "whole_history",
+                       "redacted": True, "turn_count": len(turns), "turns": turns},
+                      ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
 
 
 def read_transcript_file(path: str) -> str:

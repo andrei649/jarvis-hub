@@ -10,6 +10,7 @@ import argparse
 import contextlib
 
 from .. import transfer as kanban_transfer
+from .. import wakes
 from ..upstream import kanban_db as kb
 from ..upstream import kanban_db_connect as kbc
 from ..upstream.compat import resolve_board_workdir
@@ -59,6 +60,7 @@ def _cmd_boards_list(args: argparse.Namespace) -> int:
     for b in boards:
         b["is_current"] = (b["slug"] == current)
         b["counts"] = _board_task_counts(b["slug"])
+        b["dispatch_paused"] = wakes.pause_shown(b["slug"])
         b["total"] = sum(b["counts"].values())
     if _json_out(args, boards):
         return 0
@@ -68,7 +70,7 @@ def _cmd_boards_list(args: argparse.Namespace) -> int:
     print(f"{'':2s}  {'SLUG':24s}  {'NAME':28s}  COUNTS")
     for b in boards:
         marker = "●" if b["is_current"] else " "
-        name = (b.get("name") or "") + (" [archived]" if b.get("archived") else "")
+        name = (b.get("name") or "") + (" [archived]" if b.get("archived") else "") + (" [paused]" if b["dispatch_paused"] else "")
         print(f"{marker:2s}  {b['slug']:24s}  {name:28s}  {_fmt_counts(b['counts'] or {}, '(empty)')}")
     print(f"\nCurrent board: {current}")
     if len(boards) > 1:
@@ -153,6 +155,7 @@ def _cmd_boards_show(args: argparse.Namespace) -> int:
         "db_path": meta["db_path"],
         "default_workdir": meta.get("default_workdir"),
         "project_id": meta.get("project_id"),
+        "dispatch_paused": wakes.pause_shown(current),
         "counts": counts,
         "total": total,
     }
@@ -165,8 +168,29 @@ def _cmd_boards_show(args: argparse.Namespace) -> int:
         print(f"  Workdir:      {meta['default_workdir']}")
     if meta.get("project_id"):
         print(f"  Project:      {meta['project_id']}")
+    if payload["dispatch_paused"]:
+        print("  Dispatch:     paused")
     print(f"  DB path:      {meta['db_path']}\n"
           f"  Tasks:        {total} total" + (f" ({_fmt_counts(counts)})" if counts else ""))
+    return 0
+
+
+def _cmd_boards_pause(args: argparse.Namespace) -> int:
+    """``pause`` and ``resume``: whether the dispatcher may start work on a board."""
+    pause = args.boards_action == "pause"
+    args.slug = args.slug or args.board or kb.get_current_board()
+    normed, rc = _board_slug_arg(args, args.boards_action, must_exist=True)
+    if rc:
+        return rc
+    with kbc.connect_closing(board=normed) as conn:
+        already = wakes.is_paused(conn) == pause
+        wakes.set_paused(conn, pause)
+    if pause:
+        print(f"Dispatch on board {normed!r} {'was paused already' if already else 'is paused'}. No card on it is proposed or "
+              "started, not even one you approved. A worker that is on a card finishes it, and a parked card still "
+              f"wakes on its date.\nLet it go on with `nerva kanban boards resume {normed}`.")
+    else:
+        print(f"Dispatch on board {normed!r} " + ("was not paused." if already else "goes on."))
     return 0
 
 
@@ -202,7 +226,7 @@ def _cmd_boards_set_default_workdir(args: argparse.Namespace) -> int:
 
 
 def _cmd_boards_export(args: argparse.Namespace) -> int:
-    slug = args.slug or kb.get_current_board()
+    slug = args.slug or args.board or kb.get_current_board()
     try:
         res = kanban_transfer.export_board_archive(
             slug,
@@ -256,6 +280,7 @@ _BOARD_HANDLERS = {
     "switch": _cmd_boards_switch, "use": _cmd_boards_switch,
     "show": _cmd_boards_show, "current": _cmd_boards_show,
     "rename": _cmd_boards_rename,
+    "pause": _cmd_boards_pause, "resume": _cmd_boards_pause,
     "set-default-workdir": _cmd_boards_set_default_workdir,
     "export": _cmd_boards_export,
     "import": _cmd_boards_import,

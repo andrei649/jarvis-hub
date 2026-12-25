@@ -61,7 +61,7 @@ describe('the index', () => {
       if (page.ref.kind !== 'allPages') expect(ids(find(commands, page.ref.id)), `${page.key} id`).toContain(id);
       for (const alias of page.aliases) expect(ids(find(commands, alias)), `${page.key} alias ${alias}`).toContain(id);
     }
-  });
+  }, 20_000);   // some 600 searches: seconds of work on a busy machine
 
   it('finds every area by its name and puts it first for an exact word', () => {
     for (const area of AREAS) {

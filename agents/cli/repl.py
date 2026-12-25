@@ -29,11 +29,14 @@ paste                  bracketed paste: a multi-line paste is one draft, not N t
 Client commands (never sent to the hub): ``/edit``, ``/image PATH``, ``/paste-image``,
 ``/switch [N|id|new]`` (your sessions, ``GET /sessions``), ``/model [N|id]`` (the hub's
 local models; switching is the owner's admin route and is refused otherwise),
-``/queue [clear|drop N]``, ``/copy`` (the last answer, OSC 52), ``/where`` (directory, git
+``/queue [clear|drop N|send N|hold TEXT|resume]``, ``/copy`` (the last answer, OSC 52), ``/where`` (directory, git
 branch, battery), ``/keys``, ``/exit``. Everything else — ``/help``, ``/recap``,
 any hub command — goes to the hub as a message, where the command plane judges it.
 
-A message typed while a turn runs is queued and sent, in order, when the turn ends.
+A message typed while a turn runs is queued and sent, in order, when the turn ends. After
+Ctrl+C the hub keeps what is sent to that conversation unsent (H060): each message is answered
+with its number, ``/queue`` lists them, ``/queue send N`` sends one and ``/queue resume`` lets
+new messages run again. An older hub has no such list; there the messages wait here.
 
 H223 — the turn is streamed (``POST /chat/stream``): the answer is drawn line by line as
 its tokens arrive, with a one-line tool trail, while the prompt stays open. The turn's
@@ -75,8 +78,11 @@ LOCAL_COMMANDS: dict[str, str] = {
     "/paste-image": "attach the clipboard's image to the next message",
     "/switch": "list your sessions; /switch N, /switch <id> or /switch new",
     "/preload": "show selected preload skills; /preload clear removes them",
-    "/model": "list the hub's local models; /model N or /model <id> switches (owner only)",
-    "/queue": "messages waiting for the running turn; /queue clear, /queue drop N, /queue edit N",
+    "/model": "list the hub's local models; /model N or /model <id> switches the hub (owner only); "
+              "/model status, default, --once or <provider>:<model> are this conversation's",
+    "/queue": "messages waiting here for the running turn (/queue clear, drop N, edit N) and unsent on the hub "
+              "(/queue send N, drop #N, hold <message>, resume)",
+    "/attached": "files the replies here handed over; /attached N saves one in this folder, /attached N PATH elsewhere",
     "/copy": "copy the last answer to the clipboard (OSC 52; the terminal must allow it)",
     "/where": "this terminal: working directory, git branch and battery",
     "/keys": "the keyboard reference",
@@ -93,7 +99,7 @@ KEY_HELP: tuple[str, ...] = (
     "Ctrl+X Ctrl+E    compose in $VISUAL/$EDITOR (also /edit)",
     "Ctrl+L           redraw",
     "Esc Esc          discard the draft (Ctrl+Y brings it back)",
-    "Tab / Shift+Tab  cycle completions: /commands and @file: paths",
+    "Tab / Shift+Tab  cycle completions: /commands, @file: paths, @diff and @url:",
     "Up / Down        history",
     "Ctrl+A/E/W/U/K/Y and the other readline chords edit the line",
     *(f"{name:<16} {text}" for name, text in LOCAL_COMMANDS.items()),
@@ -105,6 +111,12 @@ COPY_LIMIT = 64_000
 BATTERY_WARN = 15
 BATTERY_POLL_SECONDS = 60.0
 EXIT_ARM_SECONDS = 3.0
+#: H060: how long a Stop that found no hub is offered to it again, and how often. The hub
+#: keeps a reply nobody reads for longer, so it would go on writing.
+STOP_RETRY_SECONDS = 300.0
+STOP_RETRY_EVERY = 2.0
+#: What an ``@`` can name (``agents.core.context_refs``): a file, the working diff, a web page.
+REFERENCE_KINDS = ("@file:", "@diff", "@url:")
 #: Tab asks the hub for ``@file:`` paths with this budget; an unreachable hub is not
 #: asked again for COMPLETION_BACKOFF seconds, so Tab never freezes the prompt.
 COMPLETION_TIMEOUT = 1.0
@@ -146,6 +158,14 @@ def ctrl_c_action(draft: str, *, turn_running: bool, exit_armed: bool) -> str:
     return "exit" if exit_armed else "arm"
 
 
+def _hub_model_command(words: list[str]) -> bool:
+    """H076: a ``/model`` that is the conversation's choice (the hub's command), not this
+    client's picker: it carries a flag, a word only the hub knows, or a named provider."""
+    return any(word.startswith("--") or word.lower() in ("status", "default", "reset")
+               or word.lower().startswith(("lm-studio:", "ollama:", "gemini:", "anthropic:", "openrouter:"))
+               for word in words)
+
+
 def route_line(line: str) -> tuple[str, str]:
     """``(kind, rest)``: ``("local", "/cmd args")`` for a client command, ``("empty", "")``,
     ``("continue", text)`` for a line ending in a backslash, or ``("send", text)``."""
@@ -154,6 +174,8 @@ def route_line(line: str) -> tuple[str, str]:
     if line.endswith("\\") and not line.endswith("\\\\"):
         return "continue", line[:-1]
     head = line.strip().split(maxsplit=1)[0]
+    if head == "/model" and _hub_model_command(line.split()[1:]):
+        return "send", line
     if head in LOCAL_COMMANDS:
         return "local", line.strip()
     return "send", line
@@ -168,7 +190,7 @@ def completions(text: str, *, line: str, begin: int, commands: Iterable[str],
     client's own; when no name starts with it, the closest names by name and
     *described* description are offered instead (H231/H235, ``agents.core.fuzzy_match``:
     ``/sesion`` → ``/sessions``, ``/quota`` → ``/usage``). ``@file:prefix`` anywhere
-    completes from *refs* (the hub's scope)."""
+    completes from *refs* (the hub's scope), and an ``@`` alone the kinds of reference."""
     if text.startswith("/") and not line[:begin].strip():
         names = sorted(set(commands) | set(LOCAL_COMMANDS))
         matches = [name for name in names if name.startswith(text)]
@@ -185,8 +207,8 @@ def completions(text: str, *, line: str, begin: int, commands: Iterable[str],
         # path has a space): used as they are, never prefixed again.
         prefix = text[len("@file:"):]
         return [ref for ref in refs(prefix) if ref.startswith("@file:")]
-    if text.startswith("@") and "@file:".startswith(text):
-        return ["@file:"]
+    if text.startswith("@"):
+        return [kind for kind in REFERENCE_KINDS if kind.startswith(text)]
     return []
 
 
@@ -371,19 +393,30 @@ class Outgoing:
     skills_generation: int = 0
 
 
+class _ChatGone(Exception):
+    """The hub no longer has the conversation a message was for; it ran nothing (H697)."""
+
+
+def _chat_is_gone(exc: Any) -> bool:
+    """The hub's exact word for it, not the 404 of a hub without the route."""
+    return exc.status == 404 and "session_not_found" in (exc.reason, exc.code)
+
+
 class Repl:
     """One interactive chat. The main thread reads the keyboard; one worker thread
     runs turns, one at a time, from the queue. Questions a turn asks (clarify,
     secrets) and approval cards it queued are answered on the main thread."""
 
     def __init__(self, ctx, *, session_id: str | None = None, agent: str | None = None,
-                 reasoning: str | None = None, history: bool = True,
+                 reasoning: str | None = None, model: str | None = None, provider: str | None = None,
+                 history: bool = True,
                  reader: Callable[[str], str] | None = None, readline_module: Any = None,
                  skills: Iterable[str] = ()) -> None:
         self.ctx = ctx
         self.session_id = session_id
         self.agent = agent
         self.reasoning = reasoning
+        self.asked_model, self.asked_provider = model, provider      # H364: sent with every message here
         self.skills = list(skills)
         self._skills_generation = 0
         self.history_file = history_path(ctx.environ) if history and history_enabled(ctx.environ) else None
@@ -402,6 +435,10 @@ class Repl:
         self._generation = 0
         #: Ctrl+C stopped a turn: queued messages wait for the next Enter (review m5).
         self.queue_held = False
+        #: A Stop the hub has not answered yet: what is queued waits with it (H395).
+        self.stop_unanswered = False
+        #: H697: the open conversation was deleted elsewhere. Messages wait until /switch.
+        self.gone = False
         self._refs_down_until = 0.0
         self.stopped = False
         self.exit_armed_at: float | None = None
@@ -422,6 +459,7 @@ class Repl:
         self._startup: Outgoing | None = None
         #: H235: the last answer (for /copy), and the battery's last reading and warning
         self.last_answer = ""
+        self.files: list[dict[str, Any]] = []      # H580: what the replies here handed over, in order
         self._battery_checked = 0.0
         self._battery_warned: int | None = None
 
@@ -592,8 +630,6 @@ class Repl:
         """Stop the turn on the wire — the one that was sent, in the session it was sent
         to, whatever /switch did since (review M2). Nothing is sent when no turn is, and a
         request always names the turn (its session, or the turn id sent with it)."""
-        from .client import HubError
-
         with self._lock:
             turn = dict(self.inflight) if self.inflight else None
         if turn is None:
@@ -607,16 +643,41 @@ class Repl:
             self.say("this turn cannot be stopped yet (the hub has not named its conversation); "
                      "it finishes on its own")
             return
+        later = False
+        self.stop_unanswered = True                  # what is queued waits for the hub's answer (H395)
         try:
-            reply = self.ctx.client().post("/chat/interrupt", body)
+            later = self._stop_now(turn, body)
+        finally:
+            if not later:
+                with self._wake:
+                    self.stop_unanswered = False
+                    self._wake.notify_all()
+
+    def _stop_now(self, turn: dict[str, Any], body: dict[str, Any]) -> bool:
+        """Offer the Stop once. True when the hub was out of reach and it is offered again."""
+        from .client import HubError, HubUnavailable
+
+        try:
+            reply = self._post_stop(body)
         except HubError as exc:
-            if exc.status in (404, 405):
+            if isinstance(exc, HubUnavailable):
+                # H177: the reply may be waiting for the connection to come back; that wait ends here.
+                with self._lock:
+                    if self.inflight is not None and self.inflight.get("turn_id") == turn.get("turn_id"):
+                        self.inflight["stopped"] = True
+                self.say("no hub is reachable, so the turn was not stopped there; "
+                         "this terminal no longer waits for a lost connection"
+                         + (" and offers the Stop again until the hub answers" if body.get("turn_id") else ""))
+                if body.get("turn_id"):          # a session alone could name a later turn by then
+                    threading.Thread(target=self._stop_later, args=(body,), name="nerva-chat-stop", daemon=True).start()
+                    return True
+            elif exc.status in (404, 405):
                 self.say("this hub cannot stop a turn; it will finish on its own")
             elif exc.status in (401, 403):
                 self.say("this terminal's credential cannot stop the turn")
             else:
                 self.say(f"the turn was not stopped (HTTP {exc.status})")
-            return
+            return False
         count = reply.get("interrupted") if isinstance(reply, dict) else None
         if type(count) is int and count > 0:
             with self._lock:
@@ -626,13 +687,71 @@ class Repl:
                 kept = [ask for ask in self.asks if ask[0] != "question"]
                 self.asks.clear()
                 self.asks.extend(kept)
-                held = len(self.queue)
+                on_hub = reply.get("held") is True
+                held = 0 if on_hub else len(self.queue)
                 self.queue_held = held > 0
             self.say("(stopping the turn… a step that is already running may still finish)")
+            if on_hub:
+                self.say("(new messages in this conversation wait unsent on the hub: /queue lists them, "
+                         "/queue send N sends one, /queue resume lets new ones run again)")
             if held:
                 self.say(f"({held} queued message(s) held: Enter sends them, /queue clear drops them)")
         else:
             self.say("(nothing to stop: the turn had already finished)")
+        return False
+
+    def _post_stop(self, body: dict[str, Any]) -> Any:
+        """Stop the turn and hold what comes after it; an older hub knows only the first."""
+        from .client import HubError, HubUnavailable
+
+        client = self.ctx.client()
+        try:
+            return client.post("/chat/interrupt", {**body, "hold": True})
+        except HubError as exc:
+            if exc.status in (502, 503, 504):        # a proxy answers for a hub that is out of reach
+                raise HubUnavailable(client.base_url, f"HTTP {exc.status}") from exc
+            if exc.status != 422:
+                raise
+            return client.post("/chat/interrupt", body)
+
+    def _stop_later(self, body: dict[str, Any]) -> None:
+        """H395: what was typed before the hub answered the Stop is sent by the person, not by its return."""
+        try:
+            self._offer_stop(body)
+        finally:
+            with self._wake:
+                self.stop_unanswered = False
+                self.queue_held = self.queue_held or bool(self.queue)
+                waiting = len(self.queue)
+                self._wake.notify_all()
+            if waiting:
+                self.say(f"({waiting} queued message(s) held: Enter sends them, /queue clear drops them)")
+
+    def _offer_stop(self, body: dict[str, Any]) -> None:
+        """H060: the hub was out of reach when the turn was stopped here, and it goes on with a
+        reply nobody reads. Offer it the same Stop until it answers."""
+        from .client import HubError, HubUnavailable
+
+        until = time.monotonic() + STOP_RETRY_SECONDS
+        while not self.stopped and time.monotonic() < until:
+            time.sleep(STOP_RETRY_EVERY)
+            try:
+                reply = self._post_stop(body)
+            except HubUnavailable:
+                continue
+            except HubError as exc:
+                self.say(f"(the hub answers again but refused the Stop (HTTP {exc.status}); the turn may still be running)")
+                return
+            count = reply.get("interrupted") if isinstance(reply, dict) else None
+            if type(count) is int and count > 0:
+                self.say("(the hub answers again: the turn was stopped there"
+                         + ("; new messages wait unsent on the hub, /queue lists them)" if reply.get("held") is True
+                            else ")"))
+            else:
+                self.say("(the hub answers again: there was no turn left to stop. It may have finished, "
+                         "so check the conversation)")
+            return
+        self.say("(the turn could not be stopped: the hub did not answer. It may still finish there)")
 
     # client commands --------------------------------------------------------
     def local(self, line: str) -> None:
@@ -669,6 +788,8 @@ class Repl:
             self.model(rest)
         elif head == "/copy":
             self.copy_answer()
+        elif head == "/attached":
+            self.attached(rest)
         elif head == "/where":
             for line in self.where_lines():
                 self.say(line)
@@ -693,6 +814,33 @@ class Repl:
         if charge is not None:
             parts.append(charge.label())
         return [" · ".join(parts)]
+
+    def attached(self, rest: str) -> None:
+        """H580: list the files of this chat's replies, or save one of them."""
+        from .client import HubError
+        from .reply_files import save, size_words
+
+        number, _, where = rest.partition(" ")
+        if not self.files:
+            self.say("no reply here has handed over a file yet")
+            return
+        if not number:
+            for at, file in enumerate(self.files, start=1):
+                self.say(f"[{at}] {file['name']} ({size_words(file['size'])})")
+            return
+        if not number.isascii() or not number.isdigit() or not 1 <= int(number) <= len(self.files):
+            self.say("usage: /attached [N [PATH]], with N from the list /attached shows")
+            return
+        try:
+            path = save(self.ctx.client(), self.files[int(number) - 1],
+                        Path(os.path.expanduser(where.strip().strip("'\""))) if where.strip() else Path.cwd())
+        except HubError as exc:
+            self.say("not saved: the hub no longer keeps this file; look in outputs/ of the hub's data folder"
+                     if exc.status == 404 else f"not saved: {exc}")
+        except (OSError, ValueError) as exc:
+            self.say(f"not saved: {exc}")
+        else:
+            self.say(f"saved {path}")
 
     def copy_answer(self) -> None:
         from . import term_info
@@ -764,6 +912,17 @@ class Repl:
     def queue_command(self, rest: str) -> None:
         from .nerva import _plain
 
+        verb, _, words = rest.partition(" ")
+        words = words.strip()
+        if verb in ("send", "hold", "resume"):      # the hub's own list (H060)
+            self.submit(f"/queue {rest}")
+            return
+        if verb == "drop" and (words.startswith("#") or (words.isdigit() and int(words) > len(self.queue))):
+            self.submit(f"/queue drop {words}")
+            return
+        if not rest:
+            self.waiting_lines()
+            return
         with self._lock:
             if rest == "clear":
                 dropped = len(self.queue)
@@ -793,10 +952,33 @@ class Repl:
                 else:
                     self.say("usage: /queue drop N")
                 return
-            if not self.queue:
-                self.say("nothing queued")
-            for index, item in enumerate(self.queue, 1):
-                self.say(f"  {index}. {_plain(item.message, 100)}")
+        self.say("usage: /queue [clear|drop N|edit N|send N|hold <message>|resume]")
+
+    def waiting_lines(self) -> None:
+        """What waits in this terminal for the running turn, then what waits unsent on the hub."""
+        from .client import HubError
+        from .nerva import _plain
+
+        with self._lock:
+            here = [f"  {index}. {_plain(item.message, 100)}" for index, item in enumerate(self.queue, 1)]
+            session = self.session_id
+        hub: Any = None
+        if session:
+            with contextlib.suppress(HubError):           # an older hub, or none
+                hub = self.ctx.client().get(f"/chat/held?session_id={quote(session, safe='')}")
+        items = [item for item in (hub.get("items") or [] if isinstance(hub, dict) else []) if isinstance(item, dict)]
+        for line in here:
+            self.say(line)
+        if isinstance(hub, dict) and hub.get("paused") is True:
+            self.say("this conversation is paused since you stopped a reply: new messages wait. /queue resume lets them run")
+        for item in items:
+            cut = " (was sent, its reply was cut off: check what it did; it is not sent again)" \
+                if item.get("state") == "unconfirmed" else ""
+            self.say(f"  #{_plain(item.get('number'), 10)} on the hub{cut}: {_plain(item.get('text'), 100)}")
+        if items:
+            self.say("/queue send N sends one, /queue drop #N removes it")
+        elif not here:
+            self.say("nothing queued")
 
     def switch(self, rest: str) -> None:
         from .chat_prompts import card_safe
@@ -804,9 +986,9 @@ class Repl:
 
         if rest == "new":
             with self._lock:
-                self.session_id = None
+                self.clear_skills(quiet_if_empty=True, keep_waiting=self.gone)
+                self.session_id, self.gone = None, False
                 self._generation += 1
-                self.clear_skills(quiet_if_empty=True)
             self.say("the next message starts in the hub's current conversation "
                      "(send /new to start a fresh one)")
             return
@@ -842,17 +1024,53 @@ class Repl:
             self.say("switched; the running turn finishes in its own conversation "
                      "(Ctrl+C still stops it)")
         with self._lock:
-            self.session_id = chosen
+            self.clear_skills(quiet_if_empty=True, keep_waiting=self.gone)
+            self.session_id, self.gone = chosen, False
             self._generation += 1
-            self.clear_skills(quiet_if_empty=True)
         self.say(f"now in {chosen}")
+        self.show_cut_off()
 
-    def clear_skills(self, *, quiet_if_empty: bool = False) -> None:
+    def show_cut_off(self) -> None:
+        """H678 — whether the last message of the conversation just opened has a whole reply. One
+        that was cut off is shown as far as the hub kept it; nothing is sent again. Asked beside
+        the keyboard: a chat that is answering keeps its reader waiting."""
+        with self._lock:
+            session, generation = self.session_id, self._generation
+        if session:
+            threading.Thread(target=self._show_cut_off, args=(session, generation), name="nerva-chat-cut-off",
+                             daemon=True).start()
+
+    def _show_cut_off(self, session: str, generation: int) -> None:
+        from .client import HubError
+        from .nerva import _plain
+
+        try:
+            view = self.ctx.client().get(f"/sessions/{quote(session, safe='')}/view")
+        except HubError:                 # an older hub, or a chat that is answering: nothing to say
+            return
+        turns = view.get("turns") if isinstance(view, dict) else None
+        asked = [row for row in turns or () if isinstance(row, dict) and row.get("role") == "user"]
+        cut = asked[-1].get("interrupted_reply") if asked else None
+        if not isinstance(cut, dict) or cut.get("live") is True or generation != self._generation:
+            return
+        words = cut.get("text") if isinstance(cut.get("text"), str) else ""
+        self.say(f"the reply to your last message here was cut off: {_plain(asked[-1].get('content'), 100)}")
+        if words.strip():
+            self.answer(words)
+            self.say("the reply stops there. Check what it did before you ask again; nothing is sent by itself")
+        else:
+            self.say("none of its text is kept. Check what it did before you ask again; nothing is sent by itself")
+
+    def clear_skills(self, *, quiet_if_empty: bool = False, keep_waiting: bool = False) -> None:
+        """End the selection of preload skills, and drop what was queued with it. *keep_waiting*
+        (H697): those messages wait for a conversation and go out with the skills they have."""
         with self._wake:
             had_skills = bool(self.skills)
             self.skills = []
             self._skills_generation += 1
-            kept = [item for item in self.queue if not item.preload_skills]
+            for item in self.queue if keep_waiting else ():
+                item.skills_generation = self._skills_generation
+            kept = [item for item in self.queue if keep_waiting or not item.preload_skills]
             dropped = len(self.queue) - len(kept)
             self.queue.clear()
             self.queue.extend(kept)
@@ -905,7 +1123,14 @@ class Repl:
             self.say("only the owner picks the model" if exc.status in (401, 403)
                      else f"not switched (HTTP {exc.status})")
             return
+        self._model_flag_ends()
         self.say(f"model: {card_safe((reply or {}).get('active') or chosen[0])[:120]}")
+
+    def _model_flag_ends(self) -> None:
+        """A model chosen in the chat is the newer word, so ``--model`` no longer covers it."""
+        if self.asked_model or self.asked_provider:
+            self.asked_model = self.asked_provider = None
+            self.say("(--model and --provider of this terminal no longer apply)")
 
     # turns ------------------------------------------------------------------
     def steer_inflight(self, message: str) -> bool:
@@ -964,7 +1189,7 @@ class Repl:
                 with contextlib.suppress(Exception):
                     self._rl.add_history(text)
         if head.lower() in {"/new", "/reset"} or (head.lower() == "/agent" and rest.strip()):
-            self.clear_skills(quiet_if_empty=True)
+            self.clear_skills(quiet_if_empty=True, keep_waiting=self.gone)
         with self._lock:
             skills = (list(self.skills) if not stripped.startswith("/")
                       and not (self.staged_images or self.staged_clipboard) else [])
@@ -977,15 +1202,20 @@ class Repl:
         self.staged_images, self.staged_clipboard = [], False
         with self._wake:
             busy = self.running or bool(self.queue)
+            gone, unanswered = self.gone, self.stop_unanswered
             self.queue.append(item)
             self._wake.notify_all()
-        if busy:
+        if gone:
+            self.say(f"({len(self.queue)} waiting: choose a conversation with /switch first)")
+        elif unanswered:
+            self.say(f"({len(self.queue)} waiting here, unsent, until the hub answers the Stop)")
+        elif busy:
             self.say(f"(queued: {len(self.queue)} waiting for the running turn)")
 
     def _work(self) -> None:
         while True:
             with self._wake:
-                while (not self.queue or self.queue_held) and not self.stopped:
+                while (not self.queue or self.queue_held or self.stop_unanswered) and not self.stopped:
                     self._wake.wait(0.5)
                 if self.stopped:
                     return
@@ -1018,9 +1248,29 @@ class Repl:
                 self.vision_turn(item)
                 return
             self._chat_turn(item, session, generation, secrets.token_hex(16))
+        except _ChatGone:
+            self._keep_unsent(item, generation)
         finally:
             with self._lock:
                 self.inflight = None
+
+    def _keep_unsent(self, item: Outgoing, generation: int) -> None:
+        """H697: the conversation was deleted in another window. The message goes back to the
+        front of the queue, and nothing is sent anywhere until the owner says where to go on."""
+        with self._wake:
+            item.skills_generation = self._skills_generation    # its skills go with it (H338)
+            self.queue.appendleft(item)
+            self.queue_held = True
+            self.gone = self.gone or generation == self._generation
+            waiting = len(self.queue)
+            gone = self.gone
+        self.say("this conversation is no longer available: it was deleted in another window or by a retention rule")
+        if gone:
+            self.say(f"your message was not sent; {waiting} waiting here. /switch lists your conversations; "
+                     "/switch N or /switch new goes on there and sends what waits, /queue clear drops it")
+        else:           # the owner had already moved on while it was on its way
+            self.say(f"your message was not sent; {waiting} waiting here. Enter sends to the conversation you are "
+                     "in now, /queue clear drops")
 
     def _chat_turn(self, item: Outgoing, session: str | None, generation: int, turn_id: str) -> None:
         from .chat_prompts import POLL_SECONDS, TURN_TIMEOUT_SECONDS, _pending, _PollRefused
@@ -1035,7 +1285,15 @@ class Repl:
             body["agent"] = self.agent
         if self.reasoning:
             body["reasoning"] = self.reasoning
+        if item.message.split(maxsplit=1)[:1] == ["/model"] and item.message.split()[1:2] not in ([], ["status"], ["show"]):
+            self._model_flag_ends()
+        if self.asked_model:
+            body["model"] = self.asked_model
+        if self.asked_provider:
+            body["provider"] = self.asked_provider
         client = self.ctx.client()
+        with contextlib.suppress(AttributeError):
+            client.shows_text = True
         if (self._stream_ok is not False and callable(getattr(client, "stream", None))
                 and self._stream_turn(client, body, session, generation, turn_id)):
             return
@@ -1085,9 +1343,12 @@ class Repl:
             if isinstance(exc, HubUnavailable):
                 self.say("no hub is reachable; the message was not sent")
             elif isinstance(exc, HubError):
-                from .nerva import _plain
+                if _chat_is_gone(exc):
+                    raise _ChatGone from None
+                from .nerva import _no_message_model, _plain
 
-                self.say(f"the hub refused the turn (HTTP {exc.status}): {_plain(exc.reason, 200)}")
+                why = _no_message_model(exc, body) or exc.reason
+                self.say(f"the hub refused the turn (HTTP {exc.status}): {_plain(why, 400)}")
             else:
                 raise exc
             return
@@ -1097,7 +1358,7 @@ class Repl:
         """Draw a turn's reply. The conversation the hub names becomes this chat's only
         when the user has not switched since the turn was sent (review M3). *streamed*:
         the answer was already drawn as it arrived; only what follows it is drawn here."""
-        from .nerva import _pending_ids, _recall_lines
+        from .nerva import _failure_lines, _pending_ids, _recall_lines
 
         if not isinstance(reply, dict):
             self.say("the hub's reply is malformed")
@@ -1113,11 +1374,19 @@ class Repl:
             for line in _recall_lines(reply):
                 self.say(line)
             self.answer(str(reply.get("reply", "")))
+        for line in _failure_lines(reply):
+            self.say(line)
         for notice in reply.get("notices") or []:
             if isinstance(notice, dict) and isinstance(notice.get("text"), str):
                 from .chat_prompts import card_safe
 
                 self.say(f"ℹ {card_safe(notice['text'])[:300]}")
+        from .reply_files import listed, size_words
+
+        for file in listed(reply):
+            self.files.append(file)
+            self.say(f"Attached [{len(self.files)}] {file['name']} ({size_words(file['size'])}) · "
+                     f"/attached {len(self.files)} saves it")
         pending, _ = _pending_ids(reply.get("pending_approvals"))
         if pending:
             with self._lock:
@@ -1142,10 +1411,16 @@ class Repl:
         feed = AnswerFeed(self.answer)
         reply: dict[str, Any] | None = None
         events = client.stream("/chat/stream", {**body, "tool_events": True}, timeout=TURN_TIMEOUT_SECONDS,
-                               headers={"X-Nerva-Turn-Id": turn_id, "X-Nerva-Pending": "poll"})
-        started = False
+                               headers={"X-Nerva-Turn-Id": turn_id, "X-Nerva-Pending": "poll"},
+                               stopped=lambda: bool((self.inflight or {}).get("stopped")))
+        started = dropped = False
         try:
             for event in events:
+                if event.get("type") == "reconnecting":   # H177: the client's own marker
+                    dropped = True
+                    feed.flush()
+                    self.say("the connection dropped; picking up the same reply (nothing is sent again)")
+                    continue
                 if not started:
                     started = True
                     self._stream_ok = True
@@ -1158,6 +1433,11 @@ class Repl:
                     if line:
                         feed.flush()
                         self.say(line)
+                elif kind == "status":                    # H412: a compaction, or a page being read
+                    line = status_line(event.get("status"))
+                    if line:
+                        feed.flush()
+                        self.say(line)
                 elif kind == "clarify" and isinstance(event.get("id"), str):
                     # A hub that ignored the poll header asks in the stream instead.
                     with self._lock:
@@ -1166,9 +1446,13 @@ class Repl:
                 elif kind == "end":
                     reply = {"reply": event.get("text"), "session_id": event.get("session_id"),
                              "pending_approvals": event.get("pending_approvals"),
-                             "notices": event.get("notices"), "outcome": event.get("outcome")}
+                             "notices": event.get("notices"), "outcome": event.get("outcome"),
+                             "attachments": event.get("attachments")}
                     break
         except HubError as exc:
+            if not started and _chat_is_gone(exc):
+                self._stream_ok = True             # the route is there: the refusal is its answer
+                raise _ChatGone from None
             if not started and exc.status in (404, 405):
                 self._stream_ok = False
                 return False
@@ -1176,12 +1460,18 @@ class Repl:
             if isinstance(exc, HubUnavailable):
                 from .nerva import _plain
 
-                self.say("no hub is reachable; the message was not sent" if not started
-                         else f"the turn's stream stopped: {_plain(exc.reason, 200)}")
+                if started:
+                    self.say(f"the turn's stream stopped: {_plain(exc.reason, 200)}")
+                elif dropped:
+                    self.say("the connection was lost after the message was sent, and the reply could not be "
+                             "picked up; the hub may have run it, so check before you send it again")
+                else:
+                    self.say("no hub is reachable; the message was not sent")
             else:
-                from .nerva import _plain
+                from .nerva import _no_message_model, _plain
 
-                self.say(f"the hub refused the turn (HTTP {exc.status}): {_plain(exc.reason, 200)}")
+                why = _no_message_model(exc, body) or exc.reason
+                self.say(f"the hub refused the turn (HTTP {exc.status}): {_plain(why, 400)}")
             return True
         finally:
             done.set()
@@ -1323,7 +1613,7 @@ class Repl:
 
     def release_queue(self) -> None:
         with self._wake:
-            if not self.queue_held:
+            if not self.queue_held or self.gone:
                 return
             self.queue_held = False
             self._wake.notify_all()
@@ -1346,9 +1636,15 @@ class Repl:
                      "/keys for the rest")
             if self.skills:
                 self.say("preload skills: " + ", ".join(self.skills) + " (/preload clear)")
+            if self.asked_model or self.asked_provider:
+                from .nerva import _plain
+
+                asked = ":".join(filter(None, (self.asked_provider, self.asked_model)))
+                self.say(f"every message from this terminal asks for {_plain(asked, 200)}; /model default ends that")
             with contextlib.suppress(Exception):      # where it runs: never a reason not to start
                 for line in self.where_lines():
                     self.say(line)
+            self.show_cut_off()
             self.send_startup()
             while not self.stopped:
                 try:
@@ -1402,7 +1698,7 @@ class Repl:
     def say_resume_hint(self) -> None:
         """H223 — how to come back to this conversation (the hub keeps it)."""
         with self._lock:
-            session = self.session_id
+            session = None if self.gone else self.session_id
         if isinstance(session, str) and _SESSION_ID.match(session):
             self.say(f"resume this conversation: nerva chat -i -r {session}")
 
@@ -1509,6 +1805,18 @@ def _wrap_point(text: str, start: int, width: int) -> int | None:
 
 
 _TOOL_MARKS = {"tool_start": "⋯", "tool_end": "✓", "tool_error": "✗"}
+
+
+def status_line(status: Any) -> str | None:
+    """One line about what the hub does before there is an answer (H412): a compaction and how
+    it ended, a page it reads."""
+    from .chat_prompts import card_safe
+
+    text = card_safe(status.get("text"))[:300] if isinstance(status, dict) else ""
+    done = bool(text) and status.get("phase") == "done"
+    if not text or (done and status.get("kind") != "compaction"):
+        return None
+    return f"  {'⋯' if not done else '✗' if status.get('outcome') in ('aborted', 'refused') else '✓'} {text}"
 
 
 def tool_line(event: Any) -> str | None:

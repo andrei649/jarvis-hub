@@ -17,6 +17,17 @@ CLI (the scheduled lane's evidence step)::
 
     python -m agents.core.observability.reality_evidence \
         --json-out reality-run.json --lane scheduled
+
+The owner's own machine, without an account and without booting a hub::
+
+    python -m agents.core.observability.reality_evidence --local-live
+
+runs only the two local live contracts (``local_live_reality``): the model server on this
+machine and the installed Chrome. It does not open the hub's data folder, so it does not
+know what the hub's settings or ``.env`` say: name a server on another port, or one of
+several models, on the command line. Exit code 0 means every contract that was asked for
+held, 1 that one failed, 2 that one was not exercised here, that nothing was run or that the
+record could not be written where it was asked for.
 """
 
 from __future__ import annotations
@@ -24,7 +35,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -212,6 +225,105 @@ async def _run_and_record(args) -> dict:
     )
 
 
+async def _run_local_live(args, ledger: RealityEvidenceLedger, live: bool) -> dict:
+    from agents.core.observability.local_live_reality import (
+        CHROME_CASE,
+        MODEL_CASE,
+        local_live_cases,
+    )
+    from agents.core.observability.reality_harness import run_reality
+
+    named = {"JARVIS_LM_STUDIO_URL": args.lm_studio_url, "JARVIS_OLLAMA_URL": args.ollama_url,
+             "model": args.model}
+    wanted = {"model": {MODEL_CASE}, "chrome": {CHROME_CASE}}.get(args.local_live, {MODEL_CASE, CHROME_CASE})
+    cases = [case for case in local_live_cases({key: value for key, value in named.items() if value})
+             if case.name in wanted]
+    started = _now_iso()
+    run = await run_reality(cases, promote=False, live=live)
+    return ledger.record_run(
+        run, cases, revision=args.revision, runner_id=args.runner_id, lane=args.lane,
+        started_at=started, live_enabled=live)
+
+
+def _record_refusal(args) -> str:
+    """Why the record cannot be kept where the owner asked; "" when it can. Known before the
+    run, which may take minutes."""
+    if args.json_out and Path(args.json_out).is_dir():
+        return "--json-out names a folder; give a file name in it"
+    if args.json_out and not Path(args.json_out).absolute().parent.is_dir():
+        return "--json-out names a folder that does not exist"
+    replaced = args.json_out and os.access(args.json_out, os.W_OK)     # a file that is there already
+    for flag, folder in (("--store-root", args.store_root and Path(args.store_root)),
+                         ("--json-out", args.json_out and Path(args.json_out).absolute().parent)):
+        if folder and not (flag == "--json-out" and replaced):
+            try:
+                if flag == "--store-root":
+                    folder.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryFile(dir=folder):
+                    pass
+            except OSError as exc:
+                return f"{flag}: this folder cannot be written to ({exc.strerror or exc})"
+    return ""
+
+
+def _keep_record(args, record: dict) -> list[str]:
+    """Write *record* where the owner asked. Returns what could not be written."""
+    refused = []
+    for flag, target in (("--store-root", args.store_root), ("--json-out", args.json_out)):
+        if not target:
+            continue
+        try:
+            if flag == "--store-root":
+                RealityEvidenceLedger(Path(target))._append(record)
+            else:
+                Path(target).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            refused.append(f"{flag} was not written: {getattr(exc, 'strerror', None) or exc}")
+    return refused
+
+
+def _local_live_main(args) -> int:
+    """``--local-live``: see the module text. Asking for it is the opt-in, unless the owner
+    switched the harness off by hand."""
+    from agents.core.env_config import env_str
+    from agents.core.observability.local_live_reality import hub_data_roots, inside
+    from agents.core.observability.reality_harness import reality_enabled
+
+    try:
+        roots = hub_data_roots()
+    except RuntimeError as exc:
+        print(f"nothing was run: {exc}")
+        return 2
+    for flag, path in (("--store-root", args.store_root), ("--json-out", args.json_out)):
+        if path and inside(path, roots):
+            print(f"nothing was run: {flag} is in the hub's data folder, which this command leaves "
+                  "alone. Give a folder outside it.")
+            return 2
+    refused = _record_refusal(args)
+    if refused:
+        print(f"nothing was run: {refused}")
+        return 2
+    live = reality_enabled() if env_str("JARVIS_REALITY_HARNESS").strip() else True
+    with tempfile.TemporaryDirectory(prefix="nerva-reality-run-", ignore_cleanup_errors=True) as unkept:
+        record = asyncio.run(_run_local_live(args, RealityEvidenceLedger(Path(unkept)), live))
+    codes = set()
+    for row in record["cases"]:
+        if row["skipped"]:
+            said, code = "skipped: NERVA_REALITY_HARNESS is switched off in this shell", 2
+        elif row["passed"]:
+            said, code = f"passed: {row['detail']}", 0
+        elif str(row["metadata"].get("reason") or "").startswith("owner_live_"):
+            said, code = row["detail"], 2
+        else:
+            said, code = f"FAILED: {row['detail']}", 1
+        codes.add(code)
+        print(f"{row['name']}: {said}")
+    for problem in _keep_record(args, record):      # after the result, which is not lost with it
+        print(problem)
+        codes.add(2)
+    return 1 if 1 in codes else max(codes)
+
+
 def explain_verdict(record: dict) -> dict:
     """Name the cases a red verdict did not excuse.
 
@@ -260,7 +372,20 @@ def main(argv=None) -> int:
     parser.add_argument("--revision", default="", help="source revision (e.g. $GITHUB_SHA)")
     parser.add_argument("--runner-id", default="", help="runner identity for provenance")
     parser.add_argument("--lane", default="local", choices=["scheduled", "dispatch", "local"])
+    parser.add_argument("--local-live", nargs="?", const="all", choices=["all", "model", "chrome"],
+                        help="run only the contracts of this machine: its local model server and its "
+                             "installed Chrome (default: both). Opens no data of the hub")
+    parser.add_argument("--lm-studio-url", default="", help="with --local-live: LM Studio's address here "
+                        "(default: NERVA_LM_STUDIO_URL, else http://localhost:1234)")
+    parser.add_argument("--ollama-url", default="", help="with --local-live: Ollama's address here "
+                        "(default: NERVA_OLLAMA_URL, else http://localhost:11434)")
+    parser.add_argument("--model", default="", help="with --local-live: the model to ask (default: the "
+                        "hub's shipped default when the server lists it, else the first one it lists)")
     args = parser.parse_args(argv)
+    if args.local_live:
+        return _local_live_main(args)
+    if args.lm_studio_url or args.ollama_url or args.model:
+        parser.error("--lm-studio-url, --ollama-url and --model belong to --local-live")
     record = asyncio.run(_run_and_record(args))
     if args.json_out:
         Path(args.json_out).write_text(

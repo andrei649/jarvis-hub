@@ -47,6 +47,7 @@ DEFAULT_DEFER_PERCENT = 50
 RESUME_GAP_SECONDS = 60.0
 RESUME_SHOWN_SECONDS = 600.0
 _STOP_TIMEOUT = 1.0          # the turn's finally waits at most this long for the helper
+_WINDOWS_TIMEOUT = 5.0       # and a turn's start or end this long for Windows
 
 # Windows SetThreadExecutionState flags.
 _ES_CONTINUOUS = 0x80000000
@@ -145,6 +146,33 @@ def authorize_keep_awake(orch: Any, *, kernel: Any = None) -> str | None:
     return None
 
 
+class _Reply:
+    """The answer of the Windows worker thread to one caller, who may stop waiting for it."""
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._answer: tuple[Any, BaseException | None] | None = None
+        self._left = False
+
+    def give(self, result: Any, error: BaseException | None) -> bool:
+        """False when the caller has already gone."""
+        with self._changed:
+            self._answer = (result, error)
+            self._changed.notify_all()
+            return not self._left
+
+    def wait(self, seconds: float) -> Any:
+        with self._changed:
+            self._changed.wait_for(lambda: self._answer is not None, seconds)
+            if self._answer is None:
+                self._left = True
+                raise TimeoutError(f"SetThreadExecutionState did not answer in {seconds:g} s")
+            result, error = self._answer
+        if error is not None:
+            raise error
+        return result
+
+
 class KeepAwake:
     """One shared power assertion, held while at least one turn runs."""
 
@@ -163,7 +191,7 @@ class KeepAwake:
         self._holders = 0
         self._proc: Any = None
         self._win_held = False
-        self._win_queue: queue.Queue[tuple[int, queue.Queue[tuple[Any, BaseException | None]]]] | None = None
+        self._win_queue: queue.Queue[tuple[int, _Reply]] | None = None
         self._win_thread: threading.Thread | None = None
         self._authorized = False
         self._refused: str | None = None
@@ -178,33 +206,37 @@ class KeepAwake:
         Win32 execution-state assertions are per calling thread: releasing from a
         different turn or shutdown thread would not clear the hold. Dispatching
         both acquire and release onto one worker thread guarantees thread affinity.
+        A hold that takes effect after its caller gave up on it is cleared at once.
         """
         if self._win_thread is None or not self._win_thread.is_alive():
-            cmd_q: queue.Queue[tuple[int, queue.Queue[tuple[Any, BaseException | None]]]] = queue.Queue()
+            cmd_q: queue.Queue[tuple[int, _Reply]] = queue.Queue()
             self._win_queue = cmd_q
 
             def _worker() -> None:
                 while True:
-                    req_flags, reply_q = cmd_q.get()
+                    req_flags, reply = cmd_q.get()
+                    call = self._set_state or _windows_set_state
                     try:
-                        out = (self._set_state or _windows_set_state)(req_flags)
-                        reply_q.put((out, None))
+                        late = not reply.give(call(req_flags), None)
                     except BaseException as exc:  # noqa: BLE001
-                        reply_q.put((None, exc))
+                        late = False
+                        reply.give(None, exc)
+                    if late and req_flags != _ES_CONTINUOUS:
+                        try:
+                            call(_ES_CONTINUOUS)
+                        except Exception:
+                            logger.debug("keep-awake: clearing a late hold failed", exc_info=True)
 
             self._win_thread = threading.Thread(
                 target=_worker, name="nerva-keep-awake-win", daemon=True
             )
             self._win_thread.start()
-        reply_q: queue.Queue[tuple[Any, BaseException | None]] = queue.Queue(maxsize=1)
+        reply = _Reply()
         assert_q = self._win_queue
         if assert_q is None:
             return (self._set_state or _windows_set_state)(flags)
-        assert_q.put((flags, reply_q))
-        result, err = reply_q.get(timeout=5.0)
-        if err is not None:
-            raise err
-        return result
+        assert_q.put((flags, reply))
+        return reply.wait(_WINDOWS_TIMEOUT)
 
     def _start(self) -> None:
         name = self._backend()

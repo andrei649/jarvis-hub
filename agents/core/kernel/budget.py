@@ -14,6 +14,9 @@ from __future__ import annotations
 
 import time
 from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 
@@ -161,6 +164,24 @@ class BudgetLedger:
         return None
 
 
+_ONE_REQUEST: ContextVar[set[str] | None] = ContextVar("nerva_one_request", default=None)
+
+
+@contextmanager
+def one_request() -> Iterator[None]:
+    """Count what one bounded request of a person files as one action per kind.
+
+    A meeting with forty action items is one request, not forty turns of a runaway loop.
+    Only the hub's own code opens this, around a list whose length it bounds; every card
+    still gets its own kernel decision, and a breaker that is already open refuses them all.
+    """
+    token = _ONE_REQUEST.set(set())
+    try:
+        yield
+    finally:
+        _ONE_REQUEST.reset(token)
+
+
 @dataclass
 class LoopDetector:
     """Loop-wide circuit breaker. If the same action *signature* is recorded more than
@@ -179,6 +200,11 @@ class LoopDetector:
         (including every call after it trips)."""
         if self._tripped:
             return False
+        counted = _ONE_REQUEST.get()
+        if counted is not None:
+            if signature in counted:
+                return True
+            counted.add(signature)
         now = time.time() if now is None else now
         self._events.append((signature, now))
         cutoff = now - self.window_seconds

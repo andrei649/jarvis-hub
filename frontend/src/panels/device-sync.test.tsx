@@ -92,6 +92,36 @@ describe('DeviceSyncPanel (H040)', () => {
     expect(screen.queryByText(/automatic import is paused/)).toBeNull();
   });
 
+  it('says of each installed skill whether it goes and why, with its counts, and sends the used ones on request', async () => {
+    const calls = [];
+    let used = false;
+    const row = (skill, send, why, use_count, view_count) => ({ skill, send, reason: 'x', why, use_count, view_count });
+    global.fetch = vi.fn(async (url, init = {}) => {
+      const path = String(url);
+      const body = init.body ? JSON.parse(init.body) : undefined;
+      if (init.method && init.method !== 'GET') calls.push([init.method, path.replace(/^.*(\/api\/)/, '$1'), body]);
+      if (path.endsWith('/used-skills')) { used = body.enabled; return { ok: true, status: 200, json: async () => ({ ok: true, share_used: used, sends: ['notes'] }) }; }
+      return { ok: true, status: 200, json: async () => ({ ...baseSync, share_used: used, skill_decisions: [
+        used ? row('notes', true, 'it was used on this hub', 3, 4) : row('notes', false, 'you did not switch it on', 3, 4),
+        row('maps', false, used ? 'it was read on this hub, never used' : 'you did not switch it on', 0, 2)] }) };
+    });
+    render(<DeviceSyncPanel />);
+    const line = async (name, text) => {
+      const at = await screen.findByText(name);
+      await waitFor(() => expect(at.parentElement.textContent).toContain(text));
+    };
+    await line('notes', 'stays: you did not switch it on');
+    await line('notes', 'used 3× · read 4×');
+    fireEvent.click(screen.getByRole('checkbox', { name: /also send the skills I use/ }));
+    await screen.findByText(/go with the next push: notes/);
+    await line('notes', 'goes: it was used on this hub');
+    await line('maps', 'stays: it was read on this hub, never used');
+    fireEvent.click(screen.getByText('maps').parentElement.querySelector('button'));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls).toEqual([['PUT', '/api/sync/used-skills', { enabled: true }], ['PUT', '/api/sync/skills/maps', { enabled: true }]]);
+    expect(screen.getByText('daily-brief')).toBeTruthy();       // named by the owner, installed nowhere: still shown
+  });
+
   it('drives E2E sync status, bidirectional sync, device label, skill toggle, and peer hubs', async () => {
     const calls = [];
     global.fetch = vi.fn(async (url, init = {}) => {

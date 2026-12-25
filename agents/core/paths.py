@@ -42,6 +42,7 @@ PyInstaller bundle dir (``sys._MEIPASS``) when frozen. Code that used to build
 CWD-relative paths (``Path("skills")``, ``Path("agents/<id>/SOUL.md")``)
 anchors on it so the app works regardless of the working directory.
 """
+import json
 import os
 import re
 import sys
@@ -67,8 +68,9 @@ upgraded at any time without losing anything.
 | `souls/<agent>/SOUL.local.md` | Your personalized agent personas (and `HEARTBEAT.local.md` schedules). These override the shipped templates. |
 | `souls/IDENTITY.local.md` | Your version of the behaviour contract every agent follows (reply length, no filler, honesty). Overrides the shipped one for all agents. |
 
-**Backup:** copy this whole folder. **Full reset:** stop Nerva and delete
-`memory/`. **Uninstall:** delete the app install directory; this folder is
+**Backup:** stop Nerva and copy this whole folder. The backup made inside Nerva
+holds only `memory/`: not `.env`, `skills/` or `souls/`. **Full reset:** stop
+Nerva and delete `memory/`. **Uninstall:** delete the app install directory; this folder is
 yours and is never touched by an uninstall.
 """
 
@@ -169,6 +171,15 @@ PROFILE_ENV = "JARVIS_PROFILE"
 _PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
 
+#: The variables that move the default profile's data somewhere else.
+ROOT_OVERRIDES = ("JARVIS_HOME", "JARVIS_MEMORY_DIR", "JARVIS_USER_HOME")
+
+
+def is_profile_name(name: str) -> bool:
+    """True when *name* is spelled as a profile's name (it need not exist)."""
+    return _PROFILE_RE.fullmatch(name) is not None
+
+
 def _profile_raw(environ: "Mapping[str, str] | None" = None) -> str:
     if environ is not None:
         return str(environ.get(PROFILE_ENV, "") or "").strip()
@@ -183,6 +194,16 @@ def profile_name(environ: "Mapping[str, str] | None" = None) -> "str | None":
     if not raw or raw == "default":
         return None
     return raw if _PROFILE_RE.match(raw) else None
+
+
+def profile_scope(env: "Mapping[str, str]") -> "tuple[str | None, str | None]":
+    """Describe the selected data root without exposing its path."""
+    if profile_error(env):
+        return None, None
+    name = profile_name(env)
+    if name:
+        return name, "named"
+    return "default", "custom" if any(env.get(k, "").strip() for k in ROOT_OVERRIDES) else "default"
 
 
 def profile_error(environ: "Mapping[str, str] | None" = None) -> "str | None":
@@ -218,6 +239,50 @@ def profiles_root(base: "Path | None" = None) -> Path:
     return base.parent / f"{base.name}-profiles"
 
 
+def retired_marker(root: Path) -> Path:
+    """The record beside a named profile's root that says its name was deleted or renamed.
+
+    It is written before the root moves and outside it, so it closes the name for every
+    process that selects it while the move runs, and afterwards keeps an autostart entry
+    or a script from silently making a new, empty profile under the old name.
+    """
+    return root.parent / f".retired.{root.name}.json"
+
+
+def _retired_record(root: Path) -> "dict | None":
+    """What the record beside *root* says, {} when it cannot be read, None without one."""
+    marker = retired_marker(root)
+    if not os.path.lexists(marker):
+        return None
+    try:
+        with marker.open("rb") as source:
+            value = json.loads(source.read(4096))
+    except (OSError, ValueError):      # unreadable: the name still stays closed
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def renamed_to(root: Path) -> "str | None":
+    """The name the profile at *root* was, or is being, given; None when it is not renamed."""
+    moved_to = (_retired_record(root) or {}).get("to")
+    return moved_to if isinstance(moved_to, str) and _PROFILE_RE.match(moved_to) else None
+
+
+def profile_retired(root: Path) -> "str | None":
+    """Why the named profile at *root* can no longer be opened, or None."""
+    record = _retired_record(root)
+    if record is None:
+        return None
+    name, moved_to = root.name, renamed_to(root)
+    if root.exists():
+        what, again = ("rename", f"rename {name} {moved_to}") if moved_to else ("removal", f"delete {name}")
+        return f"the {what} of profile {name!r} did not finish. Run `nerva profile {again}` again"
+    if moved_to:
+        return f"profile {name!r} was renamed to {moved_to!r}. Select that name instead"
+    how = "deleted" if record.get("state") == "deleted" else "removed"
+    return f"profile {name!r} was {how}. `nerva profile create {name}` makes a new, empty one"
+
+
 def data_root(environ: "Mapping[str, str] | None" = None) -> Path:
     """Profile-local runtime root; the identity alone lives at :func:`install_root`."""
     base = install_root(environ)
@@ -229,6 +294,9 @@ def data_root(environ: "Mapping[str, str] | None" = None) -> Path:
                for path in (parent, root)):
             raise RuntimeError("selected profile path is linked. Remove the link or choose "
                                "an ordinary profile directory")
+        retired = profile_retired(root)
+        if retired:
+            raise RuntimeError(retired)
         return root
     return base
 

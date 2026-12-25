@@ -202,11 +202,14 @@ class AcquiredPackageStore:
                 if temporary is not None:
                     shutil.rmtree(temporary, ignore_errors=True)
 
-            updated = [
-                replace(row, active=False, status="retained")
-                if row.name == package.name and row.active
-                else row
+            # The version that ran until now goes last, right before the new one: it is the one
+            # ``restore_previous`` brings back. One the owner revoked never becomes one a
+            # rollback may bring back (H353).
+            updated = [row for row in records if not (row.name == package.name and row.active)]
+            updated += [
+                replace(row, active=False, status="revoked" if row.status == "revoked" else "retained")
                 for row in records
+                if row.name == package.name and row.active
             ]
             record = AcquiredRecord(
                 name=package.name,
@@ -303,18 +306,32 @@ class AcquiredPackageStore:
             self._commit([row for row in records if row is not current])
             return True
 
-    def rollback(self, name: str) -> AcquiredRecord | None:
+    def restore_previous(self, name: str) -> AcquiredRecord | None:
+        """After a broken install was removed: the version that ran before it runs again, or
+        None when there was none or the owner had revoked it (H353)."""
         with self._lock:
-            records = self._load()
-            current = next((row for row in records if row.name == name and row.active), None)
-            prior = next(
+            versions = [row for row in self._load() if row.name == name]
+            if not versions or versions[-1].active or versions[-1].status != "retained":
+                return None
+            return self.rollback(name)
+
+    def previous(self, name: str) -> AcquiredRecord | None:
+        """The earlier version a rollback brings back, checked or not; None when there is none."""
+        with self._lock:
+            return next(
                 (
                     row
-                    for row in reversed(records)
+                    for row in reversed(self._load())
                     if row.name == name and not row.active and row.status == "retained"
                 ),
                 None,
             )
+
+    def rollback(self, name: str) -> AcquiredRecord | None:
+        with self._lock:
+            records = self._load()
+            current = next((row for row in records if row.name == name and row.active), None)
+            prior = self.previous(name)
             if prior is None or not self._verify_record(prior):
                 return None
             updated_prior = replace(prior, active=True, status="active")

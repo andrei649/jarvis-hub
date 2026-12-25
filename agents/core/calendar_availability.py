@@ -41,6 +41,8 @@ from datetime import date, datetime, time, timedelta
 from typing import Awaitable, Callable, Iterable, Mapping, Optional, Union
 from zoneinfo import ZoneInfo
 
+from agents.core import owner_clock
+
 # An interval is a half-open [start, end) pair of tz-aware datetimes.
 Interval = tuple[datetime, datetime]
 RawEvent = Mapping[str, object]
@@ -285,6 +287,14 @@ async def am_i_free(
     return len(busy) == 0
 
 
+class CalendarUnread(RuntimeError):
+    """The calendar did not answer; ``failure`` says why when the plugin knows it."""
+
+    def __init__(self, failure: object = None) -> None:
+        super().__init__("the calendar could not be read")
+        self.failure = failure if isinstance(failure, dict) else None
+
+
 def google_calendar_provider(plugin) -> EventsProvider:
     """Wrap the real :class:`GoogleCalendarPlugin` as an events provider.
 
@@ -298,9 +308,12 @@ def google_calendar_provider(plugin) -> EventsProvider:
         # (the plugin fetches forward from today), NOT just the window width —
         # otherwise a query about a future day (e.g. "free tomorrow at 3pm")
         # fetches too few days and misses that day's events, wrongly reporting free.
-        ref = datetime.now(end.tzinfo) if end.tzinfo else datetime.now()
+        ref = datetime.now(end.tzinfo) if end.tzinfo else owner_clock.at()
         span_days = max(1, (end.date() - ref.date()).days + 1)
         raw = await plugin.list_events(max_results=250, days_ahead=span_days)
+        if len(raw) == 1 and isinstance(raw[0], dict) and raw[0].get("error"):
+            # The calendar could not be read: that is not a free day (D24).
+            raise CalendarUnread(raw[0].get("failure"))
         events: list[RawEvent] = []
         for ev in raw:
             if not isinstance(ev, dict) or ev.get("error"):

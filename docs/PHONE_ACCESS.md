@@ -28,7 +28,12 @@ Two consequences worth knowing before you start:
   anything else is `400`. The two health addresses still answer such a name, with a bare
   verdict only ([what an unlisted name can still read](#what-a-name-the-hub-does-not-answer-to-can-still-read)).
 - Unauthenticated network clients are rate-limited (`JARVIS_RATE_LIMIT`, 120/min per
-  IP); a wrong-token attempt counts, so token guessing is throttled.
+  IP); a wrong-token attempt counts, also a wrong owner token sent beside a valid guest token, and
+  is answered 429 past the limit. The right token, a signed-in browser session and a waiting backup
+  ticket still pass then, so the limit does not replace
+  a long random token. The hub's audit holds each guess as a row or in a row's count;
+  a hub that stops can lose up to about two minutes of counts
+  ([test manual 08.14c](test-manual/08-security-privacy.md)).
 
 ## Do this (LAN, same Wi-Fi)
 
@@ -61,6 +66,9 @@ Two consequences worth knowing before you start:
 4. **On the phone**, on the same network:
    - **Browser:** open `http://<box-LAN-IP>:8080/v2`. The first 401 prompts once for
      `X-User-Token`; the HUD remembers it (`localStorage` key `hud.user_token`).
+     Text works this way, but the microphone does not: phone browsers hide it from a page
+     opened over plain `http`, and the Voice button says *microphone needs HTTPS*. The steps
+     are in [HTTPS for the microphone](#https-for-the-microphone).
    - **Mobile app** (`mobile/`): Settings → hub address `<box-LAN-IP>:8080` (scheme is
      added), user token = the same value; it is sent as `X-User-Token`. Add the admin
      token only if you want to approve actions from the phone (`X-Admin-Token`,
@@ -68,6 +76,105 @@ Two consequences worth knowing before you start:
 
 To go back to loopback-only: unset `JARVIS_HOST` and restart. The token can stay; with
 a loopback bind it is simply not required from localhost.
+
+## HTTPS for the microphone
+
+A browser gives the microphone only to a page it opened over `https`, or on the hub's own
+machine at `localhost`. So voice from a phone needs a proxy on the hub's machine that
+answers `https` and passes requests on to the hub. Choose one of the two below. With either,
+the hub itself can stay on loopback: leave `JARVIS_HOST` unset.
+
+Both need the same three settings, in the environment you start Nerva from:
+
+- `JARVIS_USER_TOKEN`: the token from step 1 above. A request that came through a proxy is
+  never treated as local.
+- `JARVIS_ALLOWED_HOSTS`: the name the phone opens, without `https://` or a path.
+- `JARVIS_TRUSTED_PROXIES=127.0.0.1/32`: so that the hub believes this proxy when it says
+  that the page was opened over `https`.
+
+**Tailscale Serve** (the phone and the hub's machine are in the same tailnet; it also works
+away from home):
+
+1. In the Tailscale admin console, on the **DNS** page, turn on MagicDNS and HTTPS
+   Certificates. The certificate puts the machine's name in a public log.
+2. On the hub's machine run `tailscale serve --bg 8080`. It prints the address, like
+   `https://<machine>.<tailnet>.ts.net/`.
+3. Set `JARVIS_ALLOWED_HOSTS=<machine>.<tailnet>.ts.net` with the other two settings and
+   restart Nerva.
+4. On the phone open `https://<machine>.<tailnet>.ts.net/v2`, press **Voice** and allow the
+   microphone.
+
+To undo: `tailscale serve reset`. Do not use `tailscale funnel`: it opens the hub to the
+public internet.
+
+**Caddy** (your own network only, no account):
+
+1. Choose a name, for example `nerva.home.arpa`, and make your router's DNS answer it with
+   the address of the hub's machine.
+2. Give Caddy this configuration and start it:
+   ```caddyfile
+   nerva.home.arpa {
+   	tls internal
+   	reverse_proxy 127.0.0.1:8080
+   }
+   ```
+3. Install Caddy's own root certificate on the phone, or its browser will not trust the
+   page. It is `pki/authorities/local/root.crt` in Caddy's data folder; copy only that file,
+   never the key beside it. An iPhone also asks you to switch it on under **Settings**,
+   **General**, **About**, **Certificate Trust Settings**.
+4. Set `JARVIS_ALLOWED_HOSTS=nerva.home.arpa` with the other two settings, restart Nerva,
+   open `https://nerva.home.arpa/v2` on the phone, press **Voice** and allow the microphone.
+
+If the page says `400 host not allowed`, the name in `JARVIS_ALLOWED_HOSTS` is not the one
+the phone opened. If Voice still says that the microphone needs HTTPS, look at the address:
+it must begin with `https://`. The ten checks to do on a real phone are in the
+[physical phone check sheet](MANUAL_TESTING.md#physical-phone-check-sheet).
+
+## Sign in as the owner without the owner secret on the phone
+
+The owner secret (the admin token) lasts until you rotate it, so it is better not typed or kept
+on a phone. Over HTTPS (either proxy above) the sign-in screen takes two other things. For both,
+the hub needs an owner token (`JARVIS_ADMIN_TOKEN`, or one from `scripts/token_recover.py`) and
+`JARVIS_USER_TOKEN`, without which the assistant's own pages stay closed to other devices.
+
+**A one-time code.** In a browser where you are already the owner, press **SIGN IN ANOTHER
+DEVICE**: under **Settings**, **Configuration**, or behind **OWNER · SIGNED IN** in the corner.
+On the phone choose **I have a one-time code** and enter the ten characters. The code works once,
+within five minutes, and follows the same rules as the owner secret (HTTPS, five wrong tries). The
+phone then has a session of its own: it lasts as long as the first browser's could still have
+lasted (seven days at most, one day without use), it stays when that browser signs out, and it ends
+with **SIGN OUT EVERYWHERE** or when the owner token behind it is rotated or revoked. A code that
+was not used yet ends when the browser that asked for it signs out, or the hub restarts.
+
+### Sign in with an identity provider
+
+You can also sign in with your own account at an OpenID Connect provider, for example Google,
+Authelia, Authentik or Keycloak. It is off until you set it up:
+
+1. At the provider, register a web client for Nerva with the redirect address
+   `https://<the name the phone opens>/api/auth/oidc/callback`.
+2. Set in the hub's `.env`, and restart Nerva:
+   ```bash
+   NERVA_OIDC_ISSUER=https://auth.home.arpa          # as the provider writes its issuer
+   NERVA_OIDC_CLIENT_ID=nerva
+   NERVA_OIDC_CLIENT_SECRET=...                      # leave out for a public client
+   NERVA_OIDC_OWNER=you@example.com                  # or the account's subject
+   NERVA_OIDC_NAME=Home login                        # optional, the text on the button
+   ```
+3. On the phone press **Sign in with Home login**.
+
+Only the accounts in `NERVA_OIDC_OWNER` get in, each as the owner; everybody else at that provider
+is refused. An e-mail address counts only when the provider says in the ID token that it verified
+it. Some, such as Authelia by default, leave it out: the refusal page then shows the account's
+subject, which you can put in `NERVA_OIDC_OWNER` instead (one with an @ in it counts only as a
+verified e-mail address). Take the account out and restart, or use **SIGN OUT EVERYWHERE**, and its
+sessions on the hub end; signing out at the provider, or rotating the owner token, does not end them.
+The hub keeps nothing the provider sends. It asks the provider only when somebody signs in, over
+`https` (`http` only for a provider on the same machine), and the provider may be in your own network.
+
+The live connections of a page (the Kanban board, the Hermes runtime, two-way chat) open with a
+ticket that works once, within 30 seconds. The owner token is never in the list of protocol names,
+which proxies write to their logs, and the hub refuses it there.
 
 ## What stays closed even after this
 
@@ -79,7 +186,8 @@ a loopback bind it is simply not required from localhost.
   local networks on purpose; beyond a trusted LAN put TLS in front (a reverse proxy
   such as Caddy/Tailscale Serve) and keep the tokens.
 - **Browser sign-in needs HTTPS from another device.** The HUD's sign-in screen, which
-  exchanges the admin token for a session cookie, answers `https_required` over plain HTTP
+  exchanges the admin token, a one-time code or your account at an identity provider for a
+  session cookie, answers `https_required` over plain HTTP
   unless you set `JARVIS_ALLOW_INSECURE_SIGNIN=1` on a network you trust. A port forward on
   the hub's own machine does not make a phone local. An SSH or socat forward, or Windows
   netsh portproxy in front of WSL, makes the phone's requests arrive from loopback, but the
@@ -88,7 +196,10 @@ a loopback bind it is simply not required from localhost.
   browser always puts the name it opened. A script sent through the forward can put
   `localhost` there instead and is then treated like a browser on the hub's machine
   (sign-in over plain HTTP, wrong secrets not counted), so against it only the admin
-  token's strength protects sign-in. A token typed into the HUD works either way.
+  token's strength protects sign-in. A proxy that rewrites the name to `localhost` does
+  not make a phone local either: the page states the address it was opened by, and that
+  has to be a loopback one too. A guest's user token typed into the HUD works either way. Nerva
+  Workspace sign-in follows the same rule.
 - **Not the public internet.** Nothing here opens a port on your router. If you want
   Nerva off-LAN, use a private overlay (Tailscale/WireGuard) so the bind stays inside
   your network; port-forwarding `:8080` is not a supported topology.

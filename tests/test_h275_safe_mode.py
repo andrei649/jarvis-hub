@@ -666,7 +666,20 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/agent.py",
         # H592: no /personality overlay enters a turn, and the command refuses to change one.
         "agents/core/cognition/personality_presets.py",
+        # H343: a project's own skills are not read, trusted or not.
+        "agents/core/skills/project_skills.py",
+        # H642: nothing is imported or undone in safe mode, and the MCP routes' own refusal is asked.
+        "agents/core/migration_plan.py",
+        "agents/core/routers/migration.py",
+        # H345: the reply to an approval says that the skill loads on the next normal start.
+        "agents/core/skills/transfer.py",
+        # H076: a channel's instructions and example messages stay out of the prompt.
+        "agents/core/session_runtime.py",
         "agents/core/commands.py",
+        # H081: a reply that waits for another try keeps waiting; its text still expires.
+        "agents/core/channels/redelivery.py",
+        # H018, H070: the delivery check sends nothing in safe mode and says so.
+        "agents/core/channels/live_trial.py",
         # H277: the advisory approval judge is off in safe mode (and reads cloud_fallback's
         # stricter value).
         "agents/core/autonomy/approval_judge.py",
@@ -677,6 +690,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/autonomy/company_runtime.py",
         # Review-H275 F1: a job armed after the boot stays off the scheduler too.
         "agents/core/autonomy/jobs.py",
+        # H319: an approved "run now" is refused, as the run button is.
+        "agents/core/autonomy/jobs_proposals.py",
         # Text delivery also refuses recovery while safe mode is active.
         "agents/core/autonomy/jobs_text.py",
         "agents/core/routers/jobs.py",
@@ -688,8 +703,15 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/mcp/client.py",
         # Only renders the manager's safe-mode refusal code.
         "agents/core/platform_commands.py",
+        # H017: name the refusal ChannelManager.activate gave; neither starts a channel in safe mode.
+        "agents/core/channels/setup_check.py",
+        # H118: the same words for the browser and voice channels.
+        "agents/core/channels/local_check.py",
+        "agents/core/routers/channel_config.py",
         # H507: an owner's off for the code-pattern warnings reads as on in safe mode.
         "agents/core/code_guidance.py",
+        # H248: `--explain` names what a hub in safe mode uses instead of the value in effect.
+        "agents/core/config_resolve.py",
         "agents/core/heartbeat.py",
         # Saved Chat work stays dormant. The owner can still inspect or clear it.
         "agents/core/session_background.py",
@@ -698,9 +720,13 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/hooks/runner.py",
         # The managed Hermes service only refuses enablement while safe mode is on.
         "agents/core/hermes_runtime/service.py",
+        # H379: no background task goes to a cloud (it reads cloud_fallback's stricter value).
+        "agents/core/llm/auxiliary_routes.py",
         # H490: the router's cloud fallback and the model pull cap read the stricter value.
         "agents/core/llm/hybrid_router.py",
         "agents/core/routers/model_setup.py",
+        # H369: the daily read of the public model list is off.
+        "agents/core/llm/model_catalog.py",
         # H378: the model-cost line a selection guard asks at reads the stricter value.
         "agents/core/llm/selection_guards.py",
         # H277: video analysis refuses execution entirely in safe mode.
@@ -711,6 +737,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/memory_tool.py",
         # Block direct memory writes and vector changes. Report that curated memory stays out.
         "agents/core/learning/direct_memory.py",
+        # H424: an approved row is not written in safe mode; it waits for the next normal boot.
+        "agents/core/learning/held_writes.py",
         "agents/core/routers/memory_kg.py",
         "agents/core/routers/dashboard.py",  # safe mode refuses saving a chat fact
         # G12: the OpenAI-compatible API is a door the owner opened; safe mode keeps it shut.
@@ -729,6 +757,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/routers/status.py",
         "agents/core/routers/webhooks.py",
         "agents/core/scheduler_service.py",
+        # H248: a posture forces nothing in safe mode, for the store's readers either.
+        "agents/core/settings_db.py",
         "agents/core/skills/loader.py",
         # H156: an edit is refused in safe mode, where overlays are not read.
         "agents/core/soul_edit.py",
@@ -738,6 +768,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         # H613: the Piper binary and the voice command providers do not run in safe mode.
         "agents/core/voice/command_settings.py",
         "agents/core/voice/local_providers.py",
+        # H030: the setup notes only say that safe mode is why a plugin or a server is off.
+        "agents/core/tool_setup.py",
         # Review round 2 (MINOR 2): the worker's refusal vocabulary names the voice
         # handler's "safe_mode" refusal reason; it never reads the flag.
         "agents/core/autonomy/worker.py",

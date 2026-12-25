@@ -1,7 +1,7 @@
 # Nerva — Launch Announcement
 
 > Ready-to-adapt release copy for a launch blog post, Product Hunt, Show HN, or a press note.
-> All numbers are verified against the codebase as of 2026-07-04 (v0.11.0 productionizing toward 1.0).
+> The counts are checked against `project-status.json` by `tests/test_o26_p3_6_landing_page.py`.
 > Voice: calm competence, butler not hype-man (see `docs/BRAND_BOOK.md` §6). Pick the length you
 > need; they share the same spine.
 
@@ -9,12 +9,14 @@
 
 ## TL;DR (the one-paragraph version)
 
-**Nerva is a personal AI operating system that runs entirely on your own hardware.** Seventeen
-specialist agents work 24/7 — they monitor your world, consolidate what they learn into a knowledge
-graph every night, and surface a prioritized brief each morning. Every autonomous action passes a
-reversible/irreversible approval queue and a tamper-evident audit log; every cloud hop is opt-in;
-and the family agent never touches the internet. No subscription, no data leaving your machine,
-$0/month. The AI that works while you sleep — owned by the person it serves, not the vendor.
+**Nerva is a personal AI operating system that runs on your own hardware.** Sixteen
+specialist agents share the work — they keep an eye on your world, collect what they learn in a local
+knowledge graph, and send a prioritized brief each morning once you connect Telegram and say which chat
+is yours. Every autonomous action is checked against a risk policy: what cannot be undone waits in an approval
+queue, a payment over your spending caps is refused, and a hash-chained audit log records it all. No
+cloud model is used until you connect one, and the family agent never uses one. No subscription,
+$0/month on local models. The AI that works while you sleep — owned by the person it serves, not the
+vendor.
 
 ---
 
@@ -22,13 +24,13 @@ $0/month. The AI that works while you sleep — owned by the person it serves, n
 
 **Primary**
 > # The AI that works while you sleep.
-> A local-first personal AI OS — 17 agents, governed autonomy, zero cloud by default. Your life
-> never leaves your machine.
+> A local-first personal AI OS — 16 agents, governed autonomy, zero cloud by default. Your data
+> stays home.
 
 **Alternates**
 > # Your AI. Your hardware. Your rules.
-> # 17 agents. One system. Your data stays home.
-> # Finally, an AI that learns what to *stop* asking you.
+> # 16 agents. One system. Your data stays home.
+> # Finally, an AI that knows when to ask.
 
 ---
 
@@ -50,41 +52,44 @@ promise *and* the cost advantage in one move.
 
 ## The product (what it actually is)
 
-Nerva is a mesh of **17 specialist agents** coordinated by Jarvis, the orchestrator. Each owns
-a domain — daily intel, calendar and meetings, research, finance, home infrastructure, family
+Nerva is a mesh of **16 specialist agents** coordinated by Jarvis, the orchestrator. Each owns
+a domain — daily intel, calendar and meetings, research, finance, infrastructure, family
 memory — and they hand work to each other through Jarvis, in one voice, on whatever channel you
-reach them: web, voice, Telegram, Discord, Slack, email.
+reach them: web, voice or Telegram.
 
-It runs on **your** GPU via LM Studio or Ollama. Cloud models are an explicit, per-agent, auditable
-opt-in — never the default.
+It runs on **your** GPU via LM Studio or Ollama. Cloud models are never the default: none is used
+until you connect one. One agent, Athena, is cloud-only and stays unavailable until you do.
 
 **Three things make it different from a chatbot:**
 
 1. **It's proactive.** A self-tasking queue runs around the clock. It finds its own work, does the
-   reversible things silently, and escalates anything irreversible or costly to you — one tap to
-   approve on Telegram. Approve the same kind of thing enough times and it learns to stop asking.
+   reversible things silently, and brings you what cannot be undone. On Telegram that is two taps, one
+   to read the whole request and one to approve it, once you connect it and say which chat is yours.
 
-2. **It compounds.** Every night it reads the day's conversations, extracts people, projects, and
-   facts into a knowledge graph, and fuses that with vector recall on every query. The longer you
-   use it, the more it understands — with zero configuration.
+2. **It compounds.** As you talk, it picks out people, projects, and facts into a knowledge graph on
+   your machine. With living memory switched on, a nightly pass consolidates what the day left
+   behind, and long-term recall can bring it into later answers.
 
-3. **It's governed, provably.** Every action is classified by risk and gated accordingly. Every
-   action is written to a tamper-evident, hash-chained audit log you can verify. Every fact it
-   knows about you is inspectable and deletable. The strict-local agents (family, security, your
-   digital twin) are *code-enforced* to never reach the cloud — not a setting, a guarantee.
+3. **It's governed, provably.** Every autonomous action is classified by risk and gated accordingly,
+   then written to a hash-chained audit log you can verify. Set `NERVA_AUDIT_KEY` and an edited entry
+   cannot be resealed without the key; without it, the chain proves integrity only. Every fact it
+   knows about you is inspectable and deletable. The strict-local agents (Frigga for family, Ultron
+   for security, Howard, your digital twin) are *code-enforced* to never reach a cloud model — not a
+   setting, a guarantee.
 
 ---
 
 ## Proof, not adjectives
 
-This isn't a demo. As of the pre-1.0 audit gate:
+This isn't a demo:
 
-- **17 specialist agents** across 4 tiers, plus a bench of 17 more, promotable at runtime.
-- **3,600+ automated Python tests**, plus frontend Vitest, mobile Jest, and Playwright HUD/flow suites.
-- **363 HTTP routes**, a real-time cockpit HUD, and 7 channels.
-- **$0/month** to run for the vast majority of tasks — local inference, no metered cloud.
-- A **tamper-evident audit log** with a one-call integrity check, a reversible/irreversible
-  **approval queue**, signed skills, and a kill-switch.
+- **16 specialist agents** across 4 tiers, plus a bench of 14 more, promotable at runtime.
+- **40,000+ automated Python tests**, plus Vitest and Playwright suites for the interface.
+- **1,000+ HTTP routes**, one interface, and 3 channels: web, voice and Telegram.
+- **$0/month** on local models — no metered cloud unless you connect one.
+- A **hash-chained audit log** with a one-call integrity check (tamper-evident once you set
+  `NERVA_AUDIT_KEY`), a reversible/irreversible **approval queue**, skill signatures you can require,
+  and a kill-switch.
 
 And a story that says more than any feature list: during pre-launch hardening, an audit caught that
 the strict-local family agent *could* fall back to the cloud if the local model was down. It was one
@@ -100,17 +105,22 @@ code and proven by tests, not printed on a values page.**
   hardware to own it.
 - **The post-hype-agent disillusioned** — you wanted the always-on assistant; you didn't want the
   security horror story.
-- **Households** — a family memory agent that keeps names, dates, and routines on your LAN, never
-  the internet.
+- **Households** — a family memory agent that keeps names, dates, and routines on your machine and
+  never sends them to a cloud model.
 - **Builders & tinkerers** — pure Python, open, extensible via a plugin and skill system.
 
 ---
 
 ## Availability
 
-Nerva is approaching its **v1.0** release. Self-host it today: one-click `INSTALL.bat` on
-Windows, `install.sh` on Linux/macOS — it sets up everything, including the companion **WorldView**
-4D-OSINT globe, and runs the test suite to prove the install.
+Nerva **1.0** is released. Self-host it today: one-click `INSTALL.bat` on Windows, `install.sh` on
+Linux/macOS — it sets up the locked dependencies and runs an install check: a real start and one
+scripted chat turn. Models run in LM Studio or Ollama, which you install yourself.
+
+Voice needs one more install: faster-whisper, so that it can hear you. It answers in your browser's
+voice, or through a speech engine you add. Piper and Kokoro speak on your machine; edge-tts, the usual
+online one, is a Microsoft cloud service. Telegram needs a bot of your own and the number
+of your chat with it.
 
 > **One sentence to remember:** *a private AI that works while you sleep and is owned by the person
 > it serves.*
@@ -119,10 +129,10 @@ Windows, `install.sh` on Linux/macOS — it sets up everything, including the co
 
 ## Boilerplate (for the bottom of a press piece)
 
-> **Nerva** is a local-first, governed personal AI operating system: 17 specialist agents that
-> work proactively on the owner's own hardware, with a reversible/irreversible approval queue, a
-> tamper-evident audit log, living knowledge-graph memory, and a strict-local family agent that
-> never touches the internet. It runs on consumer GPUs via LM Studio/Ollama for $0/month, with cloud
-> models as an explicit per-agent opt-in. Open and self-hostable.
+> **Nerva** is a local-first, governed personal AI operating system that runs on the owner's own
+> hardware: 16 specialist agents that work proactively, a reversible/irreversible approval queue, a
+> hash-chained audit log, a knowledge graph the owner can read and delete, and a strict-local family
+> agent that never uses a cloud model. It runs on consumer GPUs via LM Studio/Ollama for $0/month, and
+> uses a cloud model only after the owner connects one. Open and self-hostable.
 
 *Links: [README](../../README.md) · [MOONSHOT](../../MOONSHOT.md) (vision) · [BRAND_BOOK](../BRAND_BOOK.md) (voice, palette) · social/repo metadata in BRAND_BOOK §9.*

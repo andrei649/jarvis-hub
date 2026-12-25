@@ -1,39 +1,104 @@
-# Recover a short break in a desktop text reply
+# Keep a chat reply through a lost connection
 
-In desktop Chat, open **Options** and enable **Reconnect text replies**.
-The choice resets on reload. It applies to ordinary typed text. Voice, images,
-reviewed sources and attachments keep their existing delivery behavior.
-The commands `/reset` and `/undo` use the ordinary stream because they can
-change the conversation while a reply is running.
+A reply belongs to the hub, not to the page that asked for it. If the
+connection drops, the page reloads or the tab closes, the hub goes on writing
+the reply and keeps it. The page picks it up again from the word it stopped at,
+without sending the question a second time.
 
-With this option on, a model or tool can keep working for up to ten seconds
-after the hub detects a disconnect. A silent socket can take longer to detect.
-Use **Stop** to interrupt deliberately. An action already in progress may
-still finish. If recovery fails, inspect the conversation, approvals and
-activity before deciding whether to send another message.
+This is on by default for every question the owner sends from desktop Chat,
+including those with images, attachments or reviewed sources. To turn it off
+in this browser, open **Options** and press **Reconnect text replies**. With it
+off, a lost connection stops the reply. A command that moves the chat to
+another conversation, such as `/retry`, `/undo` or `/compress`, is picked up in
+the conversation it left; the page then follows it to the new one. **Stop**
+always stops the reply, whichever page asked.
+
+An image question is sent alone: the page that sent it keeps other messages in
+the message box until the answer arrives. When a separate vision model describes the images, the
+answer is not saved in the chat. The hub keeps such an answer for the same
+time, until a page has shown it. After that, reloading the page no longer shows
+it, so copy what you need.
+
+A reply that nobody reads is kept for 30 minutes, counted from the moment the
+hub notices that the page is gone. The `channels.web_detached_seconds` setting
+changes that time (0 to 3600 seconds). At 0 a reply stops as soon as its page
+goes away, and a chat cannot move to another window while a reply is running.
 
 ### Resume the same reply
 
-Leave the tab open. When you see **Reconnecting to the same reply**, Nerva
-asks for the text and events after the last one it received. You can still
-choose **Stop**. If the reply is unavailable or the retry window ends, read
-the visible fragment and check history and activity. An action may have
-finished even if its confirmation never arrived.
+| What happened | What the page does |
+| --- | --- |
+| The connection drops | Shows **Reconnecting to the same reply** and how long the hub keeps it, and tries again, more slowly the longer it takes. If the hub never confirmed the question, it says that the question may not have arrived. **Reconnect now** tries at once. So does coming back online or returning to the tab. Once the page has heard from the hub again, a later drop gets the full time anew, even if the reply was silent in between. |
+| The page reloads, or you open the chat again | Reads the saved messages, then draws the running reply from its first word and follows it. Questions waiting behind it are shown too, and each reply follows in turn. |
+| You open another chat meanwhile | The hub finishes the reply, and saves it unless it is an unsaved image answer as described above. Open the first chat again to follow it. |
+| The reply finished while no page was reading | Shows the saved reply. If it could not be saved, the hub still replays it within the 30 minutes. |
+| Another window or device is reading it | Says so and offers **Continue here**. Nothing is taken until you press it. |
+| The hub restarted | Says so. The fragment stays on screen and the saved conversation is read again. |
+| The time ran out | Says so, with the same check of the saved conversation. |
+
+If a reply could not be recovered, check history and activity before you
+decide whether to send another message. An action may have finished even if its
+confirmation never arrived.
+
+A question that Nerva asks you waits until a page has received it. One that was
+answered or withdrawn in the meantime is not asked again when a page returns.
 
 Some replies appear all at once. For example, when Nerva needs the complete
 text to check for private values, it can wait until generation finishes
 before displaying the first word. Reconnection also works during that wait.
 
-The desktop retries a broken connection or a temporary gateway error on
-resume for up to ten seconds. It respects a server request to wait. Getting
-another numbered event gives a later interruption a fresh window. Empty
-connections do not extend it. If the first request returns a gateway error
-(502 or 504), the desktop can look for that same turn even before seeing
-any text. It never submits the prompt again during recovery.
+What the hub keeps:
 
-This works in the original tab while the hub still has the reply in memory.
-After a reload, open history for a completed reply. To keep unfinished text
-on the hub, enable the separate interrupted-text option before starting.
+- The running reply lives in the hub's memory only. A restart of the hub ends
+  it. The words that were already shown are also
+  [kept on disk](#read-an-interrupted-answer-after-reopening) until the whole
+  reply is saved.
+- Only the sign-in that sent the question can see, continue or stop its reply.
+  The page that has a reply holds a random key for it, never written to browser
+  storage. When another page takes the reply over, the earlier key stops
+  working.
+- At most 16 replies are kept at a time. A finished one that nobody is reading
+  makes room first. If all 16 are still being written, a new question uses the
+  ordinary stream, which ends with its page.
+- A very long reply keeps its start in one piece and its last events one by
+  one. Beyond about 2 MB that no page has received, the model waits for a page
+  to return.
+
+For a client of the hub API: `GET /chat/stream/live?session_id=` lists the
+caller's own kept replies with the seconds each is kept unread
+(`kept_seconds`), `POST /chat/stream/attach` continues one from its
+start with a new `X-Nerva-Reconnect` key, and `POST /chat/stream/resume`
+continues after `Last-Event-ID` with the key the page already has. Add
+`X-Nerva-Replay: 1` there if the client can draw a long reply again from its
+start; otherwise falling too far behind answers 409. A client that prefers one
+two-way connection can use the [chat wire](chat-wire.md).
+
+### In the terminal and in an editor
+
+`nerva chat` and an editor connected through `nerva acp` pick up a dropped
+connection by themselves. The terminal says that the connection dropped and
+goes on with the same reply; it prints nothing twice. After each drop both keep
+trying for up to 5 minutes, also while the hub is unreachable. After that, or if
+the hub restarted, they say that the reply stopped. **Stop** in the editor and `Ctrl+C`
+in the terminal still end the turn on the hub at once. If the terminal is
+killed instead, the hub goes on with the reply for the time described above.
+
+If the conversation open in `nerva chat -i` was deleted in another window, the
+terminal says so at your next message. That message was not sent and waits, with
+any you type after it. `/switch` lists your conversations. `/switch N` or
+`/switch new` goes on there and sends what waits once, in order. `/queue clear`
+drops it.
+
+### Use a two-way connection
+
+In desktop Chat, **Options → Use a two-way connection** carries new replies
+over a WebSocket. It is off by default and remembered in this browser. The hub
+then waits for Chat to confirm each part of a reply, and either side notices a
+dead connection within about 10 seconds. A dropped connection is recovered as
+described above. If the socket cannot be opened, for example because a proxy
+blocks it, the question goes over the ordinary connection. A question with an
+image is always sent that way, and a window opened on another gateway always
+uses the ordinary connection.
 
 ### When a chat save cannot be confirmed
 
@@ -54,7 +119,9 @@ fails, desktop Chat keeps the question and reply in a warning above the composer
 
 Each warning keeps its own copy in this tab, including when you switch chats
 or refresh saved messages. The copy is lost on reload, closing the tab or
-changing accounts. Browsers may skip the prompt before leaving. A disconnected
+changing accounts. Browsers may skip the prompt before leaving. If the page itself
+breaks, it does not reload over such a copy, a message you are typing or follow-ups you
+hold: the [recovery screen](TROUBLESHOOTING.md#symptom-cause-fix) shows them to copy. A disconnected
 client must receive the final notice to show the warning. No question is
 automatically resent to repair a write.
 
@@ -69,6 +136,7 @@ Use these commands in a signed-in owner chat. Finish the current reply and send 
 | `/open Trip notes` | Open by title in this desktop tab. An exact ID, a unique prefix or `latest` also works. Choose from the matches if the name is ambiguous. |
 | `/open` | Enter a name or ID. With an empty composer you can also choose **Options → Open a saved chat**. |
 | `/branch` | Review the redacted messages, select the last one to copy, optionally choose a project and create the copy. **Open copy** switches this tab. The original stays intact. |
+| `/new`, `/undo [N]`, `/retry`, `/compress`, `/save` | Start again, take exchanges back, send the last message again, summarise the older messages, or save a file. See [Session commands](SESSION_COMMANDS.md#manage-the-conversation-from-chat). |
 | `/context` | Inspect the estimated context budget for this conversation. |
 
 **Keep emergency controls separate.** Bare `/resume` and `/unpause` lift the hub emergency stop. Supplying an argument refuses that action. Use `/open` to continue a conversation.
@@ -82,21 +150,65 @@ Allow pop-ups for your hub if the browser blocks it. The new window opens
 the saved conversation and checks that the selected agent is still available
 to the signed-in user. Your unsent draft stays in the original window.
 
-Use **Options → Refresh saved messages** to see replies saved in the other
-window without losing what you are typing. Refresh reads the latest 20
-messages. Check any unfinished reply before refreshing. A live stream and
-its Stop control stay in the window where you sent the question.
+One window writes in a conversation at a time. The new window takes over: a
+reply that is still being written moves there and continues from its first
+word, and **Send**, **Steer** and **Stop** work there. The original window
+shows the saved messages and says **This chat is open in another window**.
+Approvals can be answered in either, and `/new` starts a fresh chat from either.
+
+To bring the chat back:
+
+- Choose **Bring back here** in the original window. The running reply and the
+  text you were typing in the other window come along. Your own draft stays,
+  with the moved text below it.
+- Or close the other window. The original becomes the writer again, reads what
+  was saved and continues a reply that is still running. Text left in the
+  closed window arrives too when the browser delivers it before closing.
+
+Reloading the other window is not closing it. It takes the chat back, together
+with the text typed there. The text stays here if you edited it in the
+meantime or the reload took longer than 30 seconds.
+The original window then offers **Continue here**, which does the same as
+**Bring back here**.
+
+Nothing is sent again when a chat moves, and the hub never writes the same
+reply twice. If the other window is doing something that cannot be moved, such
+as a question the hub has not confirmed yet, it keeps the chat until it
+finishes and this window says so. A window that crashed or does not answer
+loses the chat within a second.
+
+In the desktop app, choose **Options → Open chat in the floating window**. The
+app opens no other windows, so one chat at a time can be outside the main
+window. The floating window takes over the reply and the chat in the same way.
+Both windows must be open on the same [gateway](GATEWAYS.md).
+**Bring back here**, or **Open in app** in the floating window, returns them
+with the text typed there. **Open in app** also works when the main window went
+on to another chat: it opens the moved one. If the main window holds unsent
+text, an attachment, waiting messages or work that cannot be moved, it stays
+where it is, says so and shows the floating window again. If the floating
+window holds unsent text, an attachment or a running reply of another chat, it
+keeps that chat and the main window says so.
+
+The same rule covers ordinary tabs. Click into
+the message box to write there. The other tab gives way by itself when it is
+idle and has no unsent text. Otherwise choose **Continue here**.
+
+Windows find each other through the browser's own locks, which need `https` or
+`localhost`. Over a plain `http` address on the local network, or in another
+browser or device, windows cannot see each other. The hub still lets only one
+of them read a running reply and offers it to the others with **Continue here**.
+Use **Options → Refresh saved messages** there to see replies saved elsewhere.
+Refresh reads the latest 20 messages.
 
 Opening, refreshing or reloading a paired window does not select a new
 default chat on the hub or unarchive a conversation. **Resume** in Sessions
 still does both when needed. If a conversation was deleted or replaced,
-check the notice and choose what to open. If a reply is still running, wait
-for it to finish and refresh again.
+check the notice and choose what to open.
 
 The two windows share the browser's sign-in. Each keeps its own selection
 in tab storage. The new window receives the conversation identifier, its
 instance and the saved recipient choice. The address contains none of them.
-Closing a window can lose unsent text. Enable [encrypted draft recovery](#recover-unsent-text)
+Closing the last window can lose unsent text. Enable [encrypted draft recovery](#recover-unsent-text)
 first if you need it.
 
 ### Correct a running local reply
@@ -106,7 +218,7 @@ While a text reply is running in Chat, type a short correction and choose
 queues guidance for the active turn. A request already in flight cannot
 change. The confirmation means the hub accepted the message.
 
-If the model fails before showing text and an [allowed local alternative](DAILY_USE_P0.md#try-another-model-on-the-same-local-server)
+If the model fails before showing text and an [allowed fallback model](model-fallbacks.md#order-the-fallback-models)
 can retry, Nerva includes pending corrections in order. Each request can
 take up to 32. The replacement must have room for the updated request.
 In a tool loop, earlier tool results stay in the conversation. Guidance
@@ -168,52 +280,80 @@ copy already moved into Chat.
 
 ### Read an interrupted answer after reopening
 
-In desktop Chat, open **Options** and enable **Save interrupted text to this hub**.
-This separate choice starts off in each tab and works with or without reconnect.
-Use it only if the hub owner may read the reply. The hub writes visible text
-locally as the model answers. It removes the temporary copy when the ordinary
-answer is saved. A stopped turn, a lost connection or a hub restart can leave
-a fragment beside the original question.
+A question whose reply was cut off says so when you open the conversation again:
+after a Stop, a lost connection, an error or a restart of the hub. For your own
+questions in desktop Chat, `nerva chat -i` and an editor, the hub also keeps the
+words that were already on screen. This is on by default.
 
-Reopen the conversation as the owner. Look for **Saved interrupted text**.
-The text may still be arriving in another window. Check activity and approvals
-before sending another request. A tool may already have run. Reading a fragment
-does not continue the model, repeat the question or add the fragment to future
-model context.
+| What you see under the question | What it means |
+| --- | --- |
+| **Saved interrupted text** | The reply stopped after these words. |
+| **This reply was cut off. None of its text is saved.** | It stopped before a word was shown, or its text was not kept. |
+| **This reply was still being written** | The hub was answering when the page read the chat. Refresh the saved messages for the rest. |
 
-Only eligible typed chat on an updated hub supports this option. Commands,
-attachments and explicitly reviewed context are outside this path. The hub
-needs a saved native question and the same conversation instance. Some providers
-or privacy checks hold the entire answer until completion. This can happen when
-the hub stores a provider key. Stop reports when it could not confirm any saved
-text. Hidden output stays out of the fragment. The hub stores
-up to 64 KiB of the visible prefix per question in the local checkpoint database.
-Only recent questions can show fragments. The hub retains up to eight entries
-per conversation and desktop history opens the latest 20 turns. A completed
-answer takes precedence. Closing the tab resets the option. Delete the
-conversation to remove its fragments from the live database. Existing backups
-may retain earlier copies. Save important work separately.
+Check activity and approvals before you send the question again: a tool may
+already have run. The text is only for you to read. It is not part of the
+conversation, so the model does not know it, and it is in no summary, search or
+later question. When a whole answer is saved, the hub removes it.
 
-API clients opt in per request with `X-Nerva-Save-Partial: 1` on
-`POST /chat/stream`. Older hubs ignore the header. Owner responses from
-`GET /memory` and `POST /sessions/resume` may include an `interrupted_reply`
-object on the corresponding user row. Render its `text` as plain text, indicate
-`truncated` when true and keep the fragment out of answer actions. The live stream ends on reload.
+The terminal shows it when you resume a conversation or `/switch` to one, an
+editor when it loads one, and the preview in **Sessions** under each question.
+Conversations that move with `/undo`, `/branch` or `/compress` take it along for
+the questions they keep. A question that `/compress` summarised keeps its
+fragment in the original conversation.
+
+What is kept, and what is not:
+
+- At most 64 KiB for each reply, written to the checkpoint database on this hub
+  about four times a second. If the hub is killed, the last quarter second can be
+  missing. Recognised credentials are masked, and a last word that may be the
+  start of one is left out.
+- The newest eight interrupted replies of a conversation keep their words, the
+  newest 64 the mark. Chat opens the latest 20 messages.
+- Bank figures and answers from your private notes are never kept: the text ends
+  before them. Some privacy checks hold a reply back until it is complete. If it
+  is cut off then, there are no words to keep.
+- A question sent with `POST /chat`, in Telegram or by voice is marked without its
+  words. An image question is saved together with its answer, so an interrupted
+  one is not in the saved conversation at all.
+- Only the owner reads it. For someone who signs in with their own key nothing is
+  kept unless they choose it, and then the owner can read it.
+- Deleting the conversation or clearing its history removes it. Existing backups
+  may hold earlier copies.
+
+To keep no words, turn off **Save interrupted text to this hub** in **Options**:
+this browser remembers it. For the terminal, editors and every browser, turn off
+**Keep on this hub the words of a chat reply that was cut off** in the channel
+settings (`channels.keep_interrupted_replies`). The question is still marked.
+
+For API clients, `X-Nerva-Save-Partial` on `POST /chat/stream` decides for one
+request: `0` keeps nothing, `auto` is the default described above, also for a
+sign-in that is not the owner, and `1` keeps the words of ordinary typed text and
+reports when they could not be saved. Without the header the owner's requests
+count as `auto` and others as `0`. The owner's `GET /memory`,
+`GET /sessions/{id}/view`, `POST /sessions/resume` and
+`GET /sessions/{id}/transcript` can include an `interrupted_reply` object on a
+user row. Show its `text` as plain text. It is empty when only the mark is kept.
+`truncated` means that the saved words end early, `live` that the reply is still
+being written.
 Use the separate browser option below for unsent text.
 
 ### Check what an interrupted tool did
 
-On an updated desktop and hub, **Save interrupted text to this hub** also
-records short tool labels and outcomes on eligible typed requests. Reopen
-the conversation as the owner. Look under the original question for
-**Saved tool outcomes**, even if no reply text appeared. Check again after
-an approval or a delayed action. Opening history never retries an action.
+Together with the interrupted text the hub records short tool labels and
+outcomes. Reopen the conversation as the owner. Look under the original
+question for **Saved tool outcomes**, even if no reply text appeared. Under a
+question that was answered in full, only what went to an approval is listed.
+Check again after an approval or a delayed action. Opening history never
+retries an action.
 
 | What you see | What to do |
 | --- | --- |
 | Outcome unknown | Check the actual file, destination and activity before repeating anything. A worker can finish after Stop. |
 | Read-only | The registered built-in only reads. Completion is still unconfirmed. |
 | Awaiting approval | Review the matching task. Avoid submitting a second request. |
+| Not run | The request was rejected or expired, and it had never started. Ask again if you still want it. |
+| Started after approval | The task was started. Its effect is not verified. Check the task and the destination before repeating. |
 | Verified file change | Nerva verified this attempt when it ran. Inspect the current file before relying on its contents. |
 | Refused file change | This particular attempt was refused. Check other attempts separately. |
 
@@ -221,22 +361,35 @@ No row is also inconclusive. The hub needs a durable native question and
 working checkpoint storage. Recovery covers calls through ToolRPC, including
 the period before an approval decision. Other action paths can have separate
 records. A normal handler return or a cancelled wait cannot establish whether
-a change took effect. Only the reviewed built-in read handlers for files,
-echo and time receive the read-only label. Custom names appear as a generic
-tool. A tool cannot confirm its own write by putting a receipt in its output.
+a change took effect. Every tool counts as able to change something unless it
+is one of the reviewed built-in read handlers for files, echo and time. A
+tool's own read-only claim does not change that. Custom names appear as a
+generic tool. A tool cannot confirm its own write by putting a receipt in its
+output.
 
 For file writes, patches and deletes, reopening checks the signed origin and
 a single matching signed mutation record in the local approval queue.
 The web owner, conversation instance, original approval turn, task and
 operation must agree. A missing, changed, expired or ambiguous association
 can leave an unknown outcome. A crash between queuing and saving the task
-link can do the same. Ordinary requests retain their existing permissions.
-A user-tier request can leave an owner-visible warning without an owner
+link can do the same.
+
+For any other tool that needs approval, such as an external MCP tool, a
+terminal command or a paid image, reopening reads the matching task in the
+same queue. **Not run** needs a durable mark that the task was never started,
+for file changes too. A task that started and was refused later still reads as started; a file change
+that started and left no recorded result stays unknown. A task that is approved but has not started yet
+stays unknown too, because it can still run.
+So does a task you edited before approving, and a request that was queued by a
+hub from before this check. A queue without a signing key confirms none of
+these outcomes.
+
+Ordinary requests retain their existing permissions. A user-tier request can leave an owner-visible warning without an owner
 approval link. No new approval is granted by enabling recovery.
 
-Updated clients send both `X-Nerva-Save-Partial: 1` and
-`X-Nerva-Save-Tool-Outcomes: 1`. The text header alone keeps its original
-meaning. Owner history can include `tool_outcomes` on a user row, with a
+A client that sends `X-Nerva-Save-Partial: 1` gets the outcomes only with
+`X-Nerva-Save-Tool-Outcomes: 1` beside it, and then also those of answered
+questions. With `auto` they come along. Owner history can include `tool_outcomes` on a user row, with a
 short `tool`, an `outcome` and an optional `task_id`. Keep this display
 data outside subsequent prompts, summaries and replay. The recovery table
 stores identifiers and classifications without tool arguments, file paths
@@ -248,24 +401,112 @@ warning. Desktop history opens the latest 20 turns. Clearing history or
 deleting the conversation removes its live recovery records. A backup can
 still contain earlier copies.
 
-### Keep follow-ups unsent
+### After Stop, new messages wait
+
+Pressing **Stop** ends the reply and pauses that chat for you. What you write
+there next, and any message that was still waiting behind the reply, is kept on
+the hub instead of being run. Nerva answers each one once: *Held, not sent
+(#1)*. Nothing is sent until you say so.
+
+Above the message box, **Messages waiting on the hub** lists them:
+
+- **Send this message** sends one, once. The others keep waiting. Sending the
+  last one ends the pause.
+- **Discard** removes one without sending it.
+- **Resume chat** lets new messages run again. It sends nothing: what waits
+  stays until you send or discard it.
+
+The list is kept with the conversation on the hub, so another window, a reload,
+the terminal, Telegram and a restarted hub all show the same one. If two
+windows send the same message at the same moment, one turn runs and the other
+window is told that it was already sent. A message goes to the agent it was
+written for, with the words you saw. If you chose another recipient meanwhile,
+the page asks you to choose that agent again first.
+
+| Where | Stop and pause | List | Send one | Drop one | Resume |
+| --- | --- | --- | --- | --- | --- |
+| Desktop Chat | **Stop** | above the message box | **Send this message** | **Discard** | **Resume chat** |
+| `nerva chat -i` | `Ctrl+C` | `/queue` | `/queue send 1` | `/queue drop #1` | `/queue resume` |
+| Telegram, or typed in Chat | `/stop` | `/queue` | `/queue send 1` | `/queue drop 1` | `/queue resume` |
+
+`/stop` also engages the emergency stop for autonomous work, and it does not
+wait for the reply it is meant to stop. `/resume` lifts that and the pause
+together. `/queue hold <message>` keeps a message unsent on purpose, without a
+Stop. In a group, `/stop` pauses the chat for you; other people's messages
+still get an answer.
+
+A few things to know:
+
+- **Commands still work in a paused chat**: `/status`, `/title` or `/approve`
+  act at once. `/plan` with an instruction, a skill and a bundle ask the model,
+  so they wait. `/retry` sends the stopped message again and, when nothing
+  waits, ends the pause.
+- **A message with an attachment, an image or a reviewed source cannot wait.**
+  It is not sent, and the answer says so, also when it was already waiting
+  behind the reply you stopped. Resume the chat first.
+- **If a message was sent and its reply was cut off**, for example because the
+  hub stopped, the list says so. It may have had effects. Check the
+  conversation and activity; it is never sent again by itself.
+- **Pressing Stop while the hub is out of reach**: the page and the terminal
+  offer the Stop again until the hub answers, then say what happened. The page
+  does so while it stays open, the terminal for up to 5 minutes. Until then the
+  hub can go on with the reply. A message you type in that chat meanwhile waits in
+  the page, and goes to the list on the hub, still unsent, once the hub answers.
+  In the terminal it waits there, with what was queued before the Stop, until you
+  press Enter after the hub has answered.
+- At most 32 messages wait per conversation, each up to 32 KB. A further one is
+  neither sent nor kept, and Nerva says so.
+- `/undo`, `/retry`, `/compress` and `/new` move a chat to another conversation,
+  and what waits goes along. After `/new` the chat is no longer paused. If you
+  type one of them in Telegram while Telegram shares the desktop's conversation, the
+  messages stay in the one the desktop shows. `/branch` and `/open` leave them
+  where they are; `/queue` names conversations where more of yours wait.
+- A chat where messages wait, or that is paused, is not reset by time. Deleting
+  or forgetting a conversation removes what waits in it.
+- A message for a strictly local agent is neither shown nor sent through
+  Telegram. It waits in Nerva's own window or terminal.
+- Only you see and send your messages. Another sign-in has its own list and is
+  not paused by yours.
+- **Stop** in an editor connected through `nerva acp` ends the turn without a
+  pause. `/loop`, reminders and jobs follow their own controls and the
+  emergency stop. Requests to the OpenAI-compatible API are not held.
+
+To go back to a Stop that only stops, turn off **After Stop, keep new messages
+in that chat waiting** in the channel settings (`channels.hold_after_stop`).
+
+Stop, send, discard and resume are written to the signed intent log with the
+conversation and the door they came from, without the words of any message.
+
+### Hold follow-ups while a reply runs
 
 In **Options**, enable **Hold follow-ups** before typing a second question.
-It works with or without reconnect. When the button says **Hold**, the
-message stays in this tab. The first message after Stop also waits. Open a
-held message to check its text, agent and conversation. Once the active
-reply ends, choose **Send this follow-up** or discard it. Sending one leaves
-the others waiting and preserves a separate draft in the composer.
+Then a message typed while a reply runs is not sent after it; it waits in the
+same list, for every window. Only plain typed text can wait. This option starts
+off in each new tab.
 
-Only plain typed text can wait. If a message needs attachments, a command,
-a direct reply or reviewed context, finish the held items first. Voice,
-steering and other clients have separate controls. Messages already sent
-before enabling this option may still run. Check activity after Stop.
+In a new chat that has no saved conversation yet, or with a hub that cannot
+keep messages, they wait in this tab instead, under **Held follow-ups**. That
+list is lost on reload, when the tab closes and when the sign-in changes, so
+copy what you need. If the recipient or conversation changed, review and copy
+the text before discarding it.
 
-Copy anything you need before reloading, closing the tab or changing
-accounts. Those actions lose the held list. If the recipient or conversation
-changed, or the first turn never established a session, review and copy the
-text before discarding it. This option starts off in each new tab.
+### Hold messages from a client
+
+`POST /chat/interrupt` takes `hold: true` beside `turn_id` or `session_id`, and
+answers `held`. The hold is saved before the turn is stopped. Without it, Stop
+works as before. In a paused conversation `POST /chat` and the `end` event of
+`POST /chat/stream` answer with `held`: `state`, `id`, `number` and `waiting`.
+`held` and `already_held` mean that the message waits; `already_sent`,
+`unconfirmed`, `dropped`, `full` and `refused` say why nothing ran. Sending the
+same text with the same `X-Nerva-Turn-Id` again returns the first receipt.
+
+| Request | What it does |
+| --- | --- |
+| `GET /chat/held?session_id=` | Your own waiting messages in this conversation, and whether it is `paused`. |
+| `POST /chat/held` | Keeps `text` for `agent` unsent. The same `request_id` keeps it once. |
+| `POST /chat/stream` or `/chat` with `held_id` | Sends that message. `message` and `agent` must be the ones listed, else 409 `held_message_changed`. |
+| `POST /chat/held/{id}/drop` | Removes one. A message being answered is not touched. |
+| `POST /chat/held/resume` | New messages run again. |
 
 ### Recover unsent text
 
@@ -283,12 +524,14 @@ After reopening, use the same browser profile and site address. Select the
 copy by its start time, enter the passphrase and choose **Unlock**. Check
 the displayed chat and recipient against history. Select and copy the text
 you need. Unlocking leaves your current typing untouched and sends nothing.
-Reattach files and review context separately. The live queue, permissions,
-attachment contents and reply settings are omitted. Start saving again if needed.
+Of the files, images and vault notes that were attached to the draft the copy
+holds only the names. **Unlock** lists them as lost, so attach them again. The
+live queue, permissions and reply settings are omitted too. Start saving again
+if needed.
 
-Each activation writes a separate encrypted copy. Clearing all text while
-saving removes its copy. Stopping keeps the last saved copy. Use **Delete
-copy** and confirm to remove one, including after deleting a conversation
+Each activation writes a separate encrypted copy. Clearing all text
+and attachments while saving removes its copy. Stopping keeps the last saved
+copy. Use **Delete copy** and confirm to remove one, including after deleting a conversation
 or signing out. Deleting the active copy stops its writer. Deletion in another
 tab can take a moment to appear. Clear browser site data to remove all
 copies along with other site settings.
@@ -305,6 +548,21 @@ The format uses PBKDF2-SHA256 with 600,000 iterations and a fresh salt per
 activation, then AES-GCM with a new random nonce per write. A copy holds
 at most 1,000 waiting texts and 1,000,000 bytes of serialized content.
 Keep separate backups of important work.
+
+### When no model answers
+
+If the program that serves your local model is not running, the reply says so
+and the chat offers what to do under it. **Ask again** sends the same question
+once more, to the same agent in the same conversation. **Open Model setup in a
+new tab** lets you choose another model and keeps your draft. Nothing is sent
+until you choose. A command, a spoken question and a question with a file,
+an image or a reviewed source have no **Ask again**: send them yourself. The
+same holds when a tool already ran for the question, or a step of it waits for
+your approval: the chat then asks you to check what was done first. The offer
+is for the newest question and goes away when the page is reloaded.
+
+A cloud model takes over only as [your settings](model-fallbacks.md) allow it.
+Having a cloud key on the hub is not enough.
 
 ### When a conversation is replaced
 
@@ -329,17 +587,18 @@ changes, so the client may never receive the refusal.
 
 The page submits one prompt. On a broken stream it asks for events after
 the last complete event it handled. The hub keeps the same producer and
-turn ID. A new reader replaces a half-open reader. An unexpected sequence,
-expired window or missing conversation ends recovery without executing the
-prompt again. Ordinary clients still cancel generation on disconnect.
+turn ID. A new reader replaces a half-open reader. An unexpected sequence, a
+reply kept too long or a missing conversation ends recovery without executing
+the prompt again. Clients that do not send `X-Nerva-Reconnect` still cancel
+generation on disconnect.
 
 The hub keeps at most 16 such streams per process and at most 2 MiB or
 2,048 numbered frames per stream, whichever limit is reached first. A slow
 reader can lose the ability to replay an older prefix. A single oversized
 frame or overflowing progress queue can interrupt delivery. This buffer
 lives in memory. Normal chat history and activity records keep their usual
-retention. Reloading the page, restarting the hub or switching workers loses
-the connection. Use a single hub process for this option.
+retention. A reload keeps the reply. Restarting the hub or switching workers
+loses it. Use a single hub process for this option.
 
 ### HTTP contract
 
@@ -347,6 +606,14 @@ Send a fresh random 32-byte lowercase hex value in `X-Nerva-Reconnect`
 alongside the normal `X-Nerva-Turn-Id` on `POST /chat/stream`. Keep both
 out of URLs, logs and persistent storage. An accepting hub replies with
 `X-Nerva-Reconnect: 1` and SSE IDs starting at 1. Comments are keepalives.
+
+The routes for a reviewed image question, `POST /api/vlm/composer/chat-prepared`,
+`/selected-chat` and `/describe-prepared`, take the same two headers and then
+answer with the same kind of stream in place of one JSON object. Its `end` event
+has the answer in `text` and an `image` object with the model, backend and
+destination, or with `error`. In `GET /chat/stream/live`, `saves: false` marks
+an answer that is not among the saved messages. Without the headers these
+routes answer with JSON as before and stop when the client goes away.
 
 Use the same credentials, CSRF protection and two private headers on
 `POST /chat/stream/resume`. Supply `Last-Event-ID` as a decimal cursor,
@@ -356,7 +623,12 @@ the retained window. On completion or abandonment, send the same credentials
 and private headers to `POST /chat/stream/discard` to release the buffer
 and cancel remaining work.
 
-The [interrupted reply tests](../tests/test_interrupted_reply.py) reopen both
+The [incomplete turn tests](../tests/test_h678_incomplete_turns.py) cut a reply
+off before its last word, compress the conversation, restart the hub and find the
+words once, under a question that is marked. The
+[Stop test](../tests/test_h395_stop_while_disconnected.py) does the whole journey
+with no option turned on. The
+[interrupted reply tests](../tests/test_interrupted_reply.py) reopen both
 local databases after a stopped chat and a later approved file write. The
 [storage tests](../tests/test_interrupted_reply_store.py) also exit the process
 inside a handler after it writes a disposable marker. The outcome stays
@@ -371,11 +643,29 @@ cuts the reply after visible text, refuses the first resume attempt and checks
 the reconstructed text before releasing the final confirmation. After reload
 it checks the same saved reply and one request to the loopback model. A second
 trial breaks the stream before the first word appears. These cover
-short interruptions for H140 and H177. A separate H060 and H395 trial holds
-two questions, cuts the reply during Stop, checks the interruption receipt
-and releases only the second question. Its model and history each see that
-question once. The same trial reloads, unlocks the remaining question and
-draft, then deletes the copy with new typing intact. Attachment recovery,
-other clients, already submitted queues, actions outside ToolRPC and native
-mobile remain open. The follow-up controls
+short interruptions for H140 and H177. The [socket regressions](../tests/test_h177_reconnect_replay.py)
+cut a real TCP connection under the two-way connection, `nerva chat` and
+`nerva acp`, or lose the hub's bytes without closing it, and compare the reply
+event by event. A separate H060 and H395 trial sends
+two questions behind a running reply, cuts the reply during Stop, checks the
+interruption receipt and finds both waiting on the hub in two tabs. Both tabs
+send the same one; the model and history each see it once. The trial then
+reloads, finds the other one still waiting, and unlocks the encrypted copy of
+the draft. The [hold tests](../tests/test_h060_hold_after_stop.py) do the same
+over the chat routes, Telegram and the terminal, with a second hub started on
+the same files. The
+[SW-03 trial](../frontend/e2e/sw03-finish-and-resume.spec.ts) kills the hub after
+a Stop with two questions waiting, an unfinished draft and an attached file, and
+starts it again on the same address. The open tab and a chat opened again both
+show the two questions, which the hub kept. The open tab also keeps the draft and
+the file. A chat opened again shows the saved conversation and the fragment,
+recovers the draft and names
+the lost file. The model server counts one request for each question that was
+released by hand and none for the restart, besides the single token the hub asks
+for to have the model loaded. Attachment contents, actions outside ToolRPC and native
+mobile remain open. Further trials reload the page, open another window and
+move to the floating window with one reply running and one question waiting,
+and compare both replies with the saved text. Another reloads the page during
+an image question and checks the answer and one request to the model. The
+floating window trials use two browser pages in place of the desktop shell. The follow-up controls
 can be reverted separately from reconnect. Neither needs a storage migration.

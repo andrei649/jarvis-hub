@@ -2,8 +2,12 @@
 
 import importlib.util
 import json
+import os
 import sqlite3
+import subprocess
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -361,6 +365,53 @@ def test_version_tag_matrix():
     assert gate.check_version_tag(tag_reader=lambda: "v0.0.1")["status"] == "WARN"
 
 
+@pytest.fixture
+def tagged_repo(tmp_path, monkeypatch):
+    """A repository at version 1.0.0 that the gate reads; call it to commit and tag."""
+    monkeypatch.setattr(gate, "REPO", tmp_path)
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "agents" / "__init__.py").write_text('__version__ = "1.0.0"\n', encoding="utf-8")
+
+    days = iter(range(1, 28))
+
+    def git(*args):
+        # Each step a day later: of two tags on one commit, git prefers the newer one.
+        when = f"2026-01-{next(days):02d}T12:00:00Z"
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "tag.gpgSign=false",
+             "-c", "commit.gpgSign=false", "-c", "core.hooksPath=", *args],
+            cwd=tmp_path, check=True, capture_output=True,
+            env={**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when},
+        )
+
+    def commit(*tags):
+        git("commit", "-q", "--allow-empty", "-m", "a commit")
+        for tag in tags:
+            git("tag", "-a", tag, "-m", tag)
+
+    git("init", "-q")
+    return commit
+
+
+def test_a_pilot_tag_does_not_hide_the_version_tag(tagged_repo):
+    tagged_repo("v1.0.0")
+    tagged_repo("workspace-pilot-1")
+    result = gate.check_version_tag()
+    assert (result["status"], result["detail"]) == ("PASS", "tag v1.0.0 matches __version__")
+
+
+def test_a_pilot_tag_on_the_released_commit_does_not_hide_the_version_tag(tagged_repo):
+    tagged_repo("v1.0.0", "workspace-pilot-1")
+    assert gate.check_version_tag()["detail"] == "tag v1.0.0 matches __version__"
+
+
+def test_a_pilot_tag_alone_is_not_a_version(tagged_repo):
+    tagged_repo("workspace-pilot-1")
+    result = gate.check_version_tag()
+    assert result["status"] == "WARN"
+    assert result["detail"] == "__version__=1.0.0; no version tag (v*)"
+
+
 def test_owner_rows_never_pass_without_ledger_tick(tmp_path):
     results = gate.check_owner_and_market(
         backlog_text=BACKLOG_OPEN, feedback_db=tmp_path / "absent.db", soak_reports=[]
@@ -380,12 +431,114 @@ def test_owner_rows_pass_only_from_ledger_and_soak_needs_evidence(tmp_path):
     by_name = {result["name"]: result for result in results}
     assert by_name["b0-manual-signoff"]["status"] == "PASS"
     assert by_name["72h-soak"]["status"] == "WARN"
-    with_evidence = gate.check_owner_and_market(
-        backlog_text=BACKLOG_DONE,
-        feedback_db=tmp_path / "absent.db",
-        soak_reports=[tmp_path / "2026-08-04-soak-report.md"],
-    )
-    assert {result["name"]: result for result in with_evidence}["72h-soak"]["status"] == "PASS"
+    report = _soak(tmp_path / "2026-08-04-soak-report.md", ended="2026-08-04T00:00:00+00:00")
+    assert _soak_row([report])["status"] == "PASS"
+    assert _soak_row([report], backlog=BACKLOG_OPEN)["status"] == "FAIL"
+
+
+def _soak(report, *, ended, **changed):
+    """The two files a finished soak leaves: the report, and the verdict beside it."""
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text("# Soak report\n", encoding="utf-8")
+    record = {"verdict": "PASS", "complete": True, "requested_seconds": 72 * 3600,
+              "elapsed_seconds": 72 * 3600 + 2.0, "last_sample": ended, "generated_at": ended, **changed}
+    (report.parent / report.name.replace("report.md", "verdict.json")).write_text(
+        json.dumps(record), encoding="utf-8")
+    return report
+
+
+def _soak_row(reports, backlog=BACKLOG_DONE):
+    rows = gate.check_owner_and_market(
+        backlog_text=backlog, feedback_db=REPO / "absent.db", soak_reports=reports)
+    return {row["name"]: row for row in rows}["72h-soak"]
+
+
+@pytest.mark.parametrize(("changed", "status", "said"), [
+    ({"verdict": "FAIL"}, "FAIL", "FAIL over 72.0 h"),
+    ({"verdict": "INCONCLUSIVE"}, "WARN", "INCONCLUSIVE"),
+    ({"verdict": None}, "WARN", "no verdict"),
+    ({"requested_seconds": 7200, "elapsed_seconds": 7201}, "WARN", "2.0 h"),
+    ({"elapsed_seconds": 71.9 * 3600, "complete": False}, "WARN", "71.9 h"),
+    ({"elapsed_seconds": 72 * 3600 - 1}, "WARN", "shorter than 72 h"),     # not rounded up to a pass
+    ({"elapsed_seconds": "259200"}, "WARN", "does not say how long"),
+    ({"elapsed_seconds": None}, "WARN", "does not say how long"),          # graded before it was recorded
+    ({"elapsed_seconds": float("nan")}, "WARN", "does not say how long"),
+    ({"complete": "yes"}, "WARN", "it was asked for"),
+    ({"requested_seconds": 80 * 3600, "elapsed_seconds": 73 * 3600, "complete": False}, "WARN",
+     "73.0 h — shorter than the 80 h it was asked for"),
+])
+def test_the_soak_row_does_not_pass_without_a_pass_over_72_hours(tmp_path, changed, status, said):
+    row = _soak_row([_soak(tmp_path / "2026-12-20-soak-report.md", ended="2026-12-20T00:00:00+00:00", **changed)])
+    assert row["status"] == status and said in row["detail"]
+    assert "2026-12-20-soak-report.md" in row["detail"]
+
+
+@pytest.mark.parametrize("beside", [None, "{torn", "[]"])
+def test_a_soak_report_without_a_readable_verdict_is_no_pass(tmp_path, beside):
+    report = _soak(tmp_path / "2026-12-20-soak-report.md", ended="x")
+    verdict = tmp_path / "2026-12-20-soak-verdict.json"
+    verdict.unlink() if beside is None else verdict.write_text(beside, encoding="utf-8")
+    older = _soak(tmp_path / "2026-12-01-soak-report.md", ended="2026-12-01T00:00:00+00:00")
+    for reports in ([report], [older, report]):       # an older pass does not stand in for it
+        row = _soak_row(reports)
+        assert row["status"] == "WARN" and "2026-12-20-soak-verdict.json" in row["detail"]
+    _soak(older, ended="2026-12-01T00:00:00+00:00", verdict="FAIL")
+    assert _soak_row([older, report])["status"] == "FAIL"
+
+
+def test_the_newest_72_hour_soak_decides_and_a_short_try_does_not(tmp_path):
+    passed = _soak(tmp_path / "b-soak-report.md", ended="2026-12-10T00:00:00+00:00")
+    # Graded again later: it is still the older window.
+    older = _soak(tmp_path / "c-soak-report.md", ended="2026-12-01T00:00:00+00:00",
+                  verdict="FAIL", generated_at="2026-12-24T00:00:00+00:00")
+    short = _soak(tmp_path / "d-soak-report.md", ended="2026-12-20T00:00:00+00:00",
+                  requested_seconds=120, elapsed_seconds=121.0, verdict="FAIL")
+    assert _soak_row([passed, older, short])["status"] == "PASS"
+    ended_early = _soak(tmp_path / "a-soak-report.md", ended="2026-12-21T00:00:00+00:00",
+                        elapsed_seconds=36_000.0, complete=False, verdict="FAIL")
+    row = _soak_row([ended_early, passed, older, short])
+    assert row["status"] == "FAIL" and "a-soak-report.md" in row["detail"]
+
+
+def test_the_soak_row_reads_what_the_one_command_run_leaves(tmp_path, monkeypatch):
+    """Through the grader itself, in the folder that ``soak_report.py --start`` writes to."""
+    spec = importlib.util.spec_from_file_location("soak_report_for_gate", REPO / "scripts" / "soak_report.py")
+    soak = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(soak)
+    monkeypatch.setattr(gate, "REPO", tmp_path)
+
+    def run(name, hours, asked):
+        begun = soak.datetime(2026, 12, 20, tzinfo=soak.UTC)
+        folder = tmp_path / "soak-out" / name
+        folder.mkdir(parents=True)
+        samples = folder / f"{name}-soak-samples.jsonl"
+        rows = [_healthy_sample((begun + soak.timedelta(minutes=10 * n)).isoformat(), n * 600)
+                for n in range(6 * hours + 1)]
+        rows[0]["run"] = {"requested_seconds": asked * 3600, "interval_seconds": 600}
+        samples.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        soak.main(["--grade", str(samples)])
+
+    assert _soak_row(None)["status"] == "WARN"
+    run("one", 2, 2)
+    row = _soak_row(None)
+    assert row["status"] == "WARN" and "PASS over 2.0 h" in row["detail"]
+    run("two", 72, 72)
+    row = _soak_row(None)
+    assert row["status"] == "PASS" and "PASS over 72.0 h" in row["detail"]
+    run("three", 73, 80)
+    row = _soak_row(None)
+    assert row["status"] == "WARN" and "INCONCLUSIVE" in row["detail"]
+
+
+def _healthy_sample(at, elapsed):
+    ok = {"status": 200, "body": {}}
+    return {
+        "at": at, "health": {"status": 200, "body": {"uptime_seconds": elapsed}},
+        "ready": {"status": 200, "body": {"ready": True}}, "audit": {"status": 200, "body": {"valid": True}},
+        "north_star": ok, "kernel": ok, "queue": ok, "resilience": ok, "capabilities": ok,
+        "memory": {"rss_bytes": 100_000_000}, "db": {"total_bytes": 1000, "wal_bytes": 10}, "log_errors": {},
+        "window": {"elapsed_seconds": elapsed, "took_seconds": 0.1, "asleep_seconds": 0.0, "away_seconds": 0.0},
+    }
 
 
 def test_partner_feedback_counts_real_rows(tmp_path):
@@ -402,6 +555,28 @@ def test_partner_feedback_counts_real_rows(tmp_path):
     row = {result["name"]: result for result in results}["partner-feedback"]
     assert row["status"] == "PASS"
     assert "1 feedback record" in row["detail"]
+
+
+def test_partner_feedback_is_read_where_the_hub_writes_it(tmp_path, monkeypatch):
+    from agents.core import feedback_store
+
+    def seen():
+        results = gate.check_owner_and_market(backlog_text=BACKLOG_OPEN, soak_reports=[])
+        return {result["name"]: result for result in results}["partner-feedback"]
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "data"))
+    assert (seen()["status"], seen()["detail"]) == ("FAIL", "no feedback recorded")
+    assert not (tmp_path / "data").exists()          # reading creates nothing
+
+    (tmp_path / "data").mkdir()
+    feedback_store.close()
+    feedback_store.initialize(str(tmp_path / "data" / "feedback.db"))
+    try:
+        feedback_store.record("nps", score=9)
+        assert (seen()["status"], seen()["detail"][:19]) == ("PASS", "1 feedback record(s"), "with the hub running"
+    finally:
+        feedback_store.close()
+    assert (seen()["status"], seen()["detail"][:19]) == ("PASS", "1 feedback record(s"), "with the hub stopped"
 
 
 def test_render_orders_tiers_and_exit_verdict():
@@ -443,11 +618,15 @@ def test_live_eval_evidence_owner_row_reads_recorded_lanes(tmp_path):
     lane = tmp_path / "datasets" / f"{gate.LIVE_EVAL_PREFIX}-owner-model"
     lane.mkdir(parents=True)
     now = _time.time()
-    (lane / "runs.jsonl").write_text(
-        json.dumps({"run_id": "abc", "ts": now - 3600, "version": 1,
-                    "score": 0.8, "passed": 7, "total": 8, "cases": []}) + "\n",
-        encoding="utf-8",
-    )
+
+    def record(folder=lane, **changed):
+        folder.mkdir(exist_ok=True)
+        with (folder / "runs.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"run_id": "abc", "ts": now - 3600, "version": 1, "score": 0.8,
+                                 "passed": 7, "total": 8, "cases": [], "verdict": "PASS",
+                                 "min_score": 0.5, **changed}) + "\n")
+
+    record()
     fresh = gate.check_live_eval_evidence(store_root=tmp_path, now=now)
     assert fresh["status"] == "PASS"
     assert f"{gate.LIVE_EVAL_PREFIX}-owner-model" in fresh["detail"]
@@ -457,6 +636,73 @@ def test_live_eval_evidence_owner_row_reads_recorded_lanes(tmp_path):
     )
     assert stale["status"] == "WARN"
     assert "stale" in stale["detail"]
+
+    early = gate.check_live_eval_evidence(store_root=tmp_path, now=now - 5 * 86400)
+    assert early["status"] == "WARN" and "in the future" in early["detail"]
+
+    # The last live run decides, whichever model it was for and however high it scored.
+    other = tmp_path / "datasets" / f"{gate.LIVE_EVAL_PREFIX}-another-model"
+    record(other, ts=now - 60, score=0.99, verdict="FAIL")
+    failed = gate.check_live_eval_evidence(store_root=tmp_path, now=now)
+    assert failed["status"] == "FAIL" and "failed" in failed["detail"]
+    assert "score 0.99" in failed["detail"] and "floor 0.5" in failed["detail"]
+    assert gate.check_live_eval_evidence(
+        store_root=tmp_path, now=now + (gate.LIVE_EVAL_STALE_DAYS + 2) * 86400)["status"] == "FAIL"
+    record(ts=now - 30, verdict=None)                 # recorded before runs carried a verdict
+    unknown = gate.check_live_eval_evidence(store_root=tmp_path, now=now)
+    assert unknown["status"] == "WARN" and "no verdict" in unknown["detail"]
+    record(other, ts=now - 10)
+    assert gate.check_live_eval_evidence(store_root=tmp_path, now=now)["status"] == "PASS"
+
+
+@pytest.mark.parametrize("line", [b"{torn", b"[]", b'{"ts": null, "verdict": "PASS"}',
+                                  b'{"ts": NaN, "verdict": "PASS"}', b"\xff\xfe"])
+def test_a_live_run_that_cannot_be_read_is_not_a_pass(tmp_path, line):
+    lane = tmp_path / "datasets" / f"{gate.LIVE_EVAL_PREFIX}-owner-model"
+    lane.mkdir(parents=True)
+    good = json.dumps({"ts": 1000.0, "score": 1.0, "verdict": "PASS", "min_score": 0.5}).encode()
+    (lane / "runs.jsonl").write_bytes(good + b"\n" + line)
+    row = gate.check_live_eval_evidence(store_root=tmp_path, now=1060.0)
+    assert row["status"] == "WARN" and "cannot be read" in row["detail"]
+
+
+def test_the_live_row_looks_where_the_live_gate_writes(tmp_path, monkeypatch):
+    from agents.core.observability.datasets import DatasetStore
+
+    for name in ("JARVIS_EVAL_STORE", "JARVIS_HOME", "JARVIS_MEMORY_DIR", "JARVIS_PROFILE"):
+        monkeypatch.setenv(name, "")
+    monkeypatch.setenv("JARVIS_USER_HOME", str(tmp_path / "Nerva"))   # the installed app's data folder
+    DatasetStore().record_run(f"{gate.LIVE_EVAL_PREFIX}-m", 1, {"score": 1.0}, lambda _: {"verdict": "PASS"})
+    assert gate.check_live_eval_evidence()["status"] == "PASS"
+
+
+def test_the_golden_row_does_not_start_a_live_run_that_nobody_records(monkeypatch):
+    """Its store is thrown away, so a live verdict from it would be lost: the owner row has that."""
+    monkeypatch.setenv("NERVA_EVAL_LIVE", "1")
+    monkeypatch.setenv("JARVIS_EVAL_LIVE", "1")
+    monkeypatch.setenv("JARVIS_EVAL_LIVE_MODEL", "")
+    assert gate.check_companion_gate()["status"] == "PASS"
+
+
+@pytest.mark.parametrize("found", [{"NERVA_EVAL_LIVE": "1"}, {"JARVIS_EVAL_LIVE": "1"},
+                                   {"NERVA_EVAL_LIVE": "1", "JARVIS_EVAL_LIVE": "yes"}])
+def test_the_golden_row_hands_the_eval_one_spelling_of_the_live_switch_and_it_is_off(monkeypatch, found):
+    """Both spellings are one variable: a second one with another value is a refused pair."""
+    for name in ("NERVA_EVAL_LIVE", "JARVIS_EVAL_LIVE"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    for name, value in found.items():
+        monkeypatch.setenv(name, value)
+    handed = {}
+
+    def run(argv, **options):
+        handed.update(options["env"])
+        return gate.subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(gate.subprocess, "run", run)
+    assert gate.check_companion_gate()["status"] == "PASS"
+    assert {name: value for name, value in handed.items() if name.endswith("_EVAL_LIVE")} == {"JARVIS_EVAL_LIVE": "0"}
+    assert handed["PATH"]                             # the rest of the environment is still there
 
 
 def test_live_eval_evidence_ignores_the_deterministic_lane(tmp_path):

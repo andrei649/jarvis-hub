@@ -154,6 +154,9 @@ _REFUSED_REASON = "url_refused"
 _SECRET_IN_URL_REASON = "secret_in_url"  # nosec B105 — a refusal reason, not a credential
 _SECRET_IN_QUERY_REASON = "secret_in_query"  # nosec B105 — a refusal reason, not a credential
 _TAINTED_TURN_REASON = "tainted_turn"
+_OWN_WORDS_DETAIL = ("this scheduled run started from an earlier result that came from outside: it may send one "
+                     "search, before it reads anything else, and only with words of the job's own instruction "
+                     "and today's date, each once")
 _SITE_BLOCKED_REASON = "site_blocked"
 _POLICY_BLOCKED_REASON = "policy_blocked"
 _PROVIDER_FAILED = "provider_failed"
@@ -705,8 +708,13 @@ def register_web_tools(
             # or a tainted memory: a hostile page can spell the owner's data into it.
             # The backend is not the attacker's server, so this is the weaker channel —
             # but it is still the owner's data leaving the box on a page's say-so.
-            logger.info("web_search refused: tainted turn")
-            return {"available": True, "ok": False, "reason": _TAINTED_TURN_REASON}
+            from agents.core.autonomy.jobs_guard import owner_search
+
+            own_words = owner_search(query)        # H457: a scheduled run's one search, in the owner's words
+            if not own_words:
+                logger.info("web_search refused: tainted turn")
+                return {"available": True, "ok": False, "reason": _TAINTED_TURN_REASON,
+                        **({"detail": _OWN_WORDS_DETAIL} if own_words is False else {})}
         extra: dict[str, Any] = {}
         if registry:
             try:

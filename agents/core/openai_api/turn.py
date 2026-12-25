@@ -38,6 +38,10 @@ class TurnBusy(Exception):
     """Another turn holds this conversation's lease."""
 
 
+class HubBusy(TurnBusy):
+    """The hub already runs as many turns as it may (H061)."""
+
+
 class TurnIncomplete(Exception):
     """The turn ended without an answer (an error, a refusal, an empty reply).
 
@@ -50,7 +54,8 @@ class TurnIncomplete(Exception):
 
 
 class NoModel(Exception):
-    """No language model is loaded, so the turn could not run."""
+    """No model could answer: none is loaded, its call failed (H277), or (H260) the hub refused the
+    one set for the turn or the agent it names, and the exception carries the hub's reason."""
 
 
 @dataclass(frozen=True)
@@ -87,8 +92,13 @@ async def _lease(orch, session_id: str):
     if lease is None:
         yield True
         return
-    async with lease(session_id) as acquired:
-        yield acquired
+    from agents.core.turn_runtime import TurnStopped
+
+    try:
+        async with lease(session_id) as acquired:
+            yield acquired
+    except TurnStopped as exc:
+        raise TurnIncomplete("turn_stalled") from exc
 
 
 async def _load_session(orch, session_id: str) -> None:
@@ -108,11 +118,14 @@ async def _load_session(orch, session_id: str) -> None:
 async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_override: str | None,
                    known_session: bool,
                    on_token: Callable[[str], Awaitable[None]] | None = None,
-                   on_tool: Callable[[dict], None] | None = None) -> TurnOutcome:
+                   on_tool: Callable[[dict], None] | None = None,
+                   model: str = "") -> TurnOutcome:
     """Run the turn as the key's speaker; raise :class:`TurnBusy`, :class:`NoModel` or
     :class:`TurnIncomplete` instead of returning a failure as if it were the answer.
 
-    *on_tool* hears this turn's own tool events, cut to the trail's live fields (H560)."""
+    *on_tool* hears this turn's own tool events, cut to the trail's live fields (H560). *model* is
+    the name the client sent: ``moa:<preset>`` of an owner key answers this turn (H375); no other
+    name changes which model does."""
     from contextlib import nullcontext
 
     from agents.core.action_origin import (
@@ -120,7 +133,10 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
         bind_action_origin,
         reset_action_origin,
     )
+    from agents.core.channels.outbound_safety import EMPTY_TURN_REPLY
     from agents.core.commands import Principal
+    from agents.core.kernel.unattended import through_door
+    from agents.core.llm.base import is_backend_failure_reply
     from agents.core.observability.tool_events import turn_listener
     from agents.core.orchestrator import (
         NO_MODEL_REPLY,
@@ -128,9 +144,28 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
         bind_turn_principal,
         reset_turn_principal,
     )
+    from agents.core.session_access import through
+    from agents.core.session_runtime import message_model_scope
     from agents.core.turn_approvals import open_turn_approvals, reset_turn_approvals
+    from agents.core.turn_runtime import (
+        TURN_CAPACITY_REPLY,
+        not_answered,
+        nothing_sent,
+        refusal_reply,
+    )
     from agents.core.turn_usage import turn_usage_scope
 
+    choice = None
+    if key.owner and model.startswith("moa:"):
+        from agents.core.runtime_commands import choose_for_message
+        from agents.core.session_runtime import RuntimeChoiceError
+
+        try:
+            choice = await choose_for_message(orch, model, None, agent_override or "jarvis")
+        except RuntimeChoiceError as exc:
+            raise NoModel(str(exc)) from None
+        # The answer goes out under the preset's name, so no agent with a model of its own writes it.
+        agent_override = agent_override or "jarvis"
     speaker = speaker_for(key)
     principal_token = bind_turn_principal(Principal(channel=speaker.channel, sender=speaker.sender,
                                                     admin=speaker.admin))
@@ -140,10 +175,15 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
     usage = None
     try:
         listening = turn_listener(on_tool) if on_tool is not None else nullcontext()
-        with turn_usage_scope() as collector, listening:
+        # H435: an owner key's turn runs under the ``web`` channel's rules; the conversation
+        # still says which door it came through.
+        # H676: a program holds the key, so nobody is there to answer an approval card.
+        door = through_door("api-guest" if speaker.inbound else "api-owner")
+        with (turn_usage_scope() as collector, listening, through("openai_api"), door,
+              message_model_scope(choice)):
             async with _lease(orch, session_id) as acquired:
                 if not acquired:
-                    raise TurnBusy()
+                    raise HubBusy() if refusal_reply(TURN_BUSY_REPLY) == TURN_CAPACITY_REPLY else TurnBusy()
                 if known_session:
                     await _load_session(orch, session_id)
                 kwargs = {"channel": speaker.channel, "agent_override": agent_override, "session_id": session_id}
@@ -171,12 +211,22 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
         raise TurnBusy()
     if reply == NO_MODEL_REPLY:
         raise NoModel()
-    if not isinstance(reply, str) or not reply.strip():
-        raise TurnIncomplete("empty_reply")
+    if nothing_sent(reply):
+        raise NoModel(reply)
+    failed: Exception | None = None
+    if not isinstance(reply, str) or not reply.strip() or reply == EMPTY_TURN_REPLY:
+        failed = TurnIncomplete("empty_reply")
+    elif is_backend_failure_reply(reply):
+        failed = NoModel(final_text(reply))
+    elif not_answered(reply):
+        failed = TurnIncomplete("turn_failed")
+    if failed is not None:
+        failed.approvals = approvals      # what the turn queued before its model failed still waits
+        raise failed
     # This is the authoritative model answer for every OpenAI protocol shape and
     # every stored response. Keep client inputs and protocol metadata untouched.
     return TurnOutcome(text=final_text(reply), approvals=approvals, usage=usage)
 
 
-__all__ = ["CHANNEL", "NoModel", "Speaker", "TurnBusy", "TurnIncomplete", "TurnOutcome", "run_turn",
+__all__ = ["CHANNEL", "HubBusy", "NoModel", "Speaker", "TurnBusy", "TurnIncomplete", "TurnOutcome", "run_turn",
            "speaker_for"]

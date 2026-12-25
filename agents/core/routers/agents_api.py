@@ -1,7 +1,7 @@
 """Agents surface — read endpoints for agents, souls, run-history, templates (extracted from web.py, CLN-3).
 
 Covers the agent-facing reads:
-- `GET /api/agents` — enriched agent list (HUD).
+- `GET /api/agents` — enriched agent list (HUD), each row with its `readiness` (D12).
 - `GET /agents` — agent list with per-agent stats + skills.
 - `GET /api/agents/{agent_id}/soul` — live SOUL.md (personalized overlay wins).
 - `PUT /api/admin/agents/{agent_id}/soul` + `POST /api/admin/agents/{agent_id}/description/draft`
@@ -14,8 +14,8 @@ Covers the agent-facing reads:
   each change crossing the Action Kernel (`admin.agent_roster`), versioned in the roster and audited.
 
 State that stays in web.py (read here via `sys.modules`): `_enrich_agents()` and the
-`_AGENT_SETTINGS` global it reads are multi-domain (the dashboard/status routers and the
-admin per-agent write also use them), so they remain web.py-owned. Everything else is the
+`_get_agent_settings()` it reads are multi-domain (the dashboard and status routers use them
+too), so they remain web.py-owned. Everything else is the
 orchestrator (via `get_orch()`) or leaf imports. The agent-id regex moved with the domain
 (only the soul + history routes use it).
 """
@@ -32,7 +32,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 import agents as _agents_pkg
-from agents.core import soul_edit
+from agents.core import agent_card, soul_edit
 from agents.core.app_state import get_orch
 from agents.core.commands import Principal
 from agents.core.llm.hybrid_router import (
@@ -42,8 +42,14 @@ from agents.core.llm.hybrid_router import (
     POLICY_CLOUD,
     POLICY_LOCAL,
 )
-from agents.core.routers._deps import admin_guard, owner_web_principal, user_guard
-from agents.core.web_helpers import nocache_json
+from agents.core.routers._deps import (
+    admin_guard,
+    owner_web_principal,
+    presented_capability,
+    user_guard,
+)
+from agents.core.session_access import kept_apart, without_words
+from agents.core.web_helpers import nocache_json, shown_json
 
 logger = logging.getLogger("jarvis.agents_api")
 
@@ -60,19 +66,21 @@ _AGENT_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 
 
 def _enrich_agents():
-    # Multi-domain helper + the _AGENT_SETTINGS global it reads stay in web.py; resolve
-    # at request time so the single shared override dict is the one read/mutated.
+    # Multi-domain helper, kept in web.py; resolved at request time.
     return sys.modules.get("agents.web")._enrich_agents()
 
 
 def _agent_settings():
-    return sys.modules.get("agents.web")._AGENT_SETTINGS
+    return sys.modules.get("agents.web")._get_agent_settings()
 
 
 @router.get("/api/agents", dependencies=[Depends(user_guard)])
 async def api_agents():
+    from agents.core.agent_readiness import readiness
+
     roster = _enrich_agents()
-    runtime = getattr(get_orch(), "llm_router", None)
+    orch = get_orch()
+    runtime = getattr(orch, "llm_router", None)
     get_policy = getattr(runtime, "get_agent_policy", None)
     policies = {
         POLICY_LOCAL: "local", POLICY_CLOUD: "cloud_preferred",
@@ -93,7 +101,70 @@ async def api_agents():
             except Exception:
                 logger.debug("Agent routing policy unavailable")
         agents.append({**row, "chat_routing": routing})
-    return nocache_json({"agents": agents})
+    # Off the event loop: the route preview reads the settings store.
+    states = await asyncio.to_thread(
+        lambda: [readiness(orch, row["id"], enabled=row.get("enabled") is not False) for row in agents])
+    cards = await asyncio.to_thread(lambda: [agent_card.card(orch, row["id"], row.get("role") or "") for row in agents])  # H244
+    if kept_apart():        # a guest learns the state, not the owner's servers, settings, folders or admin pages
+        states = [{**state, "detail": "", "fix": None} for state in states]
+        cards = [{**row, "path": ""} for row in cards]
+    agents = [{**row, "readiness": state, **card}
+              for row, state, card in zip(agents, states, cards, strict=True)]
+    return shown_json({"agents": agents})
+
+
+def _known_agent(agent_id: str) -> str:
+    """*agent_id* as the hub's own registry names it, active or retired; a 404 otherwise."""
+    from agents.core import agent_roster
+
+    orch = get_orch()
+    if orch is None:
+        raise HTTPException(status_code=503, detail="not initialized")
+    try:
+        wanted = agent_roster.ident_of(orch, agent_id)
+    except soul_edit.SoulEditError as exc:
+        raise HTTPException(status_code=exc.status, detail="Agent not found") from exc
+    return next(name for name in agent_roster.registry(orch) if name == wanted)
+
+
+@router.get("/api/agents/{agent_id}/picture", dependencies=[Depends(user_guard)])
+async def get_agent_picture(agent_id: str):
+    """H244 — the picture the owner gave this agent, as a data address: ``{agent, picture}``,
+    where ``picture`` is null for an agent without one."""
+    ident = _known_agent(agent_id)
+    return nocache_json({"agent": ident, "picture": await asyncio.to_thread(agent_card.picture, ident)})
+
+
+class AgentPictureBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    data_url: str = Field(..., min_length=1, max_length=agent_card.MAX_BYTES * 2)
+
+
+@router.put("/api/admin/agents/{agent_id}/picture", dependencies=[Depends(admin_guard)])
+async def put_agent_picture(agent_id: str, body: AgentPictureBody):
+    """H244 — give an agent a picture: a PNG, JPEG or WebP as a data address. The hub keeps a small
+    copy of its pixels only, under the agent's id, through a rename and a retirement."""
+    ident = _known_agent(agent_id)
+    try:
+        data = await asyncio.to_thread(agent_card.from_data_url, body.data_url)
+        digest = await asyncio.to_thread(agent_card.keep, ident, data)
+    except agent_card.PictureRefused as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail="the picture could not be saved") from exc
+    return nocache_json({"agent": ident, "picture": digest})
+
+
+@router.delete("/api/admin/agents/{agent_id}/picture", dependencies=[Depends(admin_guard)])
+async def delete_agent_picture(agent_id: str):
+    """H244 — take an agent's picture away; its glyph is shown again."""
+    ident = _known_agent(agent_id)
+    try:
+        removed = await asyncio.to_thread(agent_card.remove, ident)
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail="the picture could not be removed") from exc
+    return nocache_json({"agent": ident, "removed": removed, "picture": None})
 
 
 class AgentOpinionsBody(BaseModel):
@@ -122,6 +193,7 @@ class AgentOpinion(BaseModel):
     model: str | None = None
     route: str | None = None
     reason: str | None = None
+    note: str | None = None   # howard answered with another model than the one chosen for him
 
 
 class AgentOpinionsResponse(BaseModel):
@@ -143,6 +215,7 @@ async def agent_opinions(body: AgentOpinionsBody, request: Request, response: Re
 
     from agents.core.agent_opinions import acquire_comparison, release_comparison, run_opinions
     from agents.core.orchestrator import bind_turn_principal, reset_turn_principal
+    from agents.core.session_runtime import surface_scope
 
     web = sys.modules.get("agents.web")
     labels = {
@@ -158,8 +231,9 @@ async def agent_opinions(body: AgentOpinionsBody, request: Request, response: Re
         try:
             if await request.is_disconnected():
                 raise HTTPException(status_code=499, detail="comparison_disconnected")
-            work = asyncio.create_task(run_opinions(orch.llm_router, body.question, body.agents,
-                                                     allow_cloud=body.allow_cloud, labels=labels))
+            with surface_scope("web"):   # H260: the same switch and model as the web chat's
+                work = asyncio.create_task(run_opinions(orch.llm_router, body.question, body.agents,
+                                                         allow_cloud=body.allow_cloud, labels=labels))
 
             async def watch_disconnect():
                 while not await request.is_disconnected():
@@ -293,7 +367,7 @@ def _roster_kernel_denial(orch, op: str, agent: str, req: Request):
 
     return _admin_kernel_denial(orch, ROSTER_KIND, "admin:agent_roster",
                                 {"op": op, "target": str(agent or "").strip().lower()[:64]},
-                                req.headers.get("x-capability-token", ""))
+                                presented_capability(req))
 
 
 async def _roster_change(req: Request, op: str, agent: str, change, *, status_code: int = 200):
@@ -307,7 +381,7 @@ async def _roster_change(req: Request, op: str, agent: str, change, *, status_co
         result = await asyncio.to_thread(change, orch)
     except soul_edit.SoulEditError as exc:
         return JSONResponse(exc.body(), status_code=exc.status)
-    return nocache_json({"ok": True, **result}, status_code=status_code)
+    return shown_json({"ok": True, **result}, status_code=status_code)
 
 
 class AgentCreateBody(BaseModel):
@@ -347,7 +421,7 @@ async def agent_roster_view():
         body = await asyncio.to_thread(agent_roster.roster, orch)
     except soul_edit.SoulEditError as exc:
         return JSONResponse(exc.body(), status_code=exc.status)
-    return nocache_json(body)
+    return shown_json(body)
 
 
 @router.post("/api/admin/agents", dependencies=[Depends(admin_guard)])
@@ -369,19 +443,12 @@ async def agent_create(body: AgentCreateBody, req: Request):
 @router.post("/api/admin/agents/{agent_id}/rename", dependencies=[Depends(admin_guard)])
 async def agent_rename(agent_id: str, body: AgentRenameBody, req: Request):
     """H202 — rename an agent for good (its id, the key of its persona and history,
-    stays): saved in the roster, applied to the running agent, versioned and audited. The
-    in-memory display override of ``PUT /api/admin/agents/{id}`` no longer hides it. 409 a
-    name another agent has."""
+    stays): saved in the roster, applied to the running agent, versioned and audited.
+    409 a name another agent has."""
     from agents.core import agent_roster
 
-    reply = await _roster_change(req, "rename", agent_id,
-                                 lambda orch: agent_roster.rename(orch, agent_id, body.name))
-    web = sys.modules.get("agents.web")
-    if reply.status_code == 200 and web is not None:
-        overrides = web._get_agent_settings().get(agent_id.strip().lower())
-        if isinstance(overrides, dict):
-            overrides.pop("name", None)
-    return reply
+    return await _roster_change(req, "rename", agent_id,
+                                lambda orch: agent_roster.rename(orch, agent_id, body.name))
 
 
 @router.post("/api/admin/agents/{agent_id}/retire", dependencies=[Depends(admin_guard)])
@@ -438,7 +505,7 @@ async def get_agents():
             "skills": skills,
             "description": soul_edit.description_of(agent),   # H156
         }
-    return nocache_json({"agents": result})
+    return shown_json({"agents": result})
 
 
 @router.get("/api/agents/history", dependencies=[Depends(user_guard)])
@@ -465,7 +532,7 @@ async def agent_history(agent_id: str, limit: int = Query(50, ge=1, le=200)):
         return nocache_json({"agent_id": agent_id, "runs": []})
     return nocache_json({
         "agent_id": agent_id,
-        "runs": orch.run_history.list(agent_id, limit),
+        "runs": [without_words(run) for run in orch.run_history.list(agent_id, limit)],
     })
 
 

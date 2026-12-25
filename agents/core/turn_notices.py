@@ -65,7 +65,20 @@ def record_turn_notice(code: str, text: str) -> bool:
     return True
 
 
-def _disk_full(exc: BaseException | None) -> bool:
+def has_turn_notice(code: str) -> bool:
+    return any(item.get("code") == code for item in _turn_notices.get() or ())
+
+
+def drop_turn_notice(code: str) -> None:
+    """Take back a notice that this turn made untrue (H394: a limit the turn waited out)."""
+    sink = _turn_notices.get()
+    if sink is not None:
+        sink[:] = [item for item in sink if item.get("code") != code]
+
+
+def is_disk_full(exc: BaseException | None) -> bool:
+    """Whether *exc*, or what caused it, is a full disk or a used-up quota. By type and code,
+    never by its words: a message can quote anything."""
     seen = set()
     while exc is not None and id(exc) not in seen:
         seen.add(id(exc))
@@ -85,7 +98,7 @@ def record_history_save_failure(exc: BaseException | None) -> bool:
     sink = _turn_notices.get()
     if sink is None:
         return False
-    full = _disk_full(exc)
+    full = is_disk_full(exc)
     if any(n["code"] == "history_disk_full" for n in sink):
         return True
     code = "history_disk_full" if full else "history_save_unconfirmed"
@@ -93,6 +106,16 @@ def record_history_save_failure(exc: BaseException | None) -> bool:
     text = reason + " Copy this exchange before leaving. Check saved history and any actions before retrying."
     sink[:] = [{"code": code, "text": text}, *(n for n in sink if n["code"] != "history_save_unconfirmed")]
     return True
+
+
+def record_history_save_pending() -> bool:
+    """H426: the turn ended before the disk took it. The save goes on; a save that has already
+    failed is the stronger line."""
+    sink = _turn_notices.get()
+    if sink is None or any(n["code"] in ("history_disk_full", "history_save_unconfirmed") for n in sink):
+        return False
+    return record_turn_notice(
+        "history_save_pending", "The disk is slow: this exchange is shown before it is saved. Nerva is still saving it.")
 
 
 class FootedReply(str):
@@ -126,5 +149,6 @@ def spoken_text(message: object) -> str:
     return str(message or "")
 
 
-__all__ = ["FootedReply", "open_turn_notices", "record_history_save_failure", "record_turn_notice",
+__all__ = ["FootedReply", "drop_turn_notice", "has_turn_notice", "is_disk_full", "open_turn_notices",
+           "record_history_save_failure", "record_history_save_pending", "record_turn_notice",
            "reset_turn_notices", "spoken_text", "watch_saved_reply", "record_saved_reply"]

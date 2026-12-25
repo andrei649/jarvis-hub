@@ -7,7 +7,7 @@ import './chat-task-dialog.css';
 import './compare-agents.css';
 
 type Agent = { id: string; name?: string; role?: string };
-type Opinion = { agent: string; ok: boolean; text?: string; model?: string; route?: string; reason?: string };
+type Opinion = { agent: string; ok: boolean; text?: string; model?: string; route?: string; reason?: string; note?: string };
 type Result = { run: number; credential: string; question: string; ids: [string, string]; names: [string, string];
   roles: [string, string]; opinions: Opinion[] };
 const credentials = () => JSON.stringify([getToken(), getAdminToken(), ownerSession()?.signed_in || false,
@@ -98,6 +98,7 @@ function OpinionCard({ result, id, index, k, lang, isCurrent }: {
     {role && <p className="compare-agents-route">{role}</p>}
     <p className="compare-agents-route">{k.reported}: {item && (item.model || item.route)
       ? [item.model, item.route].filter(Boolean).join(' · ') : k.noReported}</p>
+    {item?.note && <p className="compare-agents-route">ℹ {item.note}</p>}
     <strong>{item?.ok ? k.answer : k.unavailable}</strong>
     <div className="compare-agents-answer">{item?.ok ? item.text || k.missing
       : item?.reason ? reasons[item.reason] || item.reason : k.missing}</div>
@@ -248,6 +249,7 @@ export function CompareAgentsDialog({ question, agent, agents, lang, opener, onC
         ...(typeof item.model === 'string' ? { model: item.model } : {}),
         ...(typeof item.route === 'string' ? { route: item.route } : {}),
         ...(typeof item.reason === 'string' ? { reason: item.reason } : {}),
+        ...(typeof item.note === 'string' ? { note: item.note } : {}),
       }));
       const result = { run: ++run.current, credential: requestPrincipal, question: submittedQuestion, ids, names, roles, opinions };
       activeResult.current = result;

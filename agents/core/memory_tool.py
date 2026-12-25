@@ -46,9 +46,10 @@ a few facts per turn, with no audit record. ``memory`` is the direct write:
   (invalid JSON, a repeated fact, over the cap) blocks writes to that ring until it is
   fixed (``memory_drift_unreadable``);
 * only the owner's own turns at the operator surface write: the tool is offered to no
-  other posture (``tool_profiles.OWNER_OPERATOR_TOOLS``), and a turn that has read
-  untrusted content (an inbound message, web content, a tainted recall) is refused, so an
-  injected instruction cannot make itself permanent;
+  other posture (``tool_profiles.OWNER_OPERATOR_TOOLS``), and what a turn that has read
+  untrusted content (an inbound message, web content, a tainted recall) asks to change
+  waits for the owner (H443, ``learning.memory_proposals``), whatever
+  ``memory.write_approval`` says, so an injected instruction cannot make itself permanent;
 * every write appends an intent-log record (``memory.write``: the actor, what changed,
   per target and action — never the text, nor a hash of it, because the intent log
   survives "forget me" and a short fact is guessed back from its hash) carrying an undo
@@ -94,6 +95,7 @@ from typing import Any
 
 from .capability_manifests import RollbackContract
 from .learning.core_block import CHAR_BUDGETS
+from .security.store_scrub import scrub_stored_text
 
 logger = logging.getLogger("jarvis.memory_tool")
 
@@ -166,6 +168,10 @@ DESCRIPTION = (
 OFF_DESCRIPTION = DESCRIPTION + (" Memory is switched off on this hub (the owner's memory switch, or cognition "
                                   "memory), so every call is refused.")
 
+#: H296 — what is said first where the owner reviews every change (``memory.write_approval``).
+APPROVAL_DESCRIPTION = ("The owner reviews every change to memory on this hub: what you send waits as a proposal "
+                        "and is not saved yet. " + DESCRIPTION)
+
 #: H422 — the owner's switch for the curated memory (the core block in the prompt and this
 #: tool): a settings row of its own that no product posture sets, written only by its route.
 SWITCH_CATEGORY = "memory"
@@ -237,6 +243,8 @@ def _clean_text(raw: Any, index: int, field: str) -> str:
             or strip_format_chars(text) != text):
         raise MemoryToolError("memory_bad_text",
                               f"operation {index}: {field} holds a control or invisible character")
+    if field != "old_text":          # which quotes a saved fact, as it is
+        text = scrub_stored_text(text)     # H495: a saved fact is in every later prompt
     if not text:
         raise MemoryToolError("memory_bad_text", f"operation {index}: {field} is empty")
     if len(text) > MAX_FACT_CHARS:
@@ -1036,7 +1044,8 @@ def register_memory_tool(
     """Expose ``memory`` on a ToolRPC server (ungated, audited, undoable). ``living``
     returns the LivingMemory module, or None when cognition memory is off; ``audit`` the
     intent log; ``posture`` the turn's posture key (only ``operator/owner`` writes);
-    ``origin`` the turn's action origin (an untrusted one is refused); ``switch`` the
+    ``origin`` the turn's action origin (an untrusted one only proposes); ``orchestrator`` the
+    hub, whose clean list says whether the turn's conversation may write; ``switch`` the
     owner's memory switch (H422, :func:`switched_on`): off, the tool reads as switched off,
     whatever cognition memory says. Every getter is read per call and a getter that fails
     refuses the call."""
@@ -1063,25 +1072,32 @@ def register_memory_tool(
             logger.warning("memory: the memory module could not be read", exc_info=True)
             return None
 
-    def _refusal() -> dict | None:
+    def _refusal() -> tuple[dict | None, bool]:
+        """``(why this turn may not write, whether what it asks waits for the owner)``: an
+        owner turn that read untrusted content, or whose conversation is not on the hub's
+        clean list, proposes and never writes (H443)."""
         try:
             where = str(posture() if posture is not None else "")
             untrusted = is_untrusted_source(origin())
+            orch = orchestrator() if orchestrator is not None else None
+            if orch is not None and not untrusted:
+                untrusted = orch.conversation_clean() is not True
         except Exception:
             logger.warning("memory: the turn could not be placed; refused", exc_info=True)
-            return {"ok": False, "reason": "memory_untrusted_turn", "detail": "this turn cannot write memory"}
+            return {"ok": False, "reason": "memory_untrusted_turn", "detail": "this turn cannot write memory"}, True
         if where != "operator/owner":
             return {"ok": False, "reason": "memory_not_owner",
-                    "detail": "only the owner's own turns write memory; say what to remember instead"}
-        if untrusted:
-            return {"ok": False, "reason": "memory_untrusted_turn",
-                    "detail": "this turn read untrusted content (a message from outside, web text, "
-                              "a flagged recall), so it cannot write memory; ask the owner to confirm "
-                              "in a new message"}
-        return None
+                    "detail": "only the owner's own turns write memory; say what to remember instead"}, True
+        return None, untrusted
 
     def schema_overrides() -> dict:
-        return {} if _living() is not None else {"description": OFF_DESCRIPTION}
+        """H296 — both targets share the owner's one switch: on, both are offered; off, there
+        is nothing to send. With ``memory.write_approval`` on, no change is saved at once."""
+        from .learning.memory_proposals import write_approval_required
+
+        if _living() is None:
+            return {"description": OFF_DESCRIPTION, "omit": ["operations"]}
+        return {"description": APPROVAL_DESCRIPTION} if write_approval_required() else {}
 
     # H423: failed at-capacity attempts per model turn; a turn that reaches the cap is
     # refused for good, so a model that cannot make room stops retrying. A script's calls
@@ -1130,7 +1146,7 @@ def register_memory_tool(
             except MemoryToolError as exc:
                 return {"ok": False, "reason": exc.reason, "detail": exc.detail}
             return {"ok": True, "memory": mem.core.list(), "user": mem.user_core.list()}
-        refusal = _refusal()
+        refusal, untrusted = _refusal()
         if refusal is not None:
             return refusal
         turn = current_tool_turn()
@@ -1153,7 +1169,7 @@ def register_memory_tool(
                 if changed:
                     from .learning.memory_proposals import write_approval_required
 
-                    if write_approval_required():
+                    if untrusted or write_approval_required():
                         pending = (exact, _batch_digest(before, _source_maps(mem),
                                                         {op["target"] for op in exact}))
                     else:
@@ -1180,7 +1196,8 @@ def register_memory_tool(
                     raise RuntimeError("memory proposal ledger is unavailable")
                 staged = await asyncio.to_thread(stage_direct, orch, origin="memory_tool",
                                                  operations=pending[0], before=pending[1],
-                                                 actor=current_tool_actor())
+                                                 actor=current_tool_actor(), tainted=untrusted,
+                                                 reason="untrusted_content" if untrusted else "write_approval")
             except Exception:
                 logger.warning("memory: the model batch could not be staged", exc_info=True)
                 staged = {"ok": False, "reason": "memory_approval_unavailable"}

@@ -2,10 +2,11 @@
 /* CONTEXT METER panel (H412) — `fetch` is mocked so the real api client runs.
    Pins: the meter reads GET /sessions/{id}/context for the newest session; the bar's
    segments are the categories the hub answered (they add up to `used`); the compaction
-   tier is the hub's own word; with no session the panel calls nothing and says so. */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+   tier is the hub's own word; with no session the panel calls nothing and says so; the
+   figures are labelled estimates, and an open panel asks nothing more while idle (D21). */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { ContextMeterPanel } from './context-meter';
 
 const METER = {
@@ -33,6 +34,7 @@ function mockRoutes(map) {
 }
 
 beforeEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe('ContextMeterPanel', () => {
   it("reads the newest session's meter and draws every category", async () => {
@@ -47,6 +49,72 @@ describe('ContextMeterPanel', () => {
     expect(total).toBe(METER.used);
     expect(screen.getByTestId('tier').textContent).toMatch(/none/);
     expect(screen.getByText(/measured the last request at 8,800/)).toBeTruthy();
+  });
+
+  it('marks a size the provider did not report as estimated, and only that', async () => {
+    const show = async (capacity) => {
+      mockRoutes({ '/sessions': { sessions: [{ session_id: 's-1' }] }, '/sessions/s-1/context': { ...METER, capacity } });
+      const view = render(<ContextMeterPanel />);
+      const text = (await screen.findByTestId('capacity')).textContent;
+      view.unmount();
+      return text;
+    };
+    expect(await show({ tokens: 32000, source: 'default', estimated: true,
+      words: 'estimated: the provider did not report a limit; this is a small default' })).toBe(
+      'The model reads 32,000 tokens at once estimated the provider did not report a limit; this is a small default');
+    expect(await show({ tokens: 131072, source: 'provider', estimated: false, words: 'given by the provider' })).toBe(
+      'The model reads 131,072 tokens at once  given by the provider');
+  });
+
+  it('names the engine in use and what it does with the older messages', async () => {
+    const matching = { name: 'matching', does: 'stay only where they share words with your message', on: true };
+    const show = async (meter) => {
+      mockRoutes({ '/sessions': { sessions: [{ session_id: 's-1' }] }, '/sessions/s-1/context': meter });
+      const view = render(<ContextMeterPanel />);
+      const text = (await screen.findByTestId('engine')).textContent;
+      const tier = screen.getByTestId('tier').textContent;
+      view.unmount();
+      return [text, tier];
+    };
+    const [text, tier] = await show({ ...METER, compaction_tier: 'summarize', engine: matching });
+    expect(text).toBe('Context engine matching older messages stay only where they share words with your message');
+    expect(tier).toMatch(/above the hard tier — older messages stay only where/);
+    const [off] = await show({ ...METER, engine: { ...matching, on: false } });
+    expect(off).toMatch(/waits: Compress long context is off/);
+  });
+
+  it('says what the last compaction did, and when its record is not the one that was written', async () => {
+    const last = { at: 1766580000, verified: true, method: 'digest', fallback: 'failed',
+      words: '12 older messages replaced by the fixed digest; the summary model failed; recorded in the audit log (1a2b3c4d5e6f).' };
+    const show = async (last_compaction) => {
+      mockRoutes({ '/sessions': { sessions: [{ session_id: 's-1' }] }, '/sessions/s-1/context': { ...METER, last_compaction } });
+      const view = render(<ContextMeterPanel />);
+      await screen.findByTestId('tier');
+      const text = screen.queryByTestId('last-compaction')?.textContent ?? null;
+      view.unmount();
+      return text;
+    };
+    expect(await show(last)).toMatch(/^Last compaction .*\d.*: 12 older messages replaced by the fixed digest; the summary model failed; recorded/);
+    expect(await show(last)).not.toMatch(/not verified/);
+    expect(await show({ ...last, verified: false })).toMatch(/not verified$/);
+    expect(await show(null)).toBeNull();
+  });
+
+  it('labels the figures as estimates and sends nothing more while the conversation is idle', async () => {
+    vi.useFakeTimers();
+    const hub = { ...METER, note: "Estimates from the runtime's own token estimator." };
+    const fn = mockRoutes({ '/sessions': { sessions: [{ session_id: 's-1' }] }, '/sessions/s-1/context': hub });
+    render(<ContextMeterPanel />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText(/· estimates$/)).toBeTruthy();
+    expect(screen.getByText(hub.note)).toBeTruthy();
+    // The estimate and the provider's own count stand side by side.
+    expect(screen.getByText(/9,000 of 32,000 tokens/)).toBeTruthy();
+    expect(screen.getByText(/The provider measured the last request at 8,800 tokens/)).toBeTruthy();
+    const asked = () => fn.mock.calls.map((c) => String(c[0]));
+    expect(asked()).toEqual(['/sessions', '/sessions/s-1/context']);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60 * 60 * 1000); });
+    expect(asked()).toEqual(['/sessions', '/sessions/s-1/context']);
   });
 
   it('with no conversation calls no meter and says so', async () => {

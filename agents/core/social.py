@@ -34,6 +34,7 @@ from urllib.parse import urlparse
 
 from .automation_contracts import ContractTemplate, predicate
 from .autonomy.dry_run import preview_task
+from .connector_failures import connector_io, failed_write, failure_reason
 from .env_config import env_flag
 from .security.secret_broker import SecretBroker
 
@@ -238,8 +239,9 @@ class HttpSocialClient:
         if http is None:  # pragma: no cover - real network path
             from .http_client import PluginHTTPClient
             http = PluginHTTPClient.for_plugin(f"social_{platform}")
-        resp = await http.request(spec["method"], spec["url"],
-                                  headers=spec["headers"], json=spec["json"])
+        with connector_io():          # the address names who a DM goes to
+            resp = await http.request(spec["method"], spec["url"],
+                                      headers=spec["headers"], json=spec["json"])
         resp.raise_for_status()
         out: dict = {"status": "ok", "http_status": getattr(resp, "status_code", None)}
         try:
@@ -362,9 +364,11 @@ class SocialBroker:
             task_id = self._enqueue(agent or self.agent, kind, title, payload=payload,
                                     risk_tier=_RISK_TIER, autonomy_level=autonomy_level,
                                     origin="generated")
-        except Exception:
+        except Exception as exc:
+            from .autonomy.queue import broker_refusal
+
             logger.warning("social enqueue failed", exc_info=True)
-            return {"ok": False, "reason": "enqueue_failed", "kind": kind}
+            return {"ok": False, **broker_refusal(exc), "kind": kind}
 
         self._record("social.request", f"{platform}.{action}", target=human)
         return {"ok": True, "queued": True, "task_id": task_id, "kind": kind,
@@ -400,10 +404,10 @@ class SocialBroker:
             self._client = HttpSocialClient()
         try:
             result = await self._client.send(platform, action, fields, credentials)
-        except Exception:
-            logger.warning("social execute failed", exc_info=True)
-            return {"status": "failed", "reason": "client_error",
-                    "platform": platform, "action": action}
+        except Exception as exc:  # noqa: BLE001 - every fault becomes a class (D24)
+            out = failed_write(logger, exc, service=platform.lower(),
+                               names=[_CREDENTIAL[platform.lower()]])
+            return {**out, "platform": platform, "action": action}
         self._record("social.execute", f"{platform}.{action}", target=platform)
         # A deferral (the default Null client: no credential) is not a post made: its
         # degraded marker and reason are lifted to the top level, every key kept (review
@@ -429,10 +433,13 @@ class SocialBroker:
                 fields.get("text", ""), [fields.get("integration_id", "")],
                 fields.get("publish_at", ""), kind="schedule",
             )
-        except Exception:
-            logger.warning("postiz schedule execute failed", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 - the plugin broke; the exception's text stays out
+            logger.warning("postiz schedule stopped (type=%s)", type(exc).__name__)
             return {"status": "failed", "reason": "client_error",
                     "platform": "postiz", "action": "schedule"}
+        if result.get("failure"):             # the plugin named the class (D24)
+            return {"status": "failed", "reason": failure_reason(result["failure"]["class"]),
+                    "failure": result["failure"], "platform": "postiz", "action": "schedule"}
         if not result.get("ok"):
             return {"status": "failed", "reason": result.get("error", "postiz_error"),
                     "platform": "postiz", "action": "schedule"}

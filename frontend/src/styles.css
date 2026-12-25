@@ -874,7 +874,7 @@ input { font-family: inherit; }
 .wl-said-toggle { margin-left:10px; padding:2px 8px; border-radius:var(--n-r-control); cursor:pointer; background:transparent; border:1px solid var(--panel-line); color:var(--n-text-3); font-family:var(--n-font-label); font-size:var(--n-fs-meta); text-transform:var(--n-label-case); letter-spacing:var(--n-label-track); }
 
 /* hold-to-talk — the reference's round mic control */
-.wl-ptt { align-self:center; margin-bottom:10px; width:132px; height:132px; border-radius:50%; cursor:pointer;
+.wl-ptt { touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; align-self:center; margin-bottom:10px; width:132px; height:132px; border-radius:50%; cursor:pointer;
   background:radial-gradient(circle at 50% 45%, var(--accent-faint), var(--surface)); border:1.5px solid var(--accent);
   color:var(--ink); font-family:var(--n-font-label); font-size:var(--n-fs-meta); text-transform:var(--n-label-case); letter-spacing:var(--n-label-track);
   box-shadow:0 0 24px var(--accent-glow); transition:box-shadow .12s, border-color .12s; }
@@ -1033,6 +1033,7 @@ ul.art-md { margin:4px 0; padding-left:18px; } ul.art-md li { margin:2px 0; }
 .md code { font-family:var(--font-mono); font-size:var(--n-fs-meta); background:var(--void); border:1px solid var(--panel-line); border-radius:var(--n-r-1); padding:0 4px; }
 .md pre { background:var(--void); border:1px solid var(--panel-line); border-radius:var(--radius); padding:8px 10px; overflow:auto; }
 .md pre code { border:0; padding:0; background:none; white-space:pre; }
+.md pre.md-wrap code { white-space:pre-wrap; overflow-wrap:anywhere; }
 .md table { border-collapse:collapse; margin:6px 0; display:block; overflow-x:auto; max-width:100%; }
 .md th, .md td { border:1px solid var(--panel-line); padding:3px 7px; text-align:left; vertical-align:top; }
 .md th { color:var(--ink-2); font-weight:600; }

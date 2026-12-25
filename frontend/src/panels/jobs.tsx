@@ -1,6 +1,6 @@
 /* SCHEDULED JOBS — the owner's own recurring jobs (Hermes absorption, wave 2b).
 
-   Reads GET /api/jobs and GET /api/jobs/blueprints; arms with POST /api/jobs; edits an
+   Reads GET /api/jobs, GET /api/jobs/suggestions and GET /api/jobs/blueprints; arms with POST /api/jobs; edits an
    existing one with PATCH /api/jobs/{id}; drives one with POST /api/jobs/{id}/run, /pause, /resume;
    removes one with DELETE /api/jobs/{id}; and lists a job's attempts from GET /api/jobs/{id}/runs. Every route is admin-guarded on the backend
    — arming autonomous work is the owner's decision — so every call here carries the admin
@@ -20,9 +20,12 @@
    NOTE: never spell a route path in this comment unless the panel calls it —
    tests/test_hud_v2_parity.py:_has_caller matches comment text as a caller. */
 import React, { useEffect, useRef, useState } from 'react';
-import { OptionsEditor, ScheduleBuilder, JobOptions } from './job-builder';
+import { defaultTarget, OptionsEditor, ScheduleBuilder, JobOptions, type JobTarget } from './job-builder';
 import { JobCreateDialog } from './job-create-dialog';
+import { fieldsOf, readBlueprintLink, readFormValues, type Blueprint, type BlueprintField, type FormValues } from './blueprint-values';
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api/client';
+import { appUrl } from '../base-path';
+import { ReplyFiles, replyFiles } from '../home/talk/ReplyFiles';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { useApi, arr, mono, note as noteS, Card, State, Row, Tag, actA, refusalReason, inpS } from '../panel-kit';
 import { useSelectionGuard, guardRefusal, type GuardFlags } from '../selection-guard';
@@ -30,13 +33,14 @@ import { usePageHeader } from '../page-header';
 import { navigateHud } from '../hud-routing';
 import { useAppearanceContext } from '../theme/appearance-context';
 import { LABEL } from '../theme/type';
+import { onOwnerClock, two } from '../clock';
 
-/** H450 — a one-shot's time, in the viewer's clock: "once at 2026-10-01 09:00". */
+/** H450 — a one-shot's time, on the owner's clock: "once at 2026-10-01 09:00". */
 export function onceAt(job: any): string {
   const when = job?.run_at ? new Date(job.run_at) : null;
   if (!when || Number.isNaN(when.getTime())) return '';
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `once at ${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())} ${pad(when.getHours())}:${pad(when.getMinutes())}`;
+  const p = onOwnerClock(when);
+  return `once at ${p.year}-${two(p.month)}-${two(p.day)} ${two(p.hour)}:${two(p.minute)}`;
 }
 
 /** H687 — what happens next, as the hub reports it: a first run now, or the wait for the cadence. */
@@ -116,9 +120,9 @@ const STATUS_COLOR: Record<string, string> = {
   skipped: 'var(--amber)',
 };
 
-type RecordedRun = { id: number; job_id: string; status: string; started_at: string; finished_at?: string; summary?: string; error?: string | null };
+type RecordedRun = { id: number; job_id: string; status: string; started_at: string; finished_at?: string; summary?: string; error?: string | null; attachments?: unknown };
 
-function RunHistoryRow({ run, showJob = false }: { run: RecordedRun; showJob?: boolean }) {
+function RunHistoryRow({ run, showJob = false, ro }: { run: RecordedRun; showJob?: boolean; ro: boolean }) {
   const text = run.summary || run.error || '';
   const separateError = run.error && run.error !== text ? run.error : null;
   const long = text.length > 140;
@@ -131,7 +135,8 @@ function RunHistoryRow({ run, showJob = false }: { run: RecordedRun; showJob?: b
     <summary>{preview}</summary>
     {long && <p style={{ whiteSpace: 'pre-wrap' }}>{text}</p>}
     {separateError && <p style={{ whiteSpace: 'pre-wrap' }}>Error · {separateError}</p>}
-  </details> : preview}</Note>;
+  </details> : preview}
+  <ReplyFiles files={replyFiles(run.attachments)} lang={ro ? 'ro' : 'en'} /></Note>;
 }
 
 function RunHistory({path, limit, jobId, ro}: {path: string; limit: number; jobId?: string; ro: boolean}) {
@@ -177,7 +182,7 @@ function RunHistory({path, limit, jobId, ro}: {path: string; limit: number; jobI
     {loading && <Note>{label('Loading runs…', 'Se încarcă rulările…')}</Note>}
     {error && <div role="alert"><Note c="var(--red)">{label('Could not load runs', 'Nu s-au putut încărca rulările')} · {error}</Note></div>}
     {!loading && rows.length === 0 && !error && <Note>{jobId ? label('no attempts recorded yet', 'nicio rulare înregistrată') : label('no cross-job runs recorded yet', 'nicio rulare înregistrată')}</Note>}
-    {rows.map((run, index) => <RunHistoryRow key={run.id ?? `${run.job_id}-${run.started_at}-${index}`} run={run} showJob={!jobId} />)}
+    {rows.map((run, index) => <RunHistoryRow key={run.id ?? `${run.job_id}-${run.started_at}-${index}`} run={run} showJob={!jobId} ro={ro} />)}
   </div>;
 }
 
@@ -190,6 +195,20 @@ function SchedulerDiagnostics({scheduler, jobs, ro, error, loading, reload}: {
   const state = ({fresh: label('fresh', 'recentă'), waiting: label('waiting for first callback', 'așteaptă primul apel'),
     stale: label('stale', 'învechită'), paused: label('paused', 'în pauză'),
     stopped: label('stopped', 'oprită'), unavailable: label('unavailable', 'indisponibilă')} as Record<string, string>)[pulse.state] || pulse.state;
+  const owner = scheduler.owner;
+  // The runtime coordinator beside a hub is a normal install, unless its heartbeat stopped.
+  const ownerState = ({this_process: label('this hub', 'acest hub'),
+    other_process: owner?.expected ? label('the runtime coordinator, which runs beside the hub',
+        'coordonatorul de rulare, care merge alături de hub')
+      : owner?.role === 'coordinator' ? label('the runtime coordinator, which has stopped sending its heartbeat. Restart its service: jarvis-runtime, or runtime-coordinator in Docker',
+        'coordonatorul de rulare, care nu mai trimite semnal. Repornește-i serviciul: jarvis-runtime sau, în Docker, runtime-coordinator')
+      : label('another process. Stop it if you did not start it',
+        'alt proces. Oprește-l dacă nu l-ai pornit tu'),
+    unowned: label('none', 'niciunul')} as Record<string, string>)[owner?.state] || label('not verified', 'neverificat');
+  const ownerProcess = ({verified: label('verified by process start', 'verificat prin pornirea procesului'),
+    gone: label('that process has ended', 'acel proces s-a încheiat'),
+    reused: label('that PID now belongs to another process', 'acel PID aparține acum altui proces')} as Record<string, string>)[owner?.process]
+    || label('identity not verified', 'identitate neverificată');
   const recovery = scheduler.recovery;
   const scan = ({not_run: label('not run', 'neefectuată'), running: label('running', 'în curs'),
     complete: label('complete', 'completă'), incomplete: label('incomplete', 'incompletă'),
@@ -204,6 +223,13 @@ function SchedulerDiagnostics({scheduler, jobs, ro, error, loading, reload}: {
     if (row.reason === 'boot_limit') return label('missed: startup recovery limit', 'ratată: limita de recuperare la pornire');
     return label('missed', 'ratată');
   };
+  const wake = scheduler.wake;
+  const wakes = !wake ? '' : wake.problem ? `${label('nothing starts it for its next job', 'nimic nu îl pornește pentru sarcina următoare')}. ${wake.problem}`
+    : wake.trigger === 'off' ? label('its jobs wait until you start it. Set jobs.wake in Settings to have it started',
+      'sarcinile așteaptă până îl pornești. Alege jobs.wake în Setări ca să fie pornit')
+    : `${wake.trigger === 'computer' ? label('this computer’s own timer starts it for the next job', 'temporizatorul acestui calculator îl pornește pentru sarcina următoare')
+      : wake.trigger === 'file' ? label('another scheduler starts it, from jobs/wake.json', 'alt planificator îl pornește, după jobs/wake.json')
+      : wake.trigger} · ${wake.at || label('no job is due', 'nicio sarcină programată')}`;
   const recent = [...arr(recovery, 'recent')].sort((a, b) => String(b.slot).localeCompare(String(a.slot)));
   const renderRow = (row: any, index: number) => {
     const job = jobs.find(item => String(item.id) === String(row.job_id));
@@ -231,6 +257,15 @@ function SchedulerDiagnostics({scheduler, jobs, ro, error, loading, reload}: {
         ? <time dateTime={pulse.last_at}>{pulse.last_at}</time> : label('none recorded', 'niciunul înregistrat')}
       {pulse.age_s != null ? ` · ${pulse.age_s}s` : ''}
       {pulse.pid != null ? ` · PID ${pulse.pid}` : ''}</Note>
+    {wakes && <Note c={wake.problem ? 'var(--amber)' : undefined}>{label('When the hub is not running', 'Când hub-ul nu rulează')}: {wakes}</Note>}
+    {owner && <Note c={owner.expected || (owner.state === 'this_process' && owner.recorded !== false) ? undefined : 'var(--amber)'}>
+      {label('Scheduler owner', 'Procesul planificatorului')}: {ownerState}
+      {owner.pid != null && <> · {owner.state === 'unowned' ? label('last owner ', 'ultimul proces ') : ''}PID {owner.pid}
+        {owner.process_started_at && <>, {label('started', 'pornit')} <time dateTime={owner.process_started_at}>{owner.process_started_at}</time></>}
+        {' · '}{ownerProcess}</>}
+      {owner.recorded === false && owner.state !== 'unowned' ? ` · ${label('owner record unavailable', 'înregistrarea procesului indisponibilă')}` : ''}
+      {owner.beat_at && owner.state !== 'this_process' && <> · {label('last heartbeat', 'ultimul semnal')} <time dateTime={owner.beat_at}>{owner.beat_at}</time></>}
+    </Note>}
     <Note>{label('Recovery scan', 'Verificare recuperare')} {scan}
       {recovery?.checked_at ? <> · <time dateTime={recovery.checked_at}>{recovery.checked_at}</time></> : ''}
       {recovery?.failures ? ` · ${recovery.failures} ${label('failures', 'erori')}` : ''}
@@ -244,6 +279,7 @@ function SchedulerDiagnostics({scheduler, jobs, ro, error, loading, reload}: {
 }
 
 type Delivery = { id: number; job_id: string; run_id: number; target: string; status: string;
+  requested?: string | null; resolved_from?: string; route?: string | null;
   revision: string; attempts: number; created_at: string; can_retry: boolean; can_acknowledge: boolean };
 
 function DeliveryReview({ro, jobs}: {ro: boolean; jobs: any[]}) {
@@ -299,10 +335,18 @@ function DeliveryReview({ro, jobs}: {ro: boolean; jobs: any[]}) {
       if (version === previewVersion.current) setMessage(`${label(`Could not show output for #${delivery.id}`, `Nu am putut afișa rezultatul #${delivery.id}`)} · ${refusalReason(error)}`);
     }
   };
+  /* H455: where it went and why that place. The hub writes the place; the reason is one of its codes. */
+  const place = (delivery: Delivery) => delivery.route || delivery.target;
+  const why = (delivery: Delivery) => ({
+    explicit: label('chosen in the job', 'aleasă în job'), default: label('usual channel', 'canalul obișnuit'),
+    origin: label('the chat that asked', 'conversația care a cerut'),
+    origin_fallback_home: label('home channel, instead of the chat that asked', 'canalul principal, în locul conversației care a cerut'),
+    all: label('every connected channel', 'toate canalele conectate'),
+  } as Record<string, string>)[delivery.resolved_from || ''] || label('route not recorded', 'ruta nu a fost înregistrată');
   const act = async (delivery: Delivery, action: 'retry' | 'acknowledge') => {
     const prompt = action === 'retry'
-      ? label(`Send the original output from run #${delivery.run_id} to ${delivery.target} once? This does not rerun the job.`,
-        `Trimiți o singură dată rezultatul original al rulării #${delivery.run_id} către ${delivery.target}? Jobul nu va rula din nou.`)
+      ? label(`Send the original output from run #${delivery.run_id} to ${place(delivery)} once? This does not rerun the job.`,
+        `Trimiți o singură dată rezultatul original al rulării #${delivery.run_id} către ${place(delivery)}? Jobul nu va rula din nou.`)
       : delivery.status === 'held'
         ? label(`Cancel held delivery #${delivery.id}? It will not be sent after quiet hours. The saved copy will be discarded; this does not prove arrival.`,
           `Anulezi livrarea în așteptare #${delivery.id}? Nu va fi trimisă după orele de liniște. Copia salvată va fi ștearsă; aceasta nu dovedește primirea.`)
@@ -344,7 +388,7 @@ function DeliveryReview({ro, jobs}: {ro: boolean; jobs: any[]}) {
     {rows.map(delivery => { const jobName = jobs.find(job => String(job.id) === delivery.job_id)?.name; return <div key={delivery.id} style={{border: '1px solid var(--panel-line)', borderRadius: 4, padding: '4px 6px', marginTop: 4}}>
       <Row>
         <span style={mono}>#{delivery.id}</span>
-        <span style={{fontSize: 'var(--n-fs-meta)'}}>{label('job', 'job')} {jobName ? `${jobName} (${delivery.job_id})` : delivery.job_id} · {delivery.run_id < 0 ? label('legacy hold', 'în așteptare din versiunea anterioară') : `${label('run', 'rulare')} #${delivery.run_id}`} · {delivery.target}</span>
+        <span style={{fontSize: 'var(--n-fs-meta)'}}>{label('job', 'job')} {jobName ? `${jobName} (${delivery.job_id})` : delivery.job_id} · {delivery.run_id < 0 ? label('legacy hold', 'în așteptare din versiunea anterioară') : `${label('run', 'rulare')} #${delivery.run_id}`} · {delivery.resolved_from ? `${place(delivery)} · ${why(delivery)}` : delivery.target}</span>
         <Tag c={delivery.status === 'sent' || delivery.status === 'acknowledged' ? 'var(--ink-2)' : 'var(--amber)'}>{statusText(delivery.status)}</Tag>
         <span style={{fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)'}}>{delivery.created_at} · {delivery.attempts} {label('attempts', 'încercări')}</span>
         {['unsent', 'held', 'unknown'].includes(delivery.status) && <button type="button" className="tool-btn" disabled={loading || busy !== null} onClick={() => void showOutput(delivery)}>{preview?.id === delivery.id ? label(`hide output #${delivery.id}`, `ascunde rezultatul #${delivery.id}`) : label(`show output #${delivery.id}`, `arată rezultatul #${delivery.id}`)}</button>}
@@ -357,11 +401,30 @@ function DeliveryReview({ro, jobs}: {ro: boolean; jobs: any[]}) {
   </section>;
 }
 
-type JobProposal = {id: string; operation?: 'create' | 'edit' | 'pause'; job_id?: string; blueprint: string | null;
+type JobProposal = {id: string; operation?: 'create' | 'edit' | 'pause' | 'resume' | 'remove' | 'run'; job_id?: string; blueprint: string | null;
   name: string; agent: string; schedule_text: string; cron: string; timezone: string;
+  /** 'owner': filled in by the owner in a chat; its result goes to their channel. */
+  deliver?: 'owner';
   action: Record<string, unknown>; created_at: string; before?: {name: string; schedule_text: string; delivery?: string[] | null;
     cron: string; action: Record<string, unknown>; options: Record<string, unknown>; enabled: boolean;
     paused_reason: string | null; created_at: string; runnable: boolean}};
+
+/** What the review says of the operations that carry no changed fields, in English and Romanian. */
+type Wording = [english: string, romanian: string];
+const OPERATIONS: Record<string, {title: Wording; button: Wording; ask: Wording; after: Wording; note: Wording; done: Wording; again: Wording}> = {
+  resume: {title: ['Proposed resume', 'Reluare propusă'], button: ['Resume', 'Reia'],
+    ask: ['Resume', 'Reiei'], after: ['Automatic starts resume on the schedule above.', 'Pornirile automate se reiau după programul de mai sus.'],
+    note: ['The failure count starts again from zero. Check the pause reason before you resume.', 'Numărul de eșecuri începe din nou de la zero. Verifică motivul pauzei înainte de reluare.'],
+    done: ['Resumed', 'Reluată'], again: ['This decision was already applied: resumed', 'Decizia a fost deja aplicată: reluată']},
+  remove: {title: ['Proposed removal', 'Ștergere propusă'], button: ['Remove', 'Șterge'],
+    ask: ['Permanently remove', 'Ștergi definitiv'], after: ['The job, its saved results and its notes are removed. This cannot be undone.', 'Sarcina, rezultatele salvate și notele ei se șterg. Acțiunea nu poate fi anulată.'],
+    note: ['To keep the job without automatic starts, dismiss this and pause it instead.', 'Ca să păstrezi sarcina fără porniri automate, respinge propunerea și pune sarcina în pauză.'],
+    done: ['Removed', 'Ștearsă'], again: ['This decision was already applied: removed', 'Decizia a fost deja aplicată: ștearsă']},
+  run: {title: ['Proposed run', 'Rulare propusă'], button: ['Run now', 'Rulează acum'],
+    ask: ['Run now', 'Rulezi acum'], after: ['Runs once now. The schedule does not change.', 'Rulează o dată acum. Programul nu se schimbă.'],
+    note: ['The result goes where the job sends it. Models, tools and scripts can use the network.', 'Rezultatul ajunge acolo unde îl trimite sarcina. Modelele, instrumentele și scripturile pot folosi rețeaua.'],
+    done: ['Run requested for', 'Rulare cerută pentru'], again: ['This run was already requested for', 'Rularea a fost deja cerută pentru']},
+};
 
 function ProposalReview({ro, proposals, loading, unavailable, reload}: {
   ro: boolean; proposals: JobProposal[]; loading: boolean; unavailable: boolean; reload: () => void;
@@ -381,7 +444,12 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
   };
   const decide = async (proposal: JobProposal, decision: 'accept' | 'dismiss') => {
     if (busy || loading || unavailable) return;
-    if (decision === 'accept' && !window.confirm(proposal.operation === 'pause'
+    const plain = OPERATIONS[proposal.operation || ''];
+    const say = (wording: Wording) => label(...wording);
+    if (decision === 'accept' && !window.confirm(plain
+      ? label(`${plain.ask[0]} “${proposal.before?.name}” (${proposal.job_id})? ${plain.after[0]}`,
+        `${plain.ask[1]} „${proposal.before?.name}” (${proposal.job_id})? ${plain.after[1]}`)
+      : proposal.operation === 'pause'
       ? label(`Pause “${proposal.before?.name}” (${proposal.job_id})? Running work will continue.`,
         `Pui în pauză „${proposal.before?.name}” (${proposal.job_id})? Lucrările aflate în execuție continuă.`)
       : proposal.operation === 'edit'
@@ -394,11 +462,13 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
     try {
       const reply = await apiPost(`/api/jobs/proposals/${encodeURIComponent(proposal.id)}`,
         {decision: decision === 'accept' && proposal.before ? proposal.operation : decision}, {admin: true}) as any;
-      const matches = !proposal.before || (reply?.operation === proposal.operation && reply?.job?.id === proposal.job_id);
-      if (reply?.ok === true && (decision === 'accept' ? matches && reply.job : reply.dismissed === true)) {
+      const matches = !proposal.before || (reply?.operation === proposal.operation
+        && (proposal.operation === 'remove' ? reply.job === null : reply?.job?.id === proposal.job_id));
+      if (reply?.ok === true && (decision === 'accept' ? matches && (proposal.before || reply.job) : reply.dismissed === true)) {
         setResolved(old => [...old, proposal.id]);
         setMessage(decision === 'accept'
-          ? proposal.operation === 'edit'
+          ? plain ? `${say(reply.replayed ? plain.again : plain.done)} “${proposal.before?.name}” (${proposal.job_id})`
+          : proposal.operation === 'edit'
             ? label(`${reply.replayed ? 'This edit decision was already applied' : 'Changes applied'} to “${proposal.before?.name}” (${proposal.job_id})${!reply.replayed && reply.confirmation ? ` · ${reply.confirmation}` : ''}`,
               `${reply.replayed ? 'Această decizie de modificare a fost deja aplicată' : 'Modificări aplicate'} pentru „${proposal.before?.name}” (${proposal.job_id})`)
             : proposal.operation === 'pause'
@@ -406,7 +476,7 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
                 `${reply.replayed ? 'Această decizie de pauză a fost deja aplicată pentru' : 'Pusă în pauză'} „${proposal.before?.name}” (${proposal.job_id})`)
               : label(`${reply.replayed ? 'Already scheduled' : 'Scheduled'} “${proposal.name}” · ${reply.confirmation || `${reply.job.schedule_text || ''} (${reply.job.cron || ''})`}`,
                 `${reply.replayed ? 'Deja programată' : 'Programată'} „${proposal.name}” · ${reply.confirmation || `${reply.job.schedule_text || ''} (${reply.job.cron || ''})`}`)
-          : proposal.operation === 'edit' || proposal.operation === 'pause'
+          : proposal.before
             ? label(`Dismissed proposal for “${proposal.before?.name}” (${proposal.job_id}). Job unchanged.`,
               `Propunerea pentru „${proposal.before?.name}” (${proposal.job_id}) a fost respinsă. Sarcina nu s-a schimbat.`)
             : label(`Dismissed “${proposal.name}”. No job was scheduled.`, `Propunerea „${proposal.name}” a fost respinsă. Nu s-a programat nicio sarcină.`));
@@ -436,11 +506,12 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
     {!loading && !unavailable && !visible.length && <Note>{label(
       'No pending proposals. In Chat with tools enabled, try “Propose a reminder to take a break every day at 15:00.” Then refresh this list.',
       'Nu ai propuneri de verificat. În Chat, cu instrumentele activate, încearcă „Propune-mi un memento pentru o pauză în fiecare zi la ora 15.” Apoi actualizează lista.')}</Note>}
-    {visible.map(proposal => { const change = proposal.operation === 'edit' || proposal.operation === 'pause';
+    {visible.map(proposal => { const change = !!proposal.before;
+      const plain = OPERATIONS[proposal.operation || ''];
       const target = proposal.before?.name || proposal.name;
       const delivery = proposal.before?.delivery;
       return <div key={proposal.id} style={{borderTop: '1px solid var(--panel-line)', paddingTop: 6, marginTop: 6, overflowWrap: 'anywhere'}}>
-      <strong>{change ? label(proposal.operation === 'edit' ? 'Proposed edit' : 'Proposed pause', proposal.operation === 'edit' ? 'Modificare propusă' : 'Pauză propusă') : proposal.name}</strong> · {label('Proposed by', 'Propusă de')} {proposal.agent}
+      <strong>{plain ? label(...plain.title) : change ? label(proposal.operation === 'edit' ? 'Proposed edit' : 'Proposed pause', proposal.operation === 'edit' ? 'Modificare propusă' : 'Pauză propusă') : proposal.name}</strong> · {proposal.deliver === 'owner' ? label('Filled in by you in a chat', 'Completată de tine într-un chat') : <>{label('Proposed by', 'Propusă de')} {proposal.agent}</>}
       {change ? <>
         <div>{label('Job ID', 'ID sarcină')}: <code>{proposal.job_id}</code> · {label('Time zone', 'Fus orar')}: {proposal.timezone}</div>
         <div><strong>{label('Before', 'Înainte')}</strong> · {proposal.before?.name} · {proposal.before?.schedule_text} · <code>{proposal.before?.cron}</code></div>
@@ -448,7 +519,7 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
         <div>{label('Enabled', 'Activată')}: {proposal.before?.enabled ? label('yes', 'da') : label('no', 'nu')} · {label('Runnable', 'Poate rula')}: {proposal.before?.runnable ? label('yes', 'da') : label('no', 'nu')} · {label('Pause reason', 'Motivul pauzei')}: {proposal.before?.paused_reason || label('none', 'niciunul')}</div>
         <div>{label('Created', 'Creată')}: {proposal.before?.created_at}</div>
         <div><strong>{label('After', 'După')}</strong> · {proposal.name} · {proposal.schedule_text} · <code>{proposal.cron}</code></div>
-        <div>{proposal.operation === 'pause' ? label('Automatic starts pause.', 'Pornirile automate se suspendă.')
+        <div>{plain ? label(...plain.after) : proposal.operation === 'pause' ? label('Automatic starts pause.', 'Pornirile automate se suspendă.')
           : proposal.before?.paused_reason ? label('Remains paused.', 'Rămâne în pauză.') : label('Pause state unchanged.', 'Starea pauzei nu se schimbă.')}</div>
         {proposal.operation === 'edit' && <pre aria-label={label(`Proposed action for ${target}`, `Acțiunea propusă pentru ${target}`)} style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontFamily:'inherit'}}>{describeAction(proposal.action)}</pre>}
         <div><strong>{label('Result delivery', 'Livrarea rezultatului')}</strong> · {delivery
@@ -458,7 +529,7 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
           <summary>{label('Full action and unchanged settings', 'Acțiunea completă și setările păstrate')}</summary>
           <pre aria-label={label(`Existing options for ${target}`, `Opțiunile existente pentru ${target}`)} style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{JSON.stringify({action: proposal.action, options: proposal.before?.options}, null, 2)}</pre>
         </details>
-        <Note>{proposal.operation === 'pause'
+        <Note>{plain ? label(...plain.note) : proposal.operation === 'pause'
           ? label('Queued manual runs can still start. Running work continues and can deliver results.',
             'Rulările manuale din coadă pot porni, iar lucrările deja în execuție continuă și pot livra rezultate.')
           : label('A paused job stays paused. Existing queued work, including a pending first run, can still run. Models, tools and scripts can also use the network.',
@@ -476,16 +547,122 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
           <summary>{label('Template and reference', 'Șablon și identificator')}</summary>
           <div>{proposal.blueprint} · {proposal.created_at} · {proposal.id}</div>
         </details>
-        <Note>{label('Accepting schedules this task with no immediate first run. Results stay in Jobs. Agent tasks can use enabled models and tools.',
+        <Note>{proposal.deliver === 'owner'
+          ? label('Accepting schedules this task with no immediate first run. Results go to your owner channel. Agent tasks can use enabled models and tools.',
+            'Acceptarea programează sarcina fără o primă rulare imediată. Rezultatele ajung în canalul tău. Agentul poate folosi modelele și instrumentele activate.')
+          : label('Accepting schedules this task with no immediate first run. Results stay in Jobs. Agent tasks can use enabled models and tools.',
           'Acceptarea programează sarcina fără o primă rulare imediată. Rezultatele rămân în Nerva. Agentul poate folosi modelele și instrumentele activate.')}</Note>
       </>}
       <Row>
-        <button type="button" className="tool-btn" disabled={loading || unavailable || busy !== null} onClick={() => void decide(proposal, 'accept')}>{change
+        <button type="button" className="tool-btn" disabled={loading || unavailable || busy !== null} onClick={() => void decide(proposal, 'accept')}>{plain
+          ? `${label(...plain.button)} ${target}` : change
           ? proposal.operation === 'pause' ? label(`Pause ${target}`, `Pune în pauză ${target}`) : label(`Apply changes to ${target}`, `Aplică modificările pentru ${target}`)
           : label(`Accept ${proposal.name}`, `Acceptă ${proposal.name}`)}</button>
         <button type="button" className="tool-btn" disabled={loading || unavailable || busy !== null} onClick={() => void decide(proposal, 'dismiss')}>{label(`Dismiss ${change ? target : proposal.name}`, `Respinge ${change ? target : proposal.name}`)}</button>
       </Row>
     </div>; })}
+  </section>;
+}
+
+/** One input per field, drawn from its type alone. `values` holds what the owner changed, or what a
+ *  link or suggestion filled in once `readFormValues` put it in the form the inputs can show. No
+ *  input cuts a long text: the hub refuses it and names the limit. */
+function BlueprintForm({blueprint, values, onChange, ro}: {
+  blueprint: Blueprint; values: FormValues; onChange: (values: FormValues) => void; ro: boolean;
+}) {
+  const label = (english: string, romanian: string) => ro ? romanian : english;
+  // The owner's own words and the time and days inputs are two ways to say one schedule.
+  const own = String(values.schedule_text ?? '').trim() !== '';
+  const set = (field: BlueprintField, value: string | number) => {
+    const next = {...values, [field.key]: value};
+    if (field.key === 'schedule_text' && String(value).trim()) { delete next.time; delete next.days; }
+    if (field.type === 'time' || field.type === 'weekdays') delete next.schedule_text;
+    onChange(next);
+  };
+  const wide = {...inpS, width: '100%'};
+  return <>{fieldsOf(blueprint).map(field => {
+    const given = values[field.key];
+    if (field.key === 'schedule_text') return <input key={field.key} aria-label="when" value={String(given ?? '')}
+      onChange={ev => set(field, ev.target.value)} placeholder={`when (default: ${blueprint.schedule_text})`} style={wide} />;
+    if (field.type === 'time') return <label key={field.key}>{label('Time of day', 'Ora')} <input aria-label={field.key} type="time" style={inpS}
+      value={String(given ?? (own ? '' : field.default ?? ''))} onChange={ev => set(field, ev.target.value)} /></label>;
+    if (field.type === 'weekdays') {
+      const picked = String(given ?? (own ? '' : field.default ?? '')).split(',');
+      const names = ro ? {mon: 'lun', tue: 'mar', wed: 'mie', thu: 'joi', fri: 'vin', sat: 'sâm', sun: 'dum'} as Record<string, string> : {};
+      const days = field.options || [];
+      return <div key={field.key} role="group" aria-label={field.key} style={{display: 'flex', gap: 4, flexWrap: 'wrap'}}>
+        {days.map(day => <button key={day} type="button" className="tool-btn" aria-pressed={picked.includes(day)}
+          onClick={() => set(field, days.filter(d => (d === day) !== picked.includes(d)).join(','))}>{names[day] || day}</button>)}
+      </div>;
+    }
+    if (field.type === 'enum') return <label key={field.key}>{field.label} <select aria-label={field.key} style={inpS}
+      value={String(given ?? field.default ?? '')} onChange={ev => set(field, ev.target.value)}>
+      {(field.options || []).map(option => <option key={option} value={option}>{option}</option>)}</select></label>;
+    if (field.type === 'number') return <label key={field.key}>{field.label}<input aria-label={field.key} type="number" min={field.minimum}
+      required={field.required} style={inpS} value={given ?? field.default ?? ''} onChange={ev => set(field, ev.target.value === '' ? '' : Number(ev.target.value))} /></label>;
+    // Every line has its rows: an end below the edge of the box would be sent without being seen.
+    const rows = String(given ?? field.default ?? '').split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 50)), 0);
+    return <label key={field.key}>{field.label}<textarea aria-label={field.key} required={field.required}
+      rows={rows} style={wide} value={String(given ?? field.default ?? '')} onChange={ev => set(field, ev.target.value)} /></label>;
+  })}</>;
+}
+
+type JobSuggestion = {key: string; blueprint: string; params: Record<string, unknown>; name: string; schedule_text: string; cron: string;
+  timezone: string; action: Record<string, unknown>; revision: string; delivery: JobTarget[]};
+
+function SuggestedAutomations({ro, jobCount, onEdit, reloadJobs}: {ro: boolean; jobCount: number; onEdit: (s: JobSuggestion) => void; reloadJobs: () => void}) {
+  const label = (english: string, romanian: string) => ro ? romanian : english;
+  const {d, e, loading, reload} = useApi('/api/jobs/suggestions', true, true);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const rows = arr(d, 'suggestions') as JobSuggestion[];
+  // A job scheduled anywhere can answer a suggestion.
+  const seen = useRef(jobCount);
+  useEffect(() => { if (seen.current !== jobCount) { seen.current = jobCount; reload(); } }, [jobCount, reload]);
+  const decide = async (row: JobSuggestion, decision: 'accept' | 'dismiss') => {
+    setBusy(true);
+    setMessage('');
+    try {
+      const reply = await apiPost(`/api/jobs/suggestions/${encodeURIComponent(row.key)}`,
+        decision === 'accept' ? {decision, revision: row.revision} : {decision}, {admin: true}) as any;
+      setMessage(decision === 'dismiss'
+        ? label(`Dismissed “${row.name}”. It will not be suggested again.`, `„${row.name}” a fost respinsă. Nu va mai fi sugerată.`)
+        : reply?.replayed
+          ? label(`“${row.name}” was already scheduled as job ${reply.job?.id}. Nothing new was created.`,
+            `„${row.name}” era deja programată ca sarcina ${reply.job?.id}. Nu s-a creat nimic nou.`)
+          : label(`Scheduled “${row.name}” · ${reply?.confirmation || ''}`, `Programată „${row.name}” · ${reply?.confirmation || ''}`));
+    } catch (error: any) {
+      setMessage(error?.status && error.status < 500 ? `${label('Refused', 'Refuzat')} · ${error.body?.detail || refusalReason(error)}`
+        : label('Outcome unknown. Accepting again is safe: one suggestion makes one job.',
+          'Rezultat necunoscut. Poți accepta din nou: o sugestie creează o singură sarcină.'));
+    } finally {
+      setBusy(false);
+      reload();
+      reloadJobs();
+    }
+  };
+  if ((e || !rows.length) && !message) return null;
+  return <section role="region" aria-label={label('Suggested automations', 'Automatizări sugerate')}
+    style={{border: '1px solid var(--panel-line)', borderRadius: 4, padding: 8, marginBottom: 8}}>
+    <strong>{label('Suggested automations', 'Automatizări sugerate')}</strong>
+    <Note>{label('Nothing runs until you accept one. A dismissed suggestion does not come back.',
+      'Nimic nu rulează până nu accepți. O sugestie respinsă nu mai apare.')}</Note>
+    {message && <Note c="var(--amber)"><span role="status">{message}</span></Note>}
+    {rows.map(row => <div key={row.key} style={{borderTop: '1px solid var(--panel-line)', paddingTop: 6, marginTop: 6, overflowWrap: 'anywhere'}}>
+      <strong>{row.name}</strong> · {row.schedule_text} · {row.timezone}
+      <div style={{whiteSpace: 'pre-wrap'}}>{row.action.type === 'ask' ? `${row.action.agent}: ${row.action.prompt}`
+        : row.action.type === 'remind' ? String(row.action.message)
+        : row.action.kind === 'morning' ? label('Prepare the morning brief', 'Pregătește rezumatul de dimineață')
+        : label('Review the day', 'Pregătește bilanțul zilei')}</div>
+      <Note>{label('Result goes to', 'Rezultatul ajunge la')}: {(row.delivery || []).map(target =>
+        target.label + (target.ready ? '' : ` (${label('not ready', 'indisponibil')}: ${target.reason || '?'})`)).join(', ') || label('run history', 'istoricul rulărilor')}
+        {row.action.type === 'ask' && ` · ${label('Uses the enabled models and tools.', 'Folosește modelele și instrumentele activate.')}`}</Note>
+      <Row>
+        <button type="button" className="tool-btn" disabled={busy || loading} onClick={() => void decide(row, 'accept')}>{label(`Accept ${row.name}`, `Acceptă ${row.name}`)}</button>
+        <button type="button" className="tool-btn" disabled={busy || loading} onClick={() => onEdit(row)}>{label(`Change ${row.name} first`, `Modifică întâi ${row.name}`)}</button>
+        <button type="button" className="tool-btn" disabled={busy || loading} onClick={() => void decide(row, 'dismiss')}>{label(`Dismiss ${row.name}`, `Respinge ${row.name}`)}</button>
+      </Row>
+    </div>)}
   </section>;
 }
 
@@ -496,14 +673,15 @@ export function JobsPanel() {
   const bp = useApi(BLUEPRINTS_PATH, true, true);
   const toolCatalog = useApi('/api/jobs/doctor', true, true);
   const reloadDoctor = toolCatalog.reload;
+  const places = [...arr(toolCatalog.d, 'delivery_targets'), ...arr(toolCatalog.d, 'delivery_routes')];
   const reload = React.useCallback(() => {
     reloadJobs();
     reloadDoctor();
   }, [reloadJobs, reloadDoctor]);
   const jobs: any[] = arr(d, 'jobs');
-  const proposals = [...arr(d, 'proposals'), ...arr(d, 'change_proposals')] as JobProposal[];
+  const proposals = [...arr(d, 'proposals'), ...arr(d, 'change_proposals'), ...arr(d, 'operation_proposals')] as JobProposal[];
   const scheduler: any = (d && (d as any).scheduler) || null;
-  const blueprints: any[] = arr(bp.d, 'blueprints');
+  const blueprints = React.useMemo(() => arr(bp.d, 'blueprints') as Blueprint[], [bp.d]);
 
   const [diagnostic,setDiagnosticText] = useState('');
   // The diagnostic slot holds the hub's JSON (doctor, tick) or a sentence (a refusal, an
@@ -559,13 +737,11 @@ export function JobsPanel() {
   const [kvEntries, setKvEntries] = useState<Record<string, { key: string; value: string }[] | null>>({});
   const [kvDraft, setKvDraft] = useState<Record<string, { key: string; value: string }>>({});
   const [custom,setCustom] = useState(false);
-  const [typed,setTyped] = useState<Record<string, string | number>>({});
+  const [typed,setTyped] = useState<FormValues>({});
   const [options,setOptions] = useState<JobOptions>({});
   const [blueprint, setBlueprint] = useState('');
-  const [when, setWhen] = useState('');
-  const [message, setMessage] = useState('');
-  const [prompt, setPrompt] = useState('');
-  const [agent, setAgent] = useState('');
+  const [filledFrom, setFilledFrom] = useState<'link' | 'suggestion' | null>(null);
+  const formRef = useRef<HTMLDivElement>(null);
   const [note, setNote] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const creatingRef = useRef(false);
@@ -620,7 +796,34 @@ export function JobsPanel() {
   const [editing, setEditing] = useState<Record<string, { name: string; when: string; action: string; options: JobOptions } | null>>({});
 
   const chosen = blueprints.find((b) => b.id === blueprint) || null;
-  const params: string[] = (chosen && chosen.params) || [];
+  const choose = (id: string, values: FormValues = {}, from: 'link' | 'suggestion' | null = null) => {
+    setBlueprint(id); setTyped(values); setFilledFrom(from);
+    // Delivery and other options left over from another form must not ride along unseen.
+    if (from) { setOptions({}); setNote(null); setTimeout(() => formRef.current?.scrollIntoView?.({block: 'nearest'}), 0); }
+  };
+  const edit = (row: JobSuggestion) => {
+    const found = blueprints.find(b => b.id === row.blueprint);
+    if (!found) { setNote('refused · The form is not loaded yet. Try again.'); return; }
+    try {
+      choose(row.blueprint, readFormValues(found, Object.entries(row.params).map(([key, value]) => [key, String(value)])), 'suggestion');
+    } catch (error) {
+      setNote(`refused · ${(error as Error).message}. Nothing was filled in.`);
+    }
+  };
+  // A blueprint link fills in the form and stops there: only the owner's click on arm schedules.
+  useEffect(() => {
+    if (!blueprints.length) return;
+    const read = () => {
+      const link = readBlueprintLink(window.location.hash, blueprints);
+      if (!link) return;
+      if ('error' in link) setNote(`refused · ${link.error}. Nothing was filled in.`);
+      else choose(link.id, link.values, 'link');
+      history.replaceState(history.state, '', window.location.pathname + window.location.search);
+    };
+    read();
+    window.addEventListener('hashchange', read);
+    return () => window.removeEventListener('hashchange', read);
+  }, [blueprints]);
 
   const submitCreate = async (body: Record<string, unknown>, done: (reply: any) => void, flags: GuardFlags = {}) => {
     if (creatingRef.current) return;
@@ -679,16 +882,21 @@ export function JobsPanel() {
 
   const arm = () => {
     if (!chosen) { setNote('pick a blueprint first'); return; }
-    const p: Record<string, string | number> = { ...typed };
-    if (when.trim()) p.schedule_text = when.trim();
-    if (params.includes('message') && message.trim()) p.message = message.trim();
-    if (params.includes('prompt') && prompt.trim()) p.prompt = prompt.trim();
-    if (params.includes('agent') && agent.trim()) p.agent = agent.trim();
+    // Only what was changed or filled in; the hub has the same defaults. An emptied time or day
+    // list is sent as it is, so the hub refuses it instead of using the default.
+    const p: FormValues = {};
+    for (const field of fieldsOf(chosen)) {
+      const value = typed[field.key];
+      const trimmed = typeof value === 'string' && field.type === 'text' ? value.trim() : value;
+      if (trimmed === undefined || (trimmed === '' && field.default == null)) continue;
+      if (trimmed === '' && field.key === 'schedule_text') continue;
+      p[field.key] = trimmed;
+    }
     setNote(null);
     // Governed effect on the owner's behalf: MUST carry onErr so a 422 (a schedule that fires
     // too often, a blueprint missing its message) is printed, not swallowed.
     const body = { blueprint: chosen.id, params: p, ...(Object.keys(options).length ? {options} : {}) };
-    void submitCreate(body, (r: any) => { setNote(armNote(r)); setMessage(''); setPrompt(''); reload(); });
+    void submitCreate(body, (r: any) => { setNote(armNote(r)); setTyped({}); setFilledFrom(null); reload(); });
   };
   const createCustom = (body: Record<string, unknown>) => {
     void submitCreate(body, (r: any) => { setNote(armNote(r)); setCustom(false); reload(); });
@@ -754,6 +962,8 @@ export function JobsPanel() {
   const doctor: any = toolCatalog.d;
   const checkedProblems = !toolCatalog.loading && !toolCatalog.e && Array.isArray(doctor?.problems)
     ? doctor.problems as {job_id: string | null; code: string; reason: string}[] : null;
+  const blocks = ['model_unavailable', 'delivery_unavailable', 'script_unavailable', 'script_required', 'workdir_unavailable',
+    'toolsets_unavailable', 'intake_unavailable', 'config_invalid'];
   const issueHelp = (code: string) => {
     if (code === 'model_unavailable') return ro
       ? 'Execuția va fi blocată înainte de pornire dacă problema persistă. În Edit verifică modelul și furnizorul, încarcă modelul ales sau alege unul disponibil, apoi verifică din nou.'
@@ -761,6 +971,12 @@ export function JobsPanel() {
     if (code === 'delivery_unavailable') return ro
       ? 'Execuția va fi blocată înainte de pornire dacă problema persistă. Verifică destinația de livrare și conexiunea canalului, corectează acțiunea sau opțiunile în Edit, apoi verifică din nou.'
       : 'Execution will be blocked before it starts if this remains unresolved. Check the delivery target and channel connection, correct the action or options in Edit, then recheck.';
+    if (code === 'intake_unavailable') return ro
+      ? 'Execuția va fi blocată înainte de pornire dacă problema persistă. Activează ce indică motivul, repornește hub-ul, apoi verifică din nou.'
+      : 'Execution will be blocked before it starts if this remains unresolved. Turn on what the reason names, restart the hub, then recheck.';
+    if (blocks.includes(code)) return ro
+      ? 'Execuția va fi blocată înainte de pornire dacă problema persistă. Refă fișierul, dosarul sau uneltele numite ori corectează sarcina în Edit, apoi verifică din nou.'
+      : 'Execution will be blocked before it starts if this remains unresolved. Restore the named file, folder or tools, or correct the job in Edit, then recheck.';
     if (code === 'channel_unavailable') return ro
       ? 'Avertizare privind livrarea. Conectează canalul sau schimbă destinația în Edit, apoi verifică din nou. Unele livrări pot fi parțiale sau amânate.'
       : 'Advisory delivery warning. Connect the channel or change the target in Edit, then recheck. Some delivery may be partial or deferred.';
@@ -801,13 +1017,14 @@ export function JobsPanel() {
                 return <li key={`${problem.job_id}-${problem.code}-${index}`} style={{overflowWrap:'anywhere',marginBottom:6}}>
                   <strong>{problem.job_id == null ? (ro ? 'Planificator' : 'Scheduler') : `${job?.name || (ro ? 'Sarcină' : 'Job')} (${problem.job_id})`}</strong>
                   {' · '}{String(problem.code || 'issue').replace(/_/g, ' ')}{' · '}{problem.reason}
-                  <Note c={['model_unavailable','delivery_unavailable'].includes(problem.code) ? 'var(--red)' : 'var(--amber)'}>{issueHelp(problem.code)}</Note>
+                  <Note c={blocks.includes(problem.code) ? 'var(--red)' : 'var(--amber)'}>{issueHelp(problem.code)}</Note>
                 </li>;
               })}</ul>}
           </>}
       </section>
       <SchedulerDiagnostics scheduler={scheduler} jobs={jobs} ro={ro} error={e} loading={loading} reload={reload} />
       {(d || loading) && <ProposalReview ro={ro} proposals={proposals} loading={loading} unavailable={!!e} reload={reload} />}
+      {!e && <SuggestedAutomations jobCount={jobs.length} ro={ro} reloadJobs={reload} onEdit={edit} />}
       <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
         <button className="tool-btn" onClick={()=>apiGet('/api/jobs/doctor',{admin:true}).then(r=>{incidentReadRef.current++;setIncidentRows(null);setDiagnostic(JSON.stringify(r,null,2),true);}).catch(e=>setDiagnostic(refusalReason(e)))}>doctor</button>
         <button type="button" className="tool-btn" aria-busy={incidentBusy} disabled={incidentBusy} onClick={()=>void refreshIncidents().then(rows=>{if (rows) setDiagnostic(rows.length?'':(ro?'niciun incident înregistrat':'no recorded incidents'));}).catch(error=>setDiagnostic(ro?`Nu s-au putut actualiza incidentele: ${refusalReason(error)}`:`Could not refresh incidents: ${refusalReason(error)}`))}>{ro?'incidente':'incidents'}</button>
@@ -884,6 +1101,7 @@ export function JobsPanel() {
                   </span>
                 </Row>
                 <Note>{String(item.summary || item.content || '')}</Note>
+                <ReplyFiles files={replyFiles(item.attachments)} lang={ro ? 'ro' : 'en'} />
               </div>
             );
           })}
@@ -975,7 +1193,7 @@ export function JobsPanel() {
                     </div>
                   </div>
                 )}
-                <OptionsEditor toolsets={arr(toolCatalog.d, 'toolsets')} value={editing[id]!.options} onChange={options=>setEditing(m=>({...m,[id]:{...m[id]!,options}}))}/>
+                <OptionsEditor toolsets={arr(toolCatalog.d, 'toolsets')} targets={places} home={defaultTarget(editing[id]!.action)} ro={ro} value={editing[id]!.options} onChange={options=>setEditing(m=>({...m,[id]:{...m[id]!,options}}))}/>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <button className="tool-btn" onClick={() => saveEdit(id)}>save</button>
                   <button className="tool-btn" onClick={() => setEditing((m) => ({ ...m, [id]: null }))}>cancel</button>
@@ -1000,22 +1218,26 @@ export function JobsPanel() {
 
       <div style={{ marginTop: 10, borderTop: '1px solid var(--panel-line)', paddingTop: 8 }}>
         <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 4 }}>ARM A JOB</div>
-        <select aria-label="blueprint" value={blueprint} onChange={(ev) => {setBlueprint(ev.target.value);setTyped({});}} style={{ ...inpS, width: '100%' }}>
+        <select aria-label="blueprint" value={blueprint} onChange={(ev) => choose(ev.target.value)} style={{ ...inpS, width: '100%' }}>
           <option value="">blueprint…</option>
-          {blueprints.map((b: any) => <option key={b.id} value={b.id}>{b.title} — {b.description}</option>)}
+          {blueprints.map((b) => <option key={b.id} value={b.id}>{b.title} — {b.description}</option>)}
         </select>
         <div role="group" aria-label="Automation blueprint gallery" style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(140px,1fr))',gap:6,marginTop:8}}>
-          {blueprints.map((b:any)=><button key={b.id} className="tool-btn" title={b.description} aria-pressed={blueprint===b.id} onClick={()=>{setBlueprint(b.id);setTyped({});}}>{b.title}</button>)}
+          {blueprints.map((b)=><button key={b.id} className="tool-btn" title={b.description} aria-pressed={blueprint===b.id} onClick={()=>choose(b.id)}>{b.title}</button>)}
         </div>
         {chosen && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 5 }}>
-            <input aria-label="when" value={when} onChange={(ev) => setWhen(ev.target.value)} placeholder={`when (default: ${chosen.schedule_text})`} style={{ ...inpS, width: '100%' }} />
-            {params.includes('message') && <input aria-label="message" value={message} onChange={(ev) => setMessage(ev.target.value)} placeholder="message" style={{ ...inpS, width: '100%' }} />}
-            {params.includes('prompt') && <input aria-label="prompt" value={prompt} onChange={(ev) => setPrompt(ev.target.value)} placeholder="prompt for the agent" style={{ ...inpS, width: '100%' }} />}
-            {params.includes('agent') && <input aria-label="agent" value={agent} onChange={(ev) => setAgent(ev.target.value)} placeholder={`agent (default: ${chosen.action?.agent || 'jarvis'})`} style={{ ...inpS, width: '100%' }} />}
-            {(chosen.fields || []).filter((f:any)=>!['schedule_text','message','prompt','agent'].includes(f.key)).map((f:any)=><label key={f.key}>{f.label}<input aria-label={f.key} type={f.type === 'number' ? 'number' : 'text'} min={f.minimum} required={f.required} style={inpS} value={typed[f.key] ?? f.default ?? ''} onChange={ev=>setTyped(p=>({...p,[f.key]:f.type==='number'?Number(ev.target.value):ev.target.value}))}/></label>)}
-            <ScheduleBuilder onChange={setWhen}/>
-            <OptionsEditor toolsets={arr(toolCatalog.d, 'toolsets')} value={options} onChange={setOptions}/>
+          <div ref={formRef} style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 5 }}>
+            {filledFrom && <Note c="var(--amber)"><span role="status">{filledFrom === 'link'
+              ? (ro ? 'Completat dintr-un link. Verifică fiecare câmp: nimic nu e programat până nu apeși arm.' : 'Filled in from a link. Check every field: nothing is scheduled until you press arm.')
+              : (ro ? 'Completat din sugestie. Nimic nu e programat până nu apeși arm.' : 'Filled in from the suggestion. Nothing is scheduled until you press arm.')}</span></Note>}
+            <BlueprintForm blueprint={chosen} values={typed} onChange={setTyped} ro={ro} />
+            <ScheduleBuilder onChange={when => setTyped(({time: _time, days: _days, ...rest}) => ({...rest, schedule_text: when}))}/>
+            <OptionsEditor toolsets={arr(toolCatalog.d, 'toolsets')} targets={places} ro={ro} value={options} onChange={setOptions}/>
+            {chosen.slash && chosen.link && <details>
+              <summary>{ro ? 'Din chat sau dintr-un link' : 'From chat or from a link'}</summary>
+              <code style={{whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'}}>{chosen.slash}</code>
+              <div><a href={appUrl(chosen.link)}>{ro ? `Link către formularul ${chosen.title}` : `Link to the ${chosen.title} form`}</a></div>
+            </details>}
             <div style={{ display: 'flex', gap: 6 }}>
               <button className="tool-btn" disabled={creating} onClick={arm}>arm</button>
               <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', alignSelf: 'center' }}>a task-type job still crosses the approval queue; a reminder never touches the model</span>
@@ -1023,7 +1245,7 @@ export function JobsPanel() {
           </div>
         )}
         <button className="tool-btn" disabled={creating} onClick={()=>{setNote(null);setCreationRecovery(null);setCustom(true);}}>custom job</button>
-        {custom && <JobCreateDialog toolsets={arr(toolCatalog.d, 'toolsets')} onClose={()=>{guard.cancel();setCreationRecovery(null);setCustom(false);}} error={note} guard={guard.view} onSave={createCustom} busy={creating} recovery={recovery}/>}
+        {custom && <JobCreateDialog toolsets={arr(toolCatalog.d, 'toolsets')} targets={places} ro={ro} onClose={()=>{guard.cancel();setCreationRecovery(null);setCustom(false);}} error={note} guard={guard.view} onSave={createCustom} busy={creating} recovery={recovery}/>}
         {!custom && guard.view}
         {note && !custom && <Note c={note.startsWith('refused') ? 'var(--red)' : 'var(--accent-light)'}>{note}</Note>}
         {!custom && recovery}

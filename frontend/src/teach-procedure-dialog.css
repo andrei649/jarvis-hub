@@ -1,2 +1,8 @@
 .teach-procedure-dialog :is(input, textarea) { box-sizing: border-box; }
 .teach-procedure-dialog a { color: var(--accent-light); overflow-wrap: anywhere; }
+.skill-draft { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--panel-line); border-radius: var(--radius); }
+.skill-draft textarea.skill-draft-topic { min-height: 64px; }
+.skill-draft label.skill-draft-chat { display: flex; align-items: center; gap: 8px; }
+.skill-draft label.skill-draft-chat input { width: auto; min-height: 0; }
+.skill-draft ul { margin: 6px 0 0; padding-inline-start: 20px; }
+.skill-draft summary { cursor: pointer; margin-top: 6px; }

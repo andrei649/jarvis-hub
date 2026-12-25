@@ -628,7 +628,7 @@ def test_git_config_overflow_refuses_instead_of_accepting_prefix(_isolated, monk
     root.mkdir()
     _git_repo(root)
     _run_git(root, "config", "branch.main.description", "x" * 5000)
-    monkeypatch.setattr(workspace, "MAX_OUTPUT", 1024)
+    monkeypatch.setattr(workspace, "MAX_CONFIG", 1024)
     assert workspace.git(root, "config", "--list", "--show-scope", "-z") is not None
     assert workspace.config_refusal(root) == "its git config could not be read"
 

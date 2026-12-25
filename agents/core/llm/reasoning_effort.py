@@ -112,6 +112,11 @@ class ReasoningEffortRefused(ValueError):
     def __init__(self):
         super().__init__("Requested reasoning effort cannot be honored by this model; choose a supported level or model.")
 
+    def reply(self) -> str:
+        """The turn's answer. The refusal comes while the request is built, so no model was asked."""
+        return ("⚠️ The model was not asked: it cannot keep to the reasoning effort you asked for. "
+                "Choose another effort, or another model.")
+
 
 def resolve(level: str, supported: tuple[str, ...] | list[str]) -> tuple[str | None, str]:
     """Nearest weaker rung, with an explicit refusal reason below the minimum.
@@ -648,6 +653,77 @@ def clamp_vocabulary(vocabulary: tuple[str, ...] | None, level: object) -> tuple
         return None, "unreadable"
     return resolve(wanted, vocabulary)
 
+
+# ── H415 — LM Studio ─────────────────────────────────────────────────────────
+#
+# LM Studio publishes per model what its own switch accepts, in ``GET /api/v1/models``:
+# ``capabilities.reasoning.allowed_options``, some of off, on, low, medium and high. Its
+# OpenAI-compatible endpoint takes the choice as ``reasoning_effort``, spells off "none" and
+# answers a level the model does not have with a 400. So the field is sent only for a model
+# whose options were read, and only as one of them.
+
+LMSTUDIO_EFFORT_FIELD = "reasoning_effort"
+_LMSTUDIO_LEVELS = ("low", "medium", "high")
+#: How "on" is asked for where a model has a switch and no levels.
+_LMSTUDIO_ON = "medium"
+_MAX_LMSTUDIO_MODELS = 512
+_lmstudio_options: dict[str, dict[str, frozenset[str]]] = {}
+
+
+def _server(base_url: object) -> str:
+    return str(base_url or "").strip().rstrip("/").lower()
+
+
+def declare_lmstudio_options(base_url: object, models: object) -> None:
+    """Keep what one server's model list says about reasoning, in place of what it said before.
+
+    *models* is the ``models`` list of ``GET /api/v1/models``. A model is known by its key and
+    by the id of each loaded copy. A name that two rows describe differently is left out."""
+    found: dict[str, frozenset[str] | None] = {}
+    for row in (models if isinstance(models, list) else [])[:_MAX_LMSTUDIO_MODELS]:
+        if not isinstance(row, Mapping):
+            continue
+        capabilities = row.get("capabilities")
+        reasoning = capabilities.get("reasoning") if isinstance(capabilities, Mapping) else None
+        allowed = reasoning.get("allowed_options") if isinstance(reasoning, Mapping) else None
+        options = frozenset(word for word in (allowed if isinstance(allowed, list) else [])[:16]
+                            if word in ("off", "on", *_LMSTUDIO_LEVELS))
+        copies = row.get("loaded_instances")
+        names = [row.get("key"), *(copy.get("id") for copy in (copies if isinstance(copies, list) else [])[:64]
+                                   if isinstance(copy, Mapping))]
+        for name in {name for name in names if isinstance(name, str) and name}:
+            found[name] = options if found.get(name, options) == options else None
+    _lmstudio_options[_server(base_url)] = {name: options for name, options in found.items() if options}
+
+
+def forget_lmstudio_options(base_url: object = None, model: str | None = None) -> None:
+    """Forget one model's options (the server refused one), one server's, or all of them."""
+    if base_url is None:
+        _lmstudio_options.clear()
+    elif model is None:
+        _lmstudio_options.pop(_server(base_url), None)
+    else:
+        _lmstudio_options.get(_server(base_url), {}).pop(model, None)
+
+
+def lmstudio_effort(base_url: object, model: str, level: object) -> tuple[str | None, str]:
+    """``(value to send, reason)`` for one LM Studio model, with the reasons of
+    :func:`clamp_reasoning_effort`. A model with levels gets the strongest one that is not
+    stronger than *level*. One with only a switch gets on for every level but ``none``."""
+    options = _lmstudio_options.get(_server(base_url), {}).get(model)
+    if not options:
+        return None, "undeclared"
+    wanted = normalize(level)
+    if wanted is None:
+        return None, "unreadable"
+    if wanted == "none":
+        return ("none", "exact") if "off" in options else (None, "below-minimum")
+    levels = tuple(rung for rung in _LMSTUDIO_LEVELS if rung in options)
+    if levels:
+        return resolve(wanted, levels)
+    return (_LMSTUDIO_ON, "clamped") if "on" in options else (None, "unsupported")
+
+
 def vendor_efforts(vendor: str) -> tuple[str, ...]:
     """The union of levels one vendor can express, weakest first.
 
@@ -673,8 +749,11 @@ __all__ = [
     "apply_anthropic",
     "clamp",
     "clamp_reasoning_effort",
+    "declare_lmstudio_options",
     "declare_reasoning_efforts",
+    "forget_lmstudio_options",
     "forget_reasoning_efforts",
+    "lmstudio_effort",
     "normalize",
     "parse_overrides",
     "plan",

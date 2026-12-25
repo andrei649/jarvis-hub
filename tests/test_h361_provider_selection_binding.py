@@ -93,7 +93,8 @@ def test_owner_route_no_echo_and_strict_body(client, service, tmp_path, selected
     assert client.get(path).status_code == 401
     assert client.get(path + '?choices=true').status_code == 401
     before = client.get(path, headers=HEADERS)
-    assert before.status_code == 200 and before.json() == {'status': 'unselected'}
+    assert before.status_code == 200 and before.json() == {
+        'status': 'unselected', 'revision': provider_selection.current_revision()}
     choices_before = client.get(path + '?choices=true', headers=HEADERS)
     assert choices_before.status_code == 200
     assert choices_before.json() == {'revision': provider_selection.current_revision(),

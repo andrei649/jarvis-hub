@@ -30,6 +30,7 @@ def reply(ctx) -> str:
     note = ""
     if ctx.principal.admin is True:
         from .skills import bundles, slash_load
+        from .skills.project_skills import turn_view
 
         rows.extend(help_lines(registry))
         collisions = 0
@@ -46,7 +47,7 @@ def reply(ctx) -> str:
         if stored is not None:
             rows.extend(f"/bundle {bundle.slug} — bundle ({len(bundle.skills)} skills)" for bundle in stored)
             bundle_names = {bundle.slug for bundle in stored}
-            loader = getattr(ctx.orch, "skills", None)
+            loader = turn_view(getattr(ctx.orch, "skills", None))
             skills = (getattr(loader, "skills", None) or {}).values()
             shown = set()
             for skill in sorted(skills, key=lambda item: item.name):
@@ -58,7 +59,7 @@ def reply(ctx) -> str:
                     collisions += 1
                     continue
                 try:
-                    if loader.catalog_gate(skill):
+                    if loader.catalog_gate(skill, ctx.agent or None):
                         continue
                     inv = slash_load.resolve('/' + label, loader, taken=taken)
                     if inv is None or inv.ambiguous or inv.skill_name != skill.name:

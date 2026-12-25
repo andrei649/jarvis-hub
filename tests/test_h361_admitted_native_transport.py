@@ -35,6 +35,10 @@ from agents.core.observability.egress_monitor import EgressMonitor
 from agents.core.turn_usage import turn_usage_scope
 from tests.test_h361_provider_install_service import owner
 
+#: How long a test waits for something that will happen. A passing run never waits this long; one second was
+#: not enough for a busy CI machine to start the provider's sandboxed process.
+SOON = 20
+
 CASES = (
     ('anthropic', 'anthropic_messages', 'https://api.anthropic.com/v1', '/messages', 'x-api-key'),
     ('gemini', 'gemini_generate_content', 'https://generativelanguage.googleapis.com/v1beta',
@@ -484,7 +488,7 @@ async def test_native_guard_cancellation_after_transport_entry_releases_lease(tm
     client, url, headers, _ = client_for(tmp_path, CASES[0], handler)
     with turn_usage_scope() as usage:
         task = asyncio.create_task(prepared_post(client, url, headers, {'model': 'm'}))
-        await asyncio.wait_for(entered.wait(), 1)
+        await asyncio.wait_for(entered.wait(), SOON)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -508,8 +512,8 @@ async def test_native_guard_async_revoke_cancels_inflight_and_blocks_later_send(
     client, url, headers, _ = client_for(tmp_path, CASES[0], handler)
     store = client._transport.profile._hook_runtime.packages
     first = asyncio.create_task(prepared_post(client, url, headers, {'model': 'm'}))
-    await asyncio.wait_for(entered.wait(), 1)
-    await asyncio.wait_for(store.revoke_async('admitted-anthropic'), 1)
+    await asyncio.wait_for(entered.wait(), SOON)
+    await asyncio.wait_for(store.revoke_async('admitted-anthropic'), SOON)
     with pytest.raises(asyncio.CancelledError):
         await first
     with pytest.raises(ProviderHookRuntimeError, match='not_runnable'):
@@ -536,7 +540,7 @@ async def test_revoke_stops_transferred_body_reader_after_headers(tmp_path, alia
             pass
 
     reader = asyncio.create_task(consume())
-    await asyncio.wait_for(body.entered.wait(), 1)
+    await asyncio.wait_for(body.entered.wait(), SOON)
     if not alias_root:
         from agents.core.llm.providers.selection_gates import SelectionBusy
         with pytest.raises(SelectionBusy):
@@ -550,7 +554,7 @@ async def test_revoke_stops_transferred_body_reader_after_headers(tmp_path, alia
         revoker = object.__new__(ProviderPackageStore)
         revoker._root_identity = store._root_identity
         revoker.revoke = store.revoke
-    await asyncio.wait_for(revoker.revoke_async('admitted-anthropic'), 1)
+    await asyncio.wait_for(revoker.revoke_async('admitted-anthropic'), SOON)
     assert reader.done() and body.closed
     with pytest.raises(asyncio.CancelledError):
         await reader
@@ -578,7 +582,7 @@ async def test_tracked_body_cleans_up_on_completion_error_or_cancel(tmp_path, mo
                 await response.aread()
         else:
             reader = asyncio.create_task(response.aread())
-            await asyncio.wait_for(body.entered.wait(), 1)
+            await asyncio.wait_for(body.entered.wait(), SOON)
             reader.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await reader
@@ -677,9 +681,9 @@ async def test_client_close_stops_active_reader_before_unregistration(tmp_path):
         tmp_path, CASES[0], lambda request: httpx.Response(200, stream=body))
     response = await prepared_open_stream(client, url, headers, {'model': 'm'})
     reader = asyncio.create_task(response.aread())
-    await asyncio.wait_for(body.entered.wait(), 1)
+    await asyncio.wait_for(body.entered.wait(), SOON)
     store = client._transport.profile._hook_runtime.packages
-    await asyncio.wait_for(client.aclose(), 1)
+    await asyncio.wait_for(client.aclose(), SOON)
     assert reader.done() and body.closed
     with pytest.raises(asyncio.CancelledError):
         await reader
@@ -699,15 +703,15 @@ async def test_concurrent_reader_finalizers_do_not_wait_on_each_other(tmp_path):
             pass
 
     readers = [asyncio.create_task(consume()) for _ in range(2)]
-    await asyncio.wait_for(body.entered.wait(), 1)
-    for _ in range(100):
+    await asyncio.wait_for(body.entered.wait(), SOON)
+    for _ in range(SOON * 1000):
         if len(stream.inner.tasks) == 2:
             break
         await asyncio.sleep(0.001)
     assert len(stream.inner.tasks) == 2
     for reader in readers:
         reader.cancel()
-    results = await asyncio.wait_for(asyncio.gather(*readers, return_exceptions=True), 1)
+    results = await asyncio.wait_for(asyncio.gather(*readers, return_exceptions=True), SOON)
     assert all(isinstance(result, asyncio.CancelledError) for result in results)
     assert body.closed
     await client.aclose()
@@ -728,8 +732,8 @@ async def test_external_close_and_revoke_drain_concurrent_finalizers(tmp_path):
             pass
 
     readers = [asyncio.create_task(consume()) for _ in range(2)]
-    await asyncio.wait_for(body.entered.wait(), 1)
-    for _ in range(100):
+    await asyncio.wait_for(body.entered.wait(), SOON)
+    for _ in range(SOON * 1000):
         if len(stream.inner.tasks) == 2:
             break
         await asyncio.sleep(0.001)
@@ -737,7 +741,7 @@ async def test_external_close_and_revoke_drain_concurrent_finalizers(tmp_path):
     store = client._transport.profile._hook_runtime.packages
     await asyncio.wait_for(asyncio.gather(
         asyncio.create_task(client.aclose()),
-        asyncio.create_task(store.revoke_async('admitted-anthropic'))), 1)
+        asyncio.create_task(store.revoke_async('admitted-anthropic'))), SOON)
     results = await asyncio.gather(*readers, return_exceptions=True)
     assert all(isinstance(result, asyncio.CancelledError) for result in results)
     assert body.closed and len(actions) == 1 and not stream.inner.tasks
@@ -753,7 +757,7 @@ async def test_revoke_between_headers_and_first_body_read_refuses_reader(tmp_pat
         httpx.Response(200, stream=body))
     response = await prepared_open_stream(client, url, headers, {'model': 'm'})
     store = client._transport.profile._hook_runtime.packages
-    await asyncio.wait_for(store.revoke_async('admitted-anthropic'), 1)
+    await asyncio.wait_for(store.revoke_async('admitted-anthropic'), SOON)
     with pytest.raises(ProviderPackageError):
         await response.aread()
     assert len(seen) == len(actions) == 1 and not body.entered.is_set()
@@ -772,12 +776,12 @@ async def test_revoke_waits_for_unread_body_close_completion(tmp_path):
     store = client._transport.profile._hook_runtime.packages
     revoker = asyncio.create_task(store.revoke_async('admitted-anthropic'))
     try:
-        await asyncio.wait_for(body.close_started.wait(), 1)
+        await asyncio.wait_for(body.close_started.wait(), SOON)
         assert not revoker.done() and not body.close_done
         assert _DISPATCH_READERS.get(store._root_identity, {}).get('admitted-anthropic')
     finally:
         body.release_close.set()
-    await asyncio.wait_for(revoker, 1)
+    await asyncio.wait_for(revoker, SOON)
     assert body.close_done
     assert not _DISPATCH_READERS.get(store._root_identity, {}).get('admitted-anthropic')
     with pytest.raises(ProviderPackageError):
@@ -795,13 +799,13 @@ async def test_cancelled_revoke_drains_unread_close_before_return(tmp_path):
     await prepared_open_stream(client, url, headers, {'model': 'm'})
     store = client._transport.profile._hook_runtime.packages
     revoker = asyncio.create_task(store.revoke_async('admitted-anthropic'))
-    await asyncio.wait_for(body.close_started.wait(), 1)
+    await asyncio.wait_for(body.close_started.wait(), SOON)
     revoker.cancel()
     await asyncio.sleep(0)
     assert not revoker.done() and not body.close_done
     body.release_close.set()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(revoker, 1)
+        await asyncio.wait_for(revoker, SOON)
     assert body.close_done
     assert not _DISPATCH_READERS.get(store._root_identity, {}).get('admitted-anthropic')
     await client.aclose()
@@ -816,7 +820,7 @@ async def test_revoke_surfaces_failed_underlying_close(tmp_path):
     await prepared_open_stream(client, url, headers, {'model': 'm'})
     store = client._transport.profile._hook_runtime.packages
     with pytest.raises(RuntimeError, match='synthetic close failure'):
-        await asyncio.wait_for(store.revoke_async('admitted-anthropic'), 1)
+        await asyncio.wait_for(store.revoke_async('admitted-anthropic'), SOON)
     with pytest.raises(ProviderPackageError):
         store.require_runnable('admitted-anthropic', home='synthetic-home')
     assert _DISPATCH_READERS.get(store._root_identity, {}).get('admitted-anthropic')
@@ -835,14 +839,14 @@ async def test_revoke_waits_for_reader_transferred_to_another_event_loop(tmp_pat
     thread.start()
     remote = asyncio.run_coroutine_threadsafe(response.aread(), loop)
     try:
-        assert await asyncio.to_thread(body.entered.wait, 1)
+        assert await asyncio.to_thread(body.entered.wait, SOON)
         store = client._transport.profile._hook_runtime.packages
-        await asyncio.wait_for(store.revoke_async('admitted-anthropic'), 1)
+        await asyncio.wait_for(store.revoke_async('admitted-anthropic'), SOON)
         assert remote.done() and body.closed.is_set() and len(actions) == 1
     finally:
         remote.cancel()
         loop.call_soon_threadsafe(loop.stop)
-        await asyncio.to_thread(thread.join, 1)
+        await asyncio.to_thread(thread.join, SOON)
         loop.close()
         await client.aclose()
 
@@ -866,7 +870,7 @@ async def test_revoke_reconciles_body_registered_after_both_snapshots(tmp_path):
         try:
             await asyncio.Future()
         except asyncio.CancelledError:
-            assert await asyncio.to_thread(snapshots_done.wait, 1)
+            assert await asyncio.to_thread(snapshots_done.wait, SOON)
             return httpx.Response(200, stream=body)
 
     client, url, headers, actions = client_for(tmp_path, CASES[0], handler)
@@ -877,7 +881,7 @@ async def test_revoke_reconciles_body_registered_after_both_snapshots(tmp_path):
             assert not _DISPATCH_READERS.get(store._root_identity, {}).get(provider_id)
         snapshots_done.set()
         with store._locked():
-            deadline = time.monotonic() + 1
+            deadline = time.monotonic() + SOON
             while not body.entered.is_set() and time.monotonic() < deadline:
                 time.sleep(0.001)
             assert body.entered.is_set()
@@ -890,8 +894,8 @@ async def test_revoke_reconciles_body_registered_after_both_snapshots(tmp_path):
         await response.aread()
 
     send = asyncio.create_task(send_and_read())
-    await asyncio.wait_for(handler_entered.wait(), 1)
-    await asyncio.wait_for(store.revoke_async('admitted-anthropic'), 1)
+    await asyncio.wait_for(handler_entered.wait(), SOON)
+    await asyncio.wait_for(store.revoke_async('admitted-anthropic'), SOON)
     assert snapshots_done.is_set() and body.closed and len(seen) == len(actions) == 1
     assert send.done()
     with pytest.raises(asyncio.CancelledError):

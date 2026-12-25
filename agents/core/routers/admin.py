@@ -21,10 +21,9 @@ State handling (established CLN-3 unblock policy):
 * `_svs` (the SOUL version store accessor) and `_SECRET_HINTS` were used only by
   this domain in web.py (grep-confirmed), so they move here verbatim — `_svs`
   now resolves the orchestrator through `get_orch()`.
-* `_AGENT_SETTINGS` is a *multi-domain* mutable global (also read by the agents
-  surface's `_enrich_agents`), so it STAYS in web.py; `admin_agents_put` reaches
-  it at request time via `sys.modules.get("agents.web")._get_agent_settings()`.
-* `apm_summary`, `estimate_monthly`, `get_metrics`/`_circuit_breakers` are leaf
+* One agent's own model and switch are the setting `llm.agent_overrides` (H260,
+  `core.agent_overrides`); `admin_agents_put` writes it like any other setting.
+* `apm_summary`, `get_metrics`/`_circuit_breakers` are leaf
   imports (cost/resilience modules), unchanged from web.py.
 """
 
@@ -36,26 +35,36 @@ import os
 import secrets
 import sqlite3
 import statistics
-import sys
 import time
 from collections import defaultdict
-from datetime import date
+from functools import partial
+from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, ValidationError
 
+from agents.core import owner_clock
+from agents.core import secret_refs
 from agents.core.app_state import get_orch
 from agents.core.env_provenance import SECRET_HINTS, masked
 from agents.core.log_safe import log_safe
 from agents.core.paths import data_path
-from agents.core.routers._deps import admin_guard
+from agents.core.routers._deps import admin_guard, edited_profile
+from agents.core.security.log_redaction import scrub_record
 from agents.core.web_helpers import mask_secret, nocache_json, read_bounded_body, safe_reflect
 
 logger = logging.getLogger("jarvis.web")
 
 # Settings-DB functions are leaf imports (no edge back into web.py).
-from agents.core.settings_db import get_all, get_category, put_category, route_only_problems, validate_category
+from agents.core.settings_db import (
+    get_all,
+    get_category,
+    get_value,
+    put_category,
+    route_only_problems,
+    validate_category,
+)
 from agents.core.security.types import SecurityEvent, SecurityEventType
 from agents.core.security.token_store import SCOPES, get_token_store
 
@@ -67,13 +76,6 @@ router = APIRouter(tags=["admin"])
 # in env_provenance: the settings plane uses it too (H255: which variables a setting
 # may name).
 _SECRET_HINTS = SECRET_HINTS
-
-
-def _web():
-    # Always present at request time (the app is running). Not an import edge.
-    # `_AGENT_SETTINGS` is a multi-domain mutable global kept in web.py; reach its
-    # accessor here so the single shared dict is read/mutated on each call.
-    return sys.modules.get("agents.web")
 
 
 @router.get("/api/admin/settings", dependencies=[Depends(admin_guard)])
@@ -221,6 +223,8 @@ class TaskModelEdit(BaseModel):
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     task: str = Field(min_length=1, max_length=64)
     model: str | None = Field(max_length=256)
+    # H261: the local server of the task; left out, it follows the one that serves the chat.
+    provider: Literal["lm-studio", "ollama"] | None = None
 
 
 # A tab from a previous hub must review the new profile even on the same port.
@@ -237,7 +241,7 @@ def _displayable_model(value):
 
 def _task_view(identity):
     from agents.core import settings_db
-    from agents.core.llm.auxiliary_text import AuxiliaryConfigError, auxiliary_settings
+    from agents.core.llm.auxiliary_text import TASK_SERVERS, AuxiliaryConfigError, auxiliary_settings, server_url
     from agents.core.llm.base import LMStudioBackend, OllamaBackend
     from agents.core.llm.model_roles import public_local_origin
 
@@ -255,8 +259,13 @@ def _task_view(identity):
     origin = public_local_origin(backend.base_url) if provider else None
     if any(v is not None and not _displayable_model(v) for v in [active, *(r["model"] for r in tasks)]):
         raise AuxiliaryConfigError("unavailable task model")
+    # H261: only a server on this machine may be named for a task. Nothing is contacted.
+    servers = {name: public_local_origin(server_url(router_, name)) or None for name in TASK_SERVERS}
+    for row in tasks:
+        row["origin"] = servers[row["provider"]] if row["provider"] else origin or None
     view = {"profile": profile, "scope": scope, "active_model": active, "tasks": tasks,
-            "provider": provider, "origin": origin or None}
+            "provider": provider, "origin": origin or None,
+            "servers": [{"provider": name, "origin": place} for name, place in servers.items()]}
     payload = json.dumps([str(settings_db.DB_PATH), saved, view], sort_keys=True).encode()
     view["revision"] = hmac.digest(_TASK_VIEW_KEY, payload, "sha256").hex()
     return view, saved
@@ -271,15 +280,23 @@ def _edit_task_model(identity, edit):
         return nocache_json({"error": "invalid_task_model"}, status_code=422)
     if edit.revision != view["revision"] or row["source"] in {"managed setting", "environment"}:
         return nocache_json({"error": "review_task_models"}, status_code=409)
-    if edit.model is None:
+    if edit.model is None and edit.provider is None:
         saved.pop(edit.task, None)
     elif _displayable_model(edit.model):
-        saved[edit.task] = edit.model
+        if edit.provider and not any(s["provider"] == edit.provider and s["origin"] for s in view["servers"]):
+            return nocache_json({"error": "server_not_local", "detail": (
+                "The hub's address for this server is not on this machine, so no background task can be sent to it by "
+                "name. Set its address under Settings; nothing was saved.")}, status_code=422)
+        saved[edit.task] = {"provider": edit.provider, "model": edit.model} if edit.provider else edit.model
     else:
         return nocache_json({"error": "invalid_task_model"}, status_code=422)
     values = {"auxiliary_models": saved}
     if validate_category("llm", values) or route_only_problems("llm", values):
         return nocache_json({"error": "invalid_task_model"}, status_code=422)
+    refused = _confirm_choices(values, confirm_expensive=False, acknowledge_training=False, surface="task models",
+                               current=lambda key: get_value("llm", key))
+    if refused is not None:
+        return refused
     if put_category("llm", values) != (1, []):
         return nocache_json({"error": "review_task_models"}, status_code=409)
     return None
@@ -293,10 +310,14 @@ async def admin_task_models(request: Request):
         view, _ = await asyncio.to_thread(_task_view, identity)
     except (ValueError, RuntimeError, OSError, sqlite3.Error):
         return nocache_json({"error": "task_models_unavailable"}, status_code=503)
+    from agents.core.llm.auxiliary_routes import last_failures
+
+    for row in view["tasks"]:       # outside the revision: what happened never makes a tab stale
+        row["failures"] = last_failures(row["task"])
     return nocache_json(view)
 
 
-@router.put("/api/admin/task-models", dependencies=[Depends(admin_guard)], openapi_extra={
+@router.put("/api/admin/task-models", dependencies=[Depends(admin_guard), Depends(edited_profile)], openapi_extra={
     "requestBody": {"required": True, "content": {"application/json": {"schema": TaskModelEdit.model_json_schema()}}},
 })
 async def admin_edit_task_model(request: Request):
@@ -330,8 +351,198 @@ async def _reviewed_model_write(request, schema, apply, read, key, section, inva
         return nocache_json({"error": f"review_{section}"}, status_code=409)
     if refused is not None:
         return refused
-    await _audit_settings_change("llm", [key])
+    await _audit_settings_change("llm", key(edit) if callable(key) else [key])
     return await read(request)
+
+
+def _confirm_choices(values, *, confirm_expensive, acknowledge_training, surface, current):
+    """Run the model-selection guards (H378) for a reviewed write: None, or the refusal."""
+    from agents.core.llm import local_fitness
+    from agents.core.llm import selection_guards as sg
+
+    choices = sg.choices_from_settings("llm", values, current)
+    local_fitness.prepare_sync(choices)
+    try:
+        findings = sg.enforce(choices,
+                              confirm_expensive=confirm_expensive, acknowledge_training=acknowledge_training)
+        sg.record(findings, surface)
+    except sg.SelectionRefused as refused:
+        return nocache_json(refused.payload(), status_code=409)
+    except sg.ConsentNotRecorded as exc:
+        return nocache_json({"error": "consent_not_recorded", "detail": str(exc)}, status_code=503)
+    return None
+
+
+class AuxiliaryRouteEdit(BaseModel):
+    """H379 - one task's provider pin. ``provider: null`` brings the task back to this machine;
+    an empty ``model`` takes the provider's own cheap (or image-reading) default."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    task: str = Field(min_length=1, max_length=64)
+    provider: str | None = Field(max_length=64)
+    model: str = Field(default="", max_length=256)
+    acknowledge_egress: bool = False
+    confirm_expensive: bool = False
+    acknowledge_training: bool = False
+
+
+def _auxiliary_usage(agents: dict, task: str) -> dict | None:
+    """What the ledger holds for one task, whatever row its caller charges."""
+    from agents.core.llm.auxiliary_routes import ledger_name
+
+    names = {"review": ("background_review",), "oneshot": (ledger_name(task), "btw")}.get(task, (ledger_name(task),))
+    rows = [agents[name] for name in names if name in agents]
+    if not rows:
+        return None
+    return {"calls": sum(int(r.get("calls", 0)) for r in rows),
+            "unmeasured_calls": sum(int(r.get("unmeasured_calls", 0)) for r in rows),
+            "unpriced_calls": sum(int(r.get("unpriced_calls", 0)) for r in rows),
+            "input_tokens": sum(int(r.get("input_tokens", 0)) for r in rows),
+            "output_tokens": sum(int(r.get("output_tokens", 0)) for r in rows),
+            "cost_usd": round(sum(float(r.get("cost_usd", 0.0)) for r in rows), 6),
+            "ledger": list(names)}
+
+
+def _auxiliary_view(identity):
+    from agents.core import cost_tracker, settings_db
+    from agents.core.llm import auxiliary_routes as routes
+
+    local, _ = _task_view(identity)
+    saved, pinned = routes.saved_routes()
+    if any(row["model"] and not _displayable_model(row["model"]) for row in saved.values()):
+        raise ValueError("unavailable background model")
+    providers = routes.provider_choices()
+    by_id = {row["id"]: row for row in providers}
+    tasks = []
+    for task in (*(row["task"] for row in local["tasks"]), routes.VISION):
+        own = next((row for row in local["tasks"] if row["task"] == task), None)
+        # The environment's vision settings win over a saved choice, so they are what is shown.
+        by_environment = task == routes.VISION and routes.vision_from_environment()
+        route = None if by_environment else saved.get(task)
+        row = {"task": task, "cloud_allowed": task not in routes.LOCAL_ONLY,
+               "local_only_reason": routes.LOCAL_ONLY.get(task, ""), "sends": routes.SENDS.get(task, ""),
+               "managed": task in pinned, "local": own, "by_environment": by_environment,
+               "saved": task in saved}
+        if route is not None:
+            provider = by_id.get(route["provider"], {})
+            model = route["model"] or routes.default_model(task, route["provider"]) or None
+            row.update(provider=route["provider"], model=model, base_url=provider.get("base_url", ""),
+                       auto=False, egress=True, provider_default=not route["model"],
+                       source="managed setting" if task in pinned else "profile")
+        elif own is not None:
+            row.update(provider=own["provider"] or local["provider"], model=own["model"], base_url=own["origin"] or "",
+                       auto=own["model"] is None, egress=False, provider_default=False,
+                       source=own["source"])
+        else:
+            row.update(_vision_row())
+        tasks.append(row)
+    view = {"profile": local["profile"], "scope": local["scope"], "active_model": local["active_model"],
+            "local_provider": local["provider"], "tasks": tasks, "providers": providers}
+    payload = json.dumps([str(settings_db.DB_PATH), local["revision"], saved, view], sort_keys=True).encode()
+    view["revision"] = hmac.digest(_TASK_VIEW_KEY, payload, "sha256").hex()
+    # Below the revision: what already happened never makes a tab stale.
+    agents = cost_tracker.get_summary()["agents"]
+    orch = get_orch()
+    router_, setting = getattr(orch, "llm_router", None), getattr(orch, "get_setting", None)
+    for row in tasks:
+        off = routes.features_off(row["task"], setting) if callable(setting) else ()
+        row["hold"] = (routes.standing_hold(router_, row["task"], row["provider"], row["model"] or "", off=off)
+                       if row["task"] in saved else None)
+        row["hold_text"] = routes.hold_text(row["hold"], off)
+        row["usage"] = _auxiliary_usage(agents, row["task"])
+        row["failures"] = routes.last_failures(row["task"])
+        last = routes.last_outcome(row["task"])
+        row["last"] = None if last is None else {
+            "route": last["route"], "reason": last["reason"], "at": last["at"],
+            "text": routes.HOLDS.get(last["reason"], "")}
+    return view, saved
+
+
+def _vision_row() -> dict:
+    """The vision role as the environment sets it (nothing is saved for it)."""
+    from agents.core.llm import model_roles
+    from agents.core.llm.auxiliary_routes import public_origin
+
+    row = model_roles.describe(only="vision")[0]
+    model = row.get("model") or None
+    if model is not None and not _displayable_model(model):
+        model = None
+    on = bool(row.get("configured"))
+    return {"provider": row.get("provider") or None, "model": model,
+            "base_url": public_origin(row.get("base_url")), "auto": not on,
+            "egress": on and row.get("local") is False, "provider_default": False,
+            "source": "environment" if on else "off"}
+
+
+def _edit_auxiliary_route(identity, edit):
+    """Under the settings lock: compare, check, record the consent, then store one leaf."""
+    from agents.core.llm import selection_guards as sg
+
+    view, saved = _auxiliary_view(identity)
+    row = next((r for r in view["tasks"] if r["task"] == edit.task), None)
+    invalid = nocache_json({"error": "invalid_auxiliary_route"}, status_code=422)
+    if row is None:
+        return invalid
+    if edit.revision != view["revision"] or row["managed"]:
+        return nocache_json({"error": "review_auxiliary_routes"}, status_code=409)
+    if row["by_environment"] and not (edit.provider is None and row["saved"]):
+        return nocache_json({"error": "environment_decides", "detail": (
+            "The JARVIS_ROLE_VISION_* or JARVIS_VLM_* variables in the environment decide who reads images. "
+            "Change them there and restart; nothing was saved.")}, status_code=409)
+    if edit.provider is None:
+        saved.pop(edit.task, None)
+    else:
+        if not row["cloud_allowed"]:
+            return nocache_json({"error": "local_only_task", "detail": row["local_only_reason"]}, status_code=422)
+        if edit.model and not _displayable_model(edit.model):
+            return invalid
+        saved[edit.task] = {"provider": edit.provider, "model": edit.model}
+    # Not route_only_problems: this is the route those rows are changed in.
+    problems = validate_category("llm", {"auxiliary_routes": saved})
+    if problems:
+        return nocache_json({"error": "invalid_auxiliary_route", "detail": problems[0]}, status_code=422)
+    if edit.provider is not None:
+        if not edit.acknowledge_egress:
+            return nocache_json({"error": "acknowledge_egress", "detail": row["sends"]}, status_code=409)
+        orch = get_orch()
+        choices = sg.choices_from_settings(
+            "llm", {"auxiliary_routes": {edit.task: saved[edit.task]}}, lambda key: None)
+        try:
+            findings = sg.enforce(choices, confirm_expensive=edit.confirm_expensive,
+                                  acknowledge_training=edit.acknowledge_training)
+            sg.record(findings, "background route", getattr(orch, "audit", None) if orch else None)
+        except sg.SelectionRefused as refused:
+            return nocache_json(refused.payload(), status_code=409)
+        except sg.ConsentNotRecorded as exc:
+            return nocache_json({"error": "consent_not_recorded", "detail": str(exc)}, status_code=503)
+    if put_category("llm", {"auxiliary_routes": saved}) != (1, []):
+        return nocache_json({"error": "review_auxiliary_routes"}, status_code=409)
+    logger.info("background route set: task=%s provider=%s", edit.task, edit.provider or "local")
+    return None
+
+
+@router.get("/api/model/auxiliary", dependencies=[Depends(admin_guard)])
+async def model_auxiliary(request: Request):
+    """H379 - every background task with its provider, model and address (or auto), why it
+    may stay local, and what it has used. No model is contacted and no key is returned."""
+    identity = getattr(request.app.state, "runtime_profile", (None, None))
+    try:
+        view, _ = await asyncio.to_thread(_auxiliary_view, identity)
+    except (ValueError, RuntimeError, OSError, sqlite3.Error):
+        return nocache_json({"error": "auxiliary_routes_unavailable"}, status_code=503)
+    return nocache_json(view)
+
+
+@router.put("/api/model/auxiliary", dependencies=[Depends(admin_guard)], openapi_extra={
+    "requestBody": {"required": True,
+                    "content": {"application/json": {"schema": AuxiliaryRouteEdit.model_json_schema()}}},
+})
+async def model_auxiliary_edit(request: Request):
+    """H379 - give one background task a cloud provider, or bring it back to this machine.
+    409 names what the owner has not yet acknowledged; nothing is stored until then."""
+    return await _reviewed_model_write(request, AuxiliaryRouteEdit, _edit_auxiliary_route, model_auxiliary,
+                                       "auxiliary_routes", "auxiliary_routes", "invalid_auxiliary_route")
 
 
 class FallbackEdit(BaseModel):
@@ -339,20 +550,37 @@ class FallbackEdit(BaseModel):
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     rows: list[dict[str, str]] = Field(max_length=4)
     acknowledge_context: bool
+    # H374: needed when a cloud model is added to the list.
+    acknowledge_cloud: bool = False
+    confirm_expensive: bool = False
+    acknowledge_training: bool = False
 
 
-def _fallback_view(identity):
+def _fallback_view(identity, task=None):
+    """The conversation's list, or with *task* that background task's own one (H635)."""
     from agents.core import managed_scope, settings_db
+    from agents.core.llm.auxiliary_text import server_url, task_provider
     from agents.core.llm.base import LMStudioBackend, OllamaBackend
-    from agents.core.llm.fallback_settings import fallback_problem, read_local_fallbacks, wire_model
+    from agents.core.llm.fallback_settings import (
+        fallback_problem,
+        read_auxiliary_fallbacks,
+        read_local_fallbacks,
+        task_model_pinned,
+        task_pinned,
+        wire_model,
+    )
     from agents.core.llm.model_roles import public_local_origin
 
     profile, scope = identity
     if not profile or scope not in {"named", "custom", "default"}:
         raise ValueError("unknown running profile")
     policy = managed_scope.scope()
-    rows = read_local_fallbacks(current=policy)
-    managed = managed_scope.setting_pin("llm", "local_fallbacks", policy) is not None
+    if task is None:
+        rows = read_local_fallbacks(current=policy)
+        managed = managed_scope.setting_pin("llm", "local_fallbacks", policy) is not None
+    else:
+        rows = read_auxiliary_fallbacks(current=policy).get(task, [])
+        managed = task_pinned("auxiliary_fallbacks", task, current=policy)
     router_ = getattr(get_orch(), "llm_router", None)
     try:
         native = getattr(router_, "local_backend", None)
@@ -360,10 +588,12 @@ def _fallback_view(identity):
         native = None
     provider = {LMStudioBackend: "lm-studio", OllamaBackend: "ollama"}.get(type(native))
     endpoint = native.base_url if provider else ""
+    if task is not None and (named := task_provider(task)) is not None:       # H261
+        provider, endpoint = named, server_url(router_, named)
     origin = public_local_origin(endpoint) or None
     # Match the primary used by local_fallback._choices, even if discovery
     # has a different display name. Never include a private endpoint path.
-    primary = getattr(router_, "_local_model", None) or None
+    primary = (getattr(router_, "_local_model", None) if task is None else _task_primary(router_, task)) or None
     if any(not _displayable_model(row["model"]) for row in rows):
         raise ValueError("unavailable fallback model")
     if not _displayable_model(primary):
@@ -372,24 +602,69 @@ def _fallback_view(identity):
     blocked = None
     if not origin or not primary or fallback_problem([{"provider": provider, "origin": origin, "model": primary}]):
         blocked = "no_local_route"
-    elif manager is not None and getattr(manager, "enabled", True):
+    elif task is None and manager is not None and getattr(manager, "enabled", True):
         blocked = "residency_manager"
-    elif managed_scope.setting_pin("llm", "default_model", policy) is not None:
+    elif (managed_scope.setting_pin("llm", "default_model", policy) is not None if task is None
+          else task_model_pinned(task, current=policy)):
         blocked = "pinned_primary"
     view = {"profile": profile, "scope": scope, "provider": provider, "origin": origin,
             "primary": primary, "managed": managed, "blocked": blocked, "rows": rows}
+    if task is not None:
+        view.update(_task_fallback_terms(task))
     if blocked != "no_local_route":
         view["primary_row"] = _saved_selectors(view).get(wire_model(provider, primary))
     payload = json.dumps([str(settings_db.DB_PATH), endpoint, view], sort_keys=True).encode()
     view["revision"] = hmac.digest(_TASK_VIEW_KEY, payload, "sha256").hex()
+    # Below the revision, as in _auxiliary_view: what happened never makes a tab stale.
+    from agents.core.llm.auxiliary_routes import last_outcome
+    from agents.core.llm.model_rests import Rests
+
+    view["resting"] = Rests().listed()
+    view["notes"] = [_row_note(router_, task, row) for row in rows]
+    if task is not None:
+        view["last"] = last_outcome(task)
     return view
+
+
+def _task_primary(router_, task):
+    from agents.core.llm.auxiliary_text import resolve_auxiliary_model
+
+    return resolve_auxiliary_model(task, None if task == "session_title" else getattr(router_, "active_model", None))
+
+
+def _task_fallback_terms(task):
+    """What a cloud row of this task's list would be sent, or why it cannot have one."""
+    from agents.core.llm import auxiliary_routes as routes
+
+    chosen = routes.configured_route(task) if task in routes.CLOUD_TASKS else None
+    return {"task": task, "local_only_reason": routes.LOCAL_ONLY.get(task, ""), "sends": routes.SENDS.get(task, ""),
+            "chosen": None if chosen is None else {"provider": chosen.provider, "model": chosen.model}}
+
+
+def _row_note(router_, task, row):
+    """Why a row would not be used now whoever is talking, or an empty text."""
+    from agents.core.llm import auxiliary_routes as routes
+    from agents.core.llm.auxiliary_text import server_url, task_provider
+    from agents.core.llm.local_fallback import local_slot
+    from agents.core.llm.model_roles import public_local_origin
+
+    if "host" not in row:
+        connected = local_slot(router_, row["provider"], row["origin"]) is not None or (
+            task is not None and task_provider(task) == row["provider"]
+            and public_local_origin(server_url(router_, row["provider"])) == row["origin"])
+        return "" if connected else "The hub is not connected to this local server."
+    if task is None:
+        return ""
+    setting = getattr(get_orch(), "get_setting", None)
+    off = routes.features_off(task, setting) if callable(setting) else ()
+    return routes.hold_text(routes.standing_hold(router_, task, row["provider"], row["model"], off=off), off)
 
 
 def _saved_selectors(view):
     from agents.core.llm.fallback_settings import wire_model
 
     return {wire_model(row["provider"], row["model"]): row["model"] for row in view["rows"]
-            if row["provider"] == view["provider"] and row["origin"] == view["origin"]}
+            if "origin" in row and row["provider"] == view["provider"] and row["origin"] == view["origin"]}
 
 
 async def _fallback_catalog(view):
@@ -414,53 +689,304 @@ async def _fallback_catalog(view):
     return list(choices.values())
 
 
-def _edit_fallbacks(identity, edit):
-    from agents.core.llm.fallback_settings import fallback_problem, wire_model
+def _cloud_fallback_catalog(task=None):
+    """Cloud providers with a key on this hub, for a fallback row. No provider is contacted."""
+    from agents.core.llm.auxiliary_routes import provider_allowed
+    from agents.core.llm.fallback_settings import cloud_fallback_providers, provider_host
+    from agents.core.llm.providers import provider_catalog
 
-    view = _fallback_view(identity)
+    known = cloud_fallback_providers()
+    rows = []
+    for item in provider_catalog():
+        usable = item["configured"] and item["id"] in known and (task is None or provider_allowed(task, item["id"]))
+        host = provider_host(item["id"]) if usable else ""
+        if host:
+            models = [m for m in dict.fromkeys(_known_models(item)) if m]
+            rows.append({"provider": item["id"], "name": item["display_name"], "host": host, "models": models})
+    return rows
+
+
+def _known_models(item):
+    """The provider's declared models and the one already chosen for it, offline."""
+    setting = _own_model_setting(item["id"])
+    chosen = get_value("llm", setting) if setting else (
+        get_value("llm", "compatible_model") if get_value("llm", "compatible_provider") == item["id"] else "")
+    from agents.core.llm.fallback_settings import fixed_models
+    from agents.core.llm.model_catalog import offered as listed
+
+    offered = fixed_models(item["id"])
+    models = (chosen, *(listed(item["id"]) if offered is None else offered))
+    return [m for m in models if _displayable_model(m) and (offered is None or m in offered)]
+
+
+def _edit_fallbacks(identity, edit, task=None):
+    from agents.core.llm.fallback_settings import (
+        fallback_problem,
+        is_cloud_row,
+        provider_host,
+        read_auxiliary_fallbacks,
+        task_list_problem,
+        wire_model,
+    )
+
+    view = _fallback_view(identity, task)
     if view["managed"] or edit.revision != view["revision"]:
         return nocache_json({"error": "review_local_fallbacks"}, status_code=409)
     rows = edit.rows
     invalid = nocache_json({"error": "invalid_local_fallbacks"}, status_code=422)
-    if (rows and not edit.acknowledge_context) or fallback_problem(rows):
+    problem = fallback_problem(rows) if task is None else task_list_problem(task, rows)
+    if (rows and not edit.acknowledge_context) or problem:
         return invalid
     for row in rows:
         # Keep or remove entries for inactive routes without authorizing new ones there.
         if row in view["rows"]:
             continue
         provider = row["provider"]
+        if is_cloud_row(row):
+            # The owner accepts one destination; the hub must still send there.
+            if (not edit.acknowledge_cloud or not _displayable_model(row["model"])
+                    or row["host"] != provider_host(provider)):
+                return invalid
+            continue
         if (view["blocked"] or provider != view["provider"] or row["origin"] != view["origin"]
                 or not _displayable_model(row["model"])
                 or wire_model(provider, row["model"]) == wire_model(provider, view["primary"])):
             return invalid
-    values = {"local_fallbacks": rows}
-    if validate_category("llm", values) or route_only_problems("llm", values):
+    if task is None:
+        before, values = view["rows"], {"local_fallbacks": rows}
+        if route_only_problems("llm", values):
+            return invalid
+    else:       # one task's list changes; the others stay as they are
+        before = read_auxiliary_fallbacks()
+        values = {"auxiliary_fallbacks": {**{name: kept for name, kept in before.items() if name != task},
+                                          **({task: rows} if rows else {})}}
+    if validate_category("llm", values):
         return invalid
+    refused = _confirm_choices(values, confirm_expensive=edit.confirm_expensive,
+                               acknowledge_training=edit.acknowledge_training, surface="fallbacks",
+                               current=lambda key: before)
+    if refused is not None:
+        return refused
     if put_category("llm", values) != (1, []):
         return nocache_json({"error": "review_local_fallbacks"}, status_code=409)
     return None
 
 
+def _known_task(task):
+    """The background task a request names, None for the conversation, or 404."""
+    from agents.core.llm.auxiliary_text import _TASKS
+
+    if task and task not in _TASKS:
+        raise HTTPException(404, "unknown task")
+    return task or None
+
+
 @router.get("/api/admin/local-fallbacks", dependencies=[Depends(admin_guard)])
-async def admin_local_fallbacks(request: Request, include_models: bool = False):
-    """Review the saved order. Only an explicit catalog request lists local models."""
+async def admin_local_fallbacks(request: Request, include_models: bool = False, task: str = ""):
+    """Review the saved order: the conversation's, or with ``task`` that background task's own
+    (H635). It also names the models that rest after a failure (H606). Only an explicit catalog
+    request lists local models and the cloud providers that have a key."""
+    task = _known_task(task)
     identity = getattr(request.app.state, "runtime_profile", (None, None))
     try:
-        view = await asyncio.to_thread(_fallback_view, identity)
+        view = await asyncio.to_thread(_fallback_view, identity, task)
         if include_models:
             view["models"] = await _fallback_catalog(view)
+            view["cloud"] = [] if view["managed"] else await asyncio.to_thread(_cloud_fallback_catalog, task)
     except (ValueError, RuntimeError, OSError, sqlite3.Error):
         return nocache_json({"error": "local_fallbacks_unavailable"}, status_code=503)
     return nocache_json(view)
 
 
-@router.put("/api/admin/local-fallbacks", dependencies=[Depends(admin_guard)], openapi_extra={
+@router.put("/api/admin/local-fallbacks", dependencies=[Depends(admin_guard), Depends(edited_profile)], openapi_extra={
     "requestBody": {"required": True, "content": {"application/json": {"schema": FallbackEdit.model_json_schema()}}},
 })
-async def admin_edit_local_fallbacks(request: Request):
-    """Replace the reviewed order under the same settings lock as terminal edits."""
-    return await _reviewed_model_write(request, FallbackEdit, _edit_fallbacks, admin_local_fallbacks,
-                                       "local_fallbacks", "local_fallbacks", "invalid_local_fallbacks")
+async def admin_edit_local_fallbacks(request: Request, task: str = ""):
+    """Replace one reviewed order under the same settings lock as terminal edits."""
+    task = _known_task(task)
+    key = "local_fallbacks" if task is None else "auxiliary_fallbacks"
+    return await _reviewed_model_write(request, FallbackEdit, partial(_edit_fallbacks, task=task),
+                                       partial(admin_local_fallbacks, task=task or ""),
+                                       key, "local_fallbacks", "invalid_local_fallbacks")
+
+
+@router.delete("/api/admin/local-fallbacks/rests", dependencies=[Depends(admin_guard), Depends(edited_profile)])
+async def admin_end_model_rests(request: Request, task: str = ""):
+    """H606: ask every model again from the next message on, those resting after a failure too."""
+    from agents.core.llm import model_rests
+
+    task = _known_task(task)
+    if not await asyncio.to_thread(model_rests.end):
+        return nocache_json({"error": "local_fallbacks_unavailable"}, status_code=503)
+    return await admin_local_fallbacks(request, task=task or "")
+
+
+# ── built-in cloud models (H031) ─────────────────────────────────────────────────
+
+def _own_model_setting(provider):
+    """The model setting of a provider that has its own; None for one chosen in the shared
+    provider/model pair."""
+    from agents.core.llm.providers import COMPATIBLE_MODEL, get_profile
+
+    own = get_profile(provider).model_setting
+    return None if own == COMPATIBLE_MODEL else own
+
+
+class BuiltinModelEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    provider: str = Field(min_length=1, max_length=64)
+    model: str = Field(min_length=1, max_length=256)
+    confirm_expensive: bool = False
+    acknowledge_training: bool = False
+
+
+def _exact_model(provider: str, typed: str):
+    """``(exact model ID, refusal)`` for a name typed for *provider* (H359): one of them None."""
+    from agents.core.llm.model_catalog import AmbiguousModel, choice
+
+    try:
+        return choice(provider, typed), None
+    except AmbiguousModel as exc:
+        return None, nocache_json({"error": "model_ambiguous", "detail": f"{exc}.",
+                                   "candidates": list(exc.candidates)}, status_code=409)
+
+
+def _other_name(provider: str, model: str):
+    """The answer to choosing *model* by another name than its ID, or None. The owner agrees to
+    one exact model, so a name is answered with the ID it means and nothing is chosen."""
+    exact, refused = _exact_model(provider, model)
+    if refused is not None or exact == model:
+        return refused
+    return nocache_json({"error": "model_alias", "model": exact, "detail":
+                         f"{model} is another name for {exact}. Choose {exact} to use it."}, status_code=409)
+
+
+def _builtin_values(provider, model):
+    own = _own_model_setting(provider)
+    return {own: model} if own else {"compatible_provider": provider, "compatible_model": model}
+
+
+def _builtin_view(identity):
+    """The built-in cloud providers, their known models and the current choices, offline."""
+    from agents.core import managed_scope, settings_db
+    from agents.core.llm.fallback_settings import (
+        cloud_fallback_providers,
+        fixed_models,
+        provider_host,
+    )
+    from agents.core.llm.catalog_identity import group_of
+    from agents.core.llm.model_facts import facts
+    from agents.core.llm.providers import get_profile, provider_catalog
+
+    profile, scope = identity
+    if not profile or scope not in {"named", "custom", "default"}:
+        raise ValueError("unknown running profile")
+    policy = managed_scope.scope()
+    pair = settings_db.compatible_pair_state()
+    choosable = cloud_fallback_providers()
+    chosen = {key: get_value("llm", key) for key in map(_own_model_setting, choosable) if key}
+    rows = []
+    for item in provider_catalog():
+        # The ChatGPT plan is chosen with its own account connection, not here.
+        if item["id"] not in choosable:
+            continue
+        provider, own = item["id"], _own_model_setting(item["id"])
+        host = provider_host(provider)
+        active = chosen[own] if own else (pair[2] if pair[1] == provider else "")
+        models = [m for m in dict.fromkeys(_known_models(item)) if m]
+        if provider == "gemini":
+            options = next(row["opts"] for row in settings_db.DEFAULTS
+                           if (row["category"], row["key"]) == ("llm", "gemini_model"))
+            models = [m for m in dict.fromkeys([active, *options]) if _displayable_model(m)]
+        declared = get_profile(provider)
+        rows.append({
+            "provider": provider, "name": item["display_name"], "host": host,
+            "configured": item["configured"] is True and bool(host),
+            "active_model": active if _displayable_model(active) else None,
+            # The others take any model ID.
+            "any_model": provider != "gemini" and fixed_models(provider) is None,
+            "managed": any(managed_scope.setting_pin("llm", key, policy) is not None
+                           for key in _builtin_values(provider, "")),
+            "models": [{"model": m, "data_policy": declared.data_policy_for(m)[0], "about": facts(provider, m)}
+                       for m in models],
+            "group": group_of(provider),
+            "data_policy": item["data_policy"]["policy"],
+        })
+    # What answers on the compatible route now: it goes before Gemini.
+    router_ = getattr(get_orch(), "llm_router", None)
+    live = (getattr(router_, "_compatible_provider_id", ""), getattr(router_, "_compatible_model", ""))
+    if getattr(router_, "_compatible_backend", None) is None:
+        live = pair[1:]
+    compatible = {"provider": live[0], "model": live[1]} if live[0] and _displayable_model(live[1]) else None
+    view = {"profile": profile, "scope": scope, "providers": rows, "compatible": compatible}
+    payload = json.dumps([str(settings_db.DB_PATH), pair, chosen, view], sort_keys=True).encode()
+    view["revision"] = hmac.digest(_TASK_VIEW_KEY, payload, "sha256").hex()
+    return view
+
+
+def _edit_builtin(identity, edit):
+    from agents.core import settings_db
+    from agents.core.llm.provider_selection import SelectionConflict
+    from agents.core.llm.providers.selection_gates import SelectionBusy, SelectionUnavailable
+
+    stale = nocache_json({"error": "review_builtin_models"}, status_code=409)
+    invalid = nocache_json({"error": "invalid_builtin_model"}, status_code=422)
+    view = _builtin_view(identity)
+    row = next((r for r in view["providers"] if r["provider"] == edit.provider), None)
+    if (row is None or not _displayable_model(edit.model) or edit.model != edit.model.strip()
+            or not row["any_model"] and edit.model not in [m["model"] for m in row["models"]]):
+        return invalid
+    if edit.revision != view["revision"] or row["managed"]:
+        return stale
+    if not row["configured"]:
+        return nocache_json({"error": "provider_not_configured"}, status_code=409)
+    refused = _other_name(edit.provider, edit.model)
+    if refused is not None:
+        return refused
+    values = _builtin_values(edit.provider, edit.model)
+    if validate_category("llm", values) or route_only_problems("llm", values):
+        return invalid
+    refused = _confirm_choices(values, confirm_expensive=edit.confirm_expensive,
+                               acknowledge_training=edit.acknowledge_training, surface="model picker",
+                               current=lambda key: get_value("llm", key))
+    if refused is not None:
+        return refused
+    try:
+        pair = settings_db.compatible_pair_state() if "compatible_model" in values else None
+        written = put_category("llm", values, expected_pair_revision=pair[0] if pair else None)
+    except (SelectionConflict, SelectionBusy, SelectionUnavailable):
+        return stale
+    return None if written == (len(values), []) else stale
+
+
+@router.get("/api/admin/llm/builtin-models", dependencies=[Depends(admin_guard)])
+async def admin_builtin_models(request: Request):
+    """The built-in cloud providers and models an owner may choose. No provider is contacted."""
+    identity = getattr(request.app.state, "runtime_profile", (None, None))
+    try:
+        view = await asyncio.to_thread(_builtin_view, identity)
+    except (ValueError, RuntimeError, OSError, sqlite3.Error):
+        return nocache_json({"error": "builtin_models_unavailable"}, status_code=503)
+    return nocache_json(view)
+
+
+@router.put("/api/admin/llm/builtin-models", dependencies=[Depends(admin_guard)], openapi_extra={
+    "requestBody": {"required": True, "content": {"application/json": {"schema": BuiltinModelEdit.model_json_schema()}}},
+})
+async def admin_choose_builtin_model(request: Request):
+    """Choose one reviewed built-in provider and model, then use it from the next turn."""
+    answer = await _reviewed_model_write(
+        request, BuiltinModelEdit, _edit_builtin, admin_builtin_models,
+        lambda edit: list(_builtin_values(edit.provider, edit.model)), "builtin_models", "invalid_builtin_model")
+    if answer.status_code == 200:
+        from .integrations_setup import _redetect_router
+
+        try:
+            await _redetect_router()
+        except Exception:  # noqa: BLE001 - the choice is stored; the next detect applies it
+            logger.warning("the model choice is saved but the router did not reload", exc_info=True)
+    return answer
 
 
 async def _pair_snapshot(changes: dict):
@@ -477,6 +1003,7 @@ async def _guard_selection(changes: dict, *, confirm_expensive: bool,
     and consent rows already written), or the response to send instead: 409 naming what
     is not cleared, 503 when a required consent row could not be written."""
     from agents.core import settings_db
+    from agents.core.llm import local_fitness
     from agents.core.llm import selection_guards as sg
 
     def current(category, key):
@@ -490,6 +1017,7 @@ async def _guard_selection(changes: dict, *, confirm_expensive: bool,
     choices = sg.choices_from_changes(changes, current)
     if not choices:
         return []
+    await local_fitness.prepare(choices)
     try:
         findings = sg.enforce(choices, confirm_expensive=confirm_expensive, acknowledge_training=acknowledge_training)
     except sg.SelectionRefused as refused:
@@ -502,7 +1030,7 @@ async def _guard_selection(changes: dict, *, confirm_expensive: bool,
     return findings
 
 
-@router.put("/api/admin/settings/{category}", dependencies=[Depends(admin_guard)])
+@router.put("/api/admin/settings/{category}", dependencies=[Depends(admin_guard), Depends(edited_profile)])
 async def admin_put_category(category: str, body: AdminPutBody):
     # H253 — the views show a set credential setting as the mask; a save that sends the
     # mask back leaves that credential as stored (named in ``unchanged``), never writes it.
@@ -554,6 +1082,7 @@ async def admin_put_category(category: str, body: AdminPutBody):
             await _audit_row(f"settings.{category} retention change sent to approval (task {pending['pending']}): "
                              f"{gated}", "settings_retention_requested", category)
         values = {k: v for k, v in body.values.items() if f"{category}.{k}" not in gated}
+    applied: dict = {}
     try:
         updated, skipped = (await _drain_settings_write(
             put_category, category, values,
@@ -566,9 +1095,10 @@ async def admin_put_category(category: str, body: AdminPutBody):
     changed = [k for k in values if k not in skipped]
     if changed:
         await _audit_settings_change(category, changed, values)
+        applied = await _put_in_effect({category: changed})
         if retention.retention_part({category: {k: values[k] for k in changed}}):
             await _lower_approval()
-    resp = {"updated": updated, "category": category}
+    resp = {"updated": updated, "category": category, **applied}
     skipped = [k for k in skipped if k not in managed]
     if skipped:
         resp["skipped"] = skipped
@@ -581,6 +1111,30 @@ async def admin_put_category(category: str, body: AdminPutBody):
     if pending is not None:
         return JSONResponse({**resp, "pending": pending["pending"], "gated": gated}, status_code=202)
     return resp
+
+
+async def _put_in_effect(changes: dict) -> dict:
+    """What the settings just written ({category: keys}) still need: ``restart_required``
+    names the ones only the next start reads (H268); ``applied`` is there when they moved a
+    model address, provider or model of the running router (H208). {} for neither."""
+    from agents.core import owner_config
+
+    from .integrations_setup import apply_model_settings
+
+    waiting = sorted(f"{cat}.{key}" for cat, keys in changes.items() for key in keys
+                     if owner_config.setting_applies(cat, key) == owner_config.RESTART)
+    owner_config.note_restart(waiting)
+    out = {"restart_required": waiting} if waiting else {}
+    if not changes.get("llm"):
+        return out
+    reload = getattr(get_orch(), "load_runtime_settings", None)
+    if callable(reload):           # the cloud mode, the size limits and the spending limit
+        try:
+            reload()
+        except Exception:  # noqa: BLE001 — the settings are stored; the settings watcher reads them
+            logger.warning("the runtime settings did not reload after a settings write", exc_info=False)
+    applied = await apply_model_settings(changes["llm"])
+    return {**out, "applied": applied} if applied else out
 
 
 async def _retention_gate(changes: dict, *, confirm: bool = False) -> tuple[list, dict, dict | None]:
@@ -653,7 +1207,7 @@ def _refuse_cross_site_write(request: Request) -> JSONResponse | None:
     return None
 
 
-@router.post("/api/admin/settings/import", dependencies=[Depends(admin_guard)])
+@router.post("/api/admin/settings/import", dependencies=[Depends(admin_guard), Depends(edited_profile)])
 async def admin_import_settings(request: Request):
     """H157 — import a settings document (an export, or any ``{"settings": {category:
     {key: value}}}``). Every key must be declared and passes the same validation a single
@@ -663,6 +1217,7 @@ async def admin_import_settings(request: Request):
     ``confirm_expensive`` / ``acknowledge_training`` (literal true) clear them, and a dry run
     lists what they would ask."""
     from agents.core import settings_db
+    from agents.core.llm import local_fitness
     from agents.core.llm import selection_guards as sg
 
     refused = _refuse_cross_site_write(request)
@@ -699,6 +1254,7 @@ async def admin_import_settings(request: Request):
     gated = (await _retention_gate(changes))[0]
     if dry_run:
         choices = sg.choices_from_changes(changes, settings_db.get_value)
+        await local_fitness.prepare(choices)
         return nocache_json({"dry_run": True, "count": len(preview), "changes": preview,
                              "guards": [f.as_dict() for f in sg.evaluate(choices)],
                              "retention_needs_approval": gated, "managed": managed, **kept})
@@ -727,7 +1283,8 @@ async def admin_import_settings(request: Request):
         shown = " ".join(filter(None, (_audited_values(cat, changes[cat]) for cat in sorted(changes))))
         await _audit_row(f"settings imported: {written} setting(s): {names}" + (f" · {shown}" if shown else ""),
                          "settings_import", "import")
-    return nocache_json({"ok": True, "updated": written, "changes": preview, "managed": managed, **kept})
+    applied = await _put_in_effect(changes) if written else {}
+    return nocache_json({"ok": True, "updated": written, "changes": preview, "managed": managed, **kept, **applied})
 
 
 async def _dry_run_asked(request: Request) -> bool | JSONResponse:
@@ -742,7 +1299,7 @@ async def _dry_run_asked(request: Request) -> bool | JSONResponse:
     return isinstance(doc, dict) and doc.get("dry_run") is True
 
 
-@router.post("/api/admin/settings/{category}/reset", dependencies=[Depends(admin_guard)])
+@router.post("/api/admin/settings/{category}/reset", dependencies=[Depends(admin_guard), Depends(edited_profile)])
 async def admin_reset_category(category: str, request: Request):
     """H157 — put one category back to its declared values (the global reseed was the only
     reset). Its secrets are kept (``kept``); a setting the selected product posture forces
@@ -782,13 +1339,14 @@ async def admin_reset_category(category: str, request: Request):
     if moved:
         await _lower_approval()
         await _audit_row(f"settings.{category} reset to defaults: {moved}", "settings_reset", category)
-    return nocache_json({"ok": True, "category": category, "reset": moved, "undo": done[1],
+    applied = await _put_in_effect({category: moved})
+    return nocache_json({"ok": True, "category": category, "reset": moved, "undo": done[1], **applied,
                          "kept": settings_db.reset_kept(category), "retention_kept": sorted(held),
                          "overridden": settings_db.posture_overridden(category),
                          "managed": settings_db.managed_setting_names(category)})
 
 
-@router.post("/api/admin/settings/reseed", dependencies=[Depends(admin_guard)])
+@router.post("/api/admin/settings/reseed", dependencies=[Depends(admin_guard), Depends(edited_profile)])
 async def admin_reseed(request: Request):
     """Every category back to its declared values. H259 — this used to delete the whole
     store (secrets included) with no preview and no way back; it is now the per-category
@@ -821,12 +1379,13 @@ async def admin_reseed(request: Request):
         await _lower_approval()
         await _audit_row(f"settings reset to defaults in every category: {len(names)} setting(s): {names}",
                          "settings_reseed", "all")
-    return nocache_json({"ok": True, "message": "Settings reseeded from defaults", "reset": names,
+    applied = await _put_in_effect(moved)
+    return nocache_json({"ok": True, "message": "Settings reseeded from defaults", "reset": names, **applied,
                          "undo": snap, "kept": kept, "retention_kept": sorted(held), "overridden": forced,
                          "managed": settings_db.managed_setting_names()})
 
 
-@router.post("/api/admin/settings/undo", dependencies=[Depends(admin_guard)])
+@router.post("/api/admin/settings/undo", dependencies=[Depends(admin_guard), Depends(edited_profile)])
 async def admin_undo_reset(request: Request):
     """H259 — put back what the latest reset replaced. A setting changed since that reset
     is left as it is, and so is a value its declaration no longer accepts; both are named
@@ -856,7 +1415,11 @@ async def admin_undo_reset(request: Request):
         await _lower_approval()
     await _audit_row(f"settings reset undone ({undone['scope']}): restored {undone['restored']}"
                      + (f" · left {skipped}" if skipped else ""), "settings_reset_undo", undone["scope"])
-    return nocache_json({"ok": True, **undone})
+    restored: dict[str, list[str]] = {}
+    for name in undone["restored"]:
+        restored.setdefault(name.split(".", 1)[0], []).append(name.split(".", 1)[1])
+    applied = await _put_in_effect(restored)
+    return nocache_json({"ok": True, **undone, **applied})
 
 
 @router.get("/api/admin/retention", dependencies=[Depends(admin_guard)])
@@ -929,7 +1492,7 @@ async def admin_get_env():
         if key.startswith("_"):
             continue
         if masked(key):
-            out[key] = mask_secret(val)
+            out[key] = val if secret_refs.is_reference(val) else mask_secret(val)   # H272: a name, not a value
         else:
             out[key] = val
     return out
@@ -961,6 +1524,9 @@ async def admin_env_sources():
         item = {"key": key, "layer": row["layer"], "label": env_provenance.LABELS[row["layer"]],
                 "shadowed": row["shadowed"], "masked": masked(key)}
         note = env_provenance.note_for(key, row["layer"])
+        if reference := secret_refs.reference_in_env(key):      # H272
+            item["stored_secrets"] = secret_refs.names(reference)
+            note = secret_refs.problem(key, reference) or note
         if note:
             item["note"] = note
         spelled = env_provenance.spelling(key)
@@ -1084,7 +1650,7 @@ async def admin_get_audit(page: int = Query(1, ge=1), limit: int = Query(50, ge=
         finally:
             conn.close()
 
-    total, rows = await asyncio.to_thread(_read)
+    total, rows = await asyncio.to_thread(lambda: scrub_record(_read()))     # H495: older rows too
     return {"page": page, "limit": limit, "total": total, "rows": rows}
 
 
@@ -1162,7 +1728,24 @@ async def admin_network_calls(plugin: str = Query(None), limit: int = Query(100)
     request hook nor this route waits for SQLite on the event loop.
     """
     from agents.core.observability.egress_monitor import EGRESS_MONITOR
-    return nocache_json(await asyncio.to_thread(EGRESS_MONITOR.snapshot, plugin=plugin, limit=limit))
+    snapshot = await asyncio.to_thread(EGRESS_MONITOR.snapshot, plugin=plugin, limit=limit)
+    # H035/H493 — next to what left: which keys are exchanged at the hub's boundary, and
+    # which a local process still holds itself. Names and addresses, never a value.
+    orch = get_orch()
+    boundary = getattr(orch, "credential_boundary", None)
+    if boundary is not None:
+        servers = list(getattr(getattr(orch, "mcp", None), "servers", {}).values())
+        snapshot = {**snapshot, "credential_boundary": await asyncio.to_thread(
+            boundary.status, servers=servers)}
+    # H645 — whether the programs the hub starts are held to the owner's network lists.
+    from agents.core import outbound
+    from agents.core.security import child_network
+
+    # H281 — ``way_out``: the declared proxy (no user name, no password), what goes straight past
+    # it, and whether it was seen to open the encrypted traffic.
+    snapshot = {**snapshot, "child_network": await asyncio.to_thread(child_network.status),
+                "way_out": await asyncio.to_thread(outbound.status)}
+    return nocache_json(snapshot)
 
 
 # ── H10.22 Prompt Version Control (SOUL.md history / diff / rollback / A/B) ──
@@ -1178,7 +1761,10 @@ async def admin_prompt_history(agent_id: str):
     svs = _svs()
     if svs is None:
         return JSONResponse({"error": "prompt VC not available"}, status_code=503)
-    return nocache_json({"agent_id": agent_id, "history": svs.history(agent_id)})
+    from agents.core import soul_edit
+
+    history = await asyncio.to_thread(soul_edit.version_history, get_orch(), agent_id)
+    return nocache_json({"agent_id": agent_id, "history": history})
 
 
 @router.get("/api/admin/prompts/{agent_id}/version/{version}", dependencies=[Depends(admin_guard)])
@@ -1321,31 +1907,121 @@ async def admin_prompt_preview(agent_id: str, req: Request):
 
 
 class AgentUpdateRequest(BaseModel):
-    updates: dict[str, str | bool | int]
+    """``updates``: ``model`` (``"<provider>:<model>"``), ``enabled``, ``role``, ``tier``; null
+    takes the agent's own value away, so the wider one is inherited again. ``channel``: one
+    surface only (``telegram``, ``job``, …); "" is every surface."""
+    model_config = ConfigDict(extra="forbid")
+
+    updates: dict[str, StrictBool | StrictStr | None] = Field(min_length=1, max_length=8)
+    channel: str = Field("", max_length=32)
 
 
-@router.put("/api/admin/agents/{agent_id}", dependencies=[Depends(admin_guard)])
-async def admin_agents_put(agent_id: str, req: AgentUpdateRequest):
+_AGENT_FIELDS = ("model", "enabled", "role", "tier")
+_NOT_HERE = {"name": "A name is changed with Rename (POST /api/admin/agents/{id}/rename), which keeps it.",
+             "status": "The hub reports an agent's status; it is not a setting. Use enabled to turn one off.",
+             "approved_models": "The approved models are in agents.yaml; a setting cannot widen them."}
+
+
+def _agent_change_refused(exc: Exception) -> JSONResponse:
+    code = getattr(exc, "code", "model_unavailable")
+    return nocache_json({"error": code, "detail": str(exc), **getattr(exc, "detail", {})},
+                        status_code=409 if code in ("protected", "settings_damaged") else 422)
+
+
+async def _agent_changes(orch, agent_id: str, updates: dict) -> dict:
+    """*updates* as the store takes them; raises for one that cannot be used."""
+    from agents.core import agent_overrides as overrides
+    from agents.core.runtime_commands import choose_model
+    from agents.core.session_runtime import PROVIDER_ALIASES
+
+    for name in updates:
+        if name not in _AGENT_FIELDS:
+            raise overrides.AgentOverrideError(
+                _NOT_HERE.get(name, f"{safe_reflect(name)} is not a setting of an agent: "
+                                    f"{', '.join(_AGENT_FIELDS)}."), "unknown_field")
+    changes = dict(updates)
+    target = changes.get("model")
+    if target is None:
+        return changes
+    if not isinstance(target, str) or not target.strip():
+        raise overrides.AgentOverrideError("model is \"<provider>:<model>\", or null to inherit")
+    target = target.strip()
+    prefix, _, rest = target.partition(":")
+    provider = PROVIDER_ALIASES.get(prefix.lower())
+    # What the agent may never have is said first: it does not depend on what runs now.
+    if provider and (exc := overrides.refusal(agent_id, {"model": {"provider": provider, "model": rest}})):
+        raise exc
+    choice = await choose_model(orch, target, "agent", command="")
+    if exc := overrides.refusal(agent_id, {"model": choice}):
+        raise exc
+    return {**changes, "model": choice}
+
+
+@router.get("/api/admin/agents/{agent_id}/config", dependencies=[Depends(admin_guard)])
+async def admin_agent_config(agent_id: str):
+    """H260 — what this agent runs with on every surface: whether it is on and its model, who
+    set each value, and whether the surface has its own or inherits it."""
+    from agents.core import agent_overrides
+
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     if agent_id not in orch.agents:
         return JSONResponse({"error": f"agent {safe_reflect(agent_id)} not found"}, status_code=404)
-    _web()._get_agent_settings()[agent_id] = req.updates
-    return {"saved": True, "agent": agent_id, "applied": list(req.updates.keys())}
+    return nocache_json(agent_overrides.view(orch, agent_id))
+
+
+@router.put("/api/admin/agents/{agent_id}", dependencies=[Depends(admin_guard)])
+async def admin_agents_put(agent_id: str, req: AgentUpdateRequest, request: Request):
+    """H260 — save this agent's own model or on/off switch (every surface, or one), and the
+    role and tier it is listed with. All of *updates* is saved or none of it, it survives a
+    restart, and the next turn uses it. A model outside the agent's approved ones is a 422
+    ``model_not_approved``; one this hub cannot use now is a 422 ``model_unavailable``."""
+    from agents.core import agent_overrides
+    from agents.core.routers.agents_api import _roster_kernel_denial
+    from agents.core.session_runtime import RuntimeChoiceError
+
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    if agent_id not in orch.agents:
+        return JSONResponse({"error": f"agent {safe_reflect(agent_id)} not found"}, status_code=404)
+    denied = _roster_kernel_denial(orch, "override", agent_id, request)
+    if denied is not None:
+        return JSONResponse({"error": "kernel_denied", "detail": f"kernel denied: {denied}"}, status_code=403)
+    try:
+        changes = await _agent_changes(orch, agent_id, req.updates)
+        await _drain_settings_write(agent_overrides.save, agent_id, req.channel, changes)
+    except (agent_overrides.AgentOverrideError, RuntimeChoiceError) as exc:
+        return _agent_change_refused(exc)
+    except Exception as exc:
+        if _is_managed_refusal(exc):
+            return await _managed_refusal(exc, agent_overrides.CATEGORY)
+        return _selection_write_refusal(exc)
+    await _audit_row(f"{agent_id} on {req.channel or 'every surface'}: {', '.join(changes)}",
+                     "agent_settings", agent_overrides.CATEGORY)
+    return nocache_json({"saved": True, "agent": agent_id, "channel": req.channel, "applied": list(changes),
+                         "settings": agent_overrides.view(orch, agent_id)})
 
 
 @router.post("/api/admin/llm/test", dependencies=[Depends(admin_guard)])
 async def admin_llm_test():
     import httpx
+
+    from agents.core.llm.local_keys import authorize
+    from agents.core.llm.local_model_inventory import hub_server_urls
+    from agents.core.outbound import client_options
+
+    urls = hub_server_urls()
     configs = [
-        ("LM Studio", "http://localhost:1234/v1/models"),
-        ("Ollama", "http://localhost:11434/api/tags"),
+        ("LM Studio", f"{urls['lm-studio']}/v1/models"),
+        ("Ollama", f"{urls['ollama']}/api/tags"),
     ]
     results = []
     for name, url in configs:
         try:
-            async with httpx.AsyncClient(timeout=5) as client:
+            async with httpx.AsyncClient(timeout=5, event_hooks={"request": [authorize]},
+                                         **client_options(base_url=url)) as client:
                 r = await client.get(url)
                 results.append({"name": name, "url": url, "ok": r.is_success, "status": r.status_code})
         except Exception as e:
@@ -1359,16 +2035,21 @@ async def admin_llm_test():
 class ProviderProbeRequest(BaseModel):
     provider: str | None = None
     force: bool = False
+    #: H008: a row for every credential Nerva knows, checked or named with why it was not.
+    report: bool = False
 
 
 @router.post("/api/admin/llm/providers/probe", dependencies=[Depends(admin_guard)])
-async def admin_llm_providers_probe(req: ProviderProbeRequest):
+async def admin_llm_providers_probe(req: ProviderProbeRequest, request: Request):
     """H380 — prove each configured cloud provider accepts its key: one authenticated
     read of its model list (cached, rate-limited; the key and the body never returned).
     ``provider`` probes one; ``force`` re-probes a verdict older than the minimum
-    interval."""
+    interval. ``report`` (H008, ``nerva doctor --providers``) answers one row per key of
+    every provider instead, each with what happened and what to do about it."""
     from agents.core.llm import provider_probe
 
+    if req.report:
+        return await _provider_report(req, request)
     if req.provider:
         try:
             result = await provider_probe.probe(req.provider.strip().lower(), force=req.force)
@@ -1376,6 +2057,23 @@ async def admin_llm_providers_probe(req: ProviderProbeRequest):
             return JSONResponse({"error": f"unknown provider {safe_reflect(req.provider)}"}, status_code=404)
         return nocache_json({"providers": [result]})
     return nocache_json({"providers": await provider_probe.probe_all(force=req.force)})
+
+
+async def _provider_report(req: ProviderProbeRequest, request: Request):
+    from agents.core.env_config import env_flag
+    from agents.core.llm import provider_report
+
+    from .custom_endpoints import _context as custom_context
+    from .models_llm import _provider_install_context as package_context
+
+    name = req.provider.strip().lower() if req.provider else None
+    try:
+        rows = await provider_report.report(
+            name, force=req.force, custom=lambda: custom_context(request),
+            packages=(lambda: package_context(request)) if env_flag("JARVIS_PROVIDER_PLUGINS") else None)
+    except KeyError:
+        return JSONResponse({"error": f"unknown provider {safe_reflect(req.provider)}"}, status_code=404)
+    return nocache_json({"providers": rows})
 
 
 # ── Admin Charts endpoint ──────────────────────────────────────
@@ -1388,10 +2086,9 @@ async def admin_stats():
     # and web.py runs with `agents/` on sys.path so `core.resilience` and
     # `agents.core.resilience` are *distinct* module objects with *distinct*
     # singletons. The resilience tests populate `core.resilience`, so this route
-    # must read the same module to observe them (estimate_monthly is stateless but
-    # kept on the same path for consistency).
-    from core.llm.cost_estimator import estimate_monthly
+    # must read the same module to observe them.
     from core.resilience import _circuit_breakers, get_metrics
+    from agents.core.cost_tracker import apm_summary
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
@@ -1435,8 +2132,9 @@ async def admin_stats():
                 })
 
     daily_map = defaultdict(lambda: {"total": 0, "successful": 0, "failed": 0, "latencies": []})
+    zone = owner_clock.zone()
     for r in interactions:
-        d = date.fromtimestamp(r.timestamp).isoformat()
+        d = owner_clock.at(r.timestamp, zone).date().isoformat()
         daily_map[d]["total"] += 1
         if r.success:
             daily_map[d]["successful"] += 1
@@ -1471,16 +2169,16 @@ async def admin_stats():
     # Route usage
     route_usage = orch.learning.get_route_counts() if hasattr(orch.learning, 'get_route_counts') else {}
 
-    # Cost estimates
-    cost_records = []
-    for r in interactions:
-        cost_records.append({
-            "model": r.route_name or "unknown",
-            "input_tokens": (r.metadata or {}).get("input_tokens", 0),
-            "output_tokens": (r.metadata or {}).get("output_tokens", 0),
-            "cached_tokens": (r.metadata or {}).get("cached_tokens", 0),
-        })
-    cost_estimates = estimate_monthly(cost_records)
+    # Cost: the meter's own totals. It keeps no figure for what caching saved.
+    apm = await asyncio.to_thread(apm_summary)
+    cost_estimates = {
+        "total": apm["totals"]["cost_usd"],
+        "total_savings": None,
+        "total_interactions": apm["totals"]["runs"],
+        "unpriced_calls": apm["totals"]["unpriced_calls"],
+        "per_model": {row["model"]: {"calls": row["runs"], "total": row["cost_usd"],
+                                     "unpriced_calls": row["unpriced_calls"]} for row in apm["by_model"]},
+    }
 
     # Resilience metrics
     resilience_metrics = get_metrics().get_stats()

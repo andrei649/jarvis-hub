@@ -69,6 +69,14 @@ describe('PendingSkillsPanel — the CDX-8 approval gate is reachable', () => {
     expect(screen.getByText('For jarvis, vision')).toBeTruthy();
   });
 
+  it('tells a skill that changed after its approval from one nobody approved yet', async () => {
+    mockFetch({ count: 2, pending: [{ ...PENDING.pending[0], changed_since_approval: true }, PENDING.pending[1]] });
+    render(<PendingSkillsPanel />);
+
+    await waitFor(() => expect(screen.getByText('changed since you approved it')).toBeTruthy());
+    expect(screen.getAllByText('quarantined').length).toBe(1);
+  });
+
   it('approves the skill the button belongs to, not the first one', async () => {
     const fn = routeFetch();
     render(<PendingSkillsPanel />);

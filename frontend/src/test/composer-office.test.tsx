@@ -101,7 +101,7 @@ it('keeps a saved passage when an edit is canceled and restores plain messages a
   fireEvent.click(screen.getByRole('button', { name: 'Close document preview' }));
   expect(screen.getByText('Saved')).toBeTruthy();
   choose(container, blendFile());
-  expect(screen.getByRole('alert').textContent).toContain('DOCX, XLSX, or PPTX');
+  expect(screen.getByRole('alert').textContent).toContain('DOCX, XLSX, PPTX, TXT, MD, or CSV');
   fireEvent.click(screen.getByRole('button', { name: 'Keep selected passages' }));
   expect(screen.getByText('Saved')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Remove passage' }));
@@ -202,6 +202,37 @@ it('reviews a later Godot source passage locally and transmits only the chosen t
   expect(submit).toHaveBeenCalledExactlyOnceWith('Why does this node fail?', undefined, [{ name: 'player.gd · Page 2', text: 'func café():\n\tprint("Salut 🌍")\n' }]);
   expect(fetcher).not.toHaveBeenCalled();
 });
+
+it('sends a plain text file without uploading it, beside an Office document', async () => {
+  const fetcher = vi.fn(async () => preview('docx', [{ label: 'Document', text: 'Second source', truncated: false }]));
+  vi.stubGlobal('fetch', fetcher);
+  const submit = vi.fn(async () => true);
+  const { container } = render(<InputBar onSubmit={submit} t={t} agent="frigga" sessionId="s1"/>);
+  const attach = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Attach shown text' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Done reviewing' }));
+  };
+  choose(container, godotFile('chirie: 1200\nmâncare: 450\n', 'Costuri.TXT'));
+  await attach();
+  expect(fetcher).not.toHaveBeenCalled();
+  choose(container, officeFile('Plan.docx'));
+  await attach();
+  choose(container, godotFile('extends Node', 'player.gd'));   // a Godot file goes alone
+  expect(screen.getByRole('alert').textContent).toContain('Your selected passages are still here.');
+  fireEvent.click(screen.getByRole('button', { name: 'Keep selected passages' }));
+  fireEvent.change(container.querySelector('textarea')!, { target: { value: 'Compare' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Transmit' }));
+  await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith('Compare', undefined,
+    [{ name: 'Costuri.TXT', text: 'chirie: 1200\nmâncare: 450\n' }, { name: 'Plan.docx', text: 'Second source' }], false, { awaitAdmission: true }));
+});
+
+it.each([['notes.md', '', /not empty, up to 1 MiB/], ['notes.md', '  \n', /UTF-8/], ['data.csv', 'a\u0000b', /UTF-8/]])(
+  'refuses the text file %s when it holds nothing to read', async (name, text, reason) => {
+    const { container } = render(<InputBar onSubmit={vi.fn()} t={t}/>);
+    choose(container, godotFile(text, name));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(reason));
+    expect(screen.queryByRole('button', { name: 'Attach shown text' })).toBeNull();
+  });
 
 it('rejects malformed or oversized Godot text and clears reviewed source on target change', async () => {
   const fetcher = vi.fn();

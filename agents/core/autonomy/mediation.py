@@ -27,7 +27,9 @@ MAX_CANONICAL_BYTES = 65_536
 MAX_RECEIPT_LIFETIME_MS = 86_400_000
 MAX_INTAKE_EVIDENCE_AGE_MS = 86_400_000
 
-_MAX_JSON_DEPTH = 5
+# What a desktop card needs: payload, args, steps, one step, its args, the value
+# (``TaskQueue._task_binding`` signs the payload one level down).
+_MAX_JSON_DEPTH = 6
 _MAX_JSON_ITEMS = 1_024
 _MAX_JSON_KEYS = 256
 _MAX_JSON_KEY_CHARS = 128
@@ -146,6 +148,11 @@ def canonical_json(value: object) -> bytes:
     if len(encoded) > MAX_CANONICAL_BYTES:
         raise ValueError("canonical JSON exceeds the byte bound")
     return encoded
+
+
+#: What a person or a caller is told when a request does not fit the bounds above.
+CANNOT_BE_SIGNED = ("this request does not fit on a signed approval card (too long, too deeply nested, or not "
+                    "valid Unicode text); nothing was changed. Shorten it and ask again")
 
 
 def canonical_digest(value: object) -> str:

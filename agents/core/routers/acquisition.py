@@ -8,9 +8,14 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Path, Query
 from pydantic import BaseModel, Field
 
+from agents.core.acquisition import approval
+from agents.core.acquisition.managed_signing import SigningError
 from agents.core.acquisition.package_store import PackageStoreError
-from agents.core.acquisition.promotion import PromotionError
+from agents.core.acquisition.promotion import PromotionError, SigningKeyUnusable
+from agents.core.acquisition.quarantine import QuarantineError
+from agents.core.acquisition.store import CapabilityStoreError
 from agents.core.app_state import get_orch
+from agents.core.autonomy.decision_reasons import Responder, responder_scope
 from agents.core.routers._deps import admin_guard, user_guard
 from agents.core.web_helpers import nocache_json
 
@@ -106,6 +111,12 @@ async def acquisition_requests(
     runtime = _get_runtime()
     if runtime is None:
         return _unavailable()
+    if runtime.is_enabled():
+        try:
+            # H353: a card declined in the inbox or a chat opens its gap again.
+            await approval.settle(get_orch(), runtime)
+        except _STATE_ERRORS:
+            logger.warning("declined acquisition proposals could not be recorded", exc_info=True)
     if not runtime.is_enabled() or getattr(runtime, "request_store", None) is None:
         # Disabled stays lazy: no ensure_ledger(), nothing touches disk.
         return nocache_json({"enabled": False, "status": "disabled", "requests": []})
@@ -134,6 +145,110 @@ async def acquisition_requests(
             ],
         }
     )
+
+
+# ── H353: the owner's answer to what Nerva generated for itself ───────────────
+# A drive ends in a proposal that waits. These routes show it, with the source and tests as
+# they would be installed, and answer its card: approving signs, stores and registers the
+# package, which then only ever runs in the sandbox. The goal it was written for stays out,
+# as in the request list above.
+
+_ProposalId = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]
+_STATE_ERRORS = (PromotionError, QuarantineError, CapabilityStoreError, PackageStoreError)
+
+
+class AcquisitionDecisionBody(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    approve: bool
+    #: The package the answer was given to, as the page showed it.
+    package_hash: str = Field(..., pattern=r"^[0-9a-f]{64}$")
+    reason: str | None = Field(None, max_length=1000)
+
+
+def _state_unreadable():
+    logger.warning("acquisition proposals could not be read", exc_info=True)
+    return nocache_json({"status": "refused", "reason": "acquisition_state_unavailable"}, status_code=503)
+
+
+def _signing_store_unavailable(exc: Exception, status_code: int):
+    """The signing code's own fixed sentence, with the folder the owner can put back."""
+    return nocache_json({"status": "refused", "reason": "signing_store_unavailable", "needs": [str(exc)]},
+                        status_code=status_code)
+
+
+def _decision_refused(refused: approval.DecisionRefused):
+    body: dict[str, Any] = {"status": "refused", "reason": refused.reason}
+    if refused.needs:
+        body["needs"] = list(refused.needs)
+    return nocache_json(body, status_code=refused.status_code)
+
+
+@router.get("/api/acquisition/proposals", dependencies=[Depends(admin_guard)])
+async def acquisition_proposals(limit: Annotated[int, Query(ge=1, le=200)] = 50):
+    """The generated capabilities waiting for the owner's answer, then the answered ones."""
+    runtime = _get_runtime()
+    if runtime is None:
+        return _unavailable()
+    if not runtime.is_enabled():
+        return nocache_json({"enabled": False, "status": "disabled", "proposals": []})
+    try:
+        rows = await approval.proposals(get_orch(), runtime, limit=limit)
+    except _STATE_ERRORS:
+        return _state_unreadable()
+    if rows is None:
+        return nocache_json({"enabled": True, "status": "unavailable",
+                             "reason": "promotion_runtime_unavailable", "proposals": []})
+    return nocache_json({"enabled": True, "status": "ready", "signing_key": runtime.signing_key_ready(),
+                         "signing_key_lost": runtime.signing_key_lost(), "proposals": rows})
+
+
+@router.get("/api/acquisition/proposals/{proposal_id}", dependencies=[Depends(admin_guard)])
+async def acquisition_proposal(proposal_id: _ProposalId):
+    """One proposal with its source and tests whole."""
+    runtime = _get_runtime()
+    if runtime is None:
+        return _unavailable()
+    try:
+        return nocache_json(await approval.proposal(get_orch(), runtime, proposal_id))
+    except approval.DecisionRefused as refused:
+        return _decision_refused(refused)
+    except _STATE_ERRORS:
+        return _state_unreadable()
+
+
+@router.post("/api/acquisition/proposals/{proposal_id}/decision", dependencies=[Depends(admin_guard)])
+async def acquisition_decide(proposal_id: _ProposalId, body: AcquisitionDecisionBody):
+    """Approve (install now, signed) or reject one proposal, quoting the package it shows."""
+    runtime = _get_runtime()
+    if runtime is None:
+        return _unavailable()
+    try:
+        with responder_scope(Responder.owner_web()):
+            return nocache_json(await approval.decide(
+                get_orch(), runtime, proposal_id, approve=body.approve,
+                package_hash=body.package_hash, reason=body.reason))
+    except approval.DecisionRefused as refused:
+        return _decision_refused(refused)
+    except _STATE_ERRORS:
+        return _state_unreadable()
+
+
+@router.post("/api/acquisition/signing-key", dependencies=[Depends(admin_guard)])
+async def acquisition_signing_key():
+    """Create the key this hub signs installed packages with, once. It is never returned, and
+    it approves nothing: each install still waits for the owner."""
+    runtime = _get_runtime()
+    if runtime is None:
+        return _unavailable()
+    try:
+        status = runtime.create_signing_key()
+    except SigningError as exc:
+        logger.warning("the package signing store could not be read or written", exc_info=True)
+        return _signing_store_unavailable(exc, 503)
+    if status == "unavailable":
+        return nocache_json({"status": "refused", "reason": "promotion_runtime_unavailable"}, status_code=409)
+    return nocache_json({"status": status})
 
 
 @router.get("/api/acquisition/ledger/export", dependencies=[Depends(admin_guard)])
@@ -185,6 +300,8 @@ async def acquisition_rollback(name: _SkillName):
         return _unavailable()
     try:
         return nocache_json(await runtime.rollback(name))
+    except SigningKeyUnusable as exc:
+        return _signing_store_unavailable(exc, 409)
     except (PromotionError, PackageStoreError, KeyError, ValueError):
         return nocache_json(
             {"status": "refused", "reason": "rollback_refused"},
@@ -244,7 +361,13 @@ def _drive_seams():
     try:
         if llm_router is None:
             raise RuntimeError("no llm router")
-        llm_router.local_backend  # noqa: B018 — probes the strict-local backend
+        from agents.core.llm.auxiliary_text import AuxiliaryConfigError, task_backend
+
+        try:            # H261: each step may have its own local server
+            for task in ("acquisition_draft", "acquisition_capability"):
+                task_backend(llm_router, task)
+        except AuxiliaryConfigError:
+            llm_router.local_backend  # noqa: B018 — unreadable choices are refused by the step itself
     except RuntimeError:
         return None, None, nocache_json(
             degraded(
@@ -380,12 +503,17 @@ async def acquisition_drive(request_id: _RequestId, body: AcquisitionDriveBody):
             },
             status_code=409,
         )
+    # H353: the proposal goes to the owner's decision inbox. Without a queue to take the card
+    # it still waits on the Acquisition page, which can answer it.
+    asked = approval.request_card(get_orch(), runtime.ensure_promotion(), proposal)
     return nocache_json(
         {
             "status": "proposed",
             "proposal_id": proposal.proposal_id,
             "name": proposal.name,
             "request_status": "approval_pending",
+            "task_id": asked.get("pending"),
+            **({"card_refused": asked["refused"]} if "refused" in asked else {}),
         }
     )
 

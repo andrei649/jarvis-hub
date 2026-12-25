@@ -4,6 +4,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { InputBar } from '../cockpit';
 import { openComposerMenu } from '../home/talk/test-support';
 
+/* The composer's model choice reads a list of its own (composer-model.test.tsx); what is counted here is the skills'. */
+vi.mock('../composer-model', async (real) => ({ ...await real<typeof import('../composer-model')>(), ComposerModel: () => null }));
+
 const props = { t: { transmit: 'Transmit', placeholder: 'Message', channel: 'Chat' }, selectedTurn: true };
 // Skills is in the composer's Options menu since the re-lay (PHASE_B_PLAN.md §5.3)
 const openSkills = (name = 'Skills') => { openComposerMenu('options'); fireEvent.click(screen.getByRole('button', { name })); };

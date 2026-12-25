@@ -113,6 +113,13 @@ async def triage(args: str = "", context: dict = None) -> str:
     if not messages:
         return "📧 Triage email — inbox-ul este gol. Nimic de prioritizat."
 
+    if len(messages) == 1 and messages[0].get("failure"):
+        try:
+            from agents.core.connector_failures import in_romanian
+        except ImportError:
+            from core.connector_failures import in_romanian
+        return f"📧 Triage email — {in_romanian(messages[0]['failure'])}"
+
     if len(messages) == 1 and "error" in messages[0]:
         return f"📧 Triage email — eroare Gmail: {messages[0]['error']}"
 

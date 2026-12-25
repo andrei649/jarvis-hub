@@ -173,20 +173,22 @@ def test_runnable_skill_refuses_while_missing_then_gets_only_its_own_values(monk
 
 def test_stored_values_never_reach_execute_code_even_after_a_view(monkeypatch):
     """G20 review M1: the interpreter runs model-written code and the view may be the
-    model's own call, so a stored per-skill value never enters it; the hub's .env still does."""
+    model's own call, so a stored per-skill value never enters it. Of the hub's .env, a plain
+    variable does; a key is named as withheld (H035)."""
     from agents.core.code_tools import CodeExecutionTool
 
-    skill = _skill("weather-tool", ("G20_TOOL_KEY", "G20_OTHER_KEY"))
+    skill = _skill("weather-tool", ("G20_TOOL_KEY", "G20_OTHER_KEY", "G20_REGION"))
     skill_secrets.set_value(skill, "G20_TOOL_KEY", SECRET)
     registry = CodeEnvRegistry()
     tool = CodeExecutionTool(None, sandbox=lambda: None, settings=lambda key, default: default,
-                             environment_registry=registry, environment_source={"G20_OTHER_KEY": "from-hub-env"})
+                             environment_registry=registry, environment_source={"G20_OTHER_KEY": "from-hub-env", "G20_REGION": "north"})
     registry.declare(agent="a", principal="owner", session_id="s1", skill_id="weather-tool",
-                     names=["G20_TOOL_KEY", "G20_OTHER_KEY"])
+                     names=["G20_TOOL_KEY", "G20_OTHER_KEY", "G20_REGION"])
     context, _rev = tool._execution_context(SimpleNamespace(principal="owner", agent="a", session_id="s1"))
     env = (context or {}).get("env", {})
     assert "G20_TOOL_KEY" not in env and SECRET not in json.dumps(env)
-    assert env.get("G20_OTHER_KEY") == "from-hub-env"          # H595 behaviour unchanged
+    assert env == {"G20_REGION": "north"}
+    assert context["withheld_names"] == ["G20_OTHER_KEY"]
     assert "G20_TOOL_KEY" not in os.environ
 
 

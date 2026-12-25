@@ -94,7 +94,20 @@ describe('Integrations panel', () => {
     expect(document.body.textContent).not.toContain(SECRET);
     expect(screen.getByLabelText(/Replace the key for Exa/).value).toBe('');
     fireEvent.click(screen.getByText('remove key'));
+    fireEvent.click(screen.getByText('yes, remove the key'));   // H158: asked once more
     await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url.includes('/search.exa/key'))).toBe(true));
+  });
+
+  it('says why a pasted key was not saved, without the key (H008)', async () => {
+    hub((url, method) => (method === 'PUT'
+      ? { status: 422, body: { error: 'invalid_key', detail: 'the key contains a character that no key has; copy it again, whole and without quotes' } }
+      : { status: 200, body: listing([row({})]) }));
+    const { container } = render(<IntegrationsPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'set up Exa' }));
+    fireEvent.change(screen.getByLabelText(/API key for Exa/), { target: { value: SECRET } });
+    fireEvent.click(screen.getByText('save key'));
+    expect(await screen.findByText(/not saved · the key contains a character that no key has/)).toBeTruthy();
+    expect(container.innerHTML).not.toContain(SECRET);
   });
 
   it('a key set in .env cannot be edited here', async () => {
@@ -158,6 +171,32 @@ describe('Integrations panel', () => {
     const uses = calls.filter((c) => c.url.endsWith('/use'));
     expect(uses[1].body).toEqual({ model: 'deepseek-v4-pro', acknowledge_training: true, confirm_expensive: true });
     expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('tries a model without choosing it: looks first, sends only when asked, and drops the result for another model (H360)', async () => {
+    const trial = (proof) => ({ trial: { provider: 'deepseek', name: 'DeepSeek', model: 'deepseek-v4-pro', host: 'api.deepseek.com',
+      key: { kind: 'key', name: 'DEEPSEEK_API_KEY', hint: '…7788' }, when: 'Chats with every agent except frigga use it.', used: true,
+      data_policy: 'unknown', guards: [{ message: 'how this vendor handles your prompts has not been verified' }],
+      now: { name: 'OpenRouter', model: 'vendor/one' }, proof } });
+    const calls = hub((url, method, body) => (method === 'POST'
+      ? { status: 200, body: trial(body.send ? { ok: true, verdict: 'proven', message: 'DeepSeek answered.' } : null) }
+      : { status: 200, body: listing([DEEPSEEK]) }));
+    render(<IntegrationsPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'manage DeepSeek' }));
+    fireEvent.click(screen.getByRole('button', { name: 'see what choosing DeepSeek would do' }));
+    const seen = await screen.findByRole('group', { name: 'DeepSeek, if you choose it' });
+    expect(seen.textContent).toContain('Chats with every agent except frigga use it.');
+    expect(seen.textContent).toContain('Now OpenRouter (vendor/one) answers there.');
+    expect(seen.textContent).toContain('Choosing it asks you first: how this vendor handles your prompts has not been verified');
+    expect(within(seen).queryByText('proven')).toBeNull();
+    fireEvent.click(within(seen).getByRole('button', { name: 'send one test message to DeepSeek' }));
+    await screen.findByText('proven');
+    const posts = calls.filter((c) => c.method === 'POST');
+    expect(posts.map((c) => [c.url.split('/api/')[1], c.body])).toEqual([
+      ['admin/integrations/model.deepseek/try', { model: 'deepseek-v4-pro', send: false }],
+      ['admin/integrations/model.deepseek/try', { model: 'deepseek-v4-pro', send: true }]]);
+    fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'deepseek-flash' } });
+    expect(screen.queryByRole('group', { name: 'DeepSeek, if you choose it' })).toBeNull();
   });
 
   it('cancel on the consent card sends nothing more', async () => {

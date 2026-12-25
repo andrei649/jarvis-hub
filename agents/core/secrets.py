@@ -14,7 +14,8 @@ Key-derivation story (explicit on purpose):
 2. If the env var is absent, a random 32-byte key is generated on first use and
    persisted to a sibling ``*.key`` file with ``0600`` permissions. This keeps
    local-first deployments working with zero configuration while never leaving
-   secrets in plaintext.
+   secrets in plaintext. The owner can move that key into the computer's keychain
+   (H187, ``agents.core.security.key_places``); the file then says where it is.
 
 Backends:
 
@@ -40,9 +41,11 @@ import os
 import secrets as _secrets
 import stat
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
+from agents.core.env_config import names_secret
 from agents.core.paths import data_path
 
 logger = logging.getLogger("jarvis.secrets")
@@ -50,7 +53,7 @@ logger = logging.getLogger("jarvis.secrets")
 # Serializes key/salt CREATION across threads in this process. `O_CREAT | O_EXCL`
 # already makes it atomic against other processes; this closes the same race for the
 # two worker threads `asyncio.to_thread` hands the backup routes.
-_KEY_MATERIAL_LOCK = threading.Lock()
+_KEY_MATERIAL_LOCK = threading.RLock()
 
 DEFAULT_STORE = data_path("security", "secrets.enc")
 
@@ -68,6 +71,10 @@ except Exception:  # pragma: no cover - exercised only without the dep
     Fernet = None  # type: ignore
     InvalidToken = Exception  # type: ignore
     _HAS_CRYPTOGRAPHY = False
+
+
+#: How long to wait for a key file that another process has created and not filled yet.
+_KEY_WAIT_SECONDS = 2.0
 
 
 class SecretStoreError(Exception):
@@ -98,6 +105,7 @@ class SecretStore:
         self._key_b64 = self._resolve_key(key)
         self._cache: dict[str, str] = {}
         self._loaded = False
+        self._read_error: Optional[OSError] = None
 
     # ── key management ────────────────────────────────────────────
     def _salt_path(self) -> Path:
@@ -110,6 +118,8 @@ class SecretStore:
         """Return a 32-byte urlsafe-base64 key, deriving/persisting as needed."""
         env_key = explicit if explicit is not None else os.environ.get("JARVIS_SECRET_KEY", "")
         if env_key:
+            if names_secret(env_key):           # H272: it would be read as a passphrase
+                raise SecretStoreError("the key of the secret store may not name a stored secret")
             if _looks_like_fernet_key(env_key):
                 return env_key.encode("ascii")
             # Passphrase → stretch over a persisted per-store salt.
@@ -152,32 +162,50 @@ class SecretStore:
             try:
                 fd = os.open(path, flags, 0o600)
             except FileExistsError:
-                return path.read_bytes()
+                return self._written(path)
             try:
                 material = mint()
                 with os.fdopen(fd, "wb") as fh:   # os.write may write short; this may not
                     fd = None                     # fdopen owns it now — no double close
                     fh.write(material)
+            except SecretStoreError:              # there is no key to write (H187): the next try makes the file
+                os.close(fd)
+                fd = None
+                path.unlink(missing_ok=True)
+                raise
             finally:
                 if fd is not None:
                     os.close(fd)
             _chmod_600(path)  # belt and braces: O_EXCL's mode is subject to umask
             return material
 
+    @staticmethod
+    def _written(path: Path) -> bytes:
+        """What another process wrote there. It creates the file first and fills it a moment later, so an
+        empty file is waited for; one that stays empty was left by a start that was cut off."""
+        until = time.monotonic() + _KEY_WAIT_SECONDS
+        while not (material := path.read_bytes()):
+            if time.monotonic() >= until:
+                raise SecretStoreError(f"{path} is empty: the process that made it was cut off before it wrote "
+                                       "the key. Nothing was encrypted with it; remove the file and try again")
+            time.sleep(0.01)
+        return material
+
     def _load_or_create_salt(self) -> bytes:
         return self._read_or_create_atomically(
             self._salt_path(), lambda: _secrets.token_bytes(16))
 
     def _load_or_create_keyfile(self) -> bytes:
+        from agents.core.security import key_places
+
         kp = self._keyfile_path()
         existed = kp.exists()
-        key = self._read_or_create_atomically(
-            kp, lambda: base64.urlsafe_b64encode(_secrets.token_bytes(32)))
+        key = self._read_or_create_atomically(kp, lambda: key_places.new_key(kp))
         if not existed:
             # FP: logs the key file path (kp), not the key bytes; the rule matches the message text.
             # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
             logger.info("Generated new secret-store key at %s (0600)", kp)
-        return key.strip()
+        return key_places.opened(key.strip())
 
     # ── encryption backends ───────────────────────────────────────
     def _encrypt(self, plaintext: str) -> str:
@@ -199,10 +227,10 @@ class SecretStore:
             "ciphertext requires the 'cryptography' package, which is not installed"
         )
 
-    def _fallback_encrypt_bytes(self, data: bytes) -> bytes:
+    def _fallback_encrypt_bytes(self, data: bytes, nonce: bytes | None = None) -> bytes:
         """Pure-Python core: HMAC-SHA256 keystream XOR + HMAC-SHA256 tag → raw blob."""
         key = base64.urlsafe_b64decode(self._key_b64)
-        nonce = _secrets.token_bytes(16)
+        nonce = nonce or _secrets.token_bytes(16)
         keystream = _hmac_keystream(key, nonce, len(data))
         cipher = bytes(a ^ b for a, b in zip(data, keystream))
         tag = hmac.new(key, nonce + cipher, hashlib.sha256).digest()
@@ -236,6 +264,26 @@ class SecretStore:
         """Encrypt a single string value; returns a self-describing token."""
         return self._encrypt(plaintext)
 
+    def encrypt_same(self, plaintext: str) -> str:
+        """:meth:`encrypt_value` whose answer is the same each time for the same text, so that a
+        database can compare two of them (H495). The start value is a MAC of the text in place of
+        a random one, as in AES-SIV: a token says that two texts are equal and nothing else.
+        :meth:`decrypt_value` reads it."""
+        data, key = plaintext.encode("utf-8"), base64.urlsafe_b64decode(self._key_b64)
+        start = hmac.new(key, b"nerva-same-token\0" + data, hashlib.sha256).digest()[:16]
+        if not _HAS_CRYPTOGRAPHY:
+            blob = self._fallback_encrypt_bytes(data, start)
+            return (_FALLBACK_PREFIX + base64.urlsafe_b64encode(blob)).decode("ascii")
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        from cryptography.hazmat.primitives.padding import PKCS7
+
+        # Fernet's own construction: the MAC below covers all of it and is checked before anything is decrypted.
+        # nosemgrep: python.cryptography.security.mode-without-authentication.crypto-mode-without-authentication
+        padder, aes = PKCS7(128).padder(), Cipher(algorithms.AES(key[16:]), modes.CBC(start)).encryptor()
+        body = b"\x80" + bytes(8) + start            # a Fernet token, with no time in it
+        body += aes.update(padder.update(data) + padder.finalize()) + aes.finalize()
+        return base64.urlsafe_b64encode(body + hmac.new(key[:16], body, hashlib.sha256).digest()).decode("ascii")
+
     def decrypt_value(self, token: str) -> str:
         """Inverse of :meth:`encrypt_value`."""
         return self._decrypt(token)
@@ -268,23 +316,31 @@ class SecretStore:
         return (st.st_mtime_ns, st.st_size, st.st_ino)
 
     def _load(self) -> dict[str, str]:
+        # Under the writers' lock: a reader that read the file before a write and put its copy
+        # in the cache during it had that copy written back, a deleted secret included.
+        with _KEY_MATERIAL_LOCK:
+            return self._load_locked()
+
+    def _load_locked(self) -> dict[str, str]:
         # A long-lived store (the secret broker's) sees another instance's write: the
         # cache is kept only while the file is the one it was read from.
         stamp = self._stamp()
         if self._loaded and stamp == getattr(self, "_loaded_stamp", None):
             return self._cache
         self._loaded_stamp = stamp
+        self._read_error = None
         if self.path.exists():
             try:
                 self._cache = json.loads(self.path.read_text(encoding="utf-8"))
             except (json.JSONDecodeError, OSError) as e:
+                self._read_error = e if isinstance(e, OSError) else None
                 # FP: logs the exception, not any stored secret; the rule matches the message text.
                 # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
                 logger.warning("Secret store unreadable (%s); starting empty", e)
                 self._cache = {}
         else:
             self._cache = {}
-        self._loaded = True
+        self._loaded = self._read_error is None    # a file that could not be read is tried again
         return self._cache
 
     def _flush(self) -> None:
@@ -327,10 +383,18 @@ class SecretStore:
         """
         with _KEY_MATERIAL_LOCK:
             self._loaded = False          # discard the cache; another writer may have won
-            store = self._load()
+            store = self._load_locked()
+            if self._read_error is not None:
+                # What the file holds is unknown: a delete that found nothing would be
+                # reported as done, and a write would drop every other secret.
+                raise self._read_error
             changed = apply(store)
             if changed:
-                self._flush()
+                try:
+                    self._flush()
+                except BaseException:
+                    self._loaded = False  # the file still holds what it held before
+                    raise
             return changed
 
     # ── public API ────────────────────────────────────────────────
@@ -356,6 +420,20 @@ class SecretStore:
 
         return self._mutate(_apply)
 
+    def update(self, values: dict[str, str], drop) -> list[str]:
+        """Delete the names in *drop* and store *values* in one write: all of it, or none
+        of it when the write fails. Returns the names that were deleted."""
+        tokens = {name: self._encrypt(value) for name, value in values.items()}
+        gone: list[str] = []
+
+        def _apply(store):
+            gone.extend(name for name in dict.fromkeys(drop) if store.pop(name, None) is not None)
+            store.update(tokens)
+            return bool(gone or tokens)
+
+        self._mutate(_apply)
+        return gone
+
     def names(self) -> list[str]:
         return sorted(self._load().keys())
 
@@ -373,18 +451,16 @@ class SecretStore:
         Returns the number of secrets written. Existing names are skipped
         unless ``overwrite=True``.
         """
-        store = self._load()
-        written = 0
-        for name, value in items.items():
-            if value is None:
-                continue
-            if name in store and not overwrite:
-                continue
-            store[name] = self._encrypt(str(value))
-            written += 1
-        if written:
-            self._flush()
-        return written
+        tokens = {name: self._encrypt(str(value)) for name, value in items.items() if value is not None}
+        written: list[str] = []
+
+        def _apply(store):
+            written.extend(name for name in tokens if overwrite or name not in store)
+            store.update({name: tokens[name] for name in written})
+            return bool(written)
+
+        self._mutate(_apply)
+        return len(written)
 
 
 def _hmac_keystream(key: bytes, nonce: bytes, length: int) -> bytes:

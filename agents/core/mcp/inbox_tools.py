@@ -93,7 +93,9 @@ _NOT_OWNER_PREFIXES = ("ch_", "oai-")
 
 #: The transport's verdict for the request in flight (``routers/mcp.py`` sets it around
 #: ``JarvisMCPServer.handle``). Per task: a concurrent request never sees another's.
-_TRANSPORT_OWNER: ContextVar[bool] = ContextVar("nerva_mcp_transport_owner", default=False)
+_TRANSPORT_OWNER: ContextVar[bool | None] = ContextVar("nerva_mcp_transport_owner", default=None)
+#: H435: who sent the MCP message in flight, as an opaque key (``JarvisMCPServer.handle`` sets it).
+MCP_CALLER: ContextVar[str] = ContextVar("nerva_mcp_caller", default="anonymous")
 
 
 @contextmanager
@@ -108,6 +110,12 @@ def transport_owner(owner: bool) -> Iterator[None]:
 
 def current_transport_owner() -> bool:
     return _TRANSPORT_OWNER.get() is True
+
+
+def transport_guest() -> str | None:
+    """H435: the opaque key of a caller the transport did not take for the owner; None for
+    the owner and for a call made inside the hub, with no transport around it."""
+    return MCP_CALLER.get() if _TRANSPORT_OWNER.get() is False else None
 
 
 class InboxRefusal(Exception):
@@ -643,11 +651,23 @@ def build_orch_backend(get_orch: Callable[[], Any]) -> InboxBackend:
             from agents.core.memory.persistence import load_memory_snapshot
 
             snapshot = await asyncio.to_thread(load_memory_snapshot, session_id)
-            if (not isinstance(snapshot, dict) or snapshot.get("rewound") is True
+            if isinstance(snapshot, dict) and snapshot.get("rewound") is True:
+                # H640: an undone chat is read once the hub's own record of it agrees.
+                try:
+                    snapshot = await asyncio.to_thread(memory._verified_rewind_document, session_id)
+                except Exception:
+                    raise InboxRefusal("conversation is unavailable") from None
+            if (not isinstance(snapshot, dict)
                     or isinstance(snapshot.get("foreign_history"), dict)):
                 raise InboxRefusal("conversation is unavailable")
             turns = snapshot.get("turns") if snapshot.get("session_id") == session_id else []
             turns = turns if isinstance(turns, list) else []
+        if row is not None and turns:
+            from agents.core.session_continuation import current_instance
+            from agents.core.session_transcript import whole_history
+
+            instance = await asyncio.to_thread(current_instance, checkpoints, session_id)
+            turns, _first = await asyncio.to_thread(whole_history, orch, session_id, instance, turns)
         rows = [r for r in (_turn_row(t) for t in turns) if r is not None]
         return {
             "session_id": session_id,

@@ -33,7 +33,6 @@ Included:
 from __future__ import annotations
 
 import contextlib
-import os
 import re
 import sys
 from collections.abc import Mapping
@@ -41,11 +40,12 @@ from pathlib import Path
 
 #: The llm rows that name what answers a turn. Model ids and enum choices only — a
 #: base URL can carry credentials, so ``lm_studio_url``/``ollama_url`` are not listed.
-_MODEL_KEYS = ("backend_type", "default_model", "gemini_model", "claude_model",
+_MODEL_KEYS = ("backend_type", "default_model", "howard_model", "gemini_model", "claude_model",
                "compatible_provider", "compatible_model", "cloud_fallback", "reasoning_effort")
 
 #: Free-text rows that hold a model id: shown only when the value has a model id's shape.
-_MODEL_ID_ROWS = frozenset({("llm", "default_model"), ("llm", "claude_model"), ("llm", "compatible_model")})
+_MODEL_ID_ROWS = frozenset({("llm", "default_model"), ("llm", "howard_model"), ("llm", "claude_model"),
+                            ("llm", "compatible_model")})
 #: No ``@``: a model id never needs one, and with it ``user:pw@host`` or an e-mail
 #: address would pass as an id (review-H009 round 2).
 _MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}")
@@ -116,6 +116,18 @@ def checkout_revision(root: Path) -> str | None:
         if re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", value):
             return value[:12]
     except (OSError, ValueError):
+        return None
+    return None
+
+
+def hud_entry(hud: Path) -> str | None:
+    """Use the content-addressed Vite entry in the same index served by /v2."""
+    try:
+        html = (hud / "index.html").read_text(encoding="utf-8")
+        match = re.search(r'<script type="module"[^>]*\bsrc="\./assets/(index-[\w-]+\.js)"', html, re.ASCII)
+        if match and (hud / "assets" / match[1]).is_file():
+            return match[1]
+    except (OSError, UnicodeError):
         return None
     return None
 
@@ -223,7 +235,11 @@ def _credentials(environ: Mapping[str, str] | None = None) -> dict:
     """Which credential variables are set — the variable *names*, never a value or a
     prefix of one. Provider keys come from the provider profiles; the ``*_API_KEYS``
     multi-account pool is listed only for the providers that pool (provider_probe)."""
-    env = os.environ if environ is None else environ
+    from agents.core.env_config import env_str, in_use
+
+    # The hub's own reader: a key bound to an external secret source counts as set only
+    # while the source supplies it (H254).
+    read = env_str if environ is None else (lambda name: str(in_use(name, environ.get(name)) or ""))
     try:
         from agents.core.llm.provider_probe import POOLED
         from agents.core.llm.providers import list_profiles
@@ -234,7 +250,7 @@ def _credentials(environ: Mapping[str, str] | None = None) -> dict:
                                   | {f"{p.auth_env}S" for p in profiles if p.id in POOLED}),
               **{name: sorted(keys) for name, keys in _OTHER_KEYS.items()}}
     names = [n for group in groups.values() for n in group]
-    present = [n for n in names if str(env.get(n, "")).strip()]
+    present = [n for n in names if read(n).strip()]
     return {"set": present, "unset": [n for n in names if n not in present],
             "groups": groups}
 

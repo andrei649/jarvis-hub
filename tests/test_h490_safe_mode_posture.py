@@ -194,8 +194,10 @@ _NUMBERS_NOT_FORCED = {
     # the shipped default is already the loosest value (0 = no cap)
     "llm.daily_cost_cap_usd",
     # sizes, routing thresholds and timeouts of a model call
-    "llm.max_tokens", "llm.deep_max_tokens", "llm.ollama_num_ctx", "llm.hybrid_local_max",
+    "llm.max_tokens", "llm.deep_max_tokens", "llm.ollama_num_ctx", "llm.min_context_tokens", "llm.hybrid_local_max",
     "llm.hybrid_flash_max", "agents.agent_timeout_seconds", "agents.reasoning_timeout_seconds",
+    # how long a reply goes on after its page is gone: the page's own Stop still ends it
+    "channels.web_detached_seconds",
     # the conversation's own history, its compression and the owner's backups
     "memory.max_turns", "memory.auto_archive_days", "memory.context_window",
     "memory.compression_max_tokens", "memory.compression_keep_first",
@@ -218,6 +220,11 @@ _NUMBERS_NOT_FORCED = {
     # send in safe mode because outbound sends are disabled there.
     "sessions.idle_minutes", "sessions.daily_hour", "sessions.store_max_age_days",
     "sessions.stall_seconds",
+    # H061: two bounds on running turns, each read back into its range; neither is a permission.
+    "sessions.max_concurrent_sessions", "sessions.stale_turn_seconds",
+    # H065: when an unanswered request expires. An expired one does not run and can no longer
+    # be approved; 0 or an unreadable value lets it wait, so no value approves anything.
+    "autonomy.approval_expiry_minutes",
     # the size and cadence of one review (how many a day is forced)
     "learning.review_max_tokens", "learning.review_every_n", "learning.review_idle_gap_s",
     "learning.review_max_facts",
@@ -265,8 +272,13 @@ def test_every_seeded_number_is_forced_or_reviewed():
 
 
 #: Raw reads of a forced key that are reviewed: what the selected product posture
-#: forces, listed beside a settings reset, reads the stored choice on purpose.
-_REVIEWED_RAW_READS = {("agents/core/settings_db.py", "product.posture")}
+#: forces, listed beside a settings reset, reads the stored choice on purpose. So does a
+#: shared profile, which is what the owner chose and not what safe mode runs today, and the
+#: words that tell whether the owner or safe mode holds the cloud off.
+_REVIEWED_RAW_READS = {
+    ("agents/core/settings_db.py", "product.posture"), ("agents/core/llm/selection_proof.py", "llm.cloud_fallback"),
+    *(("agents/core/profile_bundle.py", key) for key in (
+        "product.posture", "ambient.enabled", "acquisition.enabled", "learning.review_daily_budget"))}
 
 
 _SCOPES = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)
@@ -424,7 +436,7 @@ def test_no_plugin_is_built_in_safe_mode(monkeypatch):
 
     loads = []
     monkeypatch.setattr(env_provenance, "load_hub_env", lambda: loads.append(1))
-    fake = SimpleNamespace(plugin_manager=MagicMock())
+    fake = SimpleNamespace(plugin_manager=MagicMock(), _runtime_settings={"llm.tool_loop_enabled": True})
     Orchestrator._build_plugins(fake)
     fake.plugin_manager.build.assert_called_once_with(fake)
     assert loads == [] and safe_mode.status()["skipped"] == []

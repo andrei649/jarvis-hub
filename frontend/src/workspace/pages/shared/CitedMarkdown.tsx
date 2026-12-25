@@ -18,6 +18,7 @@ import React, { useMemo } from 'react';
 import { Markdown } from '../../../markdown';
 import type { Citation } from '../../api/types';
 import { useI18n } from '../../i18n';
+import { fromScan } from './sourceLine';
 
 const MARKER = /\[(\d{1,3})\]/g;
 const LITERAL_TAGS = new Set(['code', 'pre']);
@@ -97,15 +98,18 @@ export interface CitedMarkdownProps {
 export function CitedMarkdown({ text, citations, onCite, breaks = false, headingOffset = 0, className }: CitedMarkdownProps) {
   const { t } = useI18n();
   const byNumber = useMemo(() => new Map(citations.map((c) => [c.n, c])), [citations]);
-  const chip: ChipRenderer = (citation, key, lead) => (
-    <button
-      key={key} type="button" className={lead ? 'ws-cite ws-cite--lead' : 'ws-cite'} title={citation.title}
-      aria-label={citation.title ? t('source.chip', { n: String(citation.n), title: citation.title }) : t('source.title', { n: String(citation.n) })}
-      onClick={() => onCite(citation)}
-    >
-      {citation.n}
-    </button>
-  );
+  const chip: ChipRenderer = (citation, key, lead) => {
+    const title = fromScan(citation) ? `${citation.title}. ${t('source.scan')}` : citation.title;
+    return (
+      <button
+        key={key} type="button" className={lead ? 'ws-cite ws-cite--lead' : 'ws-cite'} title={title}
+        aria-label={title ? t('source.chip', { n: String(citation.n), title }) : t('source.title', { n: String(citation.n) })}
+        onClick={() => onCite(citation)}
+      >
+        {citation.n}
+      </button>
+    );
+  };
   // Markdown is a pure function of its props (no hooks), so its element tree can be decorated.
   const ctx: DecorateContext = { byNumber, chip, headingOffset, tableLabel: t('common.tableScroll') };
   return <>{decorate(Markdown({ text, breaks, className: ['md ws-md', className].filter(Boolean).join(' ') }), ctx, 'm')}</>;
@@ -125,6 +129,7 @@ export function SourcesList({ citations, onCite }: { citations: Citation[]; onCi
               <span className="ws-cite ws-cite--static" aria-hidden="true">{c.n}</span>
               <span className="ws-source__title">{c.title}</span>
               {c.page !== null && c.page !== undefined && <span className="ws-source__page">{t('source.page', { page: String(c.page) })}</span>}
+              {fromScan(c) && <span className="ws-source__scan">{t('source.scan')}</span>}
             </button>
           </li>
         ))}

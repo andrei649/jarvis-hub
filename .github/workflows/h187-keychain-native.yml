@@ -1,0 +1,85 @@
+name: h187-keychain-native
+
+# The key of the encrypted store in the real keychains: the login keychain of a Mac, the Credential Manager of
+# Windows, and GNOME Keyring and `pass` on Linux (agents/core/security/os_keychain.py).
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/h187-keychain-native.yml"
+      - "agents/cli/secrets_keychain.py"
+      - "agents/core/secrets.py"
+      - "agents/core/security/key_places.py"
+      - "agents/core/security/os_keychain.py"
+      - "agents/core/security/secret_sources/command.py"
+      - "tests/test_h187_os_keychain_native.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: h187-keychain-native-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  keychain:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            keychains: "secret-service pass"
+          - os: macos-latest
+            keychains: "macos-keychain"
+          - os: windows-latest
+            keychains: "windows-credentials"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      NERVA_KEYCHAIN_NATIVE: "1"
+      NERVA_KEYCHAINS: ${{ matrix.keychains }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-beta.lock
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install --require-hashes -r requirements-beta.lock
+      - run: pip install --require-hashes -r requirements-dev.lock
+      - name: A keyring and a password store on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends gnome-keyring libsecret-tools dbus pass gnupg
+          gpg --batch --quiet --passphrase '' --quick-gen-key nerva-test default default never
+          pass init nerva-test
+      - name: The real keychains keep the key and give it back
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            dbus-run-session -- bash -c "printf test | gnome-keyring-daemon --unlock --components=secrets > /dev/null; $RUN"
+          else
+            eval "$RUN"
+          fi
+        env:
+          JARVIS_TESTING: "1"
+          RUN: >-
+            python -m pytest tests/test_h187_os_keychain_native.py -v --tb=short --timeout=180
+            --junitxml=h187-native-junit.xml
+      - name: Require that every case ran here
+        run: |
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          root = ET.parse('h187-native-junit.xml').getroot()
+          suite = root if root.tag == 'testsuite' else root.find('testsuite')
+          counts = {key: int(suite.get(key, '-1')) for key in ('tests', 'failures', 'errors', 'skipped')}
+          print('H187 native JUnit:', counts)
+          assert counts['tests'] == 1 + len(os.environ['NERVA_KEYCHAINS'].split())
+          assert all(counts[key] == 0 for key in ('failures', 'errors', 'skipped'))
+          PY

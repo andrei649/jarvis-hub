@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from agents.core import secrets as secret_module
+from agents.core.env_config import names_secret
 
 from . import store_windows as _win_store
 from .packages import ProviderPackageError, ProviderRecord, _locks_available, _secure_root, fcntl
@@ -365,6 +366,8 @@ class ProviderCredentialStore:
 
     def put(self, binding, value):
         _key(value)
+        if names_secret(value):             # H272: it is sent as it is kept
+            raise ProviderPackageError("a host credential is the value, not the name of a stored secret")
         with self._locked():
             if binding.auth_type == "none":
                 raise ProviderPackageError("provider does not accept host credentials")

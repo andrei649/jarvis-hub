@@ -9,7 +9,8 @@ default-off: it refuses ``model_pull_disabled`` until ``JARVIS_MODEL_PULL`` is
 set, and when it is on the pull crosses the O27 unified action facade
 (``action:model.pull``) with the Action Kernel as its authorizer — the router
 holds no authority of its own. Kernel refusals answer 403 so the HUD's failure
-sink records them; a QUEUE answers 202 with the approval card.
+sink records them; a QUEUE puts one card in the approval queue and answers 202 with
+its ``task_id``, and the download starts when the owner accepts it there.
 """
 
 from __future__ import annotations
@@ -26,10 +27,12 @@ _service = None
 
 
 def _ollama_url() -> str:
+    """The Ollama the hub's router talks to: the environment's address before the saved one."""
     from agents.core import settings_db
+    from agents.core.env_config import env_str
     from agents.core.llm.model_setup import DEFAULT_OLLAMA_URL
 
-    value = settings_db.get_value("llm", "ollama_url", DEFAULT_OLLAMA_URL)
+    value = env_str("JARVIS_OLLAMA_URL") or settings_db.get_value("llm", "ollama_url", DEFAULT_OLLAMA_URL)
     return str(value or "").strip() or DEFAULT_OLLAMA_URL
 
 
@@ -57,6 +60,36 @@ def _enabled() -> bool:
     return env_flag(MODEL_PULL_ENV)
 
 
+def switched_off() -> str | None:
+    """Which of the switches a pull needs is off, or None: an accepted card reads them again."""
+    from agents.core.capability_actions import UNIFIED_ACTION_ENV
+    from agents.core.env_config import env_flag
+    from agents.core.kernel import kernel_enabled
+
+    if not _enabled():
+        return "model_pull_disabled"
+    if not env_flag(UNIFIED_ACTION_ENV):
+        return "unified_action_api_disabled"
+    return None if kernel_enabled() else "action_kernel_disabled"
+
+
+async def _ask_owner(service, model: str) -> dict:
+    """The kernel wants a person to decide. A pull that cannot start gets no card."""
+    from agents.core.app_state import get_orch
+    from agents.core.llm.model_setup import request_approval
+
+    url, max_bytes = service.ollama_url(), service.max_bytes()
+    settled = await service.nothing_to_pull(model, url, max_bytes)
+    if settled is not None:
+        return {"status": "completed" if settled.get("ok") else "failed",
+                "ok": bool(settled.get("ok")), "reason": settled.get("reason", ""), "output": settled}
+    asked = request_approval(get_orch(), model=model, url=url, max_bytes=max_bytes)
+    if "pending" in asked:
+        return {"status": "queued", "task_id": asked["pending"]}
+    return {"status": "failed", "reason": asked["refused"],
+            **({"task_id": asked["task_id"]} if "task_id" in asked else {})}
+
+
 def _build_api(service):
     """Request-scoped facade: the kernel hook is the authorizer, never the router."""
     from agents.core.app_state import get_orch
@@ -82,8 +115,12 @@ class ModelPullBody(BaseModel):
 @router.get("/api/onboarding/model-plan", dependencies=[Depends(user_guard)])
 async def model_plan():
     """Hardware → tier → model, Ollama presence, and the current pull job."""
-    service = _get_service()
-    return nocache_json(await service.plan(enabled=_enabled()))
+    from agents.core.app_state import get_orch
+    from agents.core.llm.model_setup import waiting_pull
+
+    plan = await _get_service().plan(enabled=_enabled())
+    plan["pull"]["waiting"] = waiting_pull(get_orch())
+    return nocache_json(plan)
 
 
 @router.post("/api/onboarding/model-pull", dependencies=[Depends(user_guard)])
@@ -125,11 +162,16 @@ async def model_pull(body: ModelPullBody):
     }
     if result.card is not None:
         payload["card"] = result.card
-    if result.status == "refused":
+    if result.status == "queued":
+        payload.update(await _ask_owner(service, model))
+    status = payload["status"]
+    if status == "refused":
         code = 403
-    elif result.status == "queued":
+    elif status == "queued":
         code = 202
-    elif result.status in ("disabled", "completed"):
+    elif status == "failed" and result.status == "queued":
+        code = 409      # nothing was asked and nothing was downloaded; ``reason`` says why
+    elif status in ("disabled", "completed"):
         code = 200
     else:
         code = 500

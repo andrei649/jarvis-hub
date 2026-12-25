@@ -28,6 +28,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
+from . import outbound
 from .observability.egress_monitor import EGRESS_MONITOR, request_port
 from .resilience import CircuitBreaker, get_circuit_breaker
 
@@ -75,6 +76,26 @@ _clients: dict[str, "PluginHTTPClient"] = {}
 
 class PluginEgressError(PermissionError):
     """A plugin HTTP request violated its manifest's network policy (F-07)."""
+
+
+class EndedKeyRefused(PluginEgressError):
+    """The request carried a key that has ended (H254). The service did not fail, so the
+    circuit breaker does not count it: the next key must not find the breaker open."""
+
+
+def name_lookup_failed(exc: BaseException) -> bool:
+    """Whether a refusal only says that the name could not be looked up: a network fault."""
+    said = str(exc)
+    return "DNS resolution failed" in said or "empty DNS answer" in said
+
+
+def _stopped_here(exc: Exception) -> bool:
+    """A rule of this hub, or an ended key, stopped the request: the service did not fail. Counted
+    by the breaker, it would make later requests look like a busy service (D24)."""
+    if isinstance(exc, EndedKeyRefused):
+        return True
+    return (isinstance(exc, PluginEgressError) and not name_lookup_failed(exc)
+            and "redirect cap" not in str(exc))
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,8 +202,8 @@ def _record_egress(plugin: str, host: str, method: str, *, allowed: bool, local:
 
 
 #: The owner's extra TLS trust anchor. Every client below is built ``trust_env=False``
-#: (so a hostile environment cannot silently redirect egress through a proxy nobody
-#: chose), and therefore verifies against certifi alone — which means that behind a
+#: (httpx reads no proxy and no certificate file on its own; the way out is ``outbound.py``'s,
+#: H281), and therefore verifies against certifi alone — which means that behind a
 #: TLS-inspecting proxy or a private CA every outbound call fails, the search backend
 #: swallows the error, and ``web_search`` answers ``count: 0``: indistinguishable from
 #: "nothing found". ``tls_verify`` names the missing root instead; it lives in
@@ -297,6 +318,11 @@ class PluginHTTPClient:
             )
         return _clients[plugin_name]
 
+    def use_transport(self, factory: Callable[[PinnedTarget], httpx.AsyncBaseTransport]) -> None:
+        """Dial through *factory* from the next connection on (H101: the owner's proxy for one
+        plugin). The egress policy, the address check and the ledger stay in front of it."""
+        self._transport_factory = factory
+
     # ── Underlying httpx client ────────────────────────────────────
 
     def _get_client(self) -> httpx.AsyncClient:
@@ -308,6 +334,24 @@ class PluginHTTPClient:
                 verify=tls_verify(),
             )
         return self._client
+
+    async def _refuse_removed_key(self, request: httpx.Request) -> None:
+        """H372: a model provider's key that the owner removed leaves with no plugin either
+        (cloud images and video, the cloud-LLM fallback), whatever still names it."""
+        from agents.core.llm.key_pools import refuse_removed_key
+
+        refuse_removed_key(self.plugin_name, request)
+
+    async def _note_key_outcome(self, response: httpx.Response) -> None:
+        """H372: a provider that refuses a model key refused it for every feature, so the key
+        rests in its pool and the next request takes another one."""
+        from agents.core.llm.key_pools import note_outcome, read_refusal
+
+        try:
+            await read_refusal(response)
+            note_outcome(self.plugin_name, response)
+        except Exception as exc:  # noqa: BLE001 — the plugin still gets its answer
+            logger.warning("a provider's answer could not be noted in its pool (type=%s)", type(exc).__name__)
 
     # ── Egress policy (F-07) ───────────────────────────────────────
     def _manifest_mode(self, url: str) -> str:
@@ -447,6 +491,14 @@ class PluginHTTPClient:
 
             resolver = self._resolver or resolve_and_validate
             ips, error = await asyncio.to_thread(resolver, host, mode=mode)
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            if error and mode == "public" and name_lookup_failed(PluginEgressError(error)) and outbound.takes_unknown(
+                    host, port, parsed.scheme):
+                # H281: only the owner's proxy knows this name, and it is what connects to it.
+                self._enforce_kernel(method, url, host)
+                _record_egress(self.plugin_name, host, method, allowed=True, local=False, url=url)
+                return PinnedTarget(logical_url=url, dial_url=url, host_header=parsed.netloc.rpartition("@")[2],
+                                    sni_hostname=host, pool_key=(parsed.scheme, "", port, host))
             if error or not ips:
                 raise PluginEgressError(f"egress blocked: {error or 'empty DNS answer'}")
             normalized_ips = []
@@ -458,7 +510,6 @@ class PluginHTTPClient:
                     )
                 normalized_ips.append(validated[0])
             literal_ip = normalized_ips[0]
-            port = parsed.port or (443 if parsed.scheme == "https" else 80)
             ip_host = f"[{literal_ip}]" if ":" in literal_ip else literal_ip
             netloc = f"{ip_host}:{port}" if parsed.port else ip_host
             dial_url = parsed._replace(netloc=netloc).geturl()
@@ -475,16 +526,27 @@ class PluginHTTPClient:
             self._enforce_kernel(method, url, host)
         except PluginEgressError as exc:
             _record_egress(self.plugin_name, host, method, allowed=False,
-                           local=mode == "lan" if 'mode' in locals() else False,
+                           local=await self._is_local(mode, host) if 'mode' in locals() else False,
                            reason=str(exc), url=url)
             raise
-        _record_egress(self.plugin_name, host, method, allowed=True, local=mode == "lan", url=url)
+        _record_egress(self.plugin_name, host, method, allowed=True, local=await self._is_local(mode, host), url=url)
         return target
+
+    @staticmethod
+    async def _is_local(mode: str, host: str) -> bool:
+        """Whether the ledger counts this request as staying here. An address the owner typed
+        (``owner``) can be this computer, the network or the internet, so the host decides."""
+        if mode == "owner":
+            return await asyncio.to_thread(_host_is_local_cached, host)
+        return mode == "lan"
 
     def _pinned_client(self, target: PinnedTarget) -> httpx.AsyncClient:
         client = self._pinned_clients.get(target.pool_key)
         if client is None or client.is_closed:
             transport = self._transport_factory(target) if self._transport_factory else None
+            trust = self._verify_override
+            if transport is None and outbound.policy().declared:
+                transport = outbound.transport(verify=trust)
             client = httpx.AsyncClient(
                 timeout=self.timeouts.to_httpx_timeout(),
                 follow_redirects=False,
@@ -492,12 +554,12 @@ class PluginHTTPClient:
                 # Request hooks run after httpx auth/cookie processors and immediately
                 # before the pinned transport. A caller or pooled jar cannot reattach
                 # credentials after a cross-origin redirect is sanitized here.
-                event_hooks={"request": [self._sanitize_cross_origin_request]},
+                event_hooks={"request": [self._sanitize_cross_origin_request, self._refuse_ended_key,
+                                         self._refuse_removed_key],
+                             "response": [self._note_key_outcome]},
                 # An injected transport decides its own TLS (that is what makes the
                 # SSRF tests hermetic); only a real dial consults the trust store.
-                **({} if transport is not None else {
-                    "verify": self._verify_override if self._verify_override is not None
-                    else tls_verify()}),
+                **({} if transport is not None else {"verify": tls_verify() if trust is None else trust}),
                 transport=transport,
             )
             self._pinned_clients[target.pool_key] = client
@@ -528,6 +590,23 @@ class PluginHTTPClient:
     def _cross_origin(left: str, right: str) -> bool:
         a, b = urlparse(left), urlparse(right)
         return (a.scheme, a.hostname, a.port) != (b.scheme, b.hostname, b.port)
+
+    async def _refuse_ended_key(self, request: httpx.Request) -> None:
+        """H254 — a key its external secret source has ended does not leave, even from a
+        plugin that was built while it was still good. A request hook of every pinned client,
+        so it sees the request as it was built: address, headers and body, and each
+        redirect's own."""
+        from .security.secret_sources import leases
+
+        def stop(name: str) -> None:
+            # _prepare_target recorded the attempt; this row says that it was stopped.
+            reason = leases.refusal(name)
+            _record_egress(self.plugin_name, str(request.extensions.get("sni_hostname") or request.url.host),
+                           request.method, allowed=False, local=_host_is_local(request.url.host),
+                           reason=reason, url=str(request.url))
+            raise EndedKeyRefused(f"egress blocked: {reason}")
+
+        await leases.check_request(request, stop)
 
     async def _request_pinned(self, method: str, url: str, **kwargs) -> httpx.Response:
         follow_redirects = bool(kwargs.pop("follow_redirects", False))
@@ -589,8 +668,9 @@ class PluginHTTPClient:
             resp = await self._request_pinned(method, url, **kwargs)
             self.circuit_breaker.record_success()
             return resp
-        except Exception:
-            self.circuit_breaker.record_failure()
+        except Exception as exc:
+            if not _stopped_here(exc):
+                self.circuit_breaker.record_failure()
             raise
 
     async def get(self, url: str, **kwargs) -> httpx.Response:
@@ -624,8 +704,9 @@ class PluginHTTPClient:
             resp = await self._request_pinned(method, url, **kwargs)
             self.circuit_breaker.record_success()
             return resp
-        except Exception:
-            self.circuit_breaker.record_failure()
+        except Exception as exc:
+            if not _stopped_here(exc):
+                self.circuit_breaker.record_failure()
             raise
 
     @asynccontextmanager

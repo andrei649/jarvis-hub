@@ -11,14 +11,23 @@ offered (see "Apply" below).
   tracked files, and whether this process can restart itself.
 * **Fetch** (:func:`start_fetch`): one ``git fetch`` of the tracked upstream's remote, run
   in the background with a timeout; its output lines (with any ``user:password@`` in a URL
-  removed) are kept as an action log the HUD polls (:func:`action`). One action at a time.
+  removed) are kept as an action log the HUD follows (:func:`snapshot`). One action at a time.
 * **Restart** (:func:`restart`): the hub's own restart (``hub_restart``, installed by
   ``serve.py``: a same-pid re-exec on POSIX, the service manager's relaunch on Windows). A
   hub started another way cannot restart itself; that is said, never faked. A staged
   backup restore is applied by that restart, as it is by any start. No approval card stands
   behind this restart, so it reads the stops itself (:func:`restart_halt`, H084): it is
   refused while the emergency stop or a kill-switch halt of every agent or of the owner's
-  actions is engaged, the stops that hold the chat ``/restart`` card.
+  actions is engaged, the stops that hold the chat ``/restart`` card. The HUD's request
+  passes a *gate* too: the Action Kernel's verdict (:mod:`agents.core.hub_restart_request`).
+
+**The log goes on through the restart** (H160). An action that stops the hub is not over when
+the hub stops: a restart is written to ``update/action.json`` before the stop
+(:func:`carry_over`) and the hub that starts next takes it up again under the same id
+(:func:`resume_after_restart`), adds what it sees and ends it only once ``/readyz`` answers
+ready. An update or a rollback is carried by its receipt instead
+(``hub_update_apply.on_boot`` calls :func:`adopt`). :func:`view` is what the HUD reads: an
+action whose hub is stopping still reads as running there.
 
 **Apply** — pulling and running new code is host execution and irreversible in the sense
 that the code that runs next is not the code that approved it. H624 adds it in
@@ -46,9 +55,13 @@ import threading
 import time
 import uuid
 from collections import deque
-from contextlib import suppress
+from collections.abc import Callable
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
+from urllib.request import getproxies
+
+from agents.core.env_config import env_str
 
 logger = logging.getLogger("jarvis.hub_update")
 
@@ -57,6 +70,12 @@ FETCH_TIMEOUT_S = 120
 MAX_LOG_LINES = 200
 MAX_LINE_CHARS = 400
 MAX_ACTIONS = 8
+#: H160 — a finished action is offered to a page that opens later for this long.
+RECENT_S = 900
+#: H160 — how long the hub that starts after a restart may take until ``/readyz`` is ready,
+#: and how long after the stop a start still counts as that restart's own.
+READY_WAIT_S = 180.0
+CARRY_MAX_S = 600.0
 RESTART_CONFIRM = "restart"
 RESTART_DELAY_S = 0.5
 _FETCH_STATE_NAME = "nerva-update-fetch.json"
@@ -64,6 +83,9 @@ _FETCH_STATE_NAME = "nerva-update-fetch.json"
 _LOCK = threading.Lock()
 _ACTIONS: dict[str, dict] = {}
 _ORDER: deque[str] = deque()
+_VERSION = 0
+_STOPPING = False
+_ACTION_ID = re.compile(r"[0-9a-f]{16}")
 #: Review m2: the userinfo runs to the LAST '@' before the host (a password may hold '@'),
 #: and a URL's query string (where tokens travel) is dropped whole.
 _USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s?#]*@")
@@ -147,23 +169,190 @@ def _read_fetch_state() -> dict[str, Any] | None:
     return data
 
 
+#: The git this process runs: the one on the PATH, or another of this computer once that one
+#: turned out not to start (H695).
+_GIT_PROGRAM = {"path": "git", "looked": ""}
+
+
+def other_git() -> bool:
+    """Look once for a git that runs, after one failed (H695): on Windows the launcher on the
+    PATH outlives the program behind it. True when another one is used from here on, and the
+    command that failed never ran, so it can be run again."""
+    if _GIT_PROGRAM["looked"]:
+        return False
+    from scripts import update_repair
+
+    found = update_repair.find_git()
+    _GIT_PROGRAM["looked"] = found or "none"
+    if found is None or found == "git":
+        return False
+    logger.warning("the git on the PATH does not run; using another one of this computer")
+    _GIT_PROGRAM["path"] = found
+    return True
+
+
 def _git_argv(*args: str) -> list[str]:
-    return ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+    return [_GIT_PROGRAM["path"], "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
             "-c", "core.pager=cat", "-c", "protocol.ext.allow=never", "--no-pager", *args]
 
 
-def _git_env() -> dict[str, str]:
-    from agents.core.env_config import env_str
+#: git reaches no other computer with these: it works on the files that are here.
+_STAY_HERE = {"GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1"}
+#: What says how Nerva gets out (docs/PROXY.md); a ``.env`` file can be the only place that does.
+_WAY_OUT = ("JARVIS_PROXY", "JARVIS_NO_PROXY", "JARVIS_PROXY_RESOLVES", "JARVIS_CA_BUNDLE", "SSL_CERT_FILE",
+            "no_proxy", "NO_PROXY")
+#: The proxy of every program, in the order it counts for pip and ``git fetch``. A file of Nerva can name it too.
+_EVERY_PROGRAM = ("https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")
+_ENV_LINE = re.compile(r"(?m)^[ \t]*(?:export[ \t]+)?'?([A-Za-z_]+)'?[ \t]*=[ \t]*(.*?)[ \t\r]*$")
 
+
+class NoWayOut(RuntimeError):
+    """Nothing may go to the network as things are. The text says why and what to do."""
+
+
+def _plain_env() -> dict[str, str]:
     env = {k: v for k in _GIT_ENV_KEEP if (v := env_str(k))}
     env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": "", "LC_ALL": "C"})
     return env
 
 
+def _git_env() -> dict[str, str]:
+    """The environment of git, with the declared way out (H281). That needs modules and packages an
+    update that was cut off may have damaged; git then still puts the files right (H695), and may
+    not go to the network: around the declared proxy is no way out."""
+    env = _plain_env()
+    try:
+        from agents.core.security import program_door
+
+        return program_door.environment(env, "update") or env
+    except Exception as exc:  # noqa: BLE001 — whatever is damaged there, git has to work here
+        logger.debug("the declared way out does not load (%s): git stays on this computer", type(exc).__name__)
+    return {**{k: v for k, v in env.items() if not k.lower().endswith("_proxy")}, **_STAY_HERE}
+
+
+def _way_in_the_files() -> dict[str, str]:
+    """What the hub's ``.env`` files, or an administrator's pin, say of :data:`_WAY_OUT`, for a
+    process that has not loaded them. The package that reads the files may be the missing one:
+    plain ``NAME=value`` lines count then. A proxy of :data:`_EVERY_PROGRAM` that only a file names is
+    one that only Nerva was told."""
+    from agents.core import env_alias, env_provenance
+
+    asked = (*_WAY_OUT, *_EVERY_PROGRAM)
+    found = {name: value for name in asked if (value := env_provenance.hub_value(name))}
+    for _layer, label, path in [] if env_provenance.dotenv_disabled() else env_provenance.hub_env_files(os.environ):
+        if not os.path.lexists(path):
+            continue
+        if _reads_env_files() and (parsed := env_provenance._file_bindings(path)) is not None:
+            _one_answer(env_provenance._layer_fold(parsed[1] or (), {}).refused, label, path)
+            continue
+        try:
+            if not path.is_file():
+                raise OSError("not a file")               # a named pipe gives its text only once
+            text = path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError):
+            if "JARVIS_PROXY" in found:
+                continue
+            raise NoWayOut(f"{label} ({path}) cannot be read here, so it is not known whether it names a proxy. Set "
+                           "NERVA_PROXY in the terminal (NERVA_PROXY=direct for none), then run `nerva update repair`") \
+                from None
+        folded = env_alias.fold({name: value.split(" #", 1)[0].strip(" \t\"'") for name, value in _ENV_LINE.findall(text)})
+        _one_answer(folded.refused, label, path)
+        found = {**{name: value for name, value in folded.values.items() if value and name in asked}, **found}
+    named = next((name for name in _EVERY_PROGRAM if name in found), None)
+    if "JARVIS_PROXY" not in found and named is not None and not env_str(named):
+        found["JARVIS_PROXY"] = found[named]
+    return {name: value for name, value in found.items() if name in _WAY_OUT}
+
+
+def _one_answer(refused: tuple[str, ...], label: str, path: Path) -> None:
+    """Both spellings of a variable with different values name no value (RB-2), and that is not "none declared"."""
+    if name := next((name for name in _WAY_OUT if name in refused), None):
+        raise NoWayOut(f"{label} ({path}) sets {name.replace('JARVIS_', 'NERVA_', 1)} and {name} to different values: "
+                       "keep one of them, then run `nerva update repair`")
+
+
+def _reads_env_files() -> bool:
+    try:
+        import dotenv.parser  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+@contextmanager
+def declared_way():
+    """The way out the owner declared holds for what runs in here, also in a process that has not
+    loaded the hub's ``.env`` files: the repair, and the guard before a start. They are not loaded
+    for good, because the start that follows loads them itself."""
+    from agents.core import env_provenance
+
+    before: dict[str, str | None] = {}
+    try:
+        if env_provenance._HUB_LOADED is None or not _reads_env_files():
+            try:
+                found = _way_in_the_files()
+            except NoWayOut:
+                raise
+            except Exception as exc:  # noqa: BLE001 — a damaged file of Nerva: unknown is not "none declared"
+                raise NoWayOut(f"what says how Nerva goes out cannot be read ({type(exc).__name__}): run "
+                               "`python scripts/update_repair.py --files`") from None
+            before = {name: env_str(name) or None for name in found}
+            os.environ.update(found)
+        yield
+    finally:
+        for name, value in before.items():
+            os.environ.pop(name, None)
+            if value is not None:
+                os.environ.update({name: value})
+
+
+def way_out_env(instead: str) -> dict[str, str]:
+    """The environment of what has to reach another computer: pip, and ``git fetch``. While the part
+    that gives programs the declared way out is itself damaged, they get the proxy this computer
+    declares for every program, or none when it declares none. A proxy that only Nerva was told is
+    given to no program (H281): :class:`NoWayOut` then says so, with what to do *instead*."""
+    env = _git_env()
+    if "GIT_ALLOW_PROTOCOL" not in env:
+        return env
+    env, own = _plain_env(), env_str("JARVIS_PROXY").strip()
+    if own.lower() == "direct":
+        env = {**{k: v for k, v in env.items() if not k.lower().endswith("_proxy")}, "NO_PROXY": "*", "no_proxy": "*"}
+    elif own:
+        raise NoWayOut("NERVA_PROXY names a proxy, or a proxy is named only in Nerva's .env file, and the part of Nerva that "
+                       f"lets programs use it does not load. {instead}")
+    else:
+        # the system's own settings on macOS and Windows too, where an address can lack its scheme
+        env.update({f"{kind}_proxy": value if "://" in value or kind == "no" else f"http://{value}"
+                    for kind, value in getproxies().items() if value and kind in ("http", "https", "all", "no")})
+    try:
+        from agents.core import tls_trust
+
+        if bundle := tls_trust.program_bundle():
+            env.update(PIP_CERT=str(bundle), GIT_SSL_CAINFO=str(bundle))
+    except Exception as exc:  # noqa: BLE001 — they then trust their own list, and say so when that is too little
+        logger.warning("the certificates in NERVA_CA_BUNDLE cannot be handed on (%s)", type(exc).__name__)
+    return env
+
+
 def _git(*args: str, timeout: float = GIT_TIMEOUT_S) -> tuple[int, str, str]:
+    done = _git_once(*args, timeout=timeout)
+    return _git_once(*args, timeout=timeout) if done[0] not in (0, 124, 125) and other_git() else done
+
+
+def _git_once(*args: str, timeout: float = GIT_TIMEOUT_S) -> tuple[int, str, str]:
+    try:
+        if args[0] == "fetch":
+            with declared_way():
+                return _git_run(way_out_env("`nerva update repair` names what is damaged"), *args, timeout=timeout)
+        return _git_run(_git_env(), *args, timeout=timeout)
+    except NoWayOut as exc:
+        return 125, "", str(exc)
+
+
+def _git_run(env: dict[str, str], *args: str, timeout: float) -> tuple[int, str, str]:
     try:
         done = subprocess.run(_git_argv(*args), cwd=repo_root(), capture_output=True, text=True,  # nosec B603 B607
-                              timeout=timeout, env=_git_env(), check=False)
+                              timeout=timeout, env=env, check=False)
     except FileNotFoundError:
         return 127, "", "git is not installed"
     except subprocess.TimeoutExpired:
@@ -228,7 +417,7 @@ def check() -> dict:
         reasons.append("no trusted signature key or pinned commit is configured, so no commit can be "
                        "verified: pin one first (`nerva update trust`), or update by hand (docs/UPGRADE.md)")
     in_flight = hub_update_apply.current()
-    body["in_progress"] = hub_update_apply._public(in_flight) if in_flight else None
+    body["in_progress"] = hub_update_apply._in_progress(in_flight) if in_flight else None
     last = hub_update_apply.receipts(1)
     body["last_receipt"] = hub_update_apply._public(last[-1]) if last else None
     if in_flight:
@@ -285,26 +474,50 @@ def check() -> dict:
     return body
 
 
-# ── actions (a fetch), polled by the HUD ───────────────────────────────────────
+# ── actions, followed by the HUD ───────────────────────────────────────
+
+def _touch() -> None:
+    """Something a follower shows changed (call with ``_LOCK`` held)."""
+    global _VERSION
+    _VERSION += 1
+
+
+def _register(record: dict) -> None:
+    """Keep *record* as the newest action (call with ``_LOCK`` held)."""
+    _ACTIONS[record["id"]] = record
+    if record["id"] in _ORDER:
+        _ORDER.remove(record["id"])
+    _ORDER.append(record["id"])
+    while len(_ORDER) > MAX_ACTIONS:
+        _ACTIONS.pop(_ORDER.popleft(), None)
+    _touch()
+
+
+def _record(action_id: str, kind: str, started_at: float) -> dict:
+    return {"id": action_id, "kind": kind, "status": "running", "started_at": started_at,
+            "ended_at": None, "lines": [], "dropped": 0, "phase": None, "result": None}
+
 
 def _new_action(kind: str) -> dict | None:
     with _LOCK:
-        if any(a["status"] == "running" for a in _ACTIONS.values()):
+        # An action taken up after a restart only reports; it holds nothing back.
+        if any(a["status"] == "running" and not a.get("adopted") for a in _ACTIONS.values()):
             return None
-        action_id = uuid.uuid4().hex[:16]
-        record = {"id": action_id, "kind": kind, "status": "running", "started_at": time.time(),
-                  "ended_at": None, "lines": [], "result": None}
-        _ACTIONS[action_id] = record
-        _ORDER.append(action_id)
-        while len(_ORDER) > MAX_ACTIONS:
-            _ACTIONS.pop(_ORDER.popleft(), None)
+        record = _record(uuid.uuid4().hex[:16], kind, time.time())
+        _register(record)
         return record
 
 
 def _log(record: dict, line: str) -> None:
+    """Add a line. A full log drops its oldest line and counts it: how an action ended is
+    never the part that is missing."""
     with _LOCK:
-        if len(record["lines"]) < MAX_LOG_LINES:
-            record["lines"].append(clean_line(line))
+        lines = record["lines"]
+        lines.append(clean_line(line))
+        if len(lines) > MAX_LOG_LINES:
+            del lines[0]
+            record["dropped"] = record.get("dropped", 0) + 1
+        _touch()
 
 
 def _finish(record: dict, status: str, result: dict | None = None) -> None:
@@ -312,12 +525,238 @@ def _finish(record: dict, status: str, result: dict | None = None) -> None:
         record["status"] = status
         record["ended_at"] = time.time()
         record["result"] = result
+        crossing = status == "failed" and record.pop("crossing", None)
+        _touch()
+    if crossing:   # it was not stopped after all: the next start has nothing to take up
+        _drop_carried()
+
+
+@contextmanager
+def ends_on_error(record: dict):
+    """An error in the work of *record* ends the action too: its log never waits for good."""
+    try:
+        yield
+    except Exception as exc:
+        _log(record, f"{record['kind']} stopped by an error ({type(exc).__name__}); the server log has the details")
+        _finish(record, "failed", {"result": "error"})
+        raise
+
+
+def note_phase(action_id: Any, phase: str) -> None:
+    """The step an update or a rollback is at, for the page that follows it."""
+    with _LOCK:
+        record = _ACTIONS.get(action_id) if isinstance(action_id, str) else None
+        if record is not None:
+            record["phase"] = phase
+            _touch()
 
 
 def action(action_id: str) -> dict | None:
     with _LOCK:
         record = _ACTIONS.get(action_id)
         return None if record is None else {**record, "lines": list(record["lines"])}
+
+
+def _view(record: dict) -> dict:
+    """*record* as the HUD shows it (call with ``_LOCK`` held). The hub that asked for its own
+    stop has done its part, but the action is not over: it is running until the hub that
+    starts next has said how it went."""
+    out = {**record, "lines": list(record["lines"])}
+    out["reporting"] = bool(out.pop("adopted", None))   # it holds no other action back (_new_action)
+    if out.pop("crossing", None) and record["status"] != "failed":
+        out.update(status="running", phase="restarting", ended_at=None)
+    return out
+
+
+def view(action_id: str) -> dict | None:
+    with _LOCK:
+        record = _ACTIONS.get(action_id)
+        return None if record is None else _view(record)
+
+
+def version() -> int:
+    """Changes with every change :func:`snapshot` could show."""
+    return _VERSION
+
+
+def stop_followers() -> None:
+    """The server drains: the pages following an action are let go (they come back)."""
+    global _STOPPING
+    _STOPPING = True
+
+
+def stopping() -> bool:
+    """Whether this hub is about to stop: a follower gets the last lines and is let go."""
+    from agents.core import hub_restart
+
+    return _STOPPING or hub_restart.requested() is not None
+
+
+def snapshot() -> dict | None:
+    """The action a page should show now: the one under way, else the last one when it ended
+    recently, else None."""
+    with _LOCK:
+        for action_id in reversed(_ORDER):
+            shown = _view(_ACTIONS[action_id])
+            if shown["status"] == "running":
+                return shown
+        if not _ORDER:
+            return None
+        last = _view(_ACTIONS[_ORDER[-1]])
+        return last if time.time() - (last["ended_at"] or 0) < RECENT_S else None
+
+
+# ── an action that goes on in the hub that starts next (H160) ───────────────────
+
+def _carried_file() -> Path:
+    from agents.core.paths import data_root
+
+    return data_root() / "update" / "action.json"
+
+
+def _drop_carried() -> None:
+    with suppress(OSError):
+        _carried_file().unlink(missing_ok=True)
+
+
+def carry_over(record: dict) -> None:
+    """Write *record* down for the hub that starts next, just before this one is asked to
+    stop. A disk that refuses it is said in the log; it never holds the restart."""
+    with _LOCK:
+        record["crossing"] = True
+        row = {"id": record["id"], "kind": record["kind"], "started_at": record["started_at"],
+               "stopped_at": time.time(), "lines": list(record["lines"]), "dropped": record.get("dropped", 0)}
+        _touch()
+    path = _carried_file()
+    tmp = path.with_name(f".action.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(row, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as exc:
+        with suppress(OSError):
+            tmp.unlink()
+        _log(record, f"this log ends here: it could not be kept for the next start ({type(exc).__name__})")
+
+
+def _read_carried() -> dict | None:
+    """The restart the previous hub stopped for, or None; a file that is not one is dropped."""
+    try:
+        row = json.loads(_carried_file().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        row = None
+    numbers = (int, float)
+    if (isinstance(row, dict) and _ACTION_ID.fullmatch(str(row.get("id")))
+            and row.get("kind") == "restart" and isinstance(row.get("lines"), list)
+            and all(isinstance(row.get(key), numbers) and not isinstance(row.get(key), bool)
+                    and 0 <= row[key] < 1e11
+                    for key in ("started_at", "stopped_at"))):
+        return row
+    _drop_carried()
+    return None
+
+
+def adopt(action_id: Any, kind: str, *, lines: Any = (), started_at: Any = None, dropped: Any = 0) -> dict | None:
+    """Take up, in this hub, an action another hub started. It reports and holds nothing back
+    (:func:`_new_action`). None for an id that is not an action's."""
+    if not isinstance(action_id, str) or not _ACTION_ID.fullmatch(action_id):
+        return None
+    record = _record(action_id, kind, started_at if isinstance(started_at, (int, float)) else time.time())
+    kept = [clean_line(line) for line in lines or () if isinstance(line, str)]
+    record["lines"] = kept[-MAX_LOG_LINES:]
+    record["dropped"] = (dropped if type(dropped) is int and dropped > 0 else 0) + len(kept) - len(record["lines"])
+    record["adopted"] = True
+    with _LOCK:
+        _register(record)
+    return record
+
+
+def live(action_id: Any) -> dict | None:
+    """The record of a running action, to log to, or None."""
+    with _LOCK:
+        record = _ACTIONS.get(action_id) if isinstance(action_id, str) else None
+        return record if record is not None and record["status"] == "running" else None
+
+
+def left_to_owner(action_id: Any) -> None:
+    """The action waits for a start the owner makes, and is not running until then. The hub
+    that starts next takes it up again and ends it with the receipt's result."""
+    record = live(action_id)
+    if record is None:
+        return
+    note_phase(action_id, "restart_needed")
+    if record.get("adopted"):   # one of this hub's own is ended by the code that runs it
+        _finish(record, "failed", {"result": "restart_needed"})
+
+
+def settle(action_id: Any, result: str, good: bool) -> None:
+    """End an adopted action with its receipt's result. One of this hub's own is ended by the
+    code that runs it."""
+    record = live(action_id)
+    if record is None or not record.get("adopted"):
+        return
+    _log(record, f"{record['kind']} {result.replace('_', ' ')}")
+    _finish(record, "ok" if good else "failed", {"result": result})
+
+
+def resume_after_restart(probe: Any = None, *, wait: float = READY_WAIT_S, poll: float = 0.5,
+                         sleep: Any = time.sleep, background: bool = True) -> dict | None:
+    """Called once by the hub's start: take up the restart the previous hub stopped for and end
+    it when this hub answers ``/readyz`` ready, or say that it did not."""
+    row = _read_carried()
+    if row is None:
+        return None
+    record = adopt(row["id"], row["kind"], lines=row["lines"], started_at=row["started_at"],
+                   dropped=row.get("dropped"))
+    if record is None:
+        return None
+    from agents import __version__
+
+    away = max(0.0, time.time() - row["stopped_at"])
+    code, commit, _ = _git("rev-parse", "--short=12", "HEAD")
+    _log(record, f"Nerva started again {_span(away)} later: version {__version__}"
+                 + (f", commit {commit}" if code == 0 else ""))
+    if away > CARRY_MAX_S:
+        _log(record, "this start came too long after the stop to be the restart's own: "
+                     "Nerva did not come back by itself")
+        _drop_carried()
+        _finish(record, "failed", {"requested": True, "restarted": False})
+        return record
+    note_phase(record["id"], "starting")
+    if probe is None:
+        from agents.core.hub_update_apply import http_probe
+
+        probe = http_probe
+
+    def _until_ready() -> None:
+        end = time.monotonic() + wait
+        while True:
+            try:
+                ready = bool((probe() or {}).get("ready"))
+            except Exception:  # noqa: BLE001 — not answering yet is "not ready"
+                ready = False
+            if ready or time.monotonic() >= end:
+                break
+            sleep(poll)
+        _log(record, "ready: Nerva is back" if ready else
+             f"Nerva started but did not report ready within {_span(wait)}: `nerva doctor` checks why")
+        _drop_carried()
+        _finish(record, "ok" if ready else "failed", {"requested": True, "restarted": ready})
+
+    if background:
+        threading.Thread(target=_until_ready, name="hub-restart-ready", daemon=True).start()
+    else:
+        _until_ready()
+    return record
+
+
+def _span(seconds: float) -> str:
+    whole = round(seconds)
+    if whole < 120:
+        return f"{whole} s"
+    return f"{whole // 60} min" if whole < 7200 else f"{whole // 3600} h"
 
 
 def _remote_of(upstream: str | None) -> str | None:
@@ -416,68 +855,129 @@ def restart_halt(kill_switch: Any = None) -> str | None:
 
         if estop.is_engaged() is not False:
             return "estop_engaged"
-    except Exception:  # noqa: BLE001 — a stop that cannot be read counts as engaged
-        logger.warning("emergency stop unreadable; the hub's own restart is refused", exc_info=True)
+        _UNREADABLE.pop("emergency stop", None)
+    except Exception as exc:  # noqa: BLE001 — a stop that cannot be read counts as engaged
+        _log_unreadable("emergency stop", exc)
         return "estop_engaged"
+    source = "kill switch" if kill_switch is not None else "kill switch file"
     try:
         switch = kill_switch if kill_switch is not None else _persisted_kill_switch()
         if switch.is_halted(RESTART_HALT_SCOPE) is not False:
             return "kill_switch_engaged"
-    except Exception:  # noqa: BLE001 — as above
-        logger.warning("kill switch unreadable; the hub's own restart is refused", exc_info=True)
+        _UNREADABLE.pop(source, None)
+    except Exception as exc:  # noqa: BLE001 — as above
+        _log_unreadable(source, exc)
         return "kill_switch_engaged"
     return None
 
 
-def _persisted_kill_switch() -> Any:
-    """The kill switch as its own file holds it, for a hub without a live one (H084).
+#: the stops that could not be read, with the kind of fault last logged for each
+_UNREADABLE: dict[str, type] = {}
 
-    The file is read and parsed here, once: the kill switch's own loader reads a file it
-    cannot read or parse as no halt at all, which would let a damaged file release the
-    restart. Only a missing file is no halt; a file that cannot be read (a folder in its
-    place, no permission, bytes that are not UTF-8) or that does not hold a JSON object
-    raises, and :func:`restart_halt` counts that as engaged. The halts it holds are then
-    read by the kill switch's own rule (``KillSwitch.is_halted``), in memory: nothing is
-    written back."""
-    from agents.core.security import capability
 
+def _log_unreadable(source: str, exc: Exception) -> None:
+    """Log a stop that cannot be read once per fault, until it is read as released again: a
+    held rollback reads the stops every few seconds for as long as it is held."""
+    if _UNREADABLE.get(source) is type(exc):
+        return
+    _UNREADABLE[source] = type(exc)
+    logger.warning("%s unreadable; maintenance of this hub is held", source, exc_info=exc)
+
+
+def _saved_halts(path: Path) -> dict:
+    """The halts the kill switch's file holds, by scope (H084).
+
+    Only a missing file is no halt, as in the kill switch's own loader;
+    a file that cannot be read (a folder in its place, no permission, bytes that are not
+    UTF-8) or that does not hold a JSON object raises, and the caller counts that as engaged."""
     try:
-        halts = json.loads(Path(capability.DEFAULT_KILL_PATH).read_bytes().decode("utf-8"))
+        halts = json.loads(path.read_bytes().decode("utf-8"))
     except FileNotFoundError:
-        halts = {}
+        return {}
     if not isinstance(halts, dict):
         raise ValueError("the kill switch's file does not hold a JSON object")
+    return halts
+
+
+def _persisted_kill_switch() -> Any:
+    """The kill switch as its own file holds it, for a hub without a live one (H084). The
+    halts are read by the kill switch's own rule (``KillSwitch.is_halted``), in memory:
+    nothing is written back."""
+    from agents.core.security import capability
+
+    halts = _saved_halts(Path(capability.DEFAULT_KILL_PATH))
     switch = capability.KillSwitch(None)   # in memory only: the file is never written from here
     switch._deserialize(halts)
     return switch
 
 
+def halt_on_disk() -> str | None:
+    """:func:`restart_halt` for the boot guard, before the hub is imported (H084): both stops
+    from their files, with the standard library and ``agents.core.paths`` only. The release
+    that is starting may be one whose modules do not import, and that is a reason to roll it
+    back, never a stop: loading ``estop`` or the security package here would turn their import
+    error into a halt nobody engaged. A stop that cannot be read still counts as engaged.
+    ``serve.py`` repeats this rule (``_fallback_stop``) for a release whose guard, or this
+    module, does not import."""
+    from agents.core import paths
+
+    try:
+        root = paths.install_root()
+        profiles = paths.profiles_root(root)
+        homes = [root, *(profiles.iterdir() if profiles.is_dir() else ())]
+        if any((home / "ESTOP").exists() for home in homes):
+            return "estop_engaged"
+    except Exception as exc:  # noqa: BLE001 — a stop that cannot be read counts as engaged
+        _log_unreadable("emergency stop", exc)
+        return "estop_engaged"
+    try:
+        halts = _saved_halts(paths.data_path("kill_switch.json"))
+    except Exception as exc:  # noqa: BLE001 — as above
+        _log_unreadable("kill switch file", exc)
+        return "kill_switch_engaged"
+    return "kill_switch_engaged" if "global" in halts or RESTART_HALT_SCOPE in halts else None
+
+
 def restart(reason: str = "owner restart from the HUD", *,
-            kill_switch: Any = None) -> tuple[dict | None, str | None]:
+            kill_switch: Any = None, gate: Callable[..., str | None] | None = None,
+            ) -> tuple[dict | None, str | None]:
     """Ask the running hub to restart, shortly after the answer leaves: ``(action, None)``,
     ``(None, "manual")`` when this process cannot restart itself, or ``(None, reason)`` with
     :func:`restart_halt`'s reason while a stop is engaged (H084). The delayed step reads the
-    stops again, so a stop engaged after the answer left still holds the restart."""
+    stops again, so a stop engaged after the answer left still holds the restart.
+
+    *gate* is asked at the same two moments, after the stops: it answers None to let the
+    restart go on, or the reason to refuse it (H160: the Action Kernel's verdict)."""
     from agents.core import hub_restart
 
     if not hub_restart.available():
         return None, "manual"
     held = restart_halt(kill_switch)
+    if held is None and gate is not None:
+        held = gate()
     if held is not None:
         return None, held
     record = _new_action("restart")
     if record is None:
         return None, "action_running"
     _log(record, "restart requested; the hub stops serving, then starts again")
+    if getattr(gate, "note", None):
+        _log(record, gate.note)
 
     def _go() -> None:
         held = restart_halt(kill_switch)
+        if held is None and gate is not None:
+            held = gate(final=True)
         if held is not None:
             logger.warning("hub restart held after it was accepted: %s", held)
             _log(record, f"not restarted: {held}")
             _finish(record, "failed", {"requested": False, "refused": held})
             return
+        _log(record, "stopping: requests in progress finish first")
+        carry_over(record)
         requested = hub_restart.request(reason)
+        if not requested:
+            _log(record, "not restarted: this hub cannot restart itself")
         _finish(record, "ok" if requested else "failed", {"requested": requested})
 
     timer = threading.Timer(RESTART_DELAY_S, _go)
@@ -487,10 +987,16 @@ def restart(reason: str = "owner restart from the HUD", *,
 
 
 def reset_for_tests() -> None:
+    global _STOPPING
+    _STOPPING = False
     with _LOCK:
         _ACTIONS.clear()
         _ORDER.clear()
+        _touch()
+    _UNREADABLE.clear()
 
 
-__all__ = ["RESTART_CONFIRM", "RESTART_HALT_SCOPE", "action", "check", "clean_line", "repo_root", "restart",
-           "restart_halt", "restart_mode", "start_fetch"]
+__all__ = ["RESTART_CONFIRM", "RESTART_HALT_SCOPE", "action", "adopt", "carry_over", "check", "clean_line",
+           "ends_on_error", "halt_on_disk", "left_to_owner", "live", "note_phase", "repo_root", "restart",
+           "restart_halt", "restart_mode", "resume_after_restart", "settle", "snapshot", "start_fetch",
+           "stop_followers", "stopping", "version", "view"]

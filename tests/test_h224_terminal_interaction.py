@@ -121,7 +121,7 @@ def test_ctrl_c_during_a_turn_interrupts_the_callers_own_turn(tmp_path, monkeypa
     repl, hub, _out, err = _repl(tmp_path, monkeypatch, hub, session_id="sess_1")
     _in_flight(repl)
     assert repl.on_ctrl_c("") == "interrupt"
-    assert hub.calls == [("POST", "/chat/interrupt", {"session_id": "sess_1"})]
+    assert hub.calls == [("POST", "/chat/interrupt", {"session_id": "sess_1", "hold": True})]
     assert "stopping the turn" in err.getvalue() and "may still finish" in err.getvalue()
     assert not repl.stopped
 
@@ -149,7 +149,7 @@ def test_the_first_turn_is_named_by_its_turn_id_before_a_session_exists(tmp_path
     repl, hub, _out, _err = _repl(tmp_path, monkeypatch, hub)
     _in_flight(repl, session=None, turn_id="f" * 32)
     repl.on_ctrl_c("")
-    assert hub.calls == [("POST", "/chat/interrupt", {"turn_id": "f" * 32})]
+    assert hub.calls == [("POST", "/chat/interrupt", {"turn_id": "f" * 32, "hold": True})]
 
 
 def test_a_turn_with_no_name_is_not_interrupted_blindly(tmp_path, monkeypatch):
@@ -194,7 +194,7 @@ def test_the_chat_turn_carries_a_turn_id_header_that_ctrl_c_names(tmp_path, monk
     chat_call = next(c for c in hub.calls if c[1] == "/chat")
     stop_call = next(c for c in hub.calls if c[1] == "/chat/interrupt")
     turn_id = chat_call[3]["X-Nerva-Turn-Id"]
-    assert len(turn_id) == 32 and stop_call[2] == {"turn_id": turn_id}
+    assert len(turn_id) == 32 and stop_call[2] == {"turn_id": turn_id, "hold": True}
     assert repl.session_id == "web_new" and repl.inflight is None
 
 
@@ -245,7 +245,7 @@ def test_ctrl_c_after_a_switch_stops_the_turn_that_runs_not_the_new_session(tmp_
     repl.on_ctrl_c("")
     hub.gate.set()
     thread.join(5)
-    assert [c[2] for c in hub.calls if c[1] == "/chat/interrupt"] == [{"session_id": "web_a"}]
+    assert [c[2] for c in hub.calls if c[1] == "/chat/interrupt"] == [{"session_id": "web_a", "hold": True}]
     assert "stopping the turn" in err.getvalue()
 
 
@@ -527,6 +527,25 @@ def test_history_never_keeps_a_secret_looking_line(tmp_path):
     path = tmp_path / "h.jsonl"
     assert not R.append_history(path, "my key is sk-abcdefghijklmnop1234")
     assert R.load_history(path) == []
+
+
+def test_history_keeps_a_line_that_names_a_file(tmp_path):
+    line = "summarise /home/ana/Documents/Facturi/2026-12/factura-raiffeisen.pdf"
+    assert R.append_history(tmp_path / "h.jsonl", line)
+    assert R.load_history(tmp_path / "h.jsonl") == [line]
+
+
+@pytest.mark.parametrize("line", [
+    "unlock --key Vessel-Captain-Anthem4-Meadow-Dove",
+    "mysqldump -pVessel-Captain-Anthem4-Meadow-Dove crm",
+    "curl https://ana:Vessel-Captain-Anthem4-Meadow-Dove@nas.lan/share",
+    "the recovery code for the old laptop: Vessel_Captain_Anthem_Meadow_Dove_44",
+    "curl -T disk.img https://nas.lan/recovery/BitLocker-Recovery-Key-"
+    "367328-984205-982753-388699-670845-451790-189414-238186",
+    "mv note.txt /home/ana/Documents/gmail-app-password-2026-lprrpyhfyeivnjpl.txt"])
+def test_history_keeps_out_a_passphrase_and_a_code_that_look_like_names(tmp_path, line):
+    assert not R.append_history(tmp_path / "h.jsonl", line)
+    assert R.load_history(tmp_path / "h.jsonl") == []
 
 
 def test_a_readable_history_file_is_repermissioned_and_bad_rows_skipped(tmp_path):

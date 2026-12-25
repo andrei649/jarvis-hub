@@ -457,7 +457,10 @@ def test_loopback_posture_is_unchanged(monkeypatch):
     r = c.post("/api/auth/login", json={"secret": "anything"},
                headers={"Origin": "http://127.0.0.1"})
     assert r.status_code == 409 and r.json()["error"] == "no_owner_credential"
-    assert c.get("/api/auth/session").json() == {"signed_in": False, "sign_in_available": False}
+    assert c.get("/api/auth/session").json() == {
+        "signed_in": False, "sign_in_available": False,
+        "guest_token_available": False, "reason": "no_owner_credential",
+        "capabilities": {"password": False, "token": False, "session": False}}
     # A networked caller on the same box configuration is still refused.
     assert _client().get("/probe/admin").status_code == 403
 

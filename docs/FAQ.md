@@ -36,7 +36,9 @@ targeted AI revisions, and live `H011` file-checkpoint diff inspection.
 
 ### Windows, macOS, or Linux?
 All three. **Windows is first-class** (one-click `INSTALL.bat` / `START.bat`); Python 3.12+
-is the floor (see [`COMPATIBILITY.md`](COMPATIBILITY.md)).
+is the floor (see [`COMPATIBILITY.md`](COMPATIBILITY.md)). **Apple Silicon (M-series)** is
+supported. macOS is checked by the community, not by CI, and a report from a real run on an
+M-series Mac is still wanted.
 
 ### Is it multi-user?
 **No — single-user per install** (a deliberate 1.x scope, ratified 2026-09-01 — see
@@ -58,11 +60,11 @@ Jarvis itself is **free and self-hosted**. Local models cost nothing to run. If 
 into a cloud provider, you pay that provider directly for usage.
 
 ### How do I update?
-Windows: double-click **`UPDATE.bat`**. Otherwise `git pull` + reinstall + restart. Schema
+Windows: close Nerva and double-click **`UPDATE.bat`**; run it again if it was cut off ([what it repairs](UPGRADE.md#when-an-update-was-cut-off-h624-h695)). Otherwise `git pull` + reinstall + restart. Schema
 migrations apply automatically. Full steps + version notes: [UPGRADE.md](UPGRADE.md).
 
 ### How do I back up, export, or delete my data?
-**Backup:** `POST /api/admin/backup` (optionally encrypted). **Export:** `POST
+**Backup:** `POST /api/admin/backup` (encrypted; keep a copy of the key it names). **Export:** `POST
 /api/admin/export` (portable bundle, secrets stripped). **Delete:** `POST /api/admin/forget`
 (erases memory, transcripts, vectors, and the graph at rest). Retention TTLs can prune
 automatically.

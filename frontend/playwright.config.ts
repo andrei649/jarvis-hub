@@ -38,6 +38,15 @@ const BROWSER_MATRIX = process.env.E2E_BROWSER_MATRIX === '1';
    recording video. Drive it through `node scripts/hud_footage.mjs`. */
 const FOOTAGE = process.env.FOOTAGE === '1';
 const FOOTAGE_SPEC = /footage\.spec\.ts$/;
+/* The `approved-action` shot deletes a file for real, and a demo take shows only the shipped sample,
+   so neither runs on the hub of the person who films: the runner names a new empty folder here,
+   footage_hub.py starts the hub in it, and a hub already listening on the port is an error
+   instead of being filmed. A demo take without that folder would open the person's own data, so it
+   does not start. */
+const FOOTAGE_PROFILE = FOOTAGE && Boolean(process.env.FOOTAGE_RUN_DIR);
+if (FOOTAGE && !FOOTAGE_PROFILE && process.env.FOOTAGE_SOURCE?.trim().toLowerCase() === 'demo') {
+  throw new Error('A demo take needs a throwaway profile. Start it with: node scripts/hud_footage.mjs --source demo');
+}
 /* Nerva Workspace — a separate app with its own lane (`playwright.workspace.config.ts`): it
    boots the hub with NERVA_WORKSPACE=1, a fake model server and an SMTP sink, none of which
    this HUD lane starts. Every HUD project ignores those specs, so `npm run e2e` never runs
@@ -45,8 +54,12 @@ const FOOTAGE_SPEC = /footage\.spec\.ts$/;
 const WORKSPACE_SPECS = '**/workspace*.spec.ts';
 /* The Home registers and routing consent lanes use separate isolated fixture hubs on their
    own ports. The latter runs real chat streams through two loopback model responders.
-   The ordinary HUD lane boots serve.py and does not collect either fixture lane. */
-const FIXTURE_LANE_SPECS = ['**/talk-recipient.spec.ts', '**/home-registers.spec.ts', '**/routing-consent.spec.ts'];
+   smoke.spec.ts is the chat turn of the short check (playwright.smoke.config.ts), whose hub has a
+   model. The memory map, runtime mismatch and SW-03 lanes start and restart their own hub from their spec. The ordinary HUD lane
+   boots serve.py and does not collect any of these. */
+const FIXTURE_LANE_SPECS = ['**/smoke.spec.ts', '**/talk-recipient.spec.ts', '**/home-registers.spec.ts',
+  '**/routing-consent.spec.ts', '**/memory-graph.spec.ts', '**/runtime-mismatch.spec.ts',
+  '**/sw03-finish-and-resume.spec.ts', '**/private-vault.spec.ts'];
 // e2e.yml now exposes this as a dispatch input, so pin what a non-integer means here
 // instead of leaving it to coercion. `Math.max(1, Number(x))` returns NaN for an
 // unparseable x and passes it straight to `repeatEach`; measured on @playwright/test
@@ -121,11 +134,13 @@ export default defineConfig({
   webServer: {
     // run from the repo root (cwd) — serve.py + config.py resolve agents/_system/
     // agents.yaml relative to CWD, not to this config's frontend/ dir.
-    command: OFFICE_REAL ? `"${PY}" frontend/e2e/support/office_edit_hub.py ${PORT}` : `${ENV_PREFIX}${PY} serve.py`,
+    command: OFFICE_REAL ? `"${PY}" frontend/e2e/support/office_edit_hub.py ${PORT}`
+      : FOOTAGE_PROFILE ? `"${PY}" frontend/e2e/support/footage_hub.py ${PORT}`
+        : `${ENV_PREFIX}${PY} serve.py`,
     cwd: '..',
     url: `${BASE}/status`,
     timeout: 120_000,
-    reuseExistingServer: !OFFICE_REAL && !process.env.CI,
+    reuseExistingServer: !OFFICE_REAL && !FOOTAGE_PROFILE && !process.env.CI,
     stdout: 'pipe',
     stderr: 'pipe',
   },

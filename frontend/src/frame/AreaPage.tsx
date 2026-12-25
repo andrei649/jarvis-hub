@@ -43,6 +43,8 @@ export interface AreaPageProps {
   source?: Reading<unknown> | null;
   /** The source has not answered: the empty state replaces the body. */
   empty?: boolean;
+  /** Why, when the hub said it; the general sentence otherwise. */
+  emptyReason?: string;
   /** "Show a demo sample" (sets ?demo=1). */
   onDemo?: () => void;
   /** The page title's element, for a page that moves focus to it on navigation. */
@@ -58,12 +60,12 @@ export function pageHeading(page: RoutePage, lang: Lang | string): string {
   return textOf(page.entry.label, lang);
 }
 
-export function AreaEmpty({ lang, onDemo }: { lang: Lang; onDemo?: () => void }) {
+export function AreaEmpty({ lang, reason, onDemo }: { lang: Lang; reason?: string; onDemo?: () => void }) {
   const s = pick(PAGE_STRINGS, lang);
   return (
     <div className="n-areapage__empty" data-empty="">
       <Mark kind="unknown" lang={lang} />
-      <p className="n-areapage__empty-text">{s.empty}</p>
+      <p className="n-areapage__empty-text">{reason || s.empty}</p>
       {onDemo && <button type="button" className="n-btn n-btn--sm" onClick={onDemo}>{s.showDemo}</button>}
     </div>
   );
@@ -119,7 +121,7 @@ export function useScrollerNeedsFocus(ref: React.RefObject<HTMLElement | null>):
   return needed;
 }
 
-export function AreaPage({ page, lang, attention, navigate, onFind, source, empty = false, onDemo, headingRef, children }: AreaPageProps) {
+export function AreaPage({ page, lang, attention, navigate, onFind, source, empty = false, emptyReason, onDemo, headingRef, children }: AreaPageProps) {
   const headingId = `n-areapage-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const title = pageHeading(page, lang);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -143,7 +145,7 @@ export function AreaPage({ page, lang, attention, navigate, onFind, source, empt
           </header>
           <div className="n-areapage__body" ref={bodyRef}
             {...(bodyTakesFocus ? { tabIndex: 0, role: 'group', 'aria-labelledby': headingId, 'data-scroll-focus': '' } : {})}>
-            {empty ? <AreaEmpty lang={lang} onDemo={onDemo} /> : children}
+            {empty ? <AreaEmpty lang={lang} reason={emptyReason} onDemo={onDemo} /> : children}
           </div>
         </section>
       </div>

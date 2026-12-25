@@ -23,6 +23,7 @@ import React, { useState } from 'react';
 import { apiGet } from '../api/client';
 import { useApi, arr, mono, asLive, Card, State, Row, Tag, act, inpS } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { useRomanian } from './memory-removal';
 
 const TODAY_PATH = '/api/report/today';
 const EXPORT_PATH = '/api/report/today/export';
@@ -72,7 +73,8 @@ export function TodayReceiptPanel() {
 
   // Governed effect: MUST carry onErr (panel-kit.tsx:93-97) — a kernel DENY answers
   // 403 and would otherwise read as success.
-  const doExport = (format: 'json' | 'html') => act(EXPORT_PATH, { format },
+  const ro = useRomanian();
+  const doExport = (format: 'json' | 'html') => act(EXPORT_PATH, { format, ...(ro && { lang: 'ro' }) },
     (r: any) => setExportNote(`exported ${format} · ${r?.path || 'ok'}`),
     (err: any) => setExportNote(refusalText(err)));
 
@@ -101,6 +103,7 @@ export function TodayReceiptPanel() {
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', padding: '6px 0' }}>
           <Num n={counts.accepted} k="ACCEPTED" />
           <Num n={counts.rejected} k="REJECTED" />
+          {counts.guardian_denied > 0 && <Num n={counts.guardian_denied} k="DENIED BY GUARDIAN" />}
           <Num n={counts.night_shift} k="WHILE YOU SLEPT" />
           <Num n={counts.interrupts} k="INTERRUPTS" />
         </div>

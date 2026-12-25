@@ -54,6 +54,18 @@ The rules here:
   piece of state, empty until a pin is installed; with no managed scope a read costs
   one truthiness check more than before.
 
+- **A key bound to an external secret source has that one home (H254).** The hub installs
+  :func:`set_external_reader` with the leases of ``security/secret_sources``; a provider or
+  bot key the owner mapped to a password manager or vault is answered from its live lease
+  and reads as unset without one, whatever ``os.environ`` holds. Pins still come first.
+
+- **A value may name a stored secret (H272).** ``OPENAI_API_KEY={{secret:openai}}`` keeps
+  the value in the hub's encrypted store and the name in the environment. Every getter here
+  answers what the reference stands for at that moment (``secret_refs``, which installs its
+  resolver with :func:`install_secret_resolver`), and one that cannot be resolved reads as
+  unset: the text of a reference never reaches a caller that would send it to a vendor.
+  Code that takes a mapping takes :data:`process_env` for the same reads.
+
 What does NOT belong here: the settings-DB plane (``settings_db.get_value``
 is live-updatable /admin state with its own precedence at each call site),
 composition/override logic (JARVIS_HARDENED forcing strict egress or
@@ -66,6 +78,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from collections.abc import Mapping
 
 TRUTHY_SPELLINGS = frozenset({"1", "true", "yes", "on"})
 FALSY_SPELLINGS = frozenset({"0", "false", "no", "off", "disable", "disabled"})
@@ -183,6 +197,29 @@ def pin_environment(mapping) -> None:
     _PINNED.update(pinned)
 
 
+#: The provider and bot keys the owner bound to an external secret source (H254), read by
+#: ``security/secret_sources/leases``: ``reader(name)`` answers ``(claimed, value or None)``.
+#: None (no hub is running, or nothing is bound) costs a read one comparison.
+_EXTERNAL = None
+
+
+def set_external_reader(reader) -> None:
+    """Install (or, with ``None``, remove) the reader of externally held keys. A claimed
+    name is answered by its source alone: with no live value there it reads as unset, and
+    a copy in ``os.environ`` is not used in its place."""
+    global _EXTERNAL
+    _EXTERNAL = reader
+
+
+def external_value(name: str) -> tuple[bool, str | None]:
+    """``(claimed, value or None)`` for a key bound to an external secret source, for a reader
+    that takes a whole environment (``settings_interpolation.hub_environ``). A pinned name is
+    not claimed."""
+    if _EXTERNAL is None or name in _PINNED:
+        return False, None
+    return _EXTERNAL(name)
+
+
 def credential_values(is_credential, *, min_length: int = 12) -> list[tuple[str, str]]:
     """``(name, value)`` for every variable in the process environment (and the pinned
     layer) whose *name* the caller's predicate calls a credential and whose value is at
@@ -194,7 +231,9 @@ def credential_values(is_credential, *, min_length: int = 12) -> list[tuple[str,
         for name, value in list(source.items()):
             if (isinstance(name, str) and isinstance(value, str) and len(value.strip()) >= min_length
                     and is_credential(name)):
-                found.setdefault(value, name)
+                value = in_use(name, value)         # H272: what is masked is the value, not its name
+                if value is not None and len(value.strip()) >= min_length:
+                    found.setdefault(value, name)
     return [(name, value) for value, name in found.items()]
 
 
@@ -203,7 +242,90 @@ def pinned_environment() -> dict[str, str]:
     return dict(_PINNED)
 
 
+#: H272 — ``(name, raw value) -> the value in use, or None``; ``secret_refs.resolve_env``, set
+#: when the core package is imported. This module keeps no secret and reads no store itself.
+_SECRET_RESOLVER = None
+_SECRET_FORM = re.compile(r"\{\{(?:\s*|\W{0,8})secrets?(?:\s*:|[^\w}]{1,8}\w)", re.IGNORECASE)
+
+
+def install_secret_resolver(resolver) -> None:
+    """H272 — who answers a value that names a stored secret (``secret_refs.resolve_env``)."""
+    global _SECRET_RESOLVER
+    _SECRET_RESOLVER = resolver
+
+
+def names_secret(value: object) -> bool:
+    """Whether *value* is written with a ``{{secret:…}}`` reference, well formed or not: the
+    word ``secret`` right after the braces and a name after it, whatever stands between."""
+    return isinstance(value, str) and "{{" in value and _SECRET_FORM.search(value) is not None
+
+
+def env_plain(name: str) -> str:
+    """:func:`env_str`, or "" for a variable that names a stored secret: for the few readers
+    that keep the value for the life of the process, which must ask for that one each time."""
+    value = _read_raw(name)
+    return "" if value is None or names_secret(value) else value
+
+
+def in_use(name: str, value: str | None) -> str | None:
+    """*value* of the variable *name* as it is used: itself, or what the reference in it
+    stands for now. None (unset) when that cannot be said; the reference is never returned."""
+    if value is None or "{{" not in value or not names_secret(value):
+        return value
+    return _SECRET_RESOLVER(name, value) if _SECRET_RESOLVER is not None else None
+
+
 def _read(name: str) -> str | None:
+    """:func:`_read_raw`, with a reference to a stored secret resolved (H272). What an
+    external source answered is a value: text in it that looks like a reference is not one."""
+    value = _read_raw(name)
+    if value is None or "{{" not in value:      # all that a value without one costs
+        return value
+    claimed, _held = external_value(name)
+    return value if claimed else in_use(name, value)
+
+
+class _ProcessEnv(Mapping):
+    """The process environment as its readers use it: ``os.environ`` at the moment of the
+    read, pins, spellings and secret references included. For code that takes a mapping;
+    read-only. A name whose reference cannot be resolved is not in it."""
+
+    def get(self, name: str, default: str | None = None) -> str | None:
+        value = _read(name)
+        return default if value is None else value
+
+    def __getitem__(self, name: str) -> str:
+        value = _read(name)
+        if value is None:
+            raise KeyError(name)
+        return value
+
+    def __contains__(self, name: object) -> bool:
+        return isinstance(name, str) and _read(name) is not None
+
+    def __iter__(self):
+        return iter([name for name in list(os.environ) if name in self])
+
+    def __len__(self) -> int:
+        return len(list(iter(self)))
+
+    def keys(self) -> list[str]:
+        return list(self)
+
+    def items(self) -> list[tuple[str, str]]:
+        return [(name, value) for name in list(os.environ) if (value := _read(name)) is not None]
+
+    def values(self) -> list[str]:
+        return [value for _name, value in self.items()]
+
+    def __repr__(self) -> str:                      # never a value
+        return "<process environment>"
+
+
+process_env = _ProcessEnv()
+
+
+def _read_raw(name: str) -> str | None:
     """The process environment's value for *name*, under either spelling, at call time
     (``resolve_spellings``' rule, written out for the hot path). One dictionary lookup
     decides whether *name* has a second spelling; a name without one costs a single
@@ -215,6 +337,10 @@ def _read(name: str) -> str | None:
             pinned = _PINNED.get(other_spelling(name) or name)
         if pinned is not None:
             return pinned
+    if _EXTERNAL is not None:
+        claimed, external = _EXTERNAL(name)
+        if claimed:
+            return external
     other = _OTHER.get(name)
     if other is None:
         if not name.startswith(_BOTH_PREFIXES):
@@ -241,7 +367,7 @@ def env_flag_is_malformed(name: str) -> bool:
     counts. Callers get the variable name, never the value (this module never
     logs or returns values).
     """
-    raw = _read(name)
+    raw = _read_raw(name)
     return raw is not None and raw.strip() != "" and not is_recognized_bool(raw)
 
 
@@ -379,7 +505,8 @@ def env_int_map(name: str, default: dict[str, int] | None = None) -> dict[str, i
 #: ``<X>`` of every fixed ``JARVIS_<X>`` variable name in the hub's source.
 HUB_ENV_SUFFIXES = frozenset({
     "UPDATE_MAX_BOOTS", "UPDATE_VERIFY_SECONDS",  # H624: the post-update boot guard
-    "A2A_ENABLED", "A2A_KEY", "ACP_MCP_TRUST", "ACP_PERMISSION_TIMEOUT", "ACQUISITION_SANDBOX_IMAGE", "ACTION_KERNEL", "ADMIN_TOKEN",
+    "A2A_ENABLED", "A2A_HOST", "A2A_KEY", "A2A_PORT",  # H563: A2A's own address and port
+    "ACP_MCP_TRUST", "ACP_PERMISSION_TIMEOUT", "ACQUISITION_SANDBOX_IMAGE", "ACTION_KERNEL", "ADMIN_TOKEN",
     "ALLOWED_HOSTS", "ALLOW_INSECURE_BIND", "ALLOW_INSECURE_SIGNIN", "ANALYTICS_MAX_EVENTS", "APP_ROOT", "AUDIT_KEY",
     "AUTO_DEEP", "AUX_ACQUISITION_CAPABILITY_MODEL", "AUX_ACQUISITION_DRAFT_MODEL",
     "AUX_COMPRESSION_MODEL", "AUX_ONESHOT_MODEL", "AUX_QUERY_REWRITE_MODEL", "AUX_REVIEW_MODEL",
@@ -399,7 +526,8 @@ HUB_ENV_SUFFIXES = frozenset({
     "HOST_ID", "HERMES_BRIDGE_TOKEN", "HERMES_BRIDGE_URL", "HERMES_ENABLED",
     "HERMES_GENERATION", "HOME", "HOST",
     "HUD", "INBOUND_BATCH_MAX_MS", "INBOUND_BATCH_MS", "KEEP_AWAKE", "KEY_DIR",
-    "LATEST_CI_COMMIT", "LLM_WARMUP", "LMSTUDIO_CHAT_CONTROL", "LMSTUDIO_CONTROL", "LM_STUDIO_URL",
+    "LATEST_CI_COMMIT", "LLM_WARMUP", "LMSTUDIO_CHAT_CONTROL", "LMSTUDIO_CONTROL", "LM_STUDIO_API_KEY",
+    "LM_STUDIO_URL",
     "LOCAL_IMAGE_BACKENDS", "LOCAL_IMAGE_DEFAULT_BACKEND", "LOCAL_IMAGE_GENERATION",
     "LOCAL_IMAGE_PROVIDERS", "LOG_BACKUPS", "LOG_FILE", "LOG_LEVEL", "LOG_MAX_MB", "LOG_REDACTION",
     "LSP", "LSP_DISABLED", "LSP_IDLE_SECONDS", "LSP_MEMORY_MB", "LSP_REQUIRE_SANDBOX", "LSP_TIMEOUT_SECONDS", "LSP_TOOLS_DIR",
@@ -408,7 +536,9 @@ HUB_ENV_SUFFIXES = frozenset({
     "MCP_STDIO_ALLOWED_ENV", "MCP_STDIO_ENV_BASELINE", "MEDIA_CATALOG", "MEDIA_DIRECTOR",
     "MEDIA_DRIVERS", "MEDIA_PRESENCE_ROOM", "MEDIA_ROOTS", "MEDIA_URL_ALLOWLIST", "MEMORY_DIR", "METRICS_ALLOW_ANY_HOST",
     "MIC_MUTED", "MODEL_INFO", "MODEL_MANAGER", "MODEL_PULL", "NOUS_ANTHROPIC_WIRE",
-    "NOUS_CLIENT_ID", "NOUS_INFERENCE_BASE_URL", "NOUS_PORTAL_URL", "OLLAMA_URL", "ORACLE_WATCH",
+    "NOUS_CLIENT_ID", "NOUS_INFERENCE_BASE_URL", "NOUS_PORTAL_URL",
+    "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_ISSUER", "OIDC_NAME", "OIDC_OWNER", "OLLAMA_API_KEY",
+    "OLLAMA_URL", "ORACLE_WATCH",
     "OS_ALLOW_HARDLINKS", "OS_INBOX_SUBDIR", "OS_INDEX_DB", "OS_MASK_VAULT_PATH",
     "OS_VAULT_MAP_PATH", "OS_VAULT_MAP_SCHEMA", "OS_VAULT_PATH", "OS_VAULT_INCLUDE", "OS_VAULT_EXCLUDE",
     "OS_VAULT_INBOX", "OS_PROJECT_INDEX", "OS_PROJECT_INDEX_PATH", "OS_PROJECT_REGISTER_DIR",
@@ -422,7 +552,7 @@ HUB_ENV_SUFFIXES = frozenset({
     "RUNTIME_STATE", "SAFE_MODE", "SCANNER_EXTRA_PATTERNS", "SECRET_KEY", "SELF_RESTART",
     "SESSION_BACKUP_KEEP", "SHUTDOWN_TIMEOUT", "SKILL_ENVIRONMENTS",
     "SKILL_HISTORY", "SKILL_SIGNING_KEY", "SMART_APPROVALS", "SMART_APPROVAL_DENY",
-    "SMART_APPROVAL_POLICY", "SMART_DENIAL_BREAKER_THRESHOLD", "SOCIAL_LIVE", "SOUL_MAX_CHARS",
+    "SMART_APPROVAL_POLICY", "SMART_APPROVAL_TOOLS", "SMART_DENIAL_BREAKER_THRESHOLD", "SOCIAL_LIVE", "SOUL_MAX_CHARS",
     "STRICT_EGRESS", "STRICT_LOCAL", "STRICT_MODELS", "STT_BEAM_SIZE", "STT_COMPUTE_TYPE",
     "SUBAGENT_SPAWN_LOG", "SYSTEM_PROFILE", "TASK_MAX_SECONDS", "TASK_MEDIATION",
     "TERMINAL_CHECKPOINTS", "TERMINAL_LOCAL_HOST", "TERMINAL_LOCAL_ROOTS", "TERMINAL_TARGETS",
@@ -433,6 +563,8 @@ HUB_ENV_SUFFIXES = frozenset({
     "WORKFLOW_PERSIST", "WRITEBACK_LIVE",
     # G16: channel media delivery (H070).
     "MEDIA_DELIVERY_DIRS", "MEDIA_DELIVERY_MAX_BYTES",
+    # H281: the declared way out.
+    "PROXY", "NO_PROXY", "PROXY_RESOLVES",
     # G21: the owner's HUD file browser (H142).
     "FILE_BROWSER_DIRS", "FILE_BROWSER_MAX_BYTES",
     # G17: owner event hooks (H163/H021/H514/H408).

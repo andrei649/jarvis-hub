@@ -268,6 +268,8 @@ def classify_exception(exc: BaseException) -> Failure:
             return classify_status(exc.response.status_code, body)
         if isinstance(exc, httpx.TimeoutException):
             return Failure("timeout")
+        if isinstance(exc, httpx.ProxyError):       # H101: the proxy answered, and did not open the tunnel
+            return Failure("proxy_error")
         if isinstance(exc, httpx.TransportError):
             return Failure("network")
     if isinstance(exc, (ConnectionError, OSError)):

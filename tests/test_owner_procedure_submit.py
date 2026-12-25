@@ -121,7 +121,7 @@ def test_permission_agent_and_text_boundaries(ready):
     orch.config.agents["pepper"].status = "retired"
     assert post(client).status_code == 422
     orch.config.agents["pepper"].status = "active"
-    web._get_agent_settings()["pepper"] = {"enabled": False}
+    web._AGENT_SETTINGS["pepper"] = {"enabled": False}
     assert post(client).status_code == 422
     assert post(client, {**BODY, "agent": "jarvis"}).status_code == 202
     assert post(client, {**BODY, "description": "Changed", "agent": "jarvis"}).json()["reason"] == "request_conflict"

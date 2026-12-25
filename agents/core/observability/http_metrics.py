@@ -17,7 +17,8 @@ Two deliberate design choices:
   ``/api/agents/99`` both record under ``/api/agents/{id}`` so per-id traffic
   collapses to one series — bounded cardinality, the cardinal sin of /metrics
   done right. Unmatched paths (404s on junk URLs) fold into ``<unmatched>`` so a
-  scanner can't explode the series count either.
+  scanner can't explode the series count either, and a method HTTP does not define
+  folds into ``OTHER`` for the same reason.
 
 Thread-safe: a single lock guards the maps, so the scrape handler can render while
 request middleware records concurrently.
@@ -35,6 +36,9 @@ PROM_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 
 # Quantiles published for the duration summary.
 _QUANTILES = (0.5, 0.95, 0.99)
+
+# The method is the client's own word: any other counts as OTHER, one series for all of them.
+_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE"})
 
 # Cap latency samples kept per (method, route) so memory stays bounded under
 # sustained load; the quantiles stay representative of the recent window.
@@ -70,6 +74,7 @@ class HTTPMetrics:
 
     def record(self, method: str, route: str, status: int, duration_s: float) -> None:
         method = (method or "GET").upper()
+        method = method if method in _METHODS else "OTHER"
         route = route or "<unmatched>"
         status = int(status)
         key = (method, route)
@@ -101,6 +106,11 @@ class HTTPMetrics:
                 v for (m, r, _s), v in self._count.items()
                 if m == method.upper() and r == route
             )
+
+    def routes(self) -> set[tuple[str, str]]:
+        """Every (method, route) that was asked for since the start."""
+        with self._lock:
+            return {(method, route) for method, route, _status in self._count}
 
     def quantile(self, method: str, route: str, q: float) -> float | None:
         """Latency quantile (seconds) for a (method, route), or None if no samples."""

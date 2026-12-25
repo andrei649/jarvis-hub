@@ -194,7 +194,7 @@ def test_department_views_show_only_the_callers_departments(cast, role):
 
 def test_signed_out_session_state_reveals_nothing(cast):
     body = _client().get(f"{API}/session").json()
-    assert body == {"enabled": True, "setup_required": False, "sso_available": False,
+    assert body == {"enabled": True, "setup_required": False, "sign_in_available": True, "sso_available": False,
                     "authenticated": False}
 
 

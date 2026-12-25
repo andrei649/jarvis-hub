@@ -98,11 +98,14 @@ whether the turn completed.
 | `cost_basis: measured_zero` | The observed command invoked no generation. |
 | `cost_basis: local_zero` | Complete counters and positive local route/provider evidence; no metered provider cost. |
 | `cost_basis: price_table` | Estimate from the exact model's repository rates, dated by `price_verified_at`. |
+| `cost_basis: owner_price` | Estimate from the rates the owner declared for a named endpoint. No date: nobody checked them against a price list. |
 | `cost_basis: unknown` | No trustworthy complete estimate; `estimated_cost_usd` is null. |
 
 Repository rates are estimates, not invoices. Unsupported cache-write premiums,
 known Gemini Pro contexts above 200,000 input tokens, unknown models and ambiguous
-model identity do not receive a numeric estimate. A model name that resembles a
+model identity do not receive a numeric estimate. A named endpoint (`custom:<key>`) is priced only by the
+rates its owner declared, never by its model name, and one total never mixes declared rates with
+repository rates. A model name that resembles a
 local model cannot establish zero cost on a remote route.
 
 `provider` identifies the HTTP backend adapter and `model` the selected model
@@ -163,9 +166,9 @@ off by default; while it is off the model has no `clarify` or `request_secret` t
 
 `nerva chat -i` keeps a conversation open on the terminal. It needs a terminal on stdin
 and stdout, writes no receipt, and refuses the scripted-turn flags (`-f`, `-z`, `--json`,
-`--usage-file`, `--no-prompts`). `MESSAGE` (with `--image PATH` or `--clipboard-image`)
+`--usage-file`, `--no-prompts`, `--save-files`). `MESSAGE` (with `--image PATH` or `--clipboard-image`)
 is sent as the chat's first message (H223). `--session`, `-r`/`-c` (the hub's own
-sessions), `--agent` and `--reasoning` apply to every turn. It is built on GNU readline
+sessions), `--agent`, `--reasoning`, `--model` and `--provider` apply to every turn. It is built on GNU readline
 from the standard library.
 
 **Streaming (H223).** Each turn goes over `POST /chat/stream`: the answer is drawn a whole
@@ -188,7 +191,7 @@ ends the chat with one line, exit 1, and the same hint.
 | Ctrl+X Ctrl+E, `/edit [text]` | compose in `$VISUAL`/`$EDITOR`. The editor is run without a shell on an owner-only (0600) temporary file, which is removed afterwards; the saved text becomes the draft |
 | Ctrl+L | redraw |
 | Esc Esc | discard the draft (Ctrl+Y brings it back) |
-| Tab, Shift+Tab | cycle completions: the slash commands this credential may run (`GET /api/commands`), the client commands below, and `@file:` references as the hub writes them (`GET /api/context-refs`; a path with a space comes quoted). When no command starts with what you typed (three characters or more), the closest commands by name or description are offered (`/sesion` → `/sessions`, `/quota` → `/usage`; H231). The hub gets 1 s to answer; an unreachable hub is not asked again for 30 s, so Tab never hangs. A name holding a control, bidi or zero-width character is not offered |
+| Tab, Shift+Tab | cycle completions: the slash commands this credential may run (`GET /api/commands`), the client commands below, the kinds of reference after an `@` (`@file:`, `@diff`, `@url:`), and `@file:` references as the hub writes them (`GET /api/context-refs`; a path with a space comes quoted). When no command starts with what you typed (three characters or more), the closest commands by name or description are offered (`/sesion` → `/sessions`, `/quota` → `/usage`; H231). The hub gets 1 s to answer; an unreachable hub is not asked again for 30 s, so Tab never hangs. A name holding a control, bidi or zero-width character is not offered |
 | Up, Down | history |
 | paste | bracketed paste: a multi-line paste is one message |
 
@@ -197,7 +200,8 @@ next message goes to the vision model with the image, as `--image` does), `/swit
 (list your sessions, then `/switch N`, `/switch <id>` or `/switch new`), `/model` (the
 hub's local models; switching uses the owner's admin route, so a user token is told
 no), `/queue` (messages typed while a turn runs wait here: `/queue drop N`,
-`/queue clear`, `/queue edit N` to take one back into the draft), `/copy` (the last
+`/queue clear`, `/queue edit N` to take one back into the draft), `/attached` (the files the
+replies here handed over; `/attached N [PATH]` saves one), `/copy` (the last
 answer to the clipboard through the terminal, OSC 52: base64, so the answer cannot carry
 a terminal sequence; a terminal that does not allow OSC 52 ignores it), `/where` (the
 working directory, its git branch read from `.git/HEAD`, and the battery; also shown at

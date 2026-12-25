@@ -1,8 +1,10 @@
 """H554: Nerva consent and spend gates against an independent MCP SDK server.
 
 Run with NERVA_MCP_SDK_PYTHON pointing to an isolated Python environment with
-the official ``mcp==1.22.0`` package. The SDK server writes its own receipts;
-Nerva's transport and policy code are not mocked.
+the official ``mcp==1.22.0`` package (``tests/fixtures/mcp_sdk_peer/requirements.lock``); the
+CI job ``mcp-independent-peer`` does. The SDK server writes its own receipts;
+Nerva's transport and policy code are not mocked. These trials start at the outbound client;
+``tests/test_h554_independent_hub.py`` starts at the approval card.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ import asyncio
 import json
 import os
 import shlex
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -114,16 +117,23 @@ def _receipts(path: Path) -> list[dict[str, str]]:
 
 @pytest.fixture(params=["stdio", "sse", "json"])
 async def sdk_endpoint(request, tmp_path: Path, monkeypatch):
+    transport, empty = request.param if isinstance(request.param, tuple) else (request.param, False)
+    async with sdk_server(transport, tmp_path, monkeypatch, empty=empty) as endpoint:
+        yield endpoint
+
+
+@asynccontextmanager
+async def sdk_server(transport: str, tmp_path: Path, monkeypatch, *, empty: bool = False, source: str = SDK_SERVER):
+    """The settings Nerva needs to reach one SDK server that writes ``receipts.jsonl``."""
     sdk_python = os.environ.get("NERVA_MCP_SDK_PYTHON")
     if not sdk_python:
         pytest.skip("set NERVA_MCP_SDK_PYTHON to isolated mcp==1.22.0 interpreter")
     assert Path(sdk_python).is_file(), "SDK interpreter is missing"
 
     script = tmp_path / "sdk_server.py"
-    script.write_text(SDK_SERVER, encoding="utf-8")
+    script.write_text(source, encoding="utf-8")
     receipts = tmp_path / "receipts.jsonl"
     receipts.touch()
-    transport, empty = request.param if isinstance(request.param, tuple) else (request.param, False)
     env = {"MCP_RECEIPTS": str(receipts)}
     if empty:
         env["PROOF_EMPTY"] = "1"

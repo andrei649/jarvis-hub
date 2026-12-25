@@ -16,7 +16,8 @@ from fastapi.responses import JSONResponse
 
 from agents.core.app_state import get_orch
 from agents.core.routers._deps import user_guard
-from agents.core.web_helpers import nocache_json
+from agents.core.session_access import without_words
+from agents.core.web_helpers import shown_json
 
 logger = logging.getLogger("jarvis.web")
 
@@ -34,7 +35,14 @@ def _store():
 def _mission_payload(store, m) -> dict:
     d = m.to_dict()
     d["budget"] = store.budget_status(m.id)
-    return d
+    return _shown(d)
+
+
+def _shown(row: dict) -> dict:
+    """A mission for whoever asks (H435): a guest sees its state and budget, not what it is for,
+    its steps' names or their results. The store keeps no author, so this holds for one they
+    created too."""
+    return without_words(row, "title", "goal", "result", "detail")
 
 
 @router.get("/api/missions", dependencies=[Depends(user_guard)])
@@ -42,8 +50,8 @@ async def missions_list(status: str = Query(None), limit: int = Query(50, ge=1, 
     """List mission workspaces (most-recent first), optionally by status."""
     store = _store()
     if store is None:
-        return nocache_json({"missions": []})
-    return nocache_json({"missions": [m.to_dict() for m in store.list(status=status, limit=limit)]})
+        return shown_json({"missions": []})
+    return shown_json({"missions": [_shown(m.to_dict()) for m in store.list(status=status, limit=limit)]})
 
 
 @router.post("/api/missions", dependencies=[Depends(user_guard)])
@@ -73,7 +81,7 @@ async def missions_create(req: Request):
         if getattr(e, "code", None) == "bad_plan_step":
             return JSONResponse({"error": _BAD_PLAN_STEP, "code": "bad_plan_step"}, status_code=400)
         return JSONResponse({"error": "invalid mission parameters"}, status_code=400)
-    return nocache_json({"ok": True, "mission": _mission_payload(store, m)})
+    return shown_json({"ok": True, "mission": _mission_payload(store, m)})
 
 
 @router.get("/api/missions/{mission_id}", dependencies=[Depends(user_guard)])
@@ -86,8 +94,8 @@ async def mission_get(mission_id: int):
     if m is None:
         return JSONResponse({"error": "mission not found"}, status_code=404)
     payload = _mission_payload(store, m)
-    payload["events"] = [e.to_dict() for e in store.events(mission_id)]
-    return nocache_json(payload)
+    payload["events"] = _shown([e.to_dict() for e in store.events(mission_id)])
+    return shown_json(payload)
 
 
 # Fixed, request-data-free sentences for each MissionError cause. Keyed on the literal
@@ -139,7 +147,7 @@ def _transition(mission_id: int, op: str, **kwargs):
             {"error": _REFUSAL_MESSAGES.get(code, _REFUSAL_MESSAGES["mission_error"]),
              "code": code},
             status_code=409)
-    return nocache_json({"ok": True, "mission": _mission_payload(store, m)})
+    return shown_json({"ok": True, "mission": _mission_payload(store, m)})
 
 
 @router.post("/api/missions/{mission_id}/start", dependencies=[Depends(user_guard)])

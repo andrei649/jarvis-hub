@@ -33,11 +33,13 @@ _DEFAULT_FLAGS = ["--fast-list", "--drive-acknowledge-abuse"]
 
 
 async def _default_runner(argv: list[str]) -> tuple[int, str, str]:
-    proc = await asyncio.create_subprocess_exec(
-        *argv,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
+    from agents.core.security import child_network
+
+    try:
+        proc, _network = await child_network.start(
+            "drive-sync", argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    except child_network.ChildNetworkRefused as refusal:  # H645: the owner's network lists
+        return 126, "", refusal.detail
     out, err = await proc.communicate()
     return proc.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace")
 

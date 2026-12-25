@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from agents.core import chatgpt_connection
+from agents.core import chatgpt_connection, outbound
 from agents.core.action_origin import DEFAULT_ACTION_ORIGIN, current_action_origin
 from agents.core.chat_cloud_history import (
     check_cloud_call,
@@ -17,12 +17,14 @@ from agents.core.chat_cloud_history import (
 from agents.core.tls_trust import verify_for
 from agents.core.turn_usage import physical_transport_entry, record_dispatch
 
-from . import data_handling
+from . import cloud_ledger, data_handling
+from .base import ENDPOINT_FAILURE_PREFIX
 from .data_handling import DataHandlingRefused
 from .egress import _record, llm_async_client, mark_custom_request
 from .providers import DEFAULT_REGISTRY
 from .responses import ENDPOINT, TIMEOUT, ResponsesBackend
 from .responses_dialect import ResponsesRefused, encoded, parse_response, text
+from .wire_witness import show_wire_request
 
 _PROVIDER = "chatgpt-plan"
 
@@ -52,6 +54,10 @@ class _PlanTransport(httpx.AsyncBaseTransport):
             if (send is None or send.used or send.backend is not self.backend or send.task is not asyncio.current_task()
                     or request.method != "POST" or str(request.url) != ENDPOINT or request.content != send.body):
                 raise DataHandlingRefused("ChatGPT plan request changed before dispatch")
+            self.backend._require_turn(self.backend.model)
+            check_physical_destination(request)
+            # H366: only for a message that may go. Every check then runs again, after the wait.
+            await chatgpt_connection.renew_for_chat(self.backend.model, self.backend.generation)
             await data_handling.check_physical_request(request)
             self.backend._require_turn(self.backend.model)
             check_physical_destination(request)
@@ -61,13 +67,19 @@ class _PlanTransport(httpx.AsyncBaseTransport):
                 "Accept": "text/event-stream", "Accept-Encoding": "identity",
             }, extensions={"timeout": request.extensions["timeout"]})
             send.used = True
+            cloud_ledger.follow(request, wire)
         except Exception:
+            cloud_ledger.never_sent(request)
             _record(_PROVIDER, request, allowed=False, reason="plan request refused before transport")
             raise
 
         entry = physical_transport_entry(request)
+        show_wire_request(wire)
         try:
-            return await self.inner.handle_async_request(wire)
+            response = await self.inner.handle_async_request(wire)
+            if response.status_code == 401:
+                chatgpt_connection.access_refused(token)
+            return response
         finally:
             # Keep the token off the client-level request, response hooks and diagnostics.
             wire.headers.pop("authorization", None)
@@ -85,7 +97,9 @@ async def _account_at_transport(request):
 
 class ChatGPTPlanBackend(ResponsesBackend):
     supports_tools = False
-    error = "[OpenAI Responses error: ChatGPT plan request could not be completed]"
+    streams_tool_turns = False
+    auth_pool = None                    # the plan signs in with one account, never with a list of keys
+    error = f"{ENDPOINT_FAILURE_PREFIX}{_PROVIDER}]"
 
     def __init__(self, model, generation, *, transport=None):
         if not isinstance(model, str) or not model or not isinstance(generation, str) or not generation:
@@ -94,7 +108,7 @@ class ChatGPTPlanBackend(ResponsesBackend):
             trust = verify_for(_PROVIDER, ENDPOINT)
             if trust is False:
                 raise DataHandlingRefused("ChatGPT plan requires verified TLS")
-            transport = httpx.AsyncHTTPTransport(verify=trust, trust_env=False, retries=0)
+            transport = outbound.transport(verify=trust, public=True)
         elif type(transport) is not httpx.MockTransport:
             raise ResponsesRefused()
         self.model = model

@@ -19,7 +19,7 @@ from agents.core.app_state import get_orch
 from agents.core.llm.auxiliary_text import MAX_ONESHOT_CHARS, run_oneshot
 from agents.core.routers._deps import user_guard
 from agents.core.turn_usage import model_calls_from_snapshot, turn_usage_scope
-from agents.core.web_helpers import nocache_json
+from agents.core.web_helpers import nocache_json, shown_json
 from agents.core.workshop_studio import (
     STYLE_PRESETS,
     WorkshopStudioError,
@@ -36,6 +36,7 @@ router = APIRouter(tags=["workshop"], dependencies=[Depends(user_guard)])
 class TranscriptPreviewBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     transcript: str = Field(min_length=1, max_length=200_000)
+    source: Literal["meeting", "document"] = "meeting"      # how the text is read
 
 
 class ContextRefModel(BaseModel):
@@ -239,11 +240,13 @@ def _validate_generated_content(text: str, kind: str) -> None:
 @router.post("/api/workshop/transcript/preview")
 async def workshop_transcript_preview(body: TranscriptPreviewBody):
     """Review supplied text without capturing a transcript or proposing tasks."""
+    from agents.core.autonomy.document_actions import preview_document
     from agents.core.autonomy.transcript_watcher import preview_meeting
 
     if not body.transcript.strip():
         return nocache_json({"ok": False, "reason": "empty_transcript"}, status_code=422)
-    return nocache_json(await asyncio.to_thread(preview_meeting, body.transcript))
+    return nocache_json(await asyncio.to_thread(
+        preview_document if body.source == "document" else preview_meeting, body.transcript))
 
 
 @router.get("/api/workshop/boards")
@@ -253,7 +256,7 @@ async def workshop_list_boards():
         boards = await asyncio.to_thread(store.list_boards)
     except WorkshopStudioError as exc:
         return _err(exc)
-    return nocache_json({
+    return shown_json({      # H495; a board on its own is its editor, which saves the text back
         "ok": True,
         "boards": boards,
         "style_presets": list(STYLE_PRESETS.values()),

@@ -17,6 +17,16 @@ Every sub-agent started through `delegate_task` or `SubagentLifecycleAPI` obeys 
 4. **Untrusted output fencing**: Everything a child returns to a parent turn is marked `untrusted_output=True`, wrapped inside Nerva's untrusted-data fence, and validated against `output_schema` when supplied.
 5. **Conversation-scoped supervision**: `list`, `steer`, `stop`, and `collect` only see and act upon children spawned by the same `(parent_agent, parent_session)`. Agent-origin steers (`origin="agent"`) guide the worker's next step and can never approve human inbox tasks (`SubAgentManager.decide` requires `origin="user"`).
 
+### When a sub-agent needs an approval
+
+Nobody can answer a prompt inside a sub-agent's turn, so it never waits there. Its gated call becomes one card in the owner's inbox, titled with the action and "asked by sub-agent `<id>` of `<parent>`". Its run ends as `waiting`, its slot is free, and the parent receives `status: "waiting"` with `pending_approvals: [{task_id, title}]` instead of a sentence to interpret.
+
+When the owner has settled every request it made (approved and run, refused, expired), the next autonomy tick (60 s by default) starts one continuation: the same agent, principal, room, model pin and worktree, no tool the first run did not have, and the same brief with what was decided and what the action returned. The action itself is run by the approval queue, once; the continuation is told not to repeat it. Everything the continuation does with an effect asks again, because a tool's answer is outside data. Its result comes back once through `collect`, with `decisions`.
+
+- The hand-over is one conditional write in the queue's database, so a restart or a second hub process does not continue it twice. A hub that dies during the continuation reports that run `lost`; it is not run again by itself.
+- It keeps waiting while the approval mode is `off`, spawning is paused or halted, every slot is taken, or the spawns of this boot are used up (`autonomy.max_subagent_spawns_per_boot`; a continuation counts as one). It ends without continuing when its agent is no longer on the hub, when the owner stops it (`POST /api/subagents/{id}/stop`; its request stays in the inbox), or after eight stops for an approval.
+- A sub-agent that a desktop or voice turn delegated goes on for the person of that turn. One started outside a turn (the Sub-agents panel, the API) runs as the hub's own turn, before and after the decision: it is offered tools that need approval only with `llm.internal_actuation` on. One whose turn came in from outside goes on with a guest's tools.
+
 ---
 
 ## Using `SubagentLifecycleAPI` from a Plugin
@@ -77,7 +87,7 @@ review = await api.spawn(
 ```
 
 ### 4. Background Fire-and-Collect (`background=True` + `collect`)
-Start long-running research asynchronously (`background=True`), continue foreground work, and later claim completed results once via `api.collect()` or `delegate_task` with `{"action": "collect"}`.
+Start long-running research asynchronously (`background=True`), continue foreground work, and later claim completed results once via `api.collect()` or `delegate_task` with `{"action": "collect"}`. Each conversation receives only the results its own agent started there, at most 20 at a time; a turn that belongs to no conversation never receives a conversation's.
 
 ```python
 started = await api.spawn("Index benchmark regressions across logs", background=True)
@@ -102,3 +112,6 @@ For model turns, the same supervision verbs are exposed directly on `delegate_ta
 - `{"action": "steer", "spawn_id": "<id>", "message": "<guidance>"}`
 - `{"action": "stop", "spawn_id": "<id>"}`
 - `{"action": "collect"}`
+
+A run of a coding agent that is not Nerva's ([OUTSIDE_AGENTS.md](OUTSIDE_AGENTS.md)) is in the same list, with `runtime` naming it. A model
+turn can list, stop and collect it. Only you can `steer` it: the card you approved held the whole task.

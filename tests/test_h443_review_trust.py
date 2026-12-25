@@ -245,7 +245,20 @@ def test_the_reasons_are_durable_closed_and_a_damaged_one_is_the_stricter(hub):
     assert damaged.revoked_reason("web-2") == "undecidable" and not damaged.is_clean("web-2")
     assert damaged.revoked_reason("web-1") == "guest" and damaged.revoked_reason("web-3") is None
     assert set(mp.REVOKE_REASONS) == {"inbound", "observed", "guest", "foreign_import", "web_or_file_or_image",
-                                      "flagged_recall", "undecidable", "recalled_unproven"}
+                                      "flagged_recall", "undecidable", "recalled_unproven",
+                                      "command_reply", "command_unproven"}
+    # What each does to the standing: two say only that nobody vouches for all of the text.
+    for reason in mp.REVOKE_REASONS:
+        hub.store.revoke(f"s-{reason}", reason)
+    reopened = MemoryProposalStore(hub.ledger)
+    unproven = {reason for reason in mp.REVOKE_REASONS
+                if reopened.session_trust(f"s-{reason}") == mp.TRUST_UNPROVEN}
+    assert unproven == {"recalled_unproven", "command_unproven"} == mp.UNPROVEN_REASONS
+    assert all(reopened.session_trust(f"s-{reason}") == mp.TRUST_UNCLEAN for reason in mp.REVOKE_REASONS - unproven)
+    # A known-unclean reason outranks either of the two, never the other way round.
+    hub.store.revoke("s-command_unproven", "command_reply")
+    hub.store.revoke("s-command_reply", "command_unproven")
+    assert {hub.store.revoked_reason(sid) for sid in ("s-command_unproven", "s-command_reply")} == {"command_reply"}
 
 
 async def test_each_revocation_records_what_the_turn_was(hub):
@@ -490,7 +503,7 @@ async def test_undo_copies_carry_the_sources_standing_and_marks(tmp_path, monkey
     queued.clear()
     with _turn_context(OWNER_WEB, "web", "web-1"):
         reply = await o._direct_session_command("/undo", "web", "web-1")
-    copy = reply.rsplit("Session: ", 1)[-1].rstrip(".")
+    copy = reply.rsplit("Session: ", 1)[-1].split(".", 1)[0]
     assert copy.startswith("session_") and o.memory_proposals.revoked_reason(copy) == "web_or_file_or_image"
     assert o.session_trust(copy) == mp.TRUST_UNCLEAN
     assert queued and all(meta.get("tainted") for _content, meta in queued)
@@ -501,7 +514,7 @@ async def test_undo_copies_carry_the_sources_standing_and_marks(tmp_path, monkey
     queued.clear()
     with _turn_context(OWNER_WEB, "web", "web-2"):
         reply = await o._direct_session_command("/undo", "web", "web-2")
-    clean_copy = reply.rsplit("Session: ", 1)[-1].rstrip(".")
+    clean_copy = reply.rsplit("Session: ", 1)[-1].split(".", 1)[0]
     assert o.memory_proposals.revoked_reason(clean_copy) is None
     assert o.session_trust(clean_copy) == mp.TRUST_UNPROVEN and not any(m.get("tainted") for _c, m in queued)
 
@@ -680,7 +693,7 @@ async def test_a_continuation_carries_its_sources_standing(tmp_path, monkeypatch
     o.new_session = new_session
     with _turn_context(OWNER_WEB, "web", clean_child):
         reply = await o._direct_session_command("/undo", "web", clean_child)
-    copy = reply.rsplit("Session: ", 1)[-1].rstrip(".")
+    copy = reply.rsplit("Session: ", 1)[-1].split(".", 1)[0]
     assert o.memory_proposals.revoked_reason(copy) is None and o.session_trust(copy) == mp.TRUST_UNPROVEN
     # A continuation of a conversation that read a web page is unclean, durably, at once.
     await o.memory.new_session("web-B")

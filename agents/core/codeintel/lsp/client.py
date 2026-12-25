@@ -16,6 +16,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import signal
 import subprocess  # nosec B404 — fixed cmd/taskkill argv on Windows, never a shell
 import time
@@ -35,6 +36,9 @@ MAX_DIAGNOSTICS_PER_DOC = 1000
 MAX_TRACKED_DOCS = 2000
 #: How long a push without a version must stay quiet before it counts as settled.
 SETTLE_SECONDS = 0.35
+#: The end-of-check mark (:meth:`LspClient._mark_end`): one unknown name, and no library to load.
+_END_TEXT = '/// <reference no-default-lib="true"/>\nexport {{}};\nnerva_end_of_check_{n};\n'
+_END_NAME = re.compile(r"\bnerva_end_of_check_(\d+)\b")
 
 
 class LspError(RuntimeError):
@@ -98,7 +102,7 @@ async def read_frame(reader: asyncio.StreamReader) -> dict | None:
 
 
 class _DocState:
-    __slots__ = ("version", "text", "published_version", "diagnostics", "seq", "at")
+    __slots__ = ("version", "text", "published_version", "diagnostics", "seq", "at", "end")
 
     def __init__(self) -> None:
         self.version = 0
@@ -107,6 +111,14 @@ class _DocState:
         self.diagnostics: list[dict] = []
         self.seq = 0
         self.at = 0.0
+        self.end = 0
+
+
+async def _spawn_held(*argv: str, **kwargs: Any) -> asyncio.subprocess.Process:
+    from agents.core.security import child_network
+
+    process, _network = await child_network.start("lsp", argv, **kwargs)
+    return process
 
 
 class LspClient:
@@ -115,7 +127,8 @@ class LspClient:
     def __init__(self, server_id: str, argv: list[str], *, root: Path, env: dict[str, str],
                  isolation: str, preexec: Callable[[], None] | None = None,
                  timeout: float = 10.0, cwd: Path | None = None,
-                 init_options: dict | None = None, settings: dict | None = None) -> None:
+                 init_options: dict | None = None, settings: dict | None = None,
+                 end_mark: Path | None = None) -> None:
         self.server_id = server_id
         self.argv = list(argv)
         self.root = root.resolve()
@@ -127,6 +140,11 @@ class LspClient:
         self.cwd = cwd
         self.init_options = dict(init_options or {})
         self.settings = dict(settings or {})
+        #: A document that exists only in the server, outside the workspace (see :meth:`_mark_end`).
+        self.end_mark = end_mark.resolve() if end_mark is not None else None
+        self._end_sent = 0
+        self._end_seen = 0
+        self._end_lock: asyncio.Lock | None = None
         self.proc: asyncio.subprocess.Process | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.started_at = 0.0
@@ -160,6 +178,7 @@ class LspClient:
         self.loop = asyncio.get_running_loop()
         self._publish = asyncio.Condition()
         self._write_lock = asyncio.Lock()
+        self._end_lock = asyncio.Lock()
         self.state = "starting"
         kwargs: dict[str, Any] = {"start_new_session": True} if os.name == "posix" else {}
         if os.name == "nt":
@@ -172,20 +191,27 @@ class LspClient:
             cmd_exe = str(Path(sysroot) / "System32" / "cmd.exe")
             spawn_argv = [cmd_exe, "/d", "/c", *spawn_argv]
         try:
-            self.proc = await asyncio.create_subprocess_exec(  # nosec B603 — argv list, no shell
+            # H645: bwrap gives the server no network at all; without it the server is held to
+            # the owner's network lists like any other program.
+            spawn = asyncio.create_subprocess_exec if self.isolation == "bwrap" else _spawn_held
+            self.proc = await spawn(  # nosec B603 — argv list, no shell
                 *spawn_argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE, cwd=str(self.cwd or self.root), env=self.env, limit=MAX_HEADER_BYTES,
                 **kwargs)
         except OSError as exc:
-            self.state, self.error = "broken", f"spawn_failed:{type(exc).__name__}"
-            raise LspError("spawn_failed", type(exc).__name__) from None
+            detail = getattr(exc, "reason", None) or type(exc).__name__
+            self.state, self.error = "broken", f"spawn_failed:{detail}"
+            raise LspError("spawn_failed", detail) from None
         self.started_at = self.last_used = time.time()
         self._reader_task = asyncio.create_task(self._read_loop())
         self._stderr_task = asyncio.create_task(self._drain_stderr())
         root_uri = path_to_uri(self.root)
         try:
             result = await self.request("initialize", {
-                "processId": os.getpid(),
+                # A server that is given a process id exits once it cannot find that process
+                # (vscode-languageserver looks every 3 s). bwrap's own pid namespace does not
+                # hold the hub, so there the answer is null: --die-with-parent ends the server.
+                "processId": None if self.isolation == "bwrap" else os.getpid(),
                 "clientInfo": {"name": "nerva"},
                 "rootUri": root_uri,
                 "rootPath": str(self.root),
@@ -362,9 +388,13 @@ class LspClient:
         if not isinstance(params, dict):
             return
         uri = params.get("uri")
-        if not self._inside_root(uri_to_path(uri)):
-            return   # path confinement: nothing outside the workspace is kept
+        path = uri_to_path(uri)
         diagnostics = params.get("diagnostics")
+        if self.end_mark is not None and path == self.end_mark:
+            await self._on_end_mark(diagnostics)
+            return
+        if not self._inside_root(path):
+            return   # path confinement: nothing outside the workspace is kept
         if not isinstance(diagnostics, list):
             return
         state = self._docs.get(uri)  # type: ignore[arg-type]
@@ -382,6 +412,45 @@ class LspClient:
             return
         async with self._publish:
             self._publish.notify_all()
+
+    async def _mark_end(self) -> int:
+        """Ask for a mark that comes after every diagnostic of the documents sent so far.
+
+        typescript-language-server names no version, publishes one file's answer in up to three
+        parts that can lie seconds apart, and publishes nothing when a clean file stays clean, so
+        neither a push nor a silence says that the check is over. It checks its open files one
+        after another, first those that changed, in the order they changed, then all the others:
+        a small document changed right after the file is reported once that file's check is over.
+        """
+        if self.end_mark is None or self._end_lock is None:
+            return 0
+        uri = path_to_uri(self.end_mark)
+        async with self._end_lock:
+            waiting = self._end_seen < self._end_sent
+            self._end_sent += 1
+            text = _END_TEXT.format(n=self._end_sent)
+            if self._end_sent > 1 and not waiting:
+                await self.notify("textDocument/didChange", {
+                    "textDocument": {"uri": uri, "version": self._end_sent},
+                    "contentChanges": [{"text": text}]})
+                return self._end_sent
+            if waiting:
+                # A check that was not over starts again, and its file would now come after the
+                # changed ones. Closing a document queues every open file; opened again, the mark
+                # is the last. Not done each time: the answer then waits for all the open files.
+                await self.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+            await self.notify("textDocument/didOpen", {"textDocument": {
+                "uri": uri, "languageId": "typescript", "version": self._end_sent, "text": text}})
+            return self._end_sent
+
+    async def _on_end_mark(self, diagnostics: object) -> None:
+        for item in diagnostics if isinstance(diagnostics, list) else []:
+            found = _END_NAME.search(str(item.get("message"))) if isinstance(item, dict) else None
+            if found:
+                self._end_seen = max(self._end_seen, min(int(found.group(1)), self._end_sent))
+        if self._publish is not None:
+            async with self._publish:
+                self._publish.notify_all()
 
     # ── documents ────────────────────────────────────────────────────────────
 
@@ -412,6 +481,7 @@ class LspClient:
                 "textDocument": {"uri": uri, "version": state.version},
                 "contentChanges": [{"text": text}]})
         state.text = text
+        state.end = await self._mark_end()
         return uri, state.version, seq
 
     async def wait_diagnostics(self, uri: str, version: int, seq: int, *,
@@ -420,7 +490,9 @@ class LspClient:
 
         A push that names a version counts only when it is that version. A push without
         one counts when it arrived after the change was sent and then stayed the latest
-        for :data:`SETTLE_SECONDS`. Raises ``LspError("timeout")``.
+        for :data:`SETTLE_SECONDS`. A server with an end mark is finished when the mark
+        sent after the change comes back, whatever it published before that. Raises
+        ``LspError("timeout")``.
         """
         if self._publish is None:
             raise LspError("not_started")
@@ -428,7 +500,13 @@ class LspClient:
         state = self._docs[uri]
         async with self._publish:
             while True:
-                if state.seq > seq:
+                if self.end_mark is not None:
+                    if self._end_seen >= state.end:
+                        if not state.seq:
+                            raise LspError("no_diagnostics")   # checked, yet never a word on this file
+                        break
+                    wait = deadline - time.monotonic()
+                elif state.seq > seq:
                     if state.published_version == version:
                         break
                     if state.published_version is None:
@@ -443,7 +521,7 @@ class LspClient:
                 if self.proc is None or self.proc.returncode is not None or self.state != "ready":
                     raise LspError("server_exited")
                 if wait <= 0:
-                    if state.seq > seq and state.published_version is None:
+                    if self.end_mark is None and state.seq > seq and state.published_version is None:
                         break
                     self.timeouts += 1
                     raise LspError("timeout", "diagnostics")

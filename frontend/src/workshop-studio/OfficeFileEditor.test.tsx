@@ -59,10 +59,14 @@ it('reviews a safe formula, applies a native copy, downloads the original, and r
   await waitFor(() => expect(screen.getByLabelText('Current preview').textContent).toContain('Old'));
   fireEvent.change(screen.getByLabelText('Cell (A1)'), { target: { value: 'a1' } });
   fireEvent.click(screen.getByLabelText(/Safe formula/));
-  fireEvent.change(screen.getByLabelText('Replacement'), { target: { value: '=SUM(B1)' } });
+  fireEvent.change(screen.getByLabelText('Replacement'), { target: { value: "=cmd|'/C calc'!A0" } });
+  fireEvent.click(screen.getByRole('button', { name: 'Review edit' }));
+  expect(screen.getByRole('alert').textContent).toContain('Safe formulas use + - * / ^');
+  expect(api.apiEditOffice).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('Replacement'), { target: { value: '=(B1-1)/Costs!$B$2' } });
   fireEvent.click(screen.getByRole('button', { name: 'Review edit' }));
   await waitFor(() => expect(screen.getByLabelText('Edited preview').textContent).toContain('SUM(B1)'));
-  expect(api.apiEditOffice.mock.calls[0][0]).toMatchObject({ kind: 'xlsx', target: 'A1', sheet: 'Sheet1', formula_mode: true });
+  expect(api.apiEditOffice.mock.calls[0][0]).toMatchObject({ kind: 'xlsx', target: 'A1', replacement: '=(B1-1)/Costs!$B$2', sheet: 'Sheet1', formula_mode: true });
   expect(saved.get('board-1')).toMatchObject({ edited: false });
   fireEvent.click(screen.getByRole('button', { name: 'Apply to copy' }));
   await waitFor(() => expect(saved.get('board-1')).toMatchObject({ edited: true }));
@@ -71,7 +75,7 @@ it('reviews a safe formula, applies a native copy, downloads the original, and r
   first.unmount();
   render(<OfficeFileEditor boardId="board-1" lang="en" />);
   await waitFor(() => expect(screen.getByRole('button', { name: 'Download edited copy' })).toBeTruthy());
-  expect(screen.getByText(/Last applied edit/).textContent).toContain('=SUM(B1)');
+  expect(screen.getByText(/Last applied edit/).textContent).toContain('=(B1-1)/Costs!$B$2');
   await removeBoardOfficeFile('board-1');
   expect(saved.has('board-1')).toBe(false);
 });

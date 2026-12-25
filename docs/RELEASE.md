@@ -3,7 +3,7 @@
 Jarvis runs **from source** — it is intentionally *not* a pip-installable package
 (see [`pyproject.toml`](../pyproject.toml) / `CONTRIBUTING.md`). A release is therefore a
 **source bundle** (`tar.gz` + `zip`) plus a software bill of materials and checksums,
-attached to a GitHub Release. There is **no PyPI/wheel** by design.
+attached to a GitHub Release, and a **container image**. There is **no PyPI/wheel** by design.
 
 ## Cut a release
 
@@ -19,6 +19,7 @@ attached to a GitHub Release. There is **no PyPI/wheel** by design.
    - builds the artifacts via [`scripts/build_release.sh`](../scripts/build_release.sh),
    - optionally **GPG-signs** them (if the owner configured the secret — see below),
    - creates the GitHub Release with auto-generated notes and uploads every artifact.
+   - builds the container image and pushes it to the registry ([below](#the-container-image)).
 
 ### Artifacts produced
 
@@ -54,10 +55,17 @@ These are off by default and require owner action (they touch keys / external re
   (ASCII-armored private key, `gpg --armor --export-secret-keys <KEYID>`) and, if the key has one,
   `GPG_PASSPHRASE`. The workflow then emits `.asc` signatures automatically. Tracked in
   [`docs/OWNER_TASKS.md`](OWNER_TASKS.md).
-- **Docker image publishing** — [`docker-compose.yml`](../docker-compose.yml) already builds and runs
-  the stack locally (Python 3.12 slim + Qdrant + Neo4j + n8n). Publishing a prebuilt image to a
-  registry (e.g. `ghcr.io`) is an opt-in owner decision: it needs registry permissions and a
-  `docker/build-push` step. Until then, users build locally with `docker compose up`.
+- **Making the container image public** — each tagged release pushes the image (see below), but the
+  package starts private. Only the owner can make it public, once, in its package settings on GitHub.
+
+## The container image
+
+On a tag, the workflow's `image` job builds the [`Dockerfile`](../Dockerfile) for amd64 and arm64 and pushes it to
+`ghcr.io/andrei649/nerva`, tagged with the version and the channel (`stable` for a full release,
+`latest` for a release candidate). The job came after 1.0.0, so that release has no image. While the
+package is private, users build locally with
+`docker compose -f docker-compose.quickstart.yml up --build`. When it becomes public, change
+[`OFFICIAL_SOURCES.md`](OFFICIAL_SOURCES.md), the page that tells users where to download.
 
 ## Reproducibility
 

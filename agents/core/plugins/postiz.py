@@ -19,9 +19,10 @@ import logging
 import os
 from typing import Any
 
-import httpx
-
+from ..connector_failures import connector_io, describe, log_failure
+from ..env_config import env_str
 from ..http_client import PluginHTTPClient
+from ..secret_refs import Configured
 
 logger = logging.getLogger("jarvis.plugins.postiz")
 
@@ -33,9 +34,12 @@ _NOT_CONFIGURED = (
 class PostizPlugin:
     """Async client for the Postiz public API (v1)."""
 
+    # H272: written as a reference to a stored secret, it is read there at each use.
+    api_key = Configured(env="POSTIZ_API_KEY")
+
     def __init__(self, base_url: str = "", api_key: str = "", client=None):
         self.base_url = (base_url or os.getenv("POSTIZ_URL", "")).rstrip("/")
-        self.api_key = api_key or os.getenv("POSTIZ_API_KEY", "")
+        self.api_key = api_key or env_str("POSTIZ_API_KEY")
         # Injectable network client (the host seam) — offline tests pass a fake.
         self._client = client or PluginHTTPClient.for_plugin("postiz")
         # SEC-5b: the Postiz host is config-driven; allow it through the egress gate.
@@ -55,21 +59,18 @@ class PostizPlugin:
             return {"ok": False, "error": _NOT_CONFIGURED}
         url = f"{self.base_url}/api/public/v1{path}"
         try:
-            if method == "GET":
-                resp = await self._client.get(url, headers=self._headers(), params=params or {})
-            else:
-                resp = await self._client.post(url, headers=self._headers(), json=body or {})
+            with connector_io():
+                if method == "GET":
+                    resp = await self._client.get(url, headers=self._headers(), params=params or {})
+                else:
+                    resp = await self._client.post(url, headers=self._headers(), json=body or {})
             resp.raise_for_status()
             return {"ok": True, "data": resp.json()}
-        except httpx.ConnectError as e:
-            logger.warning("Postiz connection error: %s", e)
-            return {"ok": False, "error": f"Postiz unreachable: {e}"}
-        except httpx.HTTPStatusError as e:
-            logger.warning("Postiz HTTP error: %s", e)
-            return {"ok": False, "error": f"Postiz HTTP {e.response.status_code}: {e}"}
-        except Exception as e:
-            logger.warning("Postiz error: %s", e)
-            return {"ok": False, "error": str(e)}
+        except Exception as e:  # noqa: BLE001 - every fault becomes a class (D24)
+            failure = describe(e, service="postiz", writes=method != "GET",
+                               renew="Make a new key in Postiz, set it as POSTIZ_API_KEY and restart the hub.")
+            log_failure(logger, failure)
+            return {"ok": False, "error": str(failure), "failure": failure.public()}
 
     async def list_integrations(self) -> dict[str, Any]:
         """GET /integrations — the connected social channels."""

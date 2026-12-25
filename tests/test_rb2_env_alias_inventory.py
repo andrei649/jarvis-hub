@@ -47,8 +47,8 @@ NOT_VARIABLES = {
 # Prefix tokens (a name cut at an underscore in prose or a prefix tuple) that are not families.
 NOT_FAMILIES = {"JARVIS_AUX_"}       # mobile/PARITY.md writes "JARVIS_AUX_*" for the AUX_* variables
 # Longer family tokens the declared families already cover.
-_FAMILY_TOKENS = {"JARVIS_ROLE_", "JARVIS_ROLE_MAIN_", "JARVIS_ROLE_VIDEO_FALLBACK_", "JARVIS_VLM_",
-                  "JARVIS_TERMINAL_SSH_"}
+_FAMILY_TOKENS = {"JARVIS_ROLE_", "JARVIS_ROLE_MAIN_", "JARVIS_ROLE_VISION_", "JARVIS_ROLE_VIDEO_FALLBACK_",
+                  "JARVIS_VLM_", "JARVIS_TERMINAL_SSH_"}
 
 
 def _families() -> tuple[str, ...]:
@@ -163,7 +163,7 @@ def test_no_variable_of_its_own_shares_a_suffix_with_a_hub_variable():
     how a read, a module constant and a tuple of names all spell it."""
     native: set[str] = set()
     for path in _sources():
-        if path.name == "env_config.py":
+        if path.name in ("env_config.py", "env_registry_reviewed.py"):     # the lists of all of them, which read none
             continue
         native |= set(_NERVA_LITERAL.findall(path.read_text(encoding="utf-8", errors="replace")))
     assert {"NERVA_HUB_URL", "NERVA_WORKSPACE", "NERVA_PUBLIC_PROFILE", "NERVA_SAVE_TRAJECTORIES",

@@ -52,7 +52,7 @@ def _sync(request, method, args):
 async def _call(request, method, *args):
     from agents.core.llm.providers.packages import ProviderPackageError
 
-    from .models_llm import _provider_install_worker
+    from .models_llm import _provider_install_refusal, _provider_install_worker
 
     if method in {'put_credential', 'delete_credential'}:
         from agents.core.managed_scope import check_llm_write
@@ -71,8 +71,8 @@ async def _call(request, method, *args):
         return nocache_json(await _provider_install_worker(_sync, request, method, args))
     except HTTPException:
         raise
-    except (ProviderPackageError, ValueError, TypeError, KeyError, OSError):
-        return nocache_json({"error": "provider_credential_refused"}, status_code=409)
+    except (ProviderPackageError, ValueError, TypeError, KeyError, OSError) as exc:
+        return _provider_install_refusal(exc, "provider_credential_refused", field="error")
 
 
 @router.get("/api/admin/llm/provider-credentials", dependencies=[Depends(admin_guard)])

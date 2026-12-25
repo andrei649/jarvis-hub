@@ -176,6 +176,7 @@ def _check_scope_key(env: Mapping[str, str] | None = None) -> str:
 
 @dataclass
 class _CheckCacheEntry:
+    fn: Callable[[], bool]
     value: bool
     checked_at: float
     last_good_at: float | None = None
@@ -227,6 +228,10 @@ class CheckFnCache:
         key = (self._scope(), str(tool_name))
         with self._lock:
             entry = self._entries.get(key)
+            if entry is not None and entry.fn != fn:
+                # H294: another registration holds the name now; the old check's answer, and
+                # its last-known-good grace, say nothing about this tool.
+                entry = None
             if entry is not None and (now - entry.checked_at) < self.ttl_seconds:
                 if entry.value:
                     return True
@@ -240,14 +245,16 @@ class CheckFnCache:
         now_after = float(self._clock())
         with self._lock:
             prev = self._entries.get(key)
+            if prev is not None and prev.fn != fn:
+                prev = None
             if ok:
                 self._entries[key] = _CheckCacheEntry(
-                    value=True, checked_at=now_after, last_good_at=now_after
+                    fn=fn, value=True, checked_at=now_after, last_good_at=now_after
                 )
                 return True
             last_good = prev.last_good_at if prev is not None else None
             self._entries[key] = _CheckCacheEntry(
-                value=False, checked_at=now_after, last_good_at=last_good
+                fn=fn, value=False, checked_at=now_after, last_good_at=last_good
             )
             return bool(last_good is not None and (now_after - last_good) < self.grace_seconds)
 
@@ -577,6 +584,29 @@ def channel_tool_patterns(
     return _expand(entries, custom_toolsets(settings))
 
 
+def agent_tool_patterns(
+    patterns: Sequence[str] | None, settings: Callable[[str, Any], Any],
+) -> tuple[str, ...] | None:
+    """An agent's ``tools:`` list as :func:`resolve_tools` reads it: cleaned, toolsets
+    expanded; None when the agent is not narrowed."""
+    cleaned = _clean_patterns(patterns)
+    if cleaned and any(item.startswith(TOOLSET_REF) for item in cleaned):
+        return _expand(cleaned, custom_toolsets(settings))
+    return cleaned
+
+
+def third_party_patterns(
+    posture: ToolPosture, settings: Callable[[str, Any], Any],
+) -> tuple[str, ...] | None:
+    """H030 — which MCP tools :func:`_posture_refusal` could let this posture have, before
+    any is known: None for every one, or the names it is held to (a guest's list)."""
+    if posture.surface in (SURFACE_OPERATOR, SURFACE_INBOUND):
+        return None if posture.principal == PRINCIPAL_OWNER else guest_tool_names(settings)
+    if posture.surface == SURFACE_INTERNAL and _flag(settings, INTERNAL_ACTUATION_SETTING):
+        return None
+    return ()
+
+
 def resolve_tools(
     tools: Sequence[Mapping[str, Any]],
     *,
@@ -600,9 +630,7 @@ def resolve_tools(
     this same pass so it cannot disagree with the offer; it changes nothing else."""
     from .job_toolsets import allows
     guest_names = guest_tool_names(settings)
-    patterns = _clean_patterns(agent_patterns)
-    if patterns and any(item.startswith(TOOLSET_REF) for item in patterns):
-        patterns = _expand(patterns, custom_toolsets(settings))
+    patterns = agent_tool_patterns(agent_patterns, settings)
     channel_patterns = channel_tool_patterns(posture.channel, settings)
     owners_only = shared_session and posture.principal != PRINCIPAL_OWNER
     cache = check_cache if check_cache is not None else DEFAULT_CHECK_FN_CACHE
@@ -670,7 +698,7 @@ WITHHELD_REASONS: dict[str, str] = {
     "agent_list": "the agent's tools: list in agents.yaml leaves it out",
     "channel_list": "this channel's list in llm.channel_tools leaves it out",
     "backend_unavailable": ("its backend is not available on this hub right now "
-                            "(execute_code needs a Docker or WASM sandbox)"),
+                            "(execute_code needs a Docker or WASM sandbox, a2a_* a configured peer)"),
     "profile": "the turn's tool profile leaves it out",
     "unavailable": "the offer could not be resolved, so nothing is offered",
 }
@@ -703,7 +731,8 @@ class ToolProfileResolver:
         principal: Callable[[], Any] = lambda: None,
         origin: Callable[[], str] = current_action_origin,
         shared_session: Callable[[], bool] = lambda: True,
-        check_fns: Mapping[str, Callable[[], bool]] | None = None,
+        check_fns: (Mapping[str, Callable[[], bool]]
+                    | Callable[[], Mapping[str, Callable[[], bool]]] | None) = None,
         check_cache: CheckFnCache | None = None,
         bypass_check_cache: Callable[[], bool] | None = None,
     ) -> None:
@@ -712,7 +741,8 @@ class ToolProfileResolver:
         self._principal = principal
         self._origin = origin
         self._shared_session = shared_session
-        self._check_fns = dict(check_fns) if check_fns is not None else None
+        # A callable is read per offer: the checks the registered tools declare (H294).
+        self._check_fns = check_fns if callable(check_fns) or check_fns is None else dict(check_fns)
         self._check_cache = check_cache if check_cache is not None else CheckFnCache()
         self._bypass_check_cache = bypass_check_cache
 
@@ -750,9 +780,10 @@ class ToolProfileResolver:
             except Exception:
                 bypass = False
         reasons: dict[str, str] = {}
+        checks = self._check_fns() if callable(self._check_fns) else self._check_fns
         offered, withheld = resolve_tools(
             tools, posture=posture, agent_patterns=patterns, settings=self._settings,
-            shared_session=shared, check_fns=self._check_fns,
+            shared_session=shared, check_fns=checks,
             check_cache=self._check_cache, bypass_check_cache=bypass, reasons=reasons,
         )
         return offered, ProfileDecision(
@@ -772,8 +803,10 @@ __all__ = [
     "POSTURES", "PRINCIPAL_GUEST", "PRINCIPAL_OWNER",
     "OWNER_OPERATOR_TOOLS", "PRINCIPAL_SYSTEM", "ProfileDecision", "SESSION_SCOPED_TOOLS", "SURFACE_INBOUND",
     "SURFACE_INTERNAL", "SURFACE_OPERATOR", "TOOLSET_REF", "ToolPosture", "ToolProfileResolver",
-    "ToolsetError", "WITHHELD_REASONS", "channel_tool_patterns", "classify_turn", "custom_toolsets",
+    "ToolsetError", "WITHHELD_REASONS", "agent_tool_patterns", "channel_tool_patterns",
+    "classify_turn", "custom_toolsets",
     "guest_tool_names", "no_cache_check_fn", "resolve_tools", "resolve_toolset",
-    "settings_problem", "valid_channel", "validate_channel_tools", "validate_toolsets",
+    "settings_problem", "third_party_patterns", "valid_channel", "validate_channel_tools",
+    "validate_toolsets",
     "withheld_feedback",
 ]

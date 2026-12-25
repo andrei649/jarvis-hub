@@ -171,6 +171,43 @@ def _ident(table: str) -> str:
     return table
 
 
+def same_rows(conn: sqlite3.Connection, table: str, index: str) -> bool:
+    """Whether the FTS5 table *index* holds as many rows as *table*, whose text it was made from
+    (H693). Both are counted by their row numbers, never by reading the text."""
+    text, words = conn.execute(
+        f"SELECT (SELECT count(*) FROM {_ident(table)}), (SELECT count(*) FROM {_ident(index + '_docsize')})"  # nosec B608
+    ).fetchone()
+    return text == words
+
+
+def finds_own_rows(conn: sqlite3.Connection, index: str) -> bool:
+    """Whether the FTS5 table *index* finds its first and its last row by a word of their own
+    (H693). An index whose list of segments was blanked keeps every row, raises nothing and
+    finds nothing. A row without a plain word to ask for says nothing about the index."""
+    name = _ident(index)
+    ends = conn.execute(f"SELECT min(id), max(id) FROM {name}_docsize").fetchone()  # nosec B608
+    for rowid in {end for end in ends if end is not None}:
+        row = conn.execute(f"SELECT seg FROM {name} WHERE rowid = ?", (rowid,)).fetchone()  # nosec B608
+        if row is None:
+            return False
+        # Between spaces, so FTS5 cuts it as it did in the row; ASCII, so it surely has a token.
+        text = str(row[0])
+        parts = text[:4096].split()
+        if len(text) > 4096:
+            parts = parts[:-1]                   # the last one may be cut short
+        word = next((part for part in parts if len(part) <= 64 and part.isascii() and part.isalnum()), None)
+        if word is not None and conn.execute(
+                f"SELECT 1 FROM {name} WHERE {name} MATCH ? AND rowid = ?",  # nosec B608
+                (f'"{word}"', rowid)).fetchone() is None:
+            return False
+    return True
+
+
+def in_step(conn: sqlite3.Connection, table: str, index: str) -> bool:
+    """Whether a search over *index* can be trusted to miss nothing of *table* (H693)."""
+    return same_rows(conn, table, index) and finds_own_rows(conn, index)
+
+
 def secure_delete_enabled(conn: sqlite3.Connection, table: str) -> bool:
     """Whether *table*'s FTS5 ``secure-delete`` option is on."""
     try:
@@ -205,8 +242,32 @@ def purge_deleted(conn: sqlite3.Connection, table: str) -> None:
     conn.execute(" ".join(("INSERT INTO", f"{name}({name})", "VALUES('optimize')")))
 
 
+def drop_index(conn: sqlite3.Connection, table: str) -> None:
+    """Drop the FTS5 table *table*, also one FTS5 can no longer construct, which plain
+    ``DROP TABLE`` refuses: its own tables get the content of a fresh, empty index first (H693).
+    Commits nothing. Raises ``sqlite3.Error`` when it cannot."""
+    name = _ident(table)
+    try:
+        conn.execute(f"DROP TABLE IF EXISTS {name}")
+        return
+    except sqlite3.DatabaseError as exc:
+        if "no such module" in str(exc):
+            raise
+    fresh = f"{name}_template"
+    conn.execute(f"DROP TABLE IF EXISTS {fresh}")
+    conn.execute(f"CREATE VIRTUAL TABLE {fresh} USING fts5(seg)")
+    for suffix in ("data", "idx", "content", "docsize", "config"):
+        # FTS5's own statement for that table (sqlite_master), under the other name.
+        made = conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (f"{fresh}_{suffix}",)).fetchone()[0]
+        conn.execute(f"DROP TABLE IF EXISTS {name}_{suffix}")
+        conn.execute(made.replace(f"{fresh}_{suffix}", f"{name}_{suffix}", 1))
+        conn.execute(f"INSERT INTO {name}_{suffix} SELECT * FROM {fresh}_{suffix}")  # nosec B608
+    conn.execute(f"DROP TABLE {fresh}")
+    conn.execute(f"DROP TABLE IF EXISTS {name}")
+
+
 __all__ = [
-    "SEGMENTER_VERSION", "TOKENIZE", "cjk_runs", "enable_secure_delete", "has_cjk",
-    "index_text", "is_cjk", "match_expression", "normalize", "purge_deleted", "query_grams",
-    "secure_delete_enabled", "split_script_boundaries",
+    "SEGMENTER_VERSION", "TOKENIZE", "cjk_runs", "drop_index", "enable_secure_delete", "finds_own_rows", "has_cjk",
+    "in_step", "index_text", "is_cjk", "match_expression", "normalize", "purge_deleted", "query_grams",
+    "same_rows", "secure_delete_enabled", "split_script_boundaries",
 ]

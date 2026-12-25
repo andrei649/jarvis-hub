@@ -13,6 +13,8 @@ from ..action_origin import origin_for_channel
 from ..log_safe import log_safe
 from ..security import taint
 from ..security.quarantine import detect_injection_normalized
+from . import turn_answers
+from .pairing import HeldReply
 
 logger = logging.getLogger("jarvis.gateway")
 
@@ -59,6 +61,7 @@ class Gateway:
         # handler. None → unchanged behavior.
         self.pairing = pairing
         self.inbox_store = inbox_store
+        turn_answers.follow(inbox_store)
         self._channels: dict[str, dict] = {}
         self._rate_limits: dict[str, list[float]] = {}
         self._max_rate = 10
@@ -143,10 +146,6 @@ class Gateway:
         observe_only = bool(kwargs.get("observe_only"))
         if await self.route_pending(text, channel=channel, **kwargs):
             return ""
-        if not observe_only and not self._check_rate_limit(channel):
-            logger.warning("Gateway: rate limit exceeded for channel '%s'", log_safe(channel))
-            return "Rate limit exceeded. Please wait before sending another message."
-
         # H12.19 — inbound sender pairing. A `sender` identity (set by the channel)
         # that isn't allowed is held for owner approval; the message never reaches
         # the handler. No pairing gate or no sender → routes as before.
@@ -180,7 +179,15 @@ class Gateway:
                 # Count the hold, not the message: message_count stays what reached
                 # the handler, and the sender identity is never stored here.
                 self._channels[channel]["held_senders"] += 1
-                return None if observe_only else (decision.get("message") or None)
+                answer = None if observe_only else (decision.get("message") or None)
+                return HeldReply(answer) if answer and decision.get("tell") is True else answer
+
+        # H059: after the pairing decision, so a stranger cannot use up the replies of the
+        # senders the owner admitted. The pairing store bounds what held senders cost, each one
+        # and all of them together.
+        if not observe_only and not self._check_rate_limit(channel):
+            logger.warning("Gateway: rate limit exceeded for channel '%s'", log_safe(channel))
+            return "Rate limit exceeded. Please wait before sending another message."
 
         self._channels[channel]["message_count"] += 1
         self._channels[channel]["last_activity"] = time.time()
@@ -232,7 +239,8 @@ class Gateway:
             from .. import code_interruptions
             admission_token = code_interruptions.bind_admitted_channel(channel)
             try:
-                with source_scope:
+                with source_scope, turn_answers.keeping(
+                        channel, self._answer_target(channel, kwargs), self._answer_keeper(recorded)):
                     result = await self.handler(text, channel=channel, **kwargs)
             finally:
                 code_interruptions.reset_admitted_channel(admission_token)
@@ -276,7 +284,10 @@ class Gateway:
             if self.pairing is not None and self.pairing.is_allowed(
                     channel, str(kwargs["sender"])) is not True:
                 return False
-            consumed = await self.pending_handler(text, channel=channel, **kwargs)
+            told: list[tuple[str, bool]] = []       # filed under the message, once that is known
+            with turn_answers.keeping(channel, self._answer_target(channel, kwargs),
+                                      lambda reply, confirmed: told.append((reply, confirmed))):
+                consumed = await self.pending_handler(text, channel=channel, **kwargs)
         except Exception:
             logger.warning("Gateway: pending reply not applied on '%s'", log_safe(channel))
             return False
@@ -286,6 +297,12 @@ class Gateway:
             self.register_channel(channel)
         self._channels[channel]["message_count"] += 1
         self._channels[channel]["last_activity"] = time.time()
+        # The answer to a question Nerva asked is a message of the thread like any other.
+        recorded = self._record_inbox(channel, text, sender=kwargs["sender"], metadata={
+            **kwargs, **self._inbound_meta(channel, text, origin=origin_for_channel(channel))})
+        with turn_answers.keeping(channel, self._answer_target(channel, kwargs), self._answer_keeper(recorded)):
+            for reply, confirmed in told:
+                turn_answers.note(channel, self._answer_target(channel, kwargs), reply, confirmed=confirmed)
         return True
 
     async def route_pending_callback(self, callback: dict, channel: str = "telegram"):
@@ -347,9 +364,12 @@ class Gateway:
         self._rate_limits[channel].append(now)
         return True
 
-    def pre_lane_interrupt(self, *, channel: str, sender: str, chat_id,
+    def pre_lane_interrupt(self, *, channel: str, sender: str | None, chat_id=None, client_id=None,
                            message_thread_id=None, text: str = "", chat_type=None) -> bool:
-        """Probe Telegram's current admission before its occupied chat lane.
+        """Probe a channel's current admission before its occupied chat lane.
+
+        Telegram, and the owner's own surfaces: the browser and the host microphone name no
+        sender, exactly as in :meth:`route`, so there is nobody to look up in the pairing store.
 
         This does not reserve a rate slot or pair anyone. The later route still
         makes the actual admission decision against then-current state. *text* is the
@@ -357,7 +377,8 @@ class Gateway:
         never signals it, so it is not probed at all. *chat_type* rides along so the
         handler can tell a command this sender may not run (H058), which signals nothing.
         """
-        if channel != "telegram" or not callable(self.interrupt_handler):
+        own_surface = channel in ("web", "voice") and sender is None
+        if (channel != "telegram" and not own_surface) or not callable(self.interrupt_handler):
             return False
         from ..commands import side_question_command_name
 
@@ -367,13 +388,15 @@ class Gateway:
         if sum(now - stamp < self._window for stamp in self._rate_limits.get(channel, ())) >= self._max_rate:
             return False
         try:
+            if own_surface:
+                return bool(self.interrupt_handler(channel=channel, sender=None, client_id=client_id, text=text))
             if self.pairing is not None and self.pairing.is_allowed(channel, str(sender)) is not True:
                 return False
             return bool(self.interrupt_handler(
                 channel=channel, sender=str(sender), chat_id=chat_id,
                 message_thread_id=message_thread_id, text=text, chat_type=chat_type))
         except Exception:
-            logger.warning("Telegram pre-lane code interruption unavailable", exc_info=True)
+            logger.warning("pre-lane code interruption unavailable", exc_info=True)
             return False
 
     def pre_lane_refused(self, *, channel: str, sender: str, chat_id, text: str = "",
@@ -437,3 +460,22 @@ class Gateway:
             )
         except Exception:
             logger.debug("Gateway: channel inbox record failed", exc_info=True)
+
+    @staticmethod
+    def _answer_target(channel: str, kwargs: dict) -> str:
+        from .manager import _delivery_target
+
+        return _delivery_target(channel, None, kwargs)
+
+    def _answer_keeper(self, recorded: dict | None) -> Callable[[str, bool], Any] | None:
+        """What adds the answers to *recorded* to its inbox thread; None when it has none."""
+        record = getattr(self.inbox_store, "record_outbound", None)
+        if not isinstance(recorded, dict) or not callable(record):
+            return None
+
+        def keep(text: str, confirmed: bool):
+            return record(recorded["channel"], text, thread_id=recorded["thread_id"],
+                          reply_to=recorded["id"], metadata=recorded.get("reply"), automatic=True,
+                          unconfirmed=not confirmed)
+
+        return keep

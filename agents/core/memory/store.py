@@ -16,11 +16,13 @@ import math
 import sqlite3
 import threading
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Optional
 
 from agents.core.memory import cjk_fts
 from agents.core.memory.private_db import ensure_private
+from agents.core.memory.session_index import is_busy_error, is_damage
 
 logger = logging.getLogger("jarvis.memory.store")
 
@@ -77,6 +79,12 @@ class VectorStore(ABC):
     def remove(self, record_id: str):
         ...
 
+    def remove_verified(self, record_id: str) -> None:
+        """Remove the record, and RAISE when it is still there (H605)."""
+        self.remove(record_id)
+        if self.get(record_id) is not None:
+            raise RuntimeError("the memory store still holds the record")
+
     @abstractmethod
     def search_by_sender(self, sender: str, k: int = 10) -> list[dict]:
         ...
@@ -108,6 +116,15 @@ class VectorStore(ABC):
         """
         ...
 
+    def records_where(self, key: str, value: Any) -> list[dict] | None:
+        """H141 — ``{id, vector, metadata}`` of every record :meth:`remove_where` would
+        remove, for the copy a session delete keeps. None when this store cannot say."""
+        return None
+
+    def every(self) -> Iterator[dict]:
+        """Every record, ``{id, vector, metadata}``: what an export writes and a move copies (H289)."""
+        raise NotImplementedError(f"{type(self).__name__} cannot list what it holds")
+
     @abstractmethod
     def __len__(self):
         ...
@@ -132,6 +149,11 @@ class InMemoryVectorStore(VectorStore):
         with self._lock:
             self.records.append(record)
             self._id_index[record_id] = len(self.records) - 1
+
+    def every(self) -> Iterator[dict]:
+        with self._lock:
+            rows = {row.id: row for row in self.records}         # the last one written under an id
+        yield from ({"id": row.id, "vector": list(row.vector), "metadata": dict(row.metadata)} for row in rows.values())
 
     def search(self, query: list[float], k: int = 5) -> list[dict[str, Any]]:
         with self._lock:
@@ -271,6 +293,11 @@ class InMemoryVectorStore(VectorStore):
             self._id_index = {rec.id: i for i, rec in enumerate(kept)}
             return removed
 
+    def records_where(self, key: str, value: Any) -> list[dict]:
+        with self._lock:
+            return [{"id": rec.id, "vector": [float(x) for x in rec.vector], "metadata": dict(rec.metadata)}
+                    for rec in self.records if rec.metadata.get(key) == value]
+
     def __len__(self):
         with self._lock:
             return len(self.records)
@@ -281,6 +308,30 @@ class InMemoryVectorStore(VectorStore):
 # ---------------------------------------------------------------------------
 
 DEFAULT_DB_PATH = Path(__file__).parent.parent.parent / "data" / "memory.db"
+
+
+def leave_out_broken_index(copy: Path) -> bool:
+    """H693 — take the word index out of *copy*, a snapshot of a facts store, when SQLite finds it
+    broken; whether it did. The facts are whole without it and the next open makes it again, so a
+    backup made meanwhile passes its check instead of failing over words made from the facts."""
+    with contextlib.closing(sqlite3.connect(str(copy))) as conn:
+        known = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE type='table'"))
+        # Only an index as this store makes it: another program's store may use the same names.
+        if "memory" not in known or "using fts5(seg," not in (known.get("memory_fts") or "").lower():
+            return False
+        try:
+            conn.execute("INSERT INTO memory_fts(memory_fts) VALUES('integrity-check')")
+            conn.rollback()
+            return False
+        except sqlite3.DatabaseError as exc:
+            conn.rollback()
+            if not is_damage(exc):
+                return False
+        conn.execute("PRAGMA secure_delete=ON")
+        cjk_fts.drop_index(conn, "memory_fts")
+        conn.execute("DROP TABLE IF EXISTS memory_fts_meta")
+        conn.commit()
+    return True
 
 
 class MemoryStore:
@@ -338,7 +389,6 @@ class MemoryStore:
         "CREATE VIRTUAL TABLE IF NOT EXISTS {name} USING fts5("
         f"seg, tokenize='{cjk_fts.TOKENIZE}')"
     )
-    _FTS_SHADOWS = ("data", "idx", "content", "docsize", "config")
 
     def _init_fts(self, conn: sqlite3.Connection) -> bool:
         """Create ``memory_fts`` and bring it in step with ``memory`` (the reindex migration).
@@ -372,6 +422,8 @@ class MemoryStore:
         )
         # Touch the FTS structure first, so a broken index fails here and is rebuilt.
         conn.execute("SELECT count(*) FROM memory_fts WHERE memory_fts MATCH 'x'").fetchone()
+        if not cjk_fts.finds_own_rows(conn, "memory_fts"):
+            raise sqlite3.DatabaseError("it does not find its own rows")
         row = conn.execute("SELECT value FROM memory_fts_meta WHERE name='segmenter'").fetchone()
         if row is None or row[0] != cjk_fts.SEGMENTER_VERSION:
             conn.execute("DELETE FROM memory_fts")
@@ -403,21 +455,7 @@ class MemoryStore:
         with contextlib.suppress(sqlite3.Error):
             conn.rollback()
         try:
-            try:
-                conn.execute("DROP TABLE IF EXISTS memory_fts")
-            except sqlite3.DatabaseError:
-                # FTS5 cannot even construct the table to drop it (its _config version row
-                # is gone). Give its shadow tables a fresh, empty index's content first.
-                conn.execute("DROP TABLE IF EXISTS memory_fts_template")
-                conn.execute(self._FTS_CREATE.format(name="memory_fts_template"))
-                for suffix in self._FTS_SHADOWS:
-                    # Fixed names: `suffix` comes from _FTS_SHADOWS, never from input.
-                    conn.execute(" ".join(("DELETE", "FROM", f"memory_fts_{suffix}")))
-                    conn.execute(" ".join(("INSERT", "INTO", f"memory_fts_{suffix}", "SELECT", "*",
-                                           "FROM", f"memory_fts_template_{suffix}")))
-                conn.execute("DROP TABLE memory_fts_template")
-                conn.commit()
-                conn.execute("DROP TABLE IF EXISTS memory_fts")
+            cjk_fts.drop_index(conn, "memory_fts")
             conn.execute("DROP TABLE IF EXISTS memory_fts_meta")
             conn.execute(self._FTS_CREATE.format(name="memory_fts"))
             self._sync_fts(conn)
@@ -427,6 +465,49 @@ class MemoryStore:
             logger.warning("memory_fts could not be rebuilt, search stays on LIKE: %s", exc)
             return False
         return True
+
+    def _write(self, conn: sqlite3.Connection, work: Callable[[], Any]) -> Any:
+        """H693 — *work* in one transaction, with the word index only as long as it can take it.
+
+        FTS5 puts its pages down when the transaction commits, so a damaged index can refuse
+        there a write that is sound: that write is then made again without the index. One that
+        is refused both times had its own reason, and the index stays in use. A store that
+        goes on without its index drops it, so it keeps no word of a fact that was changed or
+        deleted since; the next open makes it again from the facts."""
+        indexed = self._fts
+
+        def written() -> Any:
+            result = work()
+            if not self._fts:
+                self._drop_index(conn)
+            return result
+
+        try:
+            with conn:
+                return written()
+        except sqlite3.DatabaseError as exc:
+            if not indexed or is_busy_error(exc):
+                self._fts = indexed
+                raise
+            self._fts, refused = False, exc
+        try:
+            with conn:
+                result = written()
+        except sqlite3.DatabaseError:
+            self._fts = indexed
+            raise
+        self._fts_failed(refused)
+        return result
+
+    @staticmethod
+    def _drop_index(conn: sqlite3.Connection) -> None:
+        """Take the abandoned ``memory_fts`` out of the file, inside the caller's transaction. What
+        cannot be taken out is logged; the fact itself is written all the same."""
+        try:
+            cjk_fts.drop_index(conn, "memory_fts")
+            conn.execute("DROP TABLE IF EXISTS memory_fts_meta")
+        except sqlite3.DatabaseError as exc:
+            logger.warning("the abandoned memory_fts may keep old words until the next start: %s", exc)
 
     def _purge_fts_deletes(self, conn: sqlite3.Connection) -> None:
         """After a delete from ``memory_fts``: make sure the deleted terms leave the file.
@@ -441,11 +522,38 @@ class MemoryStore:
         except sqlite3.DatabaseError as exc:
             self._fts_failed(exc)
 
+    def _in_step(self) -> bool:
+        """H693 — whether each fact has its row in the word index and the index still finds its rows.
+        One lost would be missed by a search that says nothing about it: then the facts themselves
+        are read, and the next open fills the index again."""
+        try:
+            with self._lock, contextlib.closing(self._conn()) as conn:
+                same = cjk_fts.in_step(conn, "memory", "memory_fts")
+        except sqlite3.DatabaseError as exc:
+            self._search_failed(exc)
+            return False
+        if not same:
+            self._fts_failed(sqlite3.DatabaseError("it does not hold every fact"))
+        return same
+
     def _fts_failed(self, exc: sqlite3.Error) -> None:
         """The index broke under a live store: stop using it (LIKE answers); the next
         open rebuilds it."""
         logger.warning("memory_fts failed (%s); this store falls back to LIKE", exc)
         self._fts = False
+
+    def _search_failed(self, exc: sqlite3.Error) -> None:
+        """:meth:`_fts_failed` for a search. The next open does not read every page of the index,
+        so damage a search met is written down (H693): without its version row the index counts
+        as stale, for ``nerva doctor`` too, and the next open makes it again."""
+        self._fts_failed(exc)
+        if not is_damage(exc):
+            return
+        try:
+            with self._lock, contextlib.closing(self._conn()) as conn, conn:
+                conn.execute("DELETE FROM memory_fts_meta WHERE name='segmenter'")
+        except sqlite3.Error as failure:
+            logger.warning("memory_fts could not be marked for the next start: %s", failure)
 
     def _index_row(self, conn: sqlite3.Connection, category: str, key: str) -> None:
         if not self._fts:
@@ -476,7 +584,7 @@ class MemoryStore:
         with self._lock:
             conn = self._conn()
             try:
-                with conn:
+                def work() -> bool:
                     replaced = conn.execute(
                         "SELECT 1 FROM memory WHERE category=? AND key=?", (category, key)
                     ).fetchone() is not None
@@ -489,7 +597,9 @@ class MemoryStore:
                             updated_at=datetime('now')
                     """, (category, key, value, meta_json))
                     self._index_row(conn, category, key)
-                if replaced:
+                    return replaced
+
+                if self._write(conn, work):
                     # H574 review: the overwritten value's pages sit in the WAL until a
                     # truncating checkpoint, exactly as a deleted fact's do.
                     self._truncate_wal(conn)
@@ -563,7 +673,7 @@ class MemoryStore:
         with self._lock:
             conn = self._conn()
             try:
-                with conn:
+                def work() -> bool:
                     if self._fts:
                         try:
                             conn.execute(
@@ -576,9 +686,11 @@ class MemoryStore:
                     cur = conn.execute(
                         "DELETE FROM memory WHERE category=? AND key=?", (category, key)
                     )
-                    deleted = cur.rowcount > 0
-                    if deleted:
+                    if cur.rowcount > 0:
                         self._purge_fts_deletes(conn)
+                    return cur.rowcount > 0
+
+                deleted = self._write(conn, work)
                 if deleted:
                     # H574: the pre-delete pages still sit in the write-ahead log until a
                     # checkpoint; TRUNCATE moves the zeroed pages into the file and empties
@@ -616,7 +728,7 @@ class MemoryStore:
         with self._lock:
             conn = self._conn()
             try:
-                with conn:
+                def work() -> Optional[sqlite3.Row]:
                     row = conn.execute("SELECT * FROM memory WHERE id=?", (row_id,)).fetchone()
                     if row is None:
                         return None
@@ -628,6 +740,11 @@ class MemoryStore:
                     if conn.execute("DELETE FROM memory WHERE id=?", (row_id,)).rowcount == 0:
                         return None
                     self._purge_fts_deletes(conn)
+                    return row
+
+                row = self._write(conn, work)
+                if row is None:
+                    return None
                 self._truncate_wal(conn)
                 return dict(row)
             finally:
@@ -645,7 +762,7 @@ class MemoryStore:
         with self._lock:
             conn = self._conn()
             try:
-                with conn:
+                def work() -> Optional[sqlite3.Row]:
                     changed = conn.execute(
                         "UPDATE memory SET value=?, updated_at=datetime('now') WHERE id=?",
                         (value, row_id),
@@ -654,6 +771,11 @@ class MemoryStore:
                         return None
                     row = conn.execute("SELECT * FROM memory WHERE id=?", (row_id,)).fetchone()
                     self._index_row(conn, row["category"], row["key"])
+                    return row
+
+                row = self._write(conn, work)
+                if row is None:
+                    return None
                 self._truncate_wal(conn)
                 return dict(row)
             finally:
@@ -670,26 +792,26 @@ class MemoryStore:
         return await loop.run_in_executor(None, self.search_bm25_sync, query, limit)
 
     @staticmethod
-    def _fts_word_expression(query: str) -> str | None:
+    def _words(query: str) -> list[str]:
         import re
 
-        tokens = [tok for tok in re.findall(r"\w+", str(query or ""), flags=re.UNICODE) if len(tok) >= 2]
-        if not tokens:
-            return None
-        escaped = ['"' + tok.replace('"', '""') + '"' for tok in tokens[:16]]
-        return " OR ".join(escaped)
+        return [tok for tok in re.findall(r"\w+", str(query or ""), flags=re.UNICODE) if len(tok) >= 2][:16]
+
+    @classmethod
+    def _fts_word_expression(cls, query: str) -> str | None:
+        return " OR ".join('"' + tok.replace('"', '""') + '"' for tok in cls._words(query)) or None
 
     def search_bm25_sync(self, query: str, limit: int = 10) -> list[dict]:
         """Rank matching facts in ``memory_fts`` by SQLite FTS5 BM25 score."""
         if not query or not str(query).strip():
             return []
-        if self._fts:
+        if self._fts and self._in_step():
             cjk_expr = cjk_fts.match_expression(query)
             if cjk_expr is not None:
                 try:
                     return self._search_fts(query, cjk_expr, limit)
                 except sqlite3.DatabaseError as exc:
-                    self._fts_failed(exc)
+                    self._search_failed(exc)
             expr = self._fts_word_expression(query)
             if expr is not None and self._fts:
                 try:
@@ -711,7 +833,7 @@ class MemoryStore:
                             out.append(d)
                         return out
                 except sqlite3.DatabaseError as exc:
-                    self._fts_failed(exc)
+                    self._search_failed(exc)
         return self._search_like_sync(query, limit)
 
     def _search_like_sync(self, query: str, limit: int) -> list[dict]:
@@ -723,15 +845,28 @@ class MemoryStore:
                     " ORDER BY updated_at DESC LIMIT ?",
                     (pattern, pattern, limit),
                 ).fetchall()
+                words = [] if rows or self._fts else self._words(query)
+                if len(words) > 1:
+                    # H693: only the index answers for words that do not stand together. Without it
+                    # the facts are asked for each word, and the one with most of them comes first.
+                    held = " + ".join(["(value LIKE ? OR key LIKE ?)"] * len(words))
+                    asked = [f"%{word}%" for word in words for _ in ("value", "key")]
+                    rows = conn.execute(
+                        f"SELECT * FROM memory WHERE ({held}) > 0"  # nosec B608 - fixed text; values bound
+                        f" ORDER BY ({held}) DESC, updated_at DESC, id DESC LIMIT ?",
+                        (*asked, *asked, limit),
+                    ).fetchall()
                 return [dict(r) for r in rows]
 
     def _search_sync(self, query: str, limit: int) -> list[dict]:
         match = cjk_fts.match_expression(query) if self._fts else None
+        if match is not None and not self._in_step():
+            match = None
         if match is not None:
             try:
                 return self._search_fts(query, match, limit)
             except sqlite3.DatabaseError as exc:
-                self._fts_failed(exc)
+                self._search_failed(exc)
         # H432: for multi-term queries where LIKE's contiguous substring fails, use FTS5 BM25;
         # for single-term / substring queries, preserve exact substring coverage via LIKE when
         # FTS5 misses mid-word substrings, and enrich exact FTS5 matches first.

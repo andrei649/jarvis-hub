@@ -44,6 +44,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
+from .security.store_scrub import holds_credential
 from .soul_edit import AGENT_ID_RE, MAX_SOUL_BYTES, SoulEditError
 
 logger = logging.getLogger("jarvis.agent_roster")
@@ -84,7 +85,9 @@ def _load(path: Path) -> dict:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {"schema": SCHEMA, "agents": {}}
-    data = json.loads(raw)
+    from .security.store_seal import open_text
+
+    data = json.loads(open_text(raw))
     if not isinstance(data, dict) or not isinstance(data.get("agents", {}), dict):
         raise ValueError("the agent roster must be a mapping with an 'agents' mapping")
     data.setdefault("agents", {})
@@ -104,10 +107,11 @@ def read() -> dict:
 
 def _write(data: dict) -> None:
     from .persistence.json_store import atomic_write_json
+    from .security.store_seal import SealUnavailable
 
     try:
-        atomic_write_json(roster_path(), data)
-    except OSError as exc:
+        atomic_write_json(roster_path(), data, sealed=True)
+    except (OSError, SealUnavailable) as exc:
         logger.warning("the agent roster could not be written: %s", exc)
         raise SoulEditError("write_failed", 500) from exc
 
@@ -177,11 +181,20 @@ def _refuse_in_safe_mode() -> None:
         raise SoulEditError("safe_mode", 409, detail="the owner's roster is not read in safe mode")
 
 
+def _refuse_pinned(ident: str, field: str, value: Any) -> None:
+    """H498: raises ``ManagedRefused`` (a 409 naming the file) where an administrator pinned *field*."""
+    from .managed_agents import check_write
+
+    check_write(ident, field, value)
+
+
 def clean_name(raw: Any) -> str:
     """*raw* as a display name: whitespace collapsed, 1-NAME_CHARS printable characters."""
     name = " ".join(raw.split()) if isinstance(raw, str) else ""
     if not name or len(name) > NAME_CHARS or any(unicodedata.category(ch).startswith("C") for ch in name):
         raise SoulEditError("bad_name", 422, detail=f"a name is 1-{NAME_CHARS} printable characters")
+    if holds_credential([name]):              # H495: the agent's id and its folder are made of it
+        raise SoulEditError("bad_name", 422, detail="a name cannot hold a key or a password")
     return name
 
 
@@ -200,6 +213,9 @@ def _known(orch: Any, agent_id: Any) -> str:
         raise SoulEditError("unknown_agent", 404, agent=str(agent_id)[:64])
     return ident
 
+
+#: The same two for the routes about one agent that are not a roster change (its picture, H244).
+registry, ident_of = _registry, _known
 
 #: Words a message commonly starts with (English and Romanian, as the router reads both):
 #: an agent with one of these ids would be addressed by every such message.
@@ -298,7 +314,10 @@ def describe(orch: Any, ident: str, entry: dict | None = None) -> dict:
     cfg = _registry(orch).get(ident)
     entry = entry if isinstance(entry, dict) else {}
     revisions = entry.get("revisions") if isinstance(entry.get("revisions"), list) else []
+    from .agent_card import card
+
     return {
+        **card(orch, ident),                    # H244: folder, description, skills, picture
         "id": ident,
         "name": getattr(cfg, "name", ident),
         "status": getattr(cfg, "status", entry.get("status", "active")),
@@ -385,7 +404,7 @@ def create(orch: Any, *, name: Any, template: Any = "", agent_id: Any = "", tier
     has, or too many created agents; 404 an unknown template; 413/422 a persona the SOUL guard refuses, a bad name,
     id or tier; 503 an unreadable roster. Blocking I/O: call it off the event loop.
     """
-    from . import soul_edit
+    from . import managed_agents, soul_edit
     from .agent_templates import (
         BLANK,
         ROSTER_TIERS,
@@ -407,6 +426,8 @@ def create(orch: Any, *, name: Any, template: Any = "", agent_id: Any = "", tier
             raise SoulEditError("unknown_template", 404, template=key[:64])
         config = build_agent_config(key, name=display, overrides={"id": wanted} if wanted else {})
     ident = new_agent_id(display, wanted)
+    _refuse_pinned(ident, "status", "active")
+    _refuse_pinned(ident, "name", display)
     _check_new_id(orch, ident)
     _refuse_taken_name(_registry(orch), display, ident)
     roster_tier = str(tier or "").strip().lower() or ROSTER_TIERS.get(key, "foundation")
@@ -444,7 +465,8 @@ def create(orch: Any, *, name: Any, template: Any = "", agent_id: Any = "", tier
         revision = _revise(entry, "create", name=display, now=now, template=key)
         entries[ident] = entry
         _write(data)
-        cfg = AgentConfig({**_overlay_row(ident, entry, None), "id": ident})
+        row = managed_agents.over({ident: _overlay_row(ident, entry, None)})[0][ident]
+        cfg = AgentConfig({**row, "id": ident})
         target, _where = soul_edit.overlay_path(ident)
         made_folder = not target.parent.exists()
         try:
@@ -483,6 +505,7 @@ def rename(orch: Any, agent_id: Any, name: Any) -> dict:
     before = cfg.name
     if display == before:
         return {"agent": describe(orch, ident, _entry_quiet(ident)), "changed": False, "audited": False}
+    _refuse_pinned(ident, "name", display)
     _refuse_taken_name(registry, display, ident)
     now = time.time()
     with _LOCK:
@@ -518,6 +541,7 @@ def retire(orch: Any, agent_id: Any, *, confirm: Any = None, reason: Any = "") -
     if ident in PROTECTED:
         raise SoulEditError("protected", 409, agent=ident,
                             detail="every turn no other agent takes goes to this agent")
+    _refuse_pinned(ident, "status", "retired")
     kept = _kept(orch, ident)
     if str(confirm or "").strip().lower() != ident:
         raise SoulEditError("retire_unconfirmed", 400, would_retire={
@@ -550,6 +574,7 @@ def restore(orch: Any, agent_id: Any) -> dict:
     cfg = _registry(orch)[ident]
     if cfg.status != "retired":
         raise SoulEditError("not_retired", 409, agent=ident)
+    _refuse_pinned(ident, "status", "active")
     now = time.time()
     with _LOCK:
         data = read()

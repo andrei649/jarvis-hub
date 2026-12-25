@@ -30,6 +30,8 @@ import math
 import time
 from datetime import datetime
 
+from agents.core import owner_clock
+
 # Mirrors agents/core/autonomy/worker.py INTERRUPT_BUDGET_PER_DAY; imported lazily
 # in the budget branch so this module has no autonomy import at load time.
 logger = logging.getLogger("jarvis.north_star")
@@ -57,14 +59,12 @@ def _in_window_iso(value: str, cutoff: float) -> bool:
     return True if ep is None else ep >= cutoff
 
 
-def _local_hour(value: str) -> int | None:
-    """Local wall-clock hour (0–23) of an ISO timestamp, or None if unparseable.
+def _local_hour(value: str, zone=None) -> int | None:
+    """The hour (0–23) of an ISO timestamp on the owner's clock, or None if unparseable.
 
-    The autonomy worker defines the night window in *local* time
-    (`autonomy_coordinator` calls `is_night_window(datetime.now().hour, …)`), so
-    the night-shift split converts the stored **UTC** stamp (`TaskQueue._now()`)
-    back to the server's local zone — which, on a single-user box, is the user's
-    own clock. A naive stamp (no tzinfo) is read as-is.
+    The autonomy worker decides the night by the owner's clock (`owner_clock`, H284), so the
+    night-shift split converts the stored **UTC** stamp (`TaskQueue._now()`) to it. A naive stamp
+    (no tzinfo) is read as-is.
     """
     if not value:
         return None
@@ -73,7 +73,7 @@ def _local_hour(value: str) -> int | None:
     except (ValueError, TypeError):
         return None
     if dt.tzinfo is not None:
-        dt = dt.astimezone()  # → server local zone
+        dt = dt.astimezone(zone or owner_clock.zone())
     return dt.hour
 
 
@@ -120,6 +120,18 @@ def check_guardrails(counter_metrics: dict) -> list[dict]:
     return breaches
 
 
+def _by_guardian(task) -> bool:
+    """H485 — the opt-in model reviewer decided *task*. Its yes is not the owner accepting,
+    and its no is not the owner rejecting."""
+    return str(getattr(task, "decided_by", "") or "").strip().lower() == "smart_approval"
+
+
+def _taken_back(task) -> bool:
+    """H073 — the hub withdrew *task* before anybody answered it (its goal's run had ended), so
+    nobody refused it."""
+    return str(getattr(task, "decision", "") or "").startswith("withdrawn:")
+
+
 def _proposal_funnel(
     queue,
     cutoff: float,
@@ -135,7 +147,7 @@ def _proposal_funnel(
     Returns ``None`` with no queue."""
     if queue is None:
         return None
-    proposed = surfaced = accepted = rejected = 0
+    proposed = surfaced = accepted = rejected = guardian_denied = 0
     for t in queue.list(limit=fetch_limit):
         if not _in_window_iso(getattr(t, "created_at", None), cutoff):
             continue
@@ -148,7 +160,9 @@ def _proposal_funnel(
         st = str(getattr(t, "status", "")).lower()
         if st == "done":
             accepted += 1
-        elif st == "rejected":
+        elif st == "rejected" and _by_guardian(t):
+            guardian_denied += 1
+        elif st == "rejected" and not _taken_back(t):
             rejected += 1
     resolved = accepted + rejected
     return {
@@ -156,7 +170,9 @@ def _proposal_funnel(
         "surfaced": surfaced,
         "accepted": accepted,
         "rejected": rejected,
-        "pending": proposed - accepted - rejected,   # still-open (or failed)
+        "guardian_denied": guardian_denied,
+        # still open, or closed without an answer: failed, expired, withdrawn
+        "pending": proposed - accepted - rejected - guardian_denied,
         "surface_rate": round(surfaced / proposed, 4) if proposed else None,
         "accept_rate": round(accepted / resolved, 4) if resolved else None,
     }
@@ -214,21 +230,26 @@ def compute_north_star(
     cutoff = now - days * _DAY_SECONDS
 
     # ── autonomy decisions in window ────────────────────────────────────────
-    done = rejected = pushed = night_done = 0
+    done = rejected = pushed = night_done = guardian_approved = guardian_denied = 0
     if queue is not None:
+        zone = owner_clock.zone()
         for t in queue.list(status="done", limit=fetch_limit):
             if not _in_window_iso(t.updated_at, cutoff):
                 continue
             done += 1
-            # "works while you sleep" — bucket the accepted action by the local
+            guardian_approved += _by_guardian(t)
+            # "works while you sleep" — bucket the accepted action by the owner's
             # hour it *completed* (`updated_at`, the terminal-state proxy).
-            h = _local_hour(t.updated_at)
+            h = _local_hour(t.updated_at, zone)
             if h is not None and is_night_window(h, *night_window):
                 night_done += 1
-        rejected = sum(
-            1 for t in queue.list(status="rejected", limit=fetch_limit)
-            if _in_window_iso(t.updated_at, cutoff)
-        )
+        for t in queue.list(status="rejected", limit=fetch_limit):
+            if not _in_window_iso(t.updated_at, cutoff):
+                continue
+            if _by_guardian(t):
+                guardian_denied += 1
+            elif not _taken_back(t):
+                rejected += 1
         pushed = sum(
             1 for t in queue.list(limit=fetch_limit)
             if getattr(t, "pushed", 0) and _in_window_iso(t.updated_at, cutoff)
@@ -397,6 +418,9 @@ def compute_north_star(
             fetch_limit,
             surfaced_task_ids=surfaced_task_ids,
         ),
+        # H485 — what the opt-in model reviewer decided instead of the owner. Its denials are
+        # in no reject rate above; its approvals that ran are part of ``total_accepted``.
+        "guardian": {"approved": guardian_approved, "denied": guardian_denied},
         "raw": {
             "accepted": done,
             "rejected": rejected,

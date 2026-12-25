@@ -3,23 +3,37 @@
 `POST /api/creative/plan` takes a brief (goal / format / platforms / inputs) and returns an
 ordered pipeline plan (script → image prompts → render → assemble → export) plus per-platform
 export-pack *specs* (YouTube / Instagram / README) — each carrying provenance and
-`generated: false`. `POST /api/creative/export-packs` returns just the export specs.
+`generated: false`. A brief that lists its `scenes` also gets a `storyboard` back: the scenes on
+one timeline and their captions per language. `POST /api/creative/export-packs` returns just the export specs, or, when
+it names an approved `cut` from the media catalog, renders those packs from it as local files
+(`creative/export_render.py`) and says `generated: true` for each file that was measured.
 
-Honest + offline: this is a *planner* — it never generates media nor publishes. The actual
-render (image/video models) and the terminal publish are owner-gated; publishing a finished
+Honest + offline: the plan never generates media, and nothing here publishes. Generating a clip
+(image/video models) and the terminal publish are owner-gated; publishing a finished
 campaign is an irreversible side-effect the Action Kernel QUEUEs for approval, so nothing
-goes out on your behalf. Live render/publish wiring is in `docs/OWNER_TASKS.md`.
+goes out on your behalf. Live publish wiring is in `docs/OWNER_TASKS.md`.
 """
 
-from typing import Literal
+import asyncio
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
+from agents.core.app_state import get_orch
 from agents.core.routers._deps import user_guard
 from agents.core.web_helpers import nocache_json
 
 router = APIRouter(tags=["creative"])
+
+
+class SceneBody(BaseModel):
+    """One scene of the storyboard. An unknown `transition` becomes a cut and is named in the plan."""
+
+    id: str = Field("", max_length=80)
+    seconds: float = Field(..., gt=0.0, le=3600.0)
+    caption: str = Field("", max_length=500)
+    transition: str = Field("", max_length=40)
 
 
 class BriefBody(BaseModel):
@@ -27,11 +41,17 @@ class BriefBody(BaseModel):
     format: str = Field("short-video", max_length=40)
     platforms: list[str] = Field(default_factory=list, max_length=20)   # youtube | instagram | readme
     inputs: list[str] = Field(default_factory=list, max_length=200)
+    scenes: list[SceneBody] = Field(default_factory=list, max_length=200)
+    #: The language the captions are written in, and those a translation is still needed for.
+    base_lang: str = Field("en", max_length=12)
+    target_langs: list[Annotated[str, Field(max_length=12)]] = Field(default_factory=list, max_length=20)
 
 
 class ExportBody(BaseModel):
     title: str = Field("asset", max_length=200)
     targets: list[str] = Field(default_factory=list, max_length=20)
+    #: Catalog id (``md-…``) of an approved video. Empty: specs only, nothing is rendered.
+    cut: str = Field("", max_length=64)
 
 
 class PublishBody(BaseModel):
@@ -50,16 +70,37 @@ class PublishBody(BaseModel):
 
 @router.post("/api/creative/plan", dependencies=[Depends(user_guard)])
 async def creative_plan(body: BriefBody):
-    """Plan the creative pipeline from a brief — stages + export-pack specs, with provenance."""
+    """Plan the creative pipeline from a brief — stages, export-pack specs, and the storyboard
+    of the scenes it lists, with provenance."""
     from agents.core.creative import plan_pipeline
     return nocache_json(plan_pipeline(body.model_dump()))
 
 
 @router.post("/api/creative/export-packs", dependencies=[Depends(user_guard)])
 async def creative_export_packs(body: ExportBody):
-    """Per-platform export-pack specs (dimensions/format/caption-kind) — never rendered media."""
+    """Per-platform export packs: the specs, or with an approved `cut` the rendered, measured files."""
     from agents.core.creative import build_export_packs
-    return nocache_json({"packs": build_export_packs(body.title, body.targets)})
+
+    cut = body.cut.strip()
+    if not cut:
+        return nocache_json({"packs": build_export_packs(body.title, body.targets)})
+
+    from agents.core.creative.export_render import ExportRefused, render_export_packs
+    from agents.core.kernel.binding import make_action_kernel
+    from agents.core.session_access import kept_apart
+
+    orch = get_orch()
+    try:
+        # H435: a generated video is the owner's; a guest is not told whether it exists.
+        if kept_apart():
+            raise ExportRefused("cut_not_found", "There is no such cut in the media catalog.", 404)
+        return nocache_json(await asyncio.to_thread(
+            render_export_packs, cut, body.title, body.targets,
+            queue=getattr(orch, "autonomy_queue", None),
+            kernel=make_action_kernel(orch) if orch is not None else None,
+        ))
+    except ExportRefused as exc:
+        return nocache_json({"error": exc.message, "reason": exc.code}, status_code=exc.status)
 
 
 # ── T-0.50 publish readiness (never publishes) ───────────────────────────────

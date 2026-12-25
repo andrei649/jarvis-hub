@@ -40,6 +40,12 @@ The existing one-shot `{steps:[...]}` form starts with navigation and accepts
 steps. Operator **Run with approval** queues it for owner acceptance. Its fresh
 temporary profile closes after the result.
 
+`extract` on a text field or a text area returns what the field shows now, so a plan can
+type into a form and read it back before (or without) a `submit`. The value of a password
+field, of a field masked or hidden by its style (`-webkit-text-security`, `display`,
+`visibility`, `opacity: 0`), and of a checkbox is not returned. A field the page only moves
+out of view, or whose text has the colour of its background, is still read.
+
 Session requests use strict `mode` values:
 
 - `start` supplies a bounded navigation-first `steps` plan and creates one fresh
@@ -86,6 +92,127 @@ sources are not fetchable and create no new pins or fetches. Owner HTTP projecti
 is separately bounded to 16,000 bytes. These observations do not provide image vision,
 downloads, JavaScript execution, CDP or a dialog handler.
 
+## Record one run as a video
+
+A one-shot run can be filmed. It is off unless the request says so: tick **Record this run as a
+video** above the plan in Operator (owner only), or send `"record": true` beside `steps`. The box
+clears once the request is queued. A session is refused with `browser_recording_one_run_only`.
+
+The approval card is titled "Run approved browser plan and record it as a video" and carries a
+privacy note: the video shows everything the visited pages display, such as names, messages and text
+typed into them. The note is on the card in the Decision Inbox, the docket's open entry, Telegram,
+`/approve`, `nerva approvals list`, terminal chat and an editor. A run whose card lost the note is
+refused.
+
+What it needs. Playwright films with its own small ffmpeg program. Installing Chrome or
+`requirements-browser.txt` does not bring it, and another ffmpeg on the machine is not used. Nerva does
+not download it: without it the request is refused with `browser_recording_ffmpeg_missing` before any
+card is raised. To add it, run this once in the hub's Python environment. It downloads that helper
+program, not a browser:
+
+```
+python -m playwright install ffmpeg
+```
+
+What you get. The finished run names the file, `browser_recordings/run-<task>-<id>.webm` in the data
+folder, 800×450 at 10 frames a second, without sound. It shows the run's own page, not a window that
+page opened. Operator lists the kept videos; **open** plays one and **delete**, pressed twice, removes
+it. The routes are owner-only: `GET /api/browser/recordings`, and `GET` and `DELETE
+/api/browser/recordings/{name}`. The agent's file tools refuse the folder.
+
+- Size: the recorder is stopped when its file reaches 24 MB, while the run goes on, and the result says
+  so. A file over 32 MB is not kept. At most 20 videos are kept; the next request is refused with
+  `browser_recordings_full` until you delete one. Nothing is deleted for you.
+- A run that fails part way keeps the video up to there. When the approval ends during the run, for
+  example by the kill switch, no video is kept.
+- When the recorder cannot start, no step runs (`browser_recording_unavailable`). When its file cannot be
+  saved, the run's own result stands and says `browser_recording_failed`.
+- While a run goes on, Playwright writes the video in the system's temporary folder and removes it
+  when the browser closes. If the hub is killed in mid-run, a part of it can stay there.
+- A data-folder backup made while a video exists holds a copy, which deleting the video does not remove.
+
+## Use a browser you are signed in to
+
+A plan normally runs in a fresh browser without any of your accounts. You can lend it a browser of your own
+instead: you sign in there once, by hand, and an approved plan does its steps in it.
+
+```
+nerva browser attach --name work
+```
+
+This starts your Chrome or Chromium in a window, with a profile of its own that stays in the data folder
+(`browser_profiles/profile-work`), and lends it to approved plans until you press Ctrl-C or close the window.
+Sign in to the sites you need in that window. The next time you attach `work`, sites that remember you still
+do. The folder holds those sign-ins: whoever can read it has them. It is not part of a backup, and a restore
+leaves it alone. "Forget me" deletes it with the rest of the data folder.
+
+| Option | What it does |
+|---|---|
+| `--name NAME` | What the browser is called on the approval card; lower-case letters, digits, `-` and `_` (default `browser`). Each name has its own profile. |
+| `--profile FOLDER` | Keeps the profile in this folder. Chrome does not allow its own default profile folder for this. |
+| `--cdp http://127.0.0.1:9222` | Connects to a Chrome you started yourself with a debugging port. Only a port of this computer is accepted. Nerva opens a tab of its own there and leaves the browser open at the end. Any program on the computer can use such a port, so close that Chrome when you are done. |
+| `--headless` | No window. You cannot sign in or take over in one. |
+
+Some sites do not let you sign in to a browser that a program started. Start Chrome yourself and use `--cdp`
+for those.
+
+**What it needs.** The hub needs the same as for its own browser runs (see "Local runtime prerequisites"):
+`NERVA_PLAYWRIGHT_HOST=1`, `NERVA_UNIFIED_ACTION_API=1`, the Action Kernel, mediation in `enforce`,
+`NERVA_BROWSER_ALLOWED_DOMAINS`, and `requirements-browser.txt` with Chrome on the hub's computer.
+`NERVA_PLAYWRIGHT_HEADLESS` and `NERVA_BROWSER_ALLOW_PRIVATE_URLS` change nothing here. The computer you run
+`attach` on needs the owner token, `requirements-browser.txt` and Chrome. It may be another one than the
+hub's: then `NERVA_HUB_URL` must be an https address.
+
+**What a plan does.** While a browser is attached, the agent may name it (`"browser": "work"`). The card says
+which browser it is and that it is signed in to your accounts. The approval is for these steps in this browser
+as it is attached now: when it is gone, or was attached anew since, the plan is refused and needs a new card.
+The page stays between plans, so a plan need not begin with `navigate`. There is no session (`mode`) and no
+video in an attached browser, and one plan at a time.
+
+The sites are the ones of `NERVA_BROWSER_ALLOWED_DOMAINS`, with the website policy and the address check. They
+are checked right before each step and again on the address the browser reports after it. When a click or a
+redirect left them, nothing of that page goes to the agent, and the plan ends and names the site. The browser
+itself is not fenced in as a fresh one is: the page that a click opens is loaded, and so is what an allowed page
+loads from elsewhere. An element inside a frame of another page is refused. Addresses reach the agent without
+what follows `?` or `#`. What pages say is untrusted text, as in a fresh browser. The launched browser refuses
+downloads, yours in its window too; one you started keeps its own rule. While a step is under way, a box
+in which its page asks to confirm something is answered with Cancel; at any other time it is yours to answer.
+
+**Take it over.** `nerva browser take-over work`, or **Take over work** on Console → Build → Browser Broker.
+Nothing is done in the browser while you have it, and the plan waits. A step that is just being carried out may
+still finish within a few seconds. Sign in, answer the captcha, then hand it back, with a note for the agent if
+you like. A click, a field or a `wait` that still looked for its element goes on looking after that. A plan
+waits for as long as you took the browser for (10 minutes; `--minutes` up to 60), and 20 minutes in all. Then
+it ends; it does not go on in a browser you have not handed back. Other approved tasks wait behind it
+meanwhile.
+
+```
+nerva browser list                                  # what runs or waits in each
+nerva browser take-over work --minutes 15
+nerva browser hand-back work --note "signed in"
+nerva browser stop work                             # ends the plan; the browser stays attached
+nerva browser detach work
+```
+
+**What ends a plan.** Each reason is in the result, and nothing is sent after it:
+
+| Reason | What happened |
+|---|---|
+| `browser_plan_stopped`, `browser_emergency_stop` | You stopped it, or the emergency stop did. |
+| `browser_approval_invalid` | The approval no longer holds, for example because Approval mode is off. |
+| `attached_browser_detached`, `attached_browser_lease_expired` | The browser was detached, or its program gave no sign for 30 seconds. |
+| `attached_browser_unavailable`, `attached_browser_changed`, `attached_browser_busy` | No such browser, attached anew since the card, or another plan has it. |
+| `attached_browser_site_refused` | The page is not on an allowed site; `site` names it. |
+| `attached_browser_step_failed`, `attached_browser_no_answer`, `browser_timeout` | The step did not work, got no answer, or the plan took more than two minutes without your time. |
+| `browser_handback_expired` | You did not hand the browser back in time. |
+| `attached_browser_interrupted` | The hub ended while the plan ran. |
+
+When a step was already with the browser, it may have been carried out, and the result says so. An answer that
+comes late, twice, or from an earlier attachment is refused.
+
+After a restart of the hub no plan goes on by itself. The program attaches the browser again by itself; ask for
+the plan again. The key of an attachment is known only to the hub and the program, and no list or log shows it.
+
 ## Network and cleanup
 
 All DNS answers must pass public policy. The same declared authority pins and
@@ -113,10 +240,15 @@ no native acceptance. These 35 cases are not a claim of 35 distinct launches.
 Canonical integration additionally found an idle-journal assertion race; its settled
 cleanup regression and subsequent runtime result are recorded separately.
 
-Vision/dialog tools, CDP/browser_exec, other engines, LAN sidecar,
-owner-profile consent, recording and snapshot spill remain accepted follow-ups.
+Vision/dialog tools, browser_exec, other engines, LAN sidecar
+and snapshot spill remain accepted follow-ups.
 The owner-host external-site/headed journey and other platforms retain separate
 acceptance. Low-level driver methods do not make those tools callable.
+
+To see the approved path work in the Chrome of one computer, without a hub and without any site, run
+`python -m agents.core.observability.reality_evidence --local-live chrome` in the environment that has
+`requirements-browser.txt` (see `JARVIS_REALITY_HARNESS` in `docs/FLAGS.md`). It opens a page it serves
+itself on 127.0.0.1; it says nothing about external sites or a visible window.
 
 ## Windows desktop host (H28.4)
 
@@ -130,7 +262,45 @@ $env:JARVIS_DESKTOP_HOST = "1"
 $env:JARVIS_DESKTOP_ISOLATED = "1"
 ```
 
-Construct and inject it only behind the governed Action Kernel path:
+With pywinauto installed and both switches on, the hub builds this driver itself for each
+desktop run. `uiautomation` is not a substitute: the driver imports only pywinauto. When there is
+no driver, the reason says which of these it is:
+
+- `desktop_dependency_unavailable`: pywinauto is not installed in the hub's own Python environment.
+- `desktop_host_disabled`: one or both switches are off.
+- `desktop_driver_failed`: the driver could not be built. This is a fault to report, not a library
+  to install; the hub log names the kind of error.
+
+### Which program a launch opens
+
+You choose it, in the admin setting `desktop.app_launchers` (Console → Admin → Settings, or
+`nerva config set desktop.app_launchers`). It maps an app key of the desktop allowlist (`browser`,
+`calendar`, `editor`, `files`, `mail`, `music`, `notes`, `settings`, `terminal`) to a list: the
+program's full path, then its fixed arguments. Backslashes are doubled, as JSON needs:
+
+```json
+{
+  "editor": ["C:\\Program Files\\Editor\\editor.exe", "--new-window"],
+  "settings": ["C:\\Windows\\explorer.exe", "ms-settings:"]
+}
+```
+
+- The program is a path that starts with a drive letter and ends in `.exe`. A bare name, a network
+  share (`\\server\share`) and a `.bat` or `.cmd` file are refused when you save; Windows opens
+  batch files in a command shell. A drive letter you mapped to a share is not recognised as one.
+  `${NAME}` is left as written, never replaced by an environment variable.
+- The setting is empty until you fill it in. A launch with no program set is refused with
+  `desktop_app_launchers_not_set` and a sentence that names the setting, before any card is raised.
+- A launch still waits for your approval. The card names the app key, and the program that starts is
+  the one set at the moment the approved step runs, so a change takes effect without a restart.
+- The program starts without the hub's keys in its environment. When Windows cannot start it, the
+  step says `app_launch_failed`.
+- A profile bundle leaves the map out. A settings export carries it, and so does device sync when you
+  turn it on, encrypted for your other devices. Neither sets it anywhere by itself: only an admin
+  can import one.
+
+To use the driver from your own code, construct and inject it only behind the governed Action
+Kernel path:
 
 ```python
 from agents.core.desktop_host import WindowsDesktopDriver
@@ -148,6 +318,13 @@ with `shell=False`. `click` and `type` require an accessibility element name and
 coordinate-only actuation. `locate` searches the bounded Windows UI Automation snapshot
 before considering an explicitly injected, provenance-marked **local** VLM locator. There is
 no cloud VLM client in the driver.
+
+`POST /api/desktop/plan` and the `desktop_plan` tool turn a request into one step. A `launch` or
+`screenshot` step can be sent to `/api/desktop/run` or `desktop_run` exactly as it was returned. A
+launch always waits for your approval. A screenshot runs at once from the route and waits for
+approval from the tool, which puts every call on a card. Volume, brightness, media keys, screen lock, display sleep and
+screen recording are answered with `no desktop driver performs ... yet`. An approved launch opens the
+program set for its key on Windows, and ends in `unsupported_action` on macOS and Linux.
 
 Accessibility output, typed text, local grounding output, and screenshot bytes are capped.
 Screenshots are byte-checked before base64 encoding. Optional imports and backend startup are

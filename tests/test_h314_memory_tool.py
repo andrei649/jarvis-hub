@@ -273,9 +273,11 @@ async def test_a_call_that_changes_nothing_records_nothing(rig, monkeypatch, ops
     ("operator/guest", "generated", "memory_not_owner"),
     ("inbound/owner", "generated", "memory_not_owner"),
     ("internal/system", "generated", "memory_not_owner"),
-    ("operator/owner", "inbound", "memory_untrusted_turn"),
-    ("operator/owner", "recall:untrusted", "memory_untrusted_turn"),
-    ("operator/owner", "web", "memory_untrusted_turn"),
+    # An owner turn that read untrusted content proposes (H443); with nowhere to keep the
+    # proposal, as here, it is refused.
+    ("operator/owner", "inbound", "memory_approval_unavailable"),
+    ("operator/owner", "recall:untrusted", "memory_approval_unavailable"),
+    ("operator/owner", "web", "memory_approval_unavailable"),
 ])
 @pytest.mark.asyncio
 async def test_only_a_clean_owner_operator_turn_writes(rig, posture, origin, reason):

@@ -39,10 +39,14 @@
    it resets nothing, and the run is not done until that criterion holds too — the
    criteria the owner added are listed under the run in the owner's own words.
 
+   H073 — a goal with an `every:` line comes back: approved once, then a new run each time.
+   These are listed apart from the runs, with pause, resume and the end of the repeating,
+   which are the job controls of the hub (/api/jobs/{id}, its pause and its resume).
+
    NOTE: never spell a route path in this comment unless the panel calls it —
    tests/test_hud_v2_parity.py:_has_caller matches comment text as a caller. */
 import React, { useState } from 'react';
-import { apiGet } from '../api/client';
+import { apiDelete, apiGet, apiPost } from '../api/client';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, act, actA, inpS, taS } from '../panel-kit';
 import { ConfirmAction, RISK_TIER } from '../confirm';
@@ -98,8 +102,18 @@ const refusalText = (err: any) => {
    becomes one `prefix: value` line per line typed — the same text `/goal` takes. */
 export type GoalFields = {
   goal: string; verify: string; scope: string; steps: string; mustNot: string; stopWhen: string;
+  attempts?: string; every?: string;
 };
-const EMPTY_GOAL: GoalFields = { goal: '', verify: '', scope: '', steps: '', mustNot: '', stopWhen: '' };
+const EMPTY_GOAL: GoalFields = { goal: '', verify: '', scope: '', steps: '', mustNot: '', stopWhen: '', attempts: '', every: '' };
+
+/* The `verify:` lines the hub can look at (agents/core/autonomy/goal_probes.py). */
+const CHECK_FORMS = [
+  'file exists: <path>',
+  'file contains: <path> :: <text>',
+  'file sha256: <path> = <64 hex>',
+  'json value: <path> :: <key> = <value>',
+  'gate: <script.py> — a Python file in the hub’s scripts folder that must exit with 0',
+];
 
 const linesOf = (v: string) => String(v || '').split('\n').map((l) => l.trim()).filter(Boolean);
 
@@ -110,6 +124,8 @@ export const composeGoalText = (f: GoalFields): string => {
   for (const l of linesOf(f.steps)) out.push(`step: ${l}`);
   for (const l of linesOf(f.mustNot)) out.push(`must not: ${l}`);
   for (const l of linesOf(f.stopWhen)) out.push(`stop when: ${l}`);
+  if (String(f.attempts || '').trim()) out.push(`attempts: ${String(f.attempts).trim()}`);
+  if (String(f.every || '').trim()) out.push(`every: ${String(f.every).trim()}`);
   return out.filter(Boolean).join('\n');
 };
 
@@ -132,6 +148,7 @@ export function CompanyRoomPanel() {
   const waiting = arr(waitingApi.d, 'waiting');
   const raw: any = d;
   const runs = arr(raw, 'runs');
+  const repeating = arr(raw, 'repeating');
   const enabled = !!(raw && raw.enabled);
   const empty = !!(raw && raw.empty);
   const needsYou: string[] = (raw && raw.needs_you) || [];
@@ -208,6 +225,17 @@ export function CompanyRoomPanel() {
       (err: any) => { setNote(refusalText(err)); reload(); resolve(false); });
   });
 
+  /* H073 — the runs a repeating goal has still to open. Narrowing, or back to what was approved. */
+  const repeat = (goal: any, verb: 'pause' | 'resume' | 'end') => {
+    setNote(null);
+    const said = { pause: 'paused · no new run opens until you resume it', resume: 'resumed', end: 'ended · no new run opens' }[verb];
+    (verb === 'end' ? apiDelete(`/api/jobs/${goal.id}`, { admin: true })
+      : apiPost(verb === 'pause' ? `/api/jobs/${goal.id}/pause` : `/api/jobs/${goal.id}/resume`,
+        verb === 'pause' ? { reason: 'paused by the owner' } : {}, { admin: true }))
+      .then(() => { setNote(`${goal.title || goal.id} · ${said}`); reload(); })
+      .catch((err: any) => { setNote(refusalText(err)); reload(); });
+  };
+
   const inspect = (id: string) => {
     if (open === id) { setOpen(null); setDetail(null); return; }
     setOpen(id); setDetail(null);
@@ -244,6 +272,10 @@ export function CompanyRoomPanel() {
             In the default scheduler, free text and missing checks cannot automatically pass.
             {' '}“plan tasks completed” checks that every listed task finished. It requires at least one step
             {' '}and cannot certify output quality.
+            {' '}The hub looks at the result itself for a line in one of these forms, fixed when you send it:
+            <ul aria-label="checks the hub can look at" style={{ ...mono, margin: '2px 0 0', paddingLeft: 16 }}>
+              {CHECK_FORMS.map((form) => <li key={form}>{form}</li>)}
+            </ul>
           </div>
           <button
             className="tool-btn" type="button" aria-describedby="goal-verify-help"
@@ -265,6 +297,12 @@ export function CompanyRoomPanel() {
           <Field label="stop when — when to give up (one per line)">
             <textarea aria-label="stop when" style={{ ...taS, minHeight: 32 }} value={fields.stopWhen} onChange={setField('stopWhen')} />
           </Field>
+          <Field label="attempts — how many times to work toward checks that fail, 1 to 5 (empty: the hub decides, and the card says)">
+            <input aria-label="attempts" inputMode="numeric" style={{ ...inpS, width: 60 }} value={fields.attempts} onChange={setField('attempts')} />
+          </Field>
+          <Field label="every — when it comes back, e.g. monday at 9 (empty: once). Approved once, then a new run each time">
+            <input aria-label="every" style={{ ...inpS, width: '100%' }} value={fields.every} onChange={setField('every')} />
+          </Field>
           <Row>
             <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
               Review the step limit and deadline on the card. The goal waits in the decision inbox for approval.
@@ -281,7 +319,29 @@ export function CompanyRoomPanel() {
       {card && card.length > 0 && (
         <>
           <Head k="PROPOSED — WAITING IN THE INBOX" />
-          {card.map((line, i) => <Note key={i}>{line}</Note>)}
+          {/* A gate's source is on the card: its spaces are part of what is approved. */}
+          <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+            {card.map((line, i) => <Note key={i}>{line}</Note>)}
+          </div>
+        </>
+      )}
+      {repeating.length > 0 && (
+        <>
+          <Head k="GOALS THAT REPEAT" />
+          {repeating.map((goal: any) => (
+            <Row key={goal.id}>
+              <span style={{ fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere' }}>
+                {goal.title || goal.id}<br /><span style={{ color: 'var(--ink-2)' }}>{goal.when}</span>
+              </span>
+              <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
+                {goal.paused
+                  ? <button className="tool-btn" aria-label={`resume ${goal.title}`} onClick={() => repeat(goal, 'resume')}>resume</button>
+                  : <button className="tool-btn" aria-label={`pause ${goal.title}`} onClick={() => repeat(goal, 'pause')}>pause</button>}
+                <button className="tool-btn" aria-label={`stop repeating ${goal.title}`}
+                  title="no new run opens; a run that works now has its own stop" onClick={() => repeat(goal, 'end')}>stop repeating</button>
+              </span>
+            </Row>
+          ))}
         </>
       )}
       {raw && empty && (

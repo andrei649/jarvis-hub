@@ -77,6 +77,7 @@ def test_activity_aggregates_and_attributes():
     assert round(vision["cost_eur"], 2) == 0.75
     # highest-cost agent sorts first
     assert s["by_agent"][0]["agent"] == "vision"
+    assert s["unpriced_models"] == []
 
     harnesses = {h["harness"]: h for h in s["by_harness"]}
     assert harnesses["claude"]["events"] == 2
@@ -126,3 +127,15 @@ def test_route_registered():
     paths = {r.path for r in brain.router.routes}
     assert "/brain" in paths
     assert "/api/brain/summary" in paths
+
+
+def test_money_paid_to_a_provider_is_not_shown_as_local_and_unpriced_models_are_named():
+    now = time.time()
+    rows = [("deepseek/deepseek-chat", "cloud", 0.02, 0), ("custom:box/claude-like", "local", 0.0, 0),
+            ("vendor/new-model", "cloud", 0.0, 1), ("google/gemma-4-31b-a4b", "local", 0.0, 0)]
+    s = brain.build_summary(_fake_orch([
+        {"ts": now, "route": "vision", "model": model, "locality": locality, "cost": cost, "unpriced_calls": missing}
+        for model, locality, cost, missing in rows]), "all")
+    assert {row["harness"]: (row["events"], row["cost_eur"]) for row in s["by_harness"]} == {
+        "cloud": (2, 0.02), "custom:box": (1, 0.0), "local": (1, 0.0)}
+    assert s["unpriced_models"] == ["vendor/new-model"]

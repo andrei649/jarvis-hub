@@ -92,6 +92,10 @@ class WakeWordDetector:
                         return ww
         return None
 
+    def models(self) -> list[str]:
+        """The names of the loaded models, such as `hey_jarvis_v0.1`; empty before a start."""
+        return [str(name).lower() for name in (getattr(self._owl, "models", None) or ())]
+
     @property
     def running(self) -> bool:
         return self._running

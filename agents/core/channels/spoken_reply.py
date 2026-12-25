@@ -41,6 +41,8 @@ logger = logging.getLogger("jarvis.channels.spoken_reply")
 REASON_NO_TTS = "tts_not_installed"
 REASON_EMPTY = "nothing_to_say"
 REASON_FAILED = "tts_failed"
+#: The only engine here does not speak the reply's language (Kokoro: English only).
+REASON_LANGUAGE = "tts_language_not_supported"
 REASON_TOO_LARGE = "audio_too_large"
 #: Not raised here: the adapter owns the transport, so it owns this failure.
 REASON_SEND = "send_failed"
@@ -64,6 +66,25 @@ _MIME = {
 #: ``(text, lang)`` → path of the synthesized file, or ``None`` when the engine
 #: could not. Injectable so the adapter is testable without a speech stack.
 Synthesizer = Callable[[str, str], Awaitable[str | None]]
+
+
+class SpeechRefused(Exception):
+    """A synthesizer's refusal with a reason of its own (anything else it raises is ``tts_failed``)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+#: What the engines call themselves at the start of a clip's file name (``response_<engine>_…``).
+_CLIP_BACKENDS = {"kokoro": "kokoro (local)", "piper": "piper (local)"}
+
+
+def _clip_backend(file: Path) -> str | None:
+    """The engine on this machine that wrote the clip, when its name says so. The prediction
+    (:meth:`SpokenReply.backend_label`) is wrong when the first engine failed and a later one spoke."""
+    parts = file.name.split("_", 2)
+    return _CLIP_BACKENDS.get(parts[1]) if len(parts) == 3 and parts[0] == "response" else None
 
 
 def speakable(text: object, *, max_chars: int = MAX_SPOKEN_CHARS, lang: object = None) -> str:
@@ -144,10 +165,10 @@ class SpokenReply:
     @staticmethod
     def _engines() -> tuple[bool, bool]:
         try:
-            from agents.core.voice.tts import HAS_EDGE, HAS_KOKORO
+            from agents.core.voice.tts import HAS_EDGE, kokoro_ready
         except Exception:  # pragma: no cover - import guard, not a code path
             return False, False
-        return bool(HAS_EDGE), bool(HAS_KOKORO)
+        return bool(HAS_EDGE), kokoro_ready()
 
     @staticmethod
     def _local_engine() -> tuple[str | None, bool]:
@@ -187,12 +208,16 @@ class SpokenReply:
             return self._backend
         has_edge, has_kokoro = self._engines()
         local, local_only = self._local_engine()
+        # Kokoro never gets another language: those go to Piper when it is here.
+        kokoro = "kokoro (local, English only)" + (", else piper (local)" if local == "piper" else "")
+        if has_kokoro and _owner_chose_kokoro():
+            return kokoro
         if has_edge and not local_only:
             return "edge-tts (Microsoft, cloud)"
         if local_only and local:            # voice.local_only: Piper, then Kokoro
             return "piper (local)"
         if has_kokoro:
-            return "kokoro (local)"
+            return kokoro
         if local == "piper":
             return "piper (local)"
         if local == "command":              # the hub cannot check where a command sends the text
@@ -223,6 +248,8 @@ class SpokenReply:
         synthesize = self._synthesize or self._engine_call
         try:
             path = await synthesize(spoken, lang)
+        except SpeechRefused as refusal:
+            return Audio(False, sha256=digest, reason=refusal.reason, chars=len(spoken))
         except Exception:
             # Never carry engine or transport exception text upward.
             logger.info("spoken reply synthesis failed (sha256=%s)", digest[:12])
@@ -244,7 +271,7 @@ class SpokenReply:
             return Audio(False, sha256=digest, reason=REASON_TOO_LARGE, chars=len(spoken))
         mime = _MIME.get(file.suffix.lower(), "application/octet-stream")
         return Audio(True, data=data, mime=mime, sha256=digest, chars=len(spoken),
-                     backend=self.backend_label())
+                     backend=_clip_backend(file) or self.backend_label())
 
     async def _engine_call(self, text: str, lang: str) -> str | None:
         """Speak on the same engine and voice setting the ``/tts`` route uses.
@@ -254,7 +281,21 @@ class SpokenReply:
         synthesis itself, which is already async, runs on the loop.
         """
         engine = await asyncio.to_thread(_load_engine)
-        return await engine.speak(text, lang=lang)
+        path = await engine.speak(text, lang=lang)
+        if not path and engine.last_refusal:
+            raise SpeechRefused(REASON_LANGUAGE)
+        return path
+
+
+def _owner_chose_kokoro() -> bool:
+    """Whether ``voice.tts_voice`` names a Kokoro voice: it speaks before edge then."""
+    try:
+        from agents.core.settings_db import get_value
+        from agents.core.voice import kokoro_local
+
+        return kokoro_local.names_a_voice(get_value("voice", "tts_voice", ""))
+    except Exception:  # noqa: BLE001 — no settings: the default voice, which is not Kokoro's
+        return False
 
 
 def _load_engine():
@@ -270,10 +311,12 @@ __all__ = [
     "MAX_SPOKEN_CHARS",
     "REASON_EMPTY",
     "REASON_FAILED",
+    "REASON_LANGUAGE",
     "REASON_NO_TTS",
     "REASON_SEND",
     "REASON_TOO_LARGE",
     "Audio",
+    "SpeechRefused",
     "SpokenReply",
     "speakable",
 ]

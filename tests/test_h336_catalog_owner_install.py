@@ -16,8 +16,10 @@ import io
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 
 repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
@@ -26,9 +28,13 @@ sys.path.insert(0, str(repo_root / "agents"))
 from agents import web  # noqa: E402
 from agents.cli.client import HubError  # noqa: E402
 from agents.cli.nerva import EXIT_FAILED, EXIT_OK, EXIT_USAGE, Context, main  # noqa: E402
+from agents.core.paths import data_path  # noqa: E402
 from agents.core.routers import skills as skills_router  # noqa: E402
 from agents.core.skills import hermes_catalog  # noqa: E402
+from agents.core.skills import loader as loader_mod  # noqa: E402
 from agents.core.skills.importer import SkillImporter  # noqa: E402
+from agents.core.skills.usage import SkillUsageStore  # noqa: E402
+from tests.test_h024_pinned_update import installed_as  # noqa: E402
 from tests.test_h349_skill_provenance_pin import ADMIN, _md, hub  # noqa: E402,F401
 
 VENDOR = hermes_catalog.VENDOR_ROOT
@@ -36,6 +42,7 @@ INSTALL = "/api/skills/catalog/install"
 IMPORT = "/skills/import"
 SKILL = "agentmail"                      # optional-skills/email/agentmail: SKILL.md + references
 WITH_CODE = "comfyui"
+LEFT_OUT = "godmode"                     # carries code, and Nerva does not offer it
 
 
 def _entry(slug):
@@ -102,8 +109,8 @@ def test_a_user_token_cannot_install_and_skills_import_is_admin_only(owner, monk
 
 def test_code_excluded_and_unknown_skills_are_refused_and_nothing_is_written(owner):
     before = _tree(owner.home)
-    code = owner.client.post(INSTALL, json={"skill": WITH_CODE}, headers=ADMIN)
-    assert code.status_code == 422 and code.json()["reason"] == "upstream_only" and code.json()["code_files"]
+    code = owner.client.post(INSTALL, json={"skill": LEFT_OUT}, headers=ADMIN)
+    assert code.status_code == 422 and code.json()["reason"] == "excluded" and code.json()["code_files"]
     excluded = owner.client.post(INSTALL, json={"skill": "creative/pretext"}, headers=ADMIN)
     assert excluded.status_code == 422 and excluded.json()["reason"] == "excluded"
     for ident in ("no-such-skill", "../etc/passwd", "email/../../x", "nope/agentmail"):
@@ -196,8 +203,7 @@ def test_repair_follows_a_new_catalog_commit_as_an_update(owner):
     folder, _entry_ = _installed(owner)
     sidecar = folder / "manifest.json"
     data = json.loads(sidecar.read_text(encoding="utf-8"))
-    data["source_commit"] = "0" * 40
-    sidecar.write_text(json.dumps(data), encoding="utf-8")
+    installed_as(folder, {**data, "source_commit": "0" * 40})
     reply = owner.client.post(INSTALL, json={"skill": SKILL, "repair": True}, headers=ADMIN)
     assert reply.status_code == 200, reply.text
     body = reply.json()
@@ -221,7 +227,7 @@ class _FakeHub:
     def get(self, path):
         return self.request("GET", path)
 
-    def post(self, path, body=None):
+    def post(self, path, body=None, **_kw):
         return self.request("POST", path, body if body is not None else {})
 
 
@@ -240,7 +246,7 @@ def test_cli_browse_is_capped_at_100_and_says_so():
     hub = _catalog_hub()
     code, out, err = _cli(["skills", "catalog"], hub)
     assert code == EXIT_OK, err
-    assert "125 installable, 55 carry code, 5 excluded" in out
+    assert "113 installable, 39 with code that waits for your review, 33 not offered" in out
     assert "showing 100 of 185" in out
     assert sum(1 for line in out.splitlines() if line.startswith("  ") and not line.startswith("   ")) == 100
     code, out, _ = _cli(["skills", "catalog", "--json"], hub)
@@ -289,3 +295,107 @@ def test_cli_install_and_repair_go_through_the_owner_route():
     hub = _catalog_hub(**{f"POST {INSTALL}": refused})
     code, _out, err = _cli(["skills", "catalog", "repair", SKILL], hub)
     assert code == EXIT_FAILED and "--force" in err
+
+
+# ── a clean profile, and what a restart keeps ────────────────────────────────
+
+OPTIONAL = "content"                     # optional-skills/content: SKILL.md + main.py, local only
+
+
+@pytest.fixture
+def profile(tmp_path, monkeypatch):
+    """A new named profile: every store below is where the hub itself puts it. ``start()`` is a
+    hub start over that folder: new loader, new approval store, new sidecar, and nothing kept."""
+    from agents.core import settings_db
+
+    for name in ("JARVIS_SKILL_SIGNING_KEY", "JARVIS_REQUIRE_SIGNED_SKILLS", "JARVIS_REQUIRE_REVIEWED_SKILLS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "install"))
+    monkeypatch.setenv("JARVIS_PROFILE", "trial")
+    monkeypatch.setattr(settings_db, "DB_PATH", data_path("settings.db"))
+    monkeypatch.setattr(settings_db, "_initialized", False)
+    monkeypatch.setattr(settings_db, "_wal_set", False)
+    shipped = tmp_path / "shipped"
+    shipped.mkdir()
+    monkeypatch.setattr(loader_mod, "SKILLS_DIR", shipped)
+    monkeypatch.setattr(web, "ADMIN_TOKEN", ADMIN["X-Admin-Token"])
+    monkeypatch.setattr(web, "DEV_MODE", False)
+    client = TestClient(web.app)
+
+    def start():
+        loader = loader_mod.SkillLoader()
+        loader.discover()
+        loader.attach_usage(SkillUsageStore(data_path("skill_usage.json")))
+        monkeypatch.setattr(web, "orch", SimpleNamespace(
+            skills=loader, skill_usage=None, intent_log=None, skill_importer=SkillImporter()))
+        return loader
+
+    return SimpleNamespace(client=client, start=start, home=tmp_path / "install-profiles" / "trial" / "skills")
+
+
+async def _say_to(loader, tmp_path, monkeypatch, text):
+    """*text* as an owner's chat turn over *loader*: the reply, and the prompts the model got."""
+    from tests.test_h026_skill_bundles import _hub, _say
+
+    orch, seen = _hub(tmp_path, monkeypatch)
+    orch.skills = loader
+    try:
+        reply, _notices = await _say(orch, text)
+    finally:
+        orch.checkpoints.close()
+    return reply, seen.sent
+
+
+async def test_a_catalog_skill_keeps_its_provenance_and_stays_unvouched_after_a_restart(profile, tmp_path, monkeypatch):
+    assert not profile.home.exists() and profile.start().skills == {}
+    installed = profile.client.post(INSTALL, json={"skill": SKILL}, headers=ADMIN)
+    assert installed.status_code == 200, installed.text
+    recorded = (profile.home / SKILL / "manifest.json").read_bytes()
+
+    loader = profile.start()
+    assert (profile.home / SKILL / "manifest.json").read_bytes() == recorded
+    sidecar = json.loads(recorded)
+    assert (sidecar["source"], sidecar["source_catalog"]) == ("hermes", "vendored")
+    assert sidecar["source_commit"] == installed.json()["commit"] == hermes_catalog.load().index["commit"]
+    skill = loader.skills[SKILL]
+    assert skill.external and not skill.owner_vouched and not skill.trusted and not skill.commands
+
+    reply, prompts = await _say_to(loader, tmp_path, monkeypatch, f"/{SKILL} read my inbox")
+    assert reply.endswith("answer") and len(prompts) == 1
+    body = (VENDOR / _entry(SKILL)["path"] / "SKILL.md").read_text(encoding="utf-8").split("---", 2)[2]
+    line = next(text for text in body.splitlines() if len(text) > 60)
+    loaded = prompts[0][prompts[0].index("<loaded-skill"):]
+    assert loaded.startswith(f'<loaded-skill name="{SKILL}" tainted="true"') and line in loaded
+
+
+async def test_an_optional_skill_waits_for_review_and_stays_approved_across_restarts(profile, tmp_path, monkeypatch):
+    profile.start()
+    ask = "list_drafts linkedin"
+    installed = profile.client.post("/api/skills/optional/install", json={"name": OPTIONAL}, headers=ADMIN)
+    assert installed.status_code == 200 and installed.json()["status"] == "installed_review_required", installed.text
+    folder = profile.home / OPTIONAL
+    recorded = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    assert recorded["source_path"] == f"optional-skills/{OPTIONAL}/SKILL.md"
+
+    # Restarted before the review: still waiting, and its code did not run.
+    loader = profile.start()
+    [name] = loader.skills
+    assert (folder / "PENDING_REVIEW").is_file() and loader.skills[name].module is None
+    pending = profile.client.get("/api/skills/pending", headers=ADMIN).json()
+    assert [row["name"] for row in pending["pending"]] == [name]
+    monkeypatch.chdir(tmp_path)                       # the skill keeps its drafts below the hub's folder
+    reply, _prompts = await _say_to(loader, tmp_path, monkeypatch, ask)
+    assert "Niciun draft" not in reply
+
+    detail = profile.client.get(f"/api/skills/pending/{name}", headers=ADMIN).json()
+    approved = profile.client.post(f"/api/skills/{name}/approve", headers=ADMIN,
+                                   json={"expected_fingerprint": detail["fingerprint"]})
+    assert approved.status_code == 200, approved.text
+
+    # Restarted after it: approved, nothing left to review, and the command answers.
+    loader = profile.start()
+    assert not (folder / "PENDING_REVIEW").exists() and loader.skills[name].owner_vouched
+    assert profile.client.get("/api/skills/pending", headers=ADMIN).json()["count"] == 0
+    assert json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["source_path"] == recorded["source_path"]
+    reply, prompts = await _say_to(loader, tmp_path, monkeypatch, ask)
+    assert reply == "Niciun draft pentru linkedin." and prompts == []

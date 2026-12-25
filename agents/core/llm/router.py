@@ -4,14 +4,25 @@ Tries LM Studio first (GPU), falls back to Ollama (CPU).
 """
 
 import logging
+import ssl
 import time
 from typing import Optional
 
 import httpx
-from .base import LLMBackend, LMStudioBackend, OllamaBackend
+
+from agents.core.outbound import client_options
+
+from . import local_keys
+from .base import LLMBackend, OllamaBackend
 from .moe_routing import is_reasoning_model
+from .reasoning_effort import declare_lmstudio_options
 
 logger = logging.getLogger("jarvis.llm.router")
+
+#: For a probe of a plain-http address, which never starts TLS. Loading the certificate store
+#: costs tens of milliseconds per client and three probes run on every start. It trusts nobody,
+#: so a TLS connection made with it by mistake fails; it never goes unverified.
+_TRUSTS_NOBODY = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 
 
 class LLMRouter:
@@ -28,12 +39,19 @@ class LLMRouter:
         # decisions that name a SPECIFIC model (the deep slot) consult this so
         # a one-model box is never routed to a model that isn't there.
         self._served_models: set = set()
+        # Whether that list was read (an empty one then means: no model) since detect().
+        self._served_models_known = False
+        # The model put in use since detect(), checked against the live inventory by whoever
+        # did so: it can be newer than the list above.
+        self._activated_model: Optional[str] = None
         # /admin → llm.backend_type / llm.lm_studio_url / llm.ollama_url. Resolved
         # from settings before detect() (subclasses set these); defaults preserve
         # the original hardcoded behavior.
         self.backend_type: str = "auto"           # auto | lm-studio | ollama
         self.lm_studio_url: str = "http://localhost:1234"
         self.ollama_url: str = "http://localhost:11434"
+        # H382: the addresses whose server answered the last probe by asking for a (valid) key.
+        self.key_refused: set[str] = set()
         # When the availability flags below were last actually MEASURED. `detect()`
         # runs at boot and on an admin reconnect — never on a timer — so everything
         # it sets goes stale silently. Readiness/status surfaces report this age so
@@ -65,15 +83,19 @@ class LLMRouter:
         Honors `backend_type` (/admin): "lm-studio"/"ollama" pin a single backend;
         "auto" (default) probes LM Studio then Ollama. URLs come from `lm_studio_url`
         / `ollama_url`."""
+        from .backend_factory import construct_backend
+
         await self._close_backend(self._backend)  # BUG-7: close the prior backend's pool before re-detect
         self._backend = None
         self._detected_model = None
         self._served_models.clear()
+        self._served_models_known = False
+        self._activated_model = None
         lm_url = (self.lm_studio_url or "http://localhost:1234").rstrip("/")
         ol_url = (self.ollama_url or "http://localhost:11434").rstrip("/")
         bt = self.backend_type or "auto"
         if bt in ("auto", "lm-studio") and await self._check(f"{lm_url}/v1/models"):
-            self._backend = LMStudioBackend(base_url=lm_url)
+            self._backend = construct_backend("lm-studio", base_url=lm_url)
             self._backend_name = "lm-studio"
             self._detected_model = await self._fetch_loaded_model(
                 f"{lm_url}/v1/models", "lmstudio")
@@ -82,7 +104,7 @@ class LLMRouter:
             self._mark_probed()
             return
         if bt in ("auto", "ollama") and await self._check(f"{ol_url}/api/tags"):
-            self._backend = OllamaBackend(base_url=ol_url)
+            self._backend = construct_backend("ollama", base_url=ol_url)
             self._backend_name = "ollama"
             self._detected_model = await self._fetch_loaded_model(
                 f"{ol_url}/api/tags", "ollama")
@@ -104,7 +126,8 @@ class LLMRouter:
         11:38, with Howard still falling back for the remaining two hours because
         nothing ever looked again.
 
-        Cheap on the common path: two GETs on a 3s budget and nothing else. A
+        Cheap on the common path: two GETs on a 3s budget, and one that reads the
+        server's model list again (a model can come or go while it stays up). A
         full `detect()` (which tears down and rebuilds the backend's connection
         pool, so it is not free and is best not run against a live request) only
         happens when a backend actually appeared or disappeared.
@@ -118,6 +141,14 @@ class LLMRouter:
         ol_up = await self._check(f"{ol_url}/api/tags")
 
         if not self._availability_changed(lm_up, ol_up):
+            # The model in use stays the one in use; a read that fails leaves the last list.
+            before, put_in_use = self._served_models, self._activated_model
+            if self._backend_name == "lm-studio":
+                await self._fetch_loaded_model(f"{lm_url}/v1/models", "lmstudio")
+            elif self._backend_name == "ollama":
+                await self._fetch_loaded_model(f"{ol_url}/api/tags", "ollama")
+            if self._served_models is not before and self._activated_model == put_in_use:
+                self._activated_model = None        # the new list is the newer evidence
             return False
 
         logger.info(
@@ -143,12 +174,35 @@ class LLMRouter:
         return expected != (self._backend_name or "none")
 
     async def _check(self, url: str) -> bool:
+        origin = local_keys.origin_of(url)
         try:
-            async with httpx.AsyncClient(timeout=3.0) as c:
+            plain = url.lower().startswith("http://")
+            async with httpx.AsyncClient(timeout=3.0, event_hooks={"request": [local_keys.authorize]}, **client_options(
+                    verify=_TRUSTS_NOBODY if plain else None, base_url=url)) as c:
                 resp = await c.get(url)
-                return resp.status_code == 200
+            if resp.status_code in (401, 403):
+                if origin not in self.key_refused:
+                    logger.warning("the model server at %s answers, but %s", origin,
+                                   "it does not accept the key it was given" if local_keys.key_for(url)
+                                   else "it asks for a key and has none (Integrations, or nerva config set)")
+                self.key_refused.add(origin)
+            else:
+                self.key_refused.discard(origin)
+            return resp.status_code == 200
         except Exception:
+            self.key_refused.discard(origin)
             return False
+
+    @staticmethod
+    async def _read_reasoning_options(client: httpx.AsyncClient, base_url: str) -> None:
+        """H415 — which reasoning levels each LM Studio model takes. An older server has no such
+        list: then nothing is known, and no effort is sent. Never raises."""
+        try:
+            response = await client.get(f"{base_url}/api/v1/models")
+            if response.status_code == 200:
+                declare_lmstudio_options(base_url, response.json().get("models"))
+        except Exception:  # noqa: BLE001 - the model list above is what matters
+            logger.debug("LM Studio reasoning options not read", exc_info=True)
 
     async def _fetch_loaded_model(self, url: str, kind: str) -> Optional[str]:
         """Return the first model id loaded in the live backend, or None.
@@ -158,7 +212,8 @@ class LLMRouter:
         """
         backend = self._backend
         try:
-            async with httpx.AsyncClient(timeout=3.0) as c:
+            async with httpx.AsyncClient(timeout=3.0, event_hooks={"request": [local_keys.authorize]},
+                                         **client_options(base_url=url)) as c:
                 resp = await c.get(url)
                 if resp.status_code != 200:
                     return None
@@ -167,6 +222,8 @@ class LLMRouter:
                     items = data.get("data") or []
                     self._served_models = {
                         i.get("id") for i in items if i.get("id")}  # O26-P0.5
+                    self._served_models_known = True
+                    await self._read_reasoning_options(c, url.removesuffix("/v1/models"))
                     return items[0].get("id") if items else None
                 items = data.get("models") or []
                 if isinstance(backend, OllamaBackend):
@@ -179,6 +236,7 @@ class LLMRouter:
                     }
                 self._served_models = {
                     i.get("name") for i in items if i.get("name")}  # O26-P0.5
+                self._served_models_known = True
                 return items[0].get("name") if items else None
         except Exception:
             return None
@@ -224,6 +282,7 @@ class LLMRouter:
         Subclasses that track a separate `_local_model` should override this to
         keep their routing state in sync."""
         self._detected_model = model
+        self._activated_model = model
 
     async def refresh_active_model(self) -> Optional[str]:
         """Re-fetch the model currently loaded in the live backend and adopt it.

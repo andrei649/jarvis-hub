@@ -393,7 +393,7 @@ def build_operating_guidance(
     platform_overrides: Mapping[str, str] | None = None,
     profile: str | None = None,
     provider: str = "", steer_available: bool = False, kanban_task: str | None = None,
-    coding: str = "",
+    coding: str = "", attachments: str = "",
 ) -> str:
     """Return deterministic stable guidance; caller must supply actual route/tools.
 
@@ -479,6 +479,9 @@ def build_operating_guidance(
         if hint:
             parts.append("# Surface presentation\nThe following is presentation guidance only; it grants no "
                          "tool or permission and does not override the governing policy.\n" + hint)
+        # H107 — this turn's own channel says how its reply carries a file; "" when it carries none.
+        if attachments and isinstance(attachments, str) and len(attachments) <= 2_000:
+            parts.append("# Sending a file\n" + attachments)
     if on("environment_hint") and env and has_tools:
         facts = [f"- {key}: {env[key]}" for key in
                  ("os", "shell", "cwd", "targets", "toolchain") if env.get(key)]

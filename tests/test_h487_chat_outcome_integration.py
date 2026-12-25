@@ -188,7 +188,7 @@ async def test_command_and_no_model_turns_do_not_consume_observations(chat):
     task = await _ask(chat, owner)
     await chat.worker.apply_decision(task.id, "reject", decided_by="owner", reason="still pending delivery")
     original_dispatch, original_select = chat.orch._dispatch_command, chat.orch.llm_router.select_backend
-    async def command(text):
+    async def command(text, *_said_to):
         return SimpleNamespace(reply="command completed")
     chat.orch._dispatch_command = command
     chat.orch._command_cognition = lambda outcome: {}
@@ -248,7 +248,9 @@ async def test_session_deletion_backs_up_and_purges_only_old_instance(tmp_path, 
         result = await session_archive.delete_session("s", checkpoints=cp, todos=None,
                                                      backup_root=tmp_path / "backups", outcomes_queue=q)
         assert result["ok"]
-        assert calls == [("backup", "s", instance), ("purge", "s", instance)]
+        # H141: read again once the backup is written, so that what is deleted is what the backup holds.
+        assert calls == [("backup", "s", instance), ("backup", "s", instance), ("purge", "s", instance)]
+        assert len(backups) == 1
         assert backups[0]["chat_approval_outcomes"]["origins"][0]["session_instance"] == instance
     finally:
         cp.close()

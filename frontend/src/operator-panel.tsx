@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 
 import { apiGet, apiPost } from './api/client';
 import { appUrl } from './base-path';
+import { BrowserRecordings, useBrowserRecordings, videoSize } from './browser-recordings';
 import {
   canonicalizeDesktopSteps,
   desktopPlanSignature,
@@ -51,6 +52,7 @@ interface BrowserTaskOutcome {
   reason?: string;
   observations?: BrowserObservation[];
   observations_truncated?: boolean;
+  recording?: string;
 }
 
 type BrowserObservation =
@@ -180,6 +182,15 @@ function boundedString(value: unknown, cap: number): string {
 function boundedError(error: unknown): string {
   if (error instanceof Error && error.message) return error.message.slice(0, MAX_REASON);
   return 'request_failed';
+}
+
+/** The run's video in one line: its file, or why there is none. */
+function describeRecording(value: unknown): string {
+  if (!isRecord(value)) return '';
+  if (typeof value.file === 'string' && typeof value.bytes === 'number') {
+    return `Video: ${value.file.slice(0, 64)} · ${videoSize(value.bytes)}${value.stopped_early === true ? ' · stopped at the size limit' : ''}`;
+  }
+  return `No video was kept: ${boundedString(value.reason, 64) || 'unknown'}`;
 }
 
 function describeBrowserStep(step: BrowserStep): string {
@@ -320,6 +331,9 @@ function DesktopOutcomeRegion({ value }: { value: DesktopOutcomeView | null }) {
   return (
     <div role={outcome === 'unknown' ? 'alert' : 'status'} aria-label="desktop outcome" style={{ marginTop: 8 }}>
       <div style={{ ...note, color: outcome === 'executed' ? 'var(--green)' : outcome === 'unknown' ? 'var(--red)' : 'var(--amber)' }}>{headline}</div>
+      {(outcome === 'blocked' || outcome === 'failed') && result.detail && (
+        <div style={{ ...note, color: 'var(--ink-2)', marginTop: 4 }}>{result.detail}</div>
+      )}
       {outcome === 'unknown' && (
         <>
           <div role="note" aria-label="submission error detail" style={{ ...note, color: 'var(--ink-2)', marginTop: 4 }}>
@@ -379,6 +393,7 @@ export function OperatorPanel() {
   const browserPreviewRequestRef = useRef(0);
   const [browserBusy, setBrowserBusy] = useState<'check' | 'preview' | 'run' | 'session' | null>(null);
   const [browserError, setBrowserError] = useState<string | null>(null);
+  const [recordRun, setRecordRun] = useState(false);
   const [browserAvailable, setBrowserAvailable] = useState(false);
   const [browserOwnerAvailable, setBrowserOwnerAvailable] = useState(false);
   const [browserRunTaskId, setBrowserRunTaskId] = useState<number | null>(null);
@@ -450,12 +465,16 @@ export function OperatorPanel() {
         ...(Array.isArray(value.observations) ? { observations: safeBrowserObservations(value.observations) } : {}),
         ...(typeof value.observations_truncated === 'boolean'
           ? { observations_truncated: value.observations_truncated } : {}),
+        ...(isRecord(value.recording) ? { recording: describeRecording(value.recording) } : {}),
       });
     }).catch(() => { /* A missing task never becomes a success claim. */ });
     void refresh();
     const timer = window.setInterval(() => { void refresh(); }, 5_000);
     return () => { live = false; window.clearInterval(timer); };
   }, [browserRunTaskId]);
+  const recordings = useBrowserRecordings();
+  // A finished run may have added a video.
+  useEffect(() => { if (browserTaskOutcome?.recording) void recordings.reload(); }, [browserTaskOutcome?.recording]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [desktopAction, setDesktopAction] = useState<CanonicalDesktopAction>('read');
   const [desktopPrimary, setDesktopPrimary] = useState('');
@@ -630,8 +649,11 @@ export function OperatorPanel() {
       }
       // Execution policy and pinned hosts are resolved by the server. The editable
       // dry-run allowlist is intentionally absent from this request.
-      const raw = await apiPost('/api/toolrpc/call', { tool: 'browser_run', args: { steps: stored } },
+      const record = recordRun && recordings.state?.available === true;
+      const raw = await apiPost('/api/toolrpc/call',
+        { tool: 'browser_run', args: { steps: stored, ...(record ? { record: true } : {}) } },
         { accept: approvalQueued });
+      setRecordRun(false);        // the box is for one run
       if (revision !== browserPreviewRevisionRef.current) return;
       if (!isRecord(raw) || raw.reason !== 'approval_required'
           || !Number.isSafeInteger(raw.task_id) || Number(raw.task_id) <= 0) {
@@ -644,9 +666,10 @@ export function OperatorPanel() {
       if (isRecord(body) && body.reason === 'approval_required'
           && Number.isSafeInteger(body.task_id) && Number(body.task_id) > 0) {
         setBrowserRunTaskId(Number(body.task_id));
+        setRecordRun(false);
       } else {
         setBrowserError(isRecord(body) && typeof body.reason === 'string'
-          ? body.reason.slice(0, MAX_REASON) : boundedError(error));
+          ? boundedString(body.detail, 300) || body.reason.slice(0, MAX_REASON) : boundedError(error));
       }
     } finally {
       setBrowserBusy(null);
@@ -951,6 +974,16 @@ export function OperatorPanel() {
               </li>
             ))}
           </ol>
+          {recordings.state && <div style={{ ...note, marginBottom: 6 }}>
+            <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <input type="checkbox" checked={recordRun && recordings.state.available}
+                disabled={browserBusy !== null || !recordings.state.available}
+                onChange={(event) => setRecordRun(event.target.checked)} />
+              Record this run as a video
+            </label>
+            {!recordings.state.available && <div>{recordings.state.detail || recordings.state.reason}</div>}
+            {recordRun && recordings.state.available && <div role="note" aria-label="Recording privacy">{recordings.state.note}</div>}
+          </div>}
           <div style={{ display: 'flex', gap: 6 }}>
             <button className="tool-btn" type="button" disabled={browserBusy !== null} onClick={checkPolicy}>check policy</button>
             <button className="tool-btn" type="button" disabled={browserBusy !== null} onClick={previewBrowserPlan}>preview browser plan</button>
@@ -966,6 +999,8 @@ export function OperatorPanel() {
             {browserTaskOutcome.ok === true ? ` · ${browserTaskOutcome.steps ?? 0} steps completed` : ''}
             {browserTaskOutcome.ok === false ? ` · ${browserTaskOutcome.reason || 'browser_failed'}` : ''}
           </p>}
+          {browserTaskOutcome?.recording && <p style={note}>{browserTaskOutcome.recording}</p>}
+          <BrowserRecordings recordings={recordings} />
           {browserTaskOutcome?.observations && browserTaskOutcome.observations.length > 0 &&
             <section aria-label="browser observations" style={note}>
               <strong style={LABEL_STRONG}>Untrusted browser observations</strong>

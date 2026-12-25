@@ -163,7 +163,8 @@ async def _queue(kind: str, request: dict):
     queued = irreversible.enqueue(orch, kind, **request)
     if "pending" not in queued:
         return nocache_json({"error": "approval_queue_unavailable", "reason": queued.get("refused"),
-                             "detail": "a rename or delete needs the approval queue; nothing was changed"},
+                             "detail": queued.get("detail")
+                             or "a rename or delete needs the approval queue; nothing was changed"},
                             status_code=503)
     await fb.audit(orch, f"{kind} requested (task {queued['pending']}): {request['payload']['path']}",
                    "file_browser_request")

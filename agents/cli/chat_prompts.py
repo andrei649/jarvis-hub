@@ -96,13 +96,17 @@ def untrusted_lines(text: Any, *, width: int = 300, max_lines: int = 12) -> list
 
 
 def looks_like_secret(text: str) -> bool:
-    """Whether a typed answer looks like a key or token (never sent as an answer)."""
+    """Whether a typed text looks like a key or token (never sent as an answer).
+
+    A long value after a word such as key, code or password counts also when it reads as a name:
+    a passphrase in plain words does.
+    """
     if _KEY_SHAPES.search(text):
         return True
     try:
-        from agents.core.security.scanner import SecretScanner, looks_like_high_entropy_secret
+        from agents.core.security.scanner import SecretScanner, states_a_secret
 
-        if any(looks_like_high_entropy_secret(token) for token in text.split()):
+        if states_a_secret(text):
             return True
         return bool(SecretScanner().scan(text).findings)
     except Exception:
@@ -385,6 +389,76 @@ def _payload_summary(payload: dict) -> list[str]:
     return ["payload:", GUTTER + _bounded(card_safe(text), 600)] if payload else []
 
 
+def message_lines(task: dict) -> list[str]:
+    """Where a card that sends a written message sends it, and the whole text (H062)."""
+    from agents.core.autonomy.dry_run import outgoing_message
+
+    message = outgoing_message(task)
+    if message is None:
+        return []
+    to, text = message
+    return ["to:", GUTTER + card_safe(to), "message:", *untrusted_lines(text, width=5000, max_lines=5000)]
+
+
+def script_lines(task: dict) -> list[str]:
+    """All that a card to run a skill's own script approves (H342)."""
+    from agents.core.autonomy.dry_run import script_request
+
+    # Each text is plain ASCII already (a quoted string), so it is shown as it is, uncut.
+    return [line for name, text in script_request(task) or () for line in (f"{name}:", GUTTER + text)]
+
+
+def agent_lines(task: dict) -> list[str]:
+    """All that a card to start somebody else's agent approves (H421)."""
+    from agents.core.autonomy.dry_run import agent_request
+
+    rows = agent_request(task)
+    if rows is None:
+        return []
+    return [*(line for name, text in rows[:-1] for line in (f"{name}:", GUTTER + card_safe(text))),
+            "task:", *untrusted_lines(rows[-1][1], width=5000, max_lines=5000)]
+
+
+def hook_lines(task: dict) -> list[str]:
+    """All that a hook's card approves: when it runs, the exact command, and each file with its digest (H021)."""
+    payload = task.get("payload") if task.get("kind") == "hooks.define" else None
+    view = payload.get("preview") if isinstance(payload, dict) else None
+    if not isinstance(view, dict):
+        return []
+    files = [f"{row.get('path')} · {row.get('size')} bytes · sha256 {row.get('sha256')}"
+             for row in view.get("files") or [] if isinstance(row, dict)]
+    rows = [("what", view.get("action")), ("runs on", f"{view.get('event')}: {view.get('event_doc')}"),
+            ("for tools", view.get("matcher")), ("command", view.get("command")),
+            *(("file it runs", row) for row in files), ("time limit", f"{view.get('timeout_s')} seconds"),
+            ("takes the place of", view.get("replaces")), ("effect", view.get("effect"))]
+    return [line for name, value in rows if value for line in (f"{name}:", GUTTER + card_safe(value))]
+
+
+def media_lines(task: dict) -> list[str]:
+    """All that a media card approves: what plays or stops, on which device, and how."""
+    from types import SimpleNamespace
+
+    from agents.core.media_approval import card_lines
+
+    rows = card_lines(SimpleNamespace(**{key: task.get(key) for key in ("kind", "title", "payload")}))
+    return [line for name, value in rows for line in (f"{name}:", GUTTER + card_safe(value))]
+
+
+def privacy_lines(task: dict) -> list[str]:
+    """What the hub says this request keeps about people."""
+    payload = task.get("payload")
+    text = payload.get("privacy_note") if isinstance(payload, dict) else None
+    return ["privacy:", GUTTER + _bounded(card_safe(text), 600)] if text else []
+
+
+def risk_lines(task: Any) -> list[str]:
+    """What the hub says the command on this card risks (H481), or nothing."""
+    risk = task.get("command_risk") if isinstance(task, dict) else None
+    if not isinstance(risk, dict) or not isinstance(risk.get("summary"), str):
+        return []
+    return ["risk: " + _bounded(card_safe(risk["summary"]), 600)]
+
+
 def render_card(ctx, task: dict) -> None:
     """One approval card. Nerva's own words at column 0; hub and model text card-safe."""
     flag = "reversible" if task.get("reversible") else "IRREVERSIBLE"
@@ -395,7 +469,10 @@ def render_card(ctx, task: dict) -> None:
     _say(ctx, "title:")
     _say(ctx, GUTTER + _bounded(card_safe(task.get("title", "")), 400))
     payload = task.get("payload") if isinstance(task.get("payload"), dict) else {}
-    for line in _payload_summary(payload):
+    for line in (*risk_lines(task), *(message_lines(task) or script_lines(task) or agent_lines(task) or hook_lines(task) or media_lines(task)
+                                      or _payload_summary(payload))):
+        _say(ctx, line)
+    for line in privacy_lines(task):
         _say(ctx, line)
     origin = card_safe(task.get("origin", ""))[:40]
     if origin:

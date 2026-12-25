@@ -11,12 +11,19 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 
 from agents.core.app_state import get_orch
+from agents.core.outbound import client_options
 from agents.model_details import clean_details
+
+from .effective_window import declare_loaded, forget_loaded
+from .howard_model import cloud_name, embedding_only
+from .local_keys import authorize
+from .reasoning_effort import declare_lmstudio_options
 
 _CACHE_TTL_SECONDS = 8.0
 _DEFAULT_LM_STUDIO_URL = "http://localhost:1234"
@@ -132,9 +139,30 @@ def _ollama_details(catalog: dict[str, dict], running: dict[str, dict]) -> dict[
     return result
 
 
+def _residents(runtime: list[dict] | None) -> set[str]:
+    return {name for item in runtime or [] if (name := _trim_id(item.get("id")))
+            and isinstance(item.get("state"), str) and item["state"].lower() == "loaded"}
+
+
+def _loaded_contexts(details: dict[str, dict]) -> dict[str, int]:
+    """The context size each model is loaded with; what a model could take is not one."""
+    return {name: row["context_tokens"] for name, row in details.items() if row.get("context_tokens")}
+
+
+def loaded_sizes(path: str, answer: Any) -> dict[str, int]:
+    """:func:`_loaded_contexts` of one list a model server answered (H673)."""
+    rows = _object(answer).get("data" if path == "/api/v0/models" else "models")
+    rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    if path == "/api/ps":
+        return _loaded_contexts(_ollama_details({}, _index(rows, "name", "model")))
+    if path == "/api/v0/models":
+        return _loaded_contexts(_lm_details(rows, [], _residents(rows)))
+    return _loaded_contexts(_lm_details(None, rows, set()))
+
+
 async def _probe_providers(lm_url: str, ollama_url: str) -> dict[str, dict[str, Any]]:
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=5.0, event_hooks={"request": [authorize]}, **client_options()) as client:
             lm, runtime, native, tags, running = await asyncio.gather(
                 _probe(client, f"{lm_url}/v1/models", "data"),
                 _probe(client, f"{lm_url}/api/v0/models", "data"),
@@ -144,6 +172,9 @@ async def _probe_providers(lm_url: str, ollama_url: str) -> dict[str, dict[str, 
             )
     except Exception:
         lm = runtime = native = tags = running = None
+
+    if native is not None:
+        declare_lmstudio_options(lm_url, native)      # H415: the reasoning levels each model takes
 
     # Native details never grant availability, residency or lifecycle controls.
     residents: set[str] = set()
@@ -159,20 +190,32 @@ async def _probe_providers(lm_url: str, ollama_url: str) -> dict[str, dict[str, 
             residents.add(name)
     installed = _index(tags or [], "name")
     loaded = _index(running or [], "name", "model")
+    lm_details, ollama_details = _lm_details(runtime, native or [], residents), _ollama_details(installed, loaded)
+    if runtime is not None or native is not None:
+        declare_loaded(lm_url, _loaded_contexts(lm_details))
+    if running is not None:
+        declare_loaded(ollama_url, _loaded_contexts(ollama_details))
     return {
         "lm-studio": {
             "catalog_ok": lm is not None,
             "catalog_ids": set(_index(lm or [], "id")) - excluded,
             "residency_ok": runtime is not None,
             "resident_ids": residents,
-            "details": _lm_details(runtime, native or [], residents),
+            "details": lm_details,
         },
         "ollama": {
             "catalog_ok": tags is not None,
             "catalog_ids": set(installed),
+            "cloud_ids": {name for name, row in installed.items()
+                          if row.get("remote_host") or row.get("remote_model") or cloud_name(name)},
+            "embedding_ids": {name for name, row in installed.items() if embedding_only({"name": name, **row})},
             "residency_ok": running is not None,
             "resident_ids": set(loaded),
-            "details": _ollama_details(installed, loaded),
+            "loaded_bytes": {name: row["size"] for name, row in loaded.items()
+                             if type(row.get("size")) is int and row["size"] > 0},
+            "details": ollama_details,
+            "digests": {name: row["digest"] for name, row in installed.items()
+                        if isinstance(row.get("digest"), str) and len(row["digest"]) <= 128},
         },
     }
 
@@ -321,6 +364,28 @@ def _controls(
     }
 
 
+def hub_server_urls() -> dict[str, str]:
+    """The addresses of the hub's own two servers: its router's, or the saved ones where no hub
+    runs (the terminal). No caller hands in an address."""
+    source = getattr(get_orch(), "llm_router", None)
+    if source is None:
+        from agents.core import settings_db
+        from agents.core.env_config import env_str
+
+        source = SimpleNamespace(
+            lm_studio_url=env_str("JARVIS_LM_STUDIO_URL") or settings_db.get_value("llm", "lm_studio_url", ""),
+            ollama_url=env_str("JARVIS_OLLAMA_URL") or settings_db.get_value("llm", "ollama_url", ""))
+    return {"lm-studio": _url(source, "lm_studio_url", _DEFAULT_LM_STUDIO_URL),
+            "ollama": _url(source, "ollama_url", _DEFAULT_OLLAMA_URL)}
+
+
+async def hub_server_facts(*, force_refresh: bool = False) -> dict[str, dict[str, Any]]:
+    """What the hub's own two servers report, before routing or controls (H634). Read only."""
+    urls = hub_server_urls()
+    return await _raw_provider_snapshot(lm_url=urls["lm-studio"], ollama_url=urls["ollama"],
+                                        force_refresh=force_refresh)
+
+
 async def get_local_model_inventory(
     *,
     router: Any = None,
@@ -395,6 +460,10 @@ async def get_local_model_inventory(
                     ),
                 }
             )
+            # Said only of the models it is true for: what cannot answer a message on this machine.
+            for flag in ("cloud", "embedding"):
+                if model_id in raw.get(f"{flag}_ids", ()):
+                    rows[-1][flag] = True
             details = raw.get("details", {}).get(model_id)
             if details:
                 rows[-1]["details"] = dict(details)
@@ -481,3 +550,4 @@ def invalidate_local_model_inventory_cache() -> None:
     with _cache_state_lock:
         _invalidation_generation += 1
         _raw_cache.update(key=None, at=0.0, providers=None)
+    forget_loaded()

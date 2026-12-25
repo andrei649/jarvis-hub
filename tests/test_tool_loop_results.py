@@ -67,8 +67,10 @@ async def test_existing_string_contract_and_model_prose_control():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reply", [agent_runtime._APPROVAL_REPLY, ""])
 async def test_model_reply_that_looks_like_a_fixed_refusal_is_still_model_response(reply):
-    result = await _run(_runtime(), _Backend(ToolTurn(content=reply)))
-    assert result.reply == reply
+    turns = [ToolTurn(content=reply)] * (1 if reply else 2)      # H392: a blank one is asked for once more
+    backend = _Backend(*turns)
+    result = await _run(_runtime(), backend)
+    assert result.reply == reply and backend.calls == len(turns)
     assert result.exit_reason is ToolLoopExitReason.MODEL_RESPONSE
     assert is_dataclass(result) and result.__dataclass_params__.frozen
     assert not hasattr(result, "__dict__")

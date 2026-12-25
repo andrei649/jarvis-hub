@@ -13,8 +13,14 @@ Security invariants (Nerva > Hermes/OpenClaw):
   - **Incoming containment**: authenticated config/skill candidates are retained
     encrypted in a private inbox, never automatically applied or installed. Secrets,
     credentials, environment references, and ROUTE_ONLY settings are excluded.
-    Owner import/install and conflict reconciliation remain separate, unfinished UX.
+    Importing a configuration candidate remains separate, unfinished UX.
     Inbox decryption requires its original shared key; key rotation does not migrate it.
+  - **Skills are offers (H345)**: an installed skill the owner opted in travels as a
+    content-addressed package (:mod:`agents.core.skills.transfer`); the receiving owner
+    reads it whole and approves that exact address, or refuses it for good.
+  - **The organisation is another channel**: its mirror has its own key and carries only
+    skills shared with it. Nothing else of this hub is sent there, and nothing but a skill
+    is taken from it.
   - **Per-skill sync controls & injection quarantine**: per-skill enable/disable
     policy plus ``detect_injection_normalized`` scan on ``pull`` before any synced
     ``SKILL.md`` reaches disk.
@@ -29,6 +35,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -36,12 +43,16 @@ import stat
 import tempfile
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional, Protocol
+from urllib.parse import urlsplit
 
 from agents.core.env_config import env_str
 from agents.core.paths import data_path
+from agents.core.security.store_seal import open_text, seal_text
+from agents.core.skills import transfer
 
 logger = logging.getLogger("jarvis.e2e_sync")
 
@@ -56,11 +67,32 @@ _SKILL_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _DEVICE_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _MAX_SKILL_MD_BYTES = 256 * 1024
 _MAX_MAILBOX_ITEMS = 32
-_MAX_MAILBOX_JSON_BYTES = 2 * 1024 * 1024
+_MAX_MAILBOX_JSON_BYTES = 4 * 1024 * 1024
+_MAX_MAILBOX_TOTAL_BYTES = 32 * 1024 * 1024
+#: What the skills of one push may take of a manifest, as ciphertext.
+_MAX_SKILL_ENTRY_BYTES = 3 * 1024 * 1024
+_DEFAULT_DEVICE_ID = "device"
+_ORG_KEY = "e2e_sync.org.key"
+_ORG_TOKEN = "e2e_sync.org.token"  # nosec B105 - a secret-store name, not a secret
+_PEER_TOKEN = "e2e_sync.peer."  # nosec B105 - a secret-store name prefix, not a secret
+_MIN_ORG_KEY_CHARS = 16
 _MAX_PENDING_CANDIDATES = 256
 _MAX_PENDING_BYTES = 16 * 1024 * 1024
 _MAX_PENDING_RECORD_BYTES = 512 * 1024
 _INBOX_APPLICATION_ID = 0x4E535931
+
+
+#: Why a skill goes with a push or stays (:meth:`E2ESync.skill_decisions`), as every surface says it.
+_WHY_SENT = {
+    "you_chose": "you switched it on",
+    "you_refused": "you switched it off",
+    "not_chosen": "you did not switch it on",
+    "used": "it was used on this hub",
+    "only_read": "it was read on this hub, never used",
+    "never_used": "it was never used on this hub",
+    "retired": "it is stale or archived on this hub",
+    "shipped": "it comes with Nerva",
+}
 
 
 class E2ESyncError(Exception):
@@ -92,15 +124,43 @@ def _derive_key(passphrase: str) -> bytes:
     return base64.urlsafe_b64encode(kdf.derive(passphrase.encode("utf-8")))
 
 
+def _fernet_of(secret: str):
+    """The cipher of a shared secret: a raw Fernet key, or a passphrase."""
+    Fernet = _crypto()
+    if Fernet is None or not secret:
+        return None
+    return Fernet(secret.encode() if _looks_like_fernet_key(secret) else _derive_key(secret))
+
+
+def _hub_url(url: str, *, with_token: bool) -> str:
+    """A hub's base URL, or a refusal. A token in clear text crosses only the owner's own
+    network (``localhost``, a loopback or a private address)."""
+    from agents.core.a2a import is_lan_host
+
+    clean = (url or "").strip().rstrip("/")
+    try:
+        parts = urlsplit(clean)
+        port_ok = parts.port is None or parts.port > 0
+    except ValueError:
+        parts, port_ok = None, False
+    if (parts is None or not port_ok or parts.scheme not in ("http", "https") or not parts.hostname
+            or parts.query or parts.fragment or parts.username or parts.password):
+        raise E2ESyncError("valid peer_id and http(s) url required")
+    if with_token and parts.scheme == "http" and not is_lan_host(parts.hostname):
+        raise E2ESyncError("a hub that needs a token must be https, or an address of your own network")
+    return clean
+
+
 def sync_enabled() -> bool:
     from agents.core.env_config import env_flag
 
     return env_flag(_ENV_FLAG)
 
 
-def _write_private_json(path: Path, payload: dict[str, Any]) -> None:
+def _write_private_json(path: Path, payload: dict[str, Any], *, sealed: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    raw = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8")
+    text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)
+    raw = (seal_text(text) if sealed else text).encode("utf-8")      # H495
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".sync_", suffix=".tmp")
     tmp_path = Path(tmp_name)
     try:
@@ -129,24 +189,42 @@ class DirectorySyncTransport:
 
     name = "directory"
 
-    def __init__(self, spool_dir: str | Path) -> None:
+    def __init__(self, spool_dir: str | Path, *, owner: str = "") -> None:
+        """``owner`` names whose folder it is when it is not this hub's to make: one that is
+        missing is then out of reach, not empty."""
         self.spool_dir = Path(spool_dir)
+        self.owner = owner
+        self.unreached: list[str] = []
 
     def send_manifest(self, manifest: dict[str, Any]) -> dict[str, Any]:
+        if self.owner and not os.path.isdir(self.spool_dir):        # False too for a mount that fails
+            return {"ok": False, "transport": self.name, "errors": [f"the shared folder of {self.owner} is not there"]}
         safe_dev = _DEVICE_ID_SAFE_RE.sub("_", str(manifest.get("device") or "device"))[:64] or "device"
         target = self.spool_dir / f"manifest_{safe_dev}.json"
-        _write_private_json(target, manifest)
+        try:
+            _write_private_json(target, manifest)
+        except OSError as exc:
+            return {"ok": False, "transport": self.name, "errors": [f"the shared folder: {type(exc).__name__}"]}
         return {"ok": True, "transport": self.name, "path": str(target)}
 
     def fetch_manifests(self, *, exclude_device: str = "") -> list[dict[str, Any]]:
-        if not self.spool_dir.is_dir():
+        self.unreached = []
+        try:
+            names = os.listdir(self.spool_dir)
+        except OSError as exc:
+            if self.owner or not isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+                self.unreached.append(self.owner or "the shared folder")
             return []
         out: list[dict[str, Any]] = []
-        for candidate in sorted(self.spool_dir.glob("manifest_*.json")):
+        for name in sorted(names):
+            if not (name.startswith("manifest_") and name.endswith(".json")):
+                continue
+            candidate = self.spool_dir / name
             try:
-                raw = candidate.read_bytes()
-                if len(raw) > _MAX_MAILBOX_JSON_BYTES:
+                if candidate.stat().st_size > _MAX_MAILBOX_JSON_BYTES:
+                    logger.warning("E2E sync: a manifest in the shared folder is too large and was not read")
                     continue
+                raw = candidate.read_bytes()
                 doc = json.loads(raw.decode("utf-8"))
             except (OSError, ValueError):
                 continue
@@ -169,12 +247,14 @@ class HttpPeerSyncTransport:
         *,
         peers_provider: Callable[[], list[dict[str, Any]]],
         requester: Optional[Callable[[str, str, Optional[dict[str, Any]]], dict[str, Any]]] = None,
+        token_of: Optional[Callable[[str], str]] = None,
     ) -> None:
         self._peers_provider = peers_provider
         self._requester = requester
+        self._token_of = token_of or (lambda _peer_id: "")
 
-    def _default_request(
-        self, method: str, url: str, body: Optional[dict[str, Any]] = None
+    def _default_request(  # nosec B107 - empty means that hub asks for no token
+        self, method: str, url: str, body: Optional[dict[str, Any]] = None, token: str = ""
     ) -> dict[str, Any]:
         import asyncio
 
@@ -182,16 +262,19 @@ class HttpPeerSyncTransport:
         from agents.core.plugin_gate import register_dynamic_domain
 
         register_dynamic_domain(self.plugin, url)
-        client = PluginHTTPClient.for_plugin(self.plugin)
+        headers = {"X-User-Token": token} if token else {}
 
         async def _call() -> dict[str, Any]:
-            if method == "POST":
-                resp = await client.post(url, json=body or {})
-            else:
-                resp = await client.get(url)
-            if resp.status_code >= 400:
-                return {"ok": False, "status": resp.status_code}
-            return resp.json()
+            # Its own client: each call runs in an event loop of its own, which a pooled
+            # connection does not outlive.
+            async with PluginHTTPClient(self.plugin) as client:
+                if method == "POST":
+                    resp = await client.post(url, json=body or {}, headers=headers)
+                else:
+                    resp = await client.get(url, headers=headers)
+                if resp.status_code >= 400:
+                    return {"ok": False, "status": resp.status_code}
+                return resp.json()
 
         try:
             asyncio.get_running_loop()
@@ -214,9 +297,10 @@ class HttpPeerSyncTransport:
             raise err_holder[0]
         return result_holder.get("data", {"ok": False})
 
-    def _call(self, method: str, url: str, body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-        fn = self._requester or self._default_request
-        return fn(method, url, body)
+    def _call(self, method: str, url: str, body: Optional[dict[str, Any]] = None, peer_id: str = "") -> dict[str, Any]:
+        if self._requester is not None:
+            return self._requester(method, url, body)
+        return self._default_request(method, url, body, self._token_of(peer_id))
 
     def send_manifest(self, manifest: dict[str, Any]) -> dict[str, Any]:
         peers = self._peers_provider()
@@ -227,28 +311,36 @@ class HttpPeerSyncTransport:
             if not base:
                 continue
             try:
-                res = self._call("POST", f"{base}/api/sync/peer/mailbox", {"manifest": manifest})
+                res = self._call("POST", f"{base}/api/sync/peer/mailbox", {"manifest": manifest},
+                                 str(peer.get("peer_id") or ""))
                 if res.get("ok"):
                     delivered += 1
+                elif res.get("status") in (401, 403):
+                    errors.append(f"{peer.get('peer_id', base)}: refused, it wants its user token (HTTP {res['status']})")
                 else:
-                    errors.append(f"{peer.get('peer_id', base)}: refused")
+                    errors.append(f"{peer.get('peer_id', base)}: refused"
+                                  + (f" (HTTP {res['status']})" if res.get("status") else ""))
             except Exception as exc:
                 errors.append(f"{peer.get('peer_id', base)}: {type(exc).__name__}")
-        return {"ok": True, "transport": self.name, "delivered_peers": delivered, "errors": errors}
+        return {"ok": not errors, "transport": self.name, "delivered_peers": delivered, "errors": errors}
 
     def fetch_manifests(self, *, exclude_device: str = "") -> list[dict[str, Any]]:
         peers = self._peers_provider()
         manifests: list[dict[str, Any]] = []
+        self.unreached = []
         for peer in peers:
             base = str(peer.get("url") or "").rstrip("/")
             if not base:
                 continue
             try:
-                res = self._call("GET", f"{base}/api/sync/peer/mailbox", None)
+                res = self._call("GET", f"{base}/api/sync/peer/mailbox", None, str(peer.get("peer_id") or ""))
+                if res.get("ok") is False:
+                    self.unreached.append(str(peer.get("peer_id") or base))
                 for item in res.get("manifests") or []:
                     if isinstance(item, dict) and item.get("device") != exclude_device:
                         manifests.append(item)
             except Exception:
+                self.unreached.append(str(peer.get("peer_id") or base))
                 logger.debug("peer sync fetch failed for %s", base, exc_info=True)
         return manifests
 
@@ -267,9 +359,28 @@ class E2ESync:
         skills_dir: Optional[str | Path] = None,
         transport: Optional[SyncTransport] = None,
         peer_requester: Optional[Callable[[str, str, Optional[dict[str, Any]]], dict[str, Any]]] = None,
+        installed_dir: Optional[str | Path] = None,
+        secret_store: Any = None,
+        usage: Callable[[], Any] | None = None,
     ) -> None:
-        self.device_id = device_id or env_str("JARVIS_DEVICE_ID") or "device"
+        #: H349: the hub's skill counts, read when a push decides about a skill nobody named.
+        self._usage = usage
+        self._share_used = False
+        #: H619: skills whose approval was taken back here, when, and the address each had: the next
+        #: pushes say so. And every skill a push sent, because the policy can change after it.
+        self._withdrawn: dict[str, dict[str, Any]] = {}
+        self._sent_skills: set[str] = set()
+        self.device_id = device_id or env_str("JARVIS_DEVICE_ID") or _DEFAULT_DEVICE_ID
+        self._installed_dir = Path(installed_dir) if installed_dir is not None else None
+        self._secret_store = secret_store
+        self._org: dict[str, Any] = {}
+        self._org_skills: set[str] = set()
+        self._org_cipher: tuple[str, Any] = ("", None)
+        self._former_device_id = ""
         self._lock = threading.Lock()
+        #: Held while the organisation's mirror is used, so that leaving waits for a push under
+        #: way and then takes back what it wrote. Taken before ``_lock``, never inside it.
+        self._org_use = threading.RLock()
         self._state_path = Path(state_path) if state_path is not None else None
         self._skills_dir = Path(skills_dir) if skills_dir is not None else None
         self._device_label = (device_label or env_str("JARVIS_DEVICE_LABEL")).strip()[:80]
@@ -279,11 +390,14 @@ class E2ESync:
         self._last_push_at: Optional[float] = None
         self._last_pull_at: Optional[float] = None
         self._custom_transport = transport
+        self._peer_requester = peer_requester
         self._peer_transport = HttpPeerSyncTransport(
-            peers_provider=self.list_peers, requester=peer_requester
+            peers_provider=self.list_peers, requester=peer_requester,
+            token_of=lambda peer_id: self._secret(_PEER_TOKEN + peer_id),
         )
         # Loading and saving must use the same default data-root path, too.
         self._load_state()
+        self._load_mailbox()
 
         self._fernet = None
         Fernet = _crypto()
@@ -314,7 +428,7 @@ class E2ESync:
         if not path.is_file():
             return
         try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc = json.loads(open_text(path.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             return
         if not isinstance(doc, dict):
@@ -327,12 +441,29 @@ class E2ESync:
                 for k, v in doc["skill_policies"].items()
                 if str(k).strip()
             }
+        self._share_used = doc.get("share_used") is True
+        if isinstance(doc.get("withdrawn_skills"), dict):
+            self._withdrawn = {slug: {"at": float(row["at"]), "address": str(row.get("address") or "")}
+                               for slug, row in doc["withdrawn_skills"].items()
+                               if transfer.FOLDER.match(str(slug)) and isinstance(row, dict)
+                               and isinstance(row.get("at"), (int, float))}
+        if isinstance(doc.get("sent_skills"), list):
+            self._sent_skills = {slug for slug in doc["sent_skills"] if transfer.FOLDER.match(str(slug))}
         if isinstance(doc.get("peers"), dict):
             self._peers = {
                 str(k): dict(v)
                 for k, v in doc["peers"].items()
                 if isinstance(v, dict)
             }
+        stored_id = doc.get("device_id")
+        if self.device_id == _DEFAULT_DEVICE_ID and isinstance(stored_id, str) and stored_id.startswith("hub-"):
+            self.device_id = stored_id
+        self._former_device_id = str(doc.get("former_device_id") or "")
+        org = doc.get("org")
+        if isinstance(org, dict) and isinstance(org.get("name"), str) and isinstance(org.get("member"), str):
+            self._org = {key: str(org.get(key) or "") for key in ("name", "author", "member", "folder", "url", "proposed")}
+            self._org_skills = {str(slug) for slug in doc.get("org_skills") or []
+                                if transfer.FOLDER.match(str(slug))}
         if isinstance(doc.get("last_push_at"), (int, float)):
             self._last_push_at = float(doc["last_push_at"])
         if isinstance(doc.get("last_pull_at"), (int, float)):
@@ -344,14 +475,58 @@ class E2ESync:
             "device_id": self.device_id,
             "device_label": self._device_label,
             "skill_policies": dict(self._skill_policies),
+            "share_used": self._share_used,
+            "withdrawn_skills": dict(self._withdrawn),
+            "sent_skills": sorted(self._sent_skills),
             "peers": dict(self._peers),
             "last_push_at": self._last_push_at,
             "last_pull_at": self._last_pull_at,
         }
+        if self._former_device_id:
+            payload["former_device_id"] = self._former_device_id
+        if self._org:
+            payload["org"] = dict(self._org)
+            payload["org_skills"] = sorted(self._org_skills)
         try:
-            _write_private_json(path, payload)
+            _write_private_json(path, payload, sealed=True)
         except OSError:
             logger.debug("could not persist e2e_sync_state.json", exc_info=True)
+
+    def _ensure_device_id(self) -> None:
+        """Two hubs that both kept the default name would each take the other's changes for
+        their own and drop them, so a hub that was given no name makes one up, once."""
+        if self.device_id != _DEFAULT_DEVICE_ID or env_str("JARVIS_DEVICE_ID"):
+            return
+        with self._lock:
+            if self._last_push_at:
+                self._former_device_id = self.device_id     # what it sent under the old name is its own
+            self.device_id = f"hub-{uuid.uuid4().hex[:12]}"
+            self._save_state()
+
+    def _store(self):
+        if self._secret_store is None:
+            from agents.core.secrets import SecretStore
+
+            self._secret_store = SecretStore(data_path("security", "secrets.enc"))
+        return self._secret_store
+
+    def _secret(self, name: str) -> str:
+        try:
+            return str(self._store().get(name) or "")
+        except Exception:
+            logger.warning("E2E sync: a stored value could not be read", exc_info=True)
+            return ""
+
+    def installed_dir(self) -> Path:
+        """Where this hub's own installed skills live: what is shared, and where an approved offer goes."""
+        from agents.core.skills.loader import _writable_skills_dir
+
+        return self._installed_dir if self._installed_dir is not None else _writable_skills_dir()
+
+    @property
+    def inbox(self) -> transfer.SkillInbox:
+        state = self._resolved_state_path()
+        return transfer.SkillInbox(state.with_name(state.name + ".skills.sqlite3"))
 
     def _active_transports(self) -> list[SyncTransport]:
         transports: list[SyncTransport] = []
@@ -394,7 +569,12 @@ class E2ESync:
             "device_id": self.device_id,
             "device_label": self.device_label,
             "skill_policies": dict(self._skill_policies),
-            "peers": self.list_peers(),
+            "share_used": self._share_used,
+            "skill_decisions": self.skill_decisions(),
+            "peers": [{**peer, "has_token": bool(self._secret(_PEER_TOKEN + peer["peer_id"]))}
+                      for peer in self.list_peers()],
+            "org": self.org_status(),
+            "offers_waiting": self.inbox.pending_count(),
             "transports": transports,
             "mailbox_count": len(self._mailbox),
             "last_push_at": self._last_push_at,
@@ -417,21 +597,139 @@ class E2ESync:
         with self._lock:
             self._skill_policies[slug] = bool(enabled)
             self._save_state()
-        return {"ok": True, "skill": slug, "sync_enabled": bool(enabled)}
+        return {"ok": True, "skill": slug, "sync_enabled": bool(enabled), **self._sharing_check(slug, enabled)}
+
+    def set_share_used(self, enabled: bool) -> dict[str, Any]:
+        """Whether a skill the owner did not name goes along once it was used on this hub (H349)."""
+        with self._lock:
+            self._share_used = enabled is True
+            self._save_state()
+        return {"ok": True, "share_used": self._share_used,
+                "sends": [row["skill"] for row in self.skill_decisions() if row["send"]]}
+
+    def note_withdrawn(self, folder: str, *, again: bool = True) -> bool:
+        """The owner took a skill's approval back (H619): the next push tells the owner's other hubs.
+        ``again``: it was in use until now, so this is a new withdrawal and not the noted one once more.
+        Returns whether there is something to tell: a skill that was never to be shared stays unnamed."""
+        slug = (folder or "").strip().lower()
+        with self._lock:
+            if not transfer.FOLDER.match(slug) or not (
+                    slug in self._skill_policies or self._share_used or slug in self._sent_skills):
+                return False
+            if again or slug not in self._withdrawn:
+                held = self._installed_folder(slug)
+                address = transfer.installed_address(held.parent, held.name) if held is not None else None
+                self._withdrawn[slug] = {"at": time.time(), "address": address or ""}
+                self._save_state()
+        return True
+
+    def _still_withdrawn(self) -> dict[str, float]:
+        """The withdrawals to pass on. One whose skill is approved again here is over; another version
+        in its place is not that skill, and the hubs that hold the withdrawn one still have to hear."""
+        for slug, row in list(self._withdrawn.items()):
+            folder = self._installed_folder(slug)
+            if (folder is not None and not (folder / "PENDING_REVIEW").exists()
+                    and transfer.installed_address(folder.parent, folder.name) == row["address"]):
+                self._withdrawn.pop(slug, None)
+        return {slug: row["at"] for slug, row in self._withdrawn.items()}
+
+    def _take_withdrawals(self, records: list[dict], sent_again: set) -> list[dict]:
+        out = []
+        for record in records:
+            source, folder, at = record.get("device_id"), record.get("folder"), record.get("at")
+            if (not isinstance(source, str) or not 1 <= len(source) <= 80 or not isinstance(folder, str)
+                    or not transfer.FOLDER.match(folder) or isinstance(at, bool) or not isinstance(at, (int, float))
+                    or not math.isfinite(at)):
+                out.append({"skill": transfer.label(folder), "ok": False, "reason": "malformed"})
+                continue
+            try:
+                held = transfer.withdraw_received(
+                    self.inbox, self.installed_dir(), source=source, folder=folder, at=float(at),
+                    source_label=transfer.label(record.get("device_label"), 80), sent_again=(source, folder) in sent_again)
+            except (OSError, sqlite3.Error, transfer.TransferRefused):
+                logger.warning("E2E sync: a skill another hub withdrew could not be taken out of use", exc_info=True)
+                out.append({"skill": folder, "ok": False, "reason": "not_withdrawn"})
+                continue
+            if held:
+                self.note_withdrawn(folder)       # hubs that got it from this one hear of it in turn
+                out.append({"skill": folder, "ok": True})
+        return out
+
+    def skill_decisions(self) -> list[dict[str, Any]]:
+        """Each installed skill: whether the next push to the owner's devices takes it, and why (H349).
+
+        The owner's word about one skill comes first. The rest stay, unless the owner asked for
+        the ones they use (:meth:`set_share_used`): then the counts decide. A skill that was used
+        here goes; one that was only read, never touched, retired or that ships with Nerva stays,
+        and so does every one when the counts cannot be read. The counts are never sent."""
+        from agents.core.skills.loader import loader_name
+        from agents.core.skills.usage import ORIGIN_BUNDLED, STATE_ACTIVE, usage_summary
+
+        store = self._usage() if self._usage is not None else None
+        try:
+            folders = sorted(self.installed_dir().iterdir())
+        except OSError:
+            return []
+        rows = []
+        for folder in folders:
+            slug = folder.name.lower()
+            if not _SKILL_SLUG_RE.fullmatch(slug) or not (folder / "SKILL.md").is_file():
+                continue
+            counts = usage_summary(store, loader_name(folder) or folder.name)
+            used, read = counts["use_count"], counts["view_count"]
+            if slug in self._skill_policies:
+                send = self._skill_policies[slug]
+                reason = "you_chose" if send else "you_refused"
+            else:
+                reason = ("not_chosen" if not self._share_used else "shipped" if counts["origin"] == ORIGIN_BUNDLED
+                          else "retired" if counts["state"] != STATE_ACTIVE else "used" if used
+                          else "only_read" if read else "never_used")
+                send = reason == "used"
+            rows.append({"skill": slug, "send": send, "reason": reason, "why": _WHY_SENT[reason],
+                         "use_count": used, "view_count": read, "last_used_at": counts["last_used_at"]})
+        return rows
+
+    def _sharing_check(self, slug: str, wanted: bool) -> dict[str, Any]:
+        """Whether an installed skill can really be sent, said when it is switched on."""
+        if not wanted or (self._resolved_skills_dir() / slug).is_dir():
+            return {}
+        folder = self._installed_folder(slug)
+        if folder is None:
+            return {"warning": f"no installed skill has the folder name {slug}; nothing is sent until one does"}
+        try:
+            return {"address": transfer.pack(folder).address}
+        except transfer.TransferRefused as exc:
+            return {"warning": f"{slug} is not sent as it is now: {exc.detail}"}
+
+    def _installed_folder(self, slug: str) -> Path | None:
+        try:
+            return next((entry for entry in sorted(self.installed_dir().iterdir())
+                         if entry.name.lower() == slug and (entry / "SKILL.md").is_file()), None)
+        except OSError:
+            return None
 
     def is_skill_sync_enabled(self, skill_name: str) -> bool:
         slug = (skill_name or "").strip().lower()
         return self._skill_policies.get(slug, True)
 
-    def add_peer(self, peer_id: str, url: str, label: str = "") -> dict[str, Any]:
+    def add_peer(  # nosec B107 - empty means that hub asks for no token
+            self, peer_id: str, url: str, label: str = "", token: str = "") -> dict[str, Any]:
+        """``token`` is the other hub's user token, kept in the secret store. Without one, the
+        token given earlier stays only while the address does."""
         pid = (peer_id or "").strip()[:64]
-        clean_url = (url or "").strip().rstrip("/")
-        if not pid or not clean_url.startswith(("http://", "https://")):
+        clean_url = _hub_url(url, with_token=bool(token))
+        if not pid:
             raise E2ESyncError("valid peer_id and http(s) url required")
+        known = self._peers.get(pid)
+        if token:
+            self._store().set(_PEER_TOKEN + pid, token)
+        elif known is None or known.get("url") != clean_url:
+            self._forget(_PEER_TOKEN + pid)
         entry = {"peer_id": pid, "url": clean_url, "label": (label or pid).strip()[:80]}
         with self._lock:
             self._peers[pid] = entry
             self._save_state()
+        self._refresh_reach()
         return {"ok": True, "peer": dict(entry)}
 
     def remove_peer(self, peer_id: str) -> bool:
@@ -440,13 +738,287 @@ class E2ESync:
             removed = self._peers.pop(pid, None) is not None
             if removed:
                 self._save_state()
-            return removed
+        if removed:
+            self._forget(_PEER_TOKEN + pid)
+            self._refresh_reach()
+        return removed
+
+    def _forget(self, name: str) -> None:
+        try:
+            if name in self._store():
+                self._store().delete(name)
+        except Exception as exc:
+            raise E2ESyncError("a stored value could not be removed") from exc
+
+    def _refresh_reach(self) -> None:
+        """Only the hubs that are configured now can be reached."""
+        from agents.core.plugin_gate import set_dynamic_domains
+
+        set_dynamic_domains(HttpPeerSyncTransport.plugin,
+                            [*(peer["url"] for peer in self.list_peers()), self._org.get("url", "")])
 
     def list_peers(self) -> list[dict[str, Any]]:
         with self._lock:
             return [dict(v) for v in self._peers.values()]
 
+    # ── the organisation's mirror ────────────────────────────────────────────
+
+    def org_status(self) -> dict[str, Any] | None:
+        if not self._org:
+            return None
+        return {"name": self._org["name"], "author": self._org["author"], "folder": self._org["folder"],
+                "url": self._org["url"], "skills": sorted(self._org_skills),
+                "has_key": bool(self._secret(_ORG_KEY)), "has_token": bool(self._secret(_ORG_TOKEN))}
+
+    def join_org(self, name: str, author: str, key: str, *, folder: str = "", url: str = "",
+                 token: str = "") -> dict[str, Any]:
+        """Use an organisation's mirror: a shared folder, or a hub that holds it. ``key`` is
+        the organisation's own, never this owner's device key."""
+        clean_name, clean_author = transfer.label(name), transfer.label(author)
+        if not clean_name or not clean_author:
+            raise E2ESyncError("give the organisation a name, and the name your skills carry there")
+        if bool(folder) == bool(url):
+            raise E2ESyncError("give the mirror's shared folder or its hub's address, one of the two")
+        if len(key or "") < _MIN_ORG_KEY_CHARS:
+            raise E2ESyncError(f"the organisation's key needs at least {_MIN_ORG_KEY_CHARS} characters")
+        if key == env_str(_ENV_KEY):
+            raise E2ESyncError("that is your own device key; the organisation needs one of its own")
+        if _crypto() is None:
+            raise E2ESyncError("encryption is not available on this hub")
+        if url:
+            url = _hub_url(url, with_token=bool(token))
+        else:
+            if not Path(folder).is_absolute() or not os.path.isdir(folder):
+                raise E2ESyncError("the mirror's folder must be the full path of a folder that exists")
+            spool = env_str(_ENV_SPOOL).strip()
+            if spool and Path(spool).resolve() == Path(folder).resolve():
+                raise E2ESyncError("that folder already carries your own devices' sync; use another one")
+        with self._org_use:
+            return self._use_org(clean_name, clean_author, key, folder, url, token)
+
+    def _use_org(self, clean_name: str, clean_author: str, key: str, folder: str, url: str, token: str) -> dict[str, Any]:
+        same = self._org.get("name") == clean_name
+        moved = bool(self._org) and not (same and (self._org["folder"], self._org["url"]) == (folder, url))
+        warning = self._take_back() if moved else ""      # at the address it was sent to
+        self._store().set(_ORG_KEY, key)
+        if token:
+            self._store().set(_ORG_TOKEN, token)
+        else:
+            self._forget(_ORG_TOKEN)
+        with self._lock:
+            self._org = {"name": clean_name, "author": clean_author, "folder": folder, "url": url,
+                         "member": self._org["member"] if same else uuid.uuid4().hex[:16],
+                         "proposed": self._org["proposed"] if same and not moved else ""}
+            if not same:
+                self._org_skills = set()     # what was named for one organisation is not for the next
+            self._save_state()
+        self._refresh_reach()
+        return {"ok": True, "org": self.org_status(), **({"warning": warning} if warning else {})}
+
+    def _take_back(self) -> str:
+        """Withdraw everything this member has in the mirror; "" or why it is still there."""
+        if not self._org.get("proposed"):
+            return ""
+        why = "encrypted sync is switched off"
+        if sync_enabled():
+            if self._push_org(withdraw=True)["ok"]:
+                return ""
+            why = "it could not be reached, or did not take the change"
+        logger.warning("what this hub proposed to an organisation could not be taken back from its mirror")
+        return f"what you proposed to {self._org['name']} may still be in its mirror: {why}"
+
+    def leave_org(self) -> dict[str, Any]:
+        with self._org_use:
+            return self._leave_org()
+
+    def _leave_org(self) -> dict[str, Any]:
+        if not self._org:
+            return {"ok": False}
+        warning = self._take_back()
+        out: dict[str, Any] = {"ok": True, **({"warning": f"left the organisation; {warning}"} if warning else {})}
+        self._forget(_ORG_KEY)
+        self._forget(_ORG_TOKEN)
+        with self._lock:
+            self._org, self._org_skills = {}, set()
+            self._save_state()
+        self._refresh_reach()
+        return out
+
+    def share_with_org(self, skill_name: str, shared: bool) -> dict[str, Any]:
+        slug = (skill_name or "").strip().lower()
+        if not transfer.FOLDER.match(slug):
+            raise E2ESyncError(f"invalid skill name {skill_name!r}")
+        if not self._org:
+            raise E2ESyncError("this hub has joined no organisation")
+        with self._lock:
+            (self._org_skills.add if shared else self._org_skills.discard)(slug)
+            self._save_state()
+        out: dict[str, Any] = {"ok": True, "skill": slug, "shared_with_org": bool(shared)}
+        if shared:
+            folder = self._installed_folder(slug)
+            try:
+                if folder is None:
+                    out["warning"] = f"no installed skill has the folder name {slug}; nothing is sent until one does"
+                else:
+                    out["address"] = transfer.pack(folder).address
+            except transfer.TransferRefused as exc:
+                out["warning"] = f"{slug} is not sent as it is now: {exc.detail}"
+        return out
+
+    def _org_fernet(self):
+        secret = self._secret(_ORG_KEY)
+        if self._org_cipher[0] != secret or self._org_cipher[1] is None:
+            self._org_cipher = (secret, _fernet_of(secret))
+        return self._org_cipher[1]
+
+    def _org_transport(self) -> SyncTransport:
+        if self._org["folder"]:
+            return DirectorySyncTransport(self._org["folder"], owner=self._org["name"])
+        return HttpPeerSyncTransport(
+            peers_provider=lambda: [{"peer_id": self._org["name"], "url": self._org["url"]}],
+            requester=self._peer_requester, token_of=lambda _peer_id: self._secret(_ORG_TOKEN))
+
+    def _push_org(self, *, withdraw: bool = False) -> dict[str, Any]:
+        cipher = self._org_fernet()
+        if cipher is None and not withdraw:       # an empty list needs no key
+            return {"ok": False, "reason": "org_key_missing", "skills": [], "left_out": []}
+        # An author the skill already has stays its author; the rest carry this member's name.
+        entries, sent, left_out = self._skill_entries(
+            [] if withdraw else sorted(self._org_skills), cipher,
+            {"device_id": self._org["member"], "device_label": self._org["author"]},
+            author=self._org["author"], outer=f"org-{self._org['member']}")
+        manifest = {"enabled": True, "device": f"org-{self._org['member']}", "kind": "org_skills",
+                    "count": len(entries), "entries": entries,
+                    "digest": hashlib.sha256("".join(e["ct"] for e in entries).encode("ascii")).hexdigest()}
+        if entries:
+            self._note_proposed("yes")            # before it is sent: a reply that gets lost is no proof it was not
+        delivery = self._org_transport().send_manifest(manifest)
+        if not entries and delivery.get("ok"):
+            self._note_proposed("")
+        return {"ok": bool(delivery.get("ok")), "skills": sent, "left_out": left_out, "delivery": delivery}
+
+    def _note_proposed(self, state: str) -> None:
+        """Whether the mirror may hold something of this member's: leaving takes it back."""
+        with self._lock:
+            if self._org and self._org.get("proposed") != state:
+                self._org["proposed"] = state
+                self._save_state()
+
+    def _pull_org(self) -> dict[str, Any]:
+        cipher = self._org_fernet()
+        if cipher is None:
+            return {"ok": False, "reason": "org_key_missing"}
+        source = self._org_transport()
+        received: list[dict] = []
+        for manifest in source.fetch_manifests(exclude_device=f"org-{self._org['member']}"):
+            if manifest.get("kind") != "org_skills":
+                continue                      # a hub that holds the mirror may hold other mail too
+            for record in self._open_entries(manifest, cipher):
+                if record.get("device_id") != self._org["member"]:
+                    received.append(record)
+        out = self._offer_packages(received, tier="org")
+        unreached = list(getattr(source, "unreached", []))
+        return {"ok": not out["refused"] and not unreached, "unreached": unreached, **out}
+
+    # ── installed skills as content-addressed packages ───────────────────────
+
+    def _open_entries(self, manifest: dict[str, Any], cipher) -> list[dict]:
+        out = []
+        for envelope in manifest.get("entries") or [] if isinstance(manifest, dict) else []:
+            try:
+                record = json.loads(cipher.decrypt(envelope["ct"].encode("ascii")).decode("utf-8"))
+            except Exception:
+                logger.warning("E2E sync: dropping an entry that this key does not open")
+                continue
+            if isinstance(record, dict):
+                out.append(record)
+        return out
+
+    def _skill_entries(self, slugs, cipher, identity: dict[str, str], *, author: str = "", outer: str = ""):
+        """The encrypted entries of these installed skills; which went in, which did not and why."""
+        entries: list[dict] = []
+        sent, left_out, room = [], [], _MAX_SKILL_ENTRY_BYTES
+        carried: set[str] = set()
+        for slug in slugs:
+            folder = self._installed_folder(slug)
+            if folder is None:
+                left_out.append({"skill": slug, "reason": "not_installed", "detail": "no installed skill has this folder name"})
+                continue
+            try:
+                package = transfer.pack(folder)
+            except transfer.TransferRefused as exc:
+                left_out.append({"skill": slug, "reason": exc.code, "detail": exc.detail})
+                continue
+            tried = set(carried)
+            rows = [cipher.encrypt(json.dumps({**record, **identity}, sort_keys=True).encode("utf-8")).decode("ascii")
+                    for record in transfer.records(package, author=author, sent=tried)]
+            weight = sum(len(row) + 200 for row in rows)
+            if weight > room:
+                left_out.append({"skill": slug, "reason": "no_room", "detail": "the skills shared before it fill one push"})
+                continue
+            room, carried = room - weight, tried
+            entries.extend({"v": 1, "device": outer or self.device_id, "ct": row, "ts": time.time()} for row in rows)
+            sent.append({"skill": slug, "address": package.address})
+        return entries, sent, left_out
+
+    def _offer_packages(self, received: list[dict], *, tier: str) -> dict[str, list]:
+        """Turn what arrived into offers for the owner; nothing is installed here."""
+        from agents.core.security.quarantine import detect_injection_normalized
+
+        out: dict[str, list] = {"offers": [], "refused": []}
+        blobs = transfer.blobs_of(received)
+        for record in received:
+            if record.get("artefact_type") != transfer.PACKAGE:
+                continue
+            named = transfer.label(record.get("folder"))
+            source = record.get("device_id")
+            try:
+                if not isinstance(source, str) or not 1 <= len(source) <= 80:
+                    raise transfer.TransferRefused("invalid_source_identity", "it does not say which hub sent it")
+                package = transfer.unpack(record, blobs)
+                if tier == "devices" and self._skill_policies.get(package.folder) is False:
+                    out["offers"].append({"skill": package.folder, "status": "switched_off_here"})
+                    continue
+                if (detect_injection_normalized(package.files["SKILL.md"].decode("utf-8"))
+                        or detect_injection_normalized(package.author)):      # both reach the model's prompt
+                    raise transfer.TransferRefused("injection", "its SKILL.md or author tries to give the model orders")
+                status = self.inbox.receive(
+                    package, tier=tier, source=source, source_label=transfer.label(record.get("device_label"), 80),
+                    installed=transfer.installed_address(self.installed_dir(), package.folder),
+                    came_as=transfer.shared_by(self.installed_dir() / package.folder).get("address", ""))
+                out["offers"].append({"skill": package.folder, "address": package.address, "status": status})
+            except transfer.TransferRefused as exc:
+                out["refused"].append({"skill": named, "reason": exc.code, "detail": exc.detail})
+            except (OSError, sqlite3.Error):
+                logger.warning("E2E sync: an offered skill could not be kept", exc_info=True)
+                out["refused"].append({"skill": named, "reason": "inbox_unavailable",
+                                       "detail": "this hub could not write it down; pull again"})
+        return out
+
     # ── ciphertext-only peer mailbox ─────────────────────────────────────────
+
+    def _mailbox_file(self, device: str) -> Path:
+        state = self._resolved_state_path()
+        return state.with_name(state.name + ".mailbox") / f"{hashlib.sha256(device.encode()).hexdigest()[:32]}.json"
+
+    def _load_mailbox(self) -> None:
+        """What other hubs left here outlives a restart: a mirror that forgot it would be empty."""
+        folder = self._mailbox_file("").parent
+        try:
+            found = sorted((p for p in folder.glob("*.json") if p.is_file()), key=lambda p: p.stat().st_mtime)
+        except OSError:
+            return
+        for path in found[-_MAX_MAILBOX_ITEMS:]:
+            try:
+                manifest = json.loads(path.read_text(encoding="utf-8"))
+                if self._mailbox_file(manifest["device"]) == path:
+                    self._mailbox[manifest["device"]] = manifest
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                logger.warning("E2E sync: a stored manifest could not be read", exc_info=True)
+
+    def _drop_mailbox(self, device: str) -> None:
+        self._mailbox.pop(device, None)
+        self._mailbox_file(device).unlink(missing_ok=True)
 
     def accept_peer_manifest(self, manifest: dict[str, Any]) -> dict[str, Any]:
         """Store an inbound encrypted manifest from another device (ciphertext only)."""
@@ -464,11 +1036,18 @@ class E2ESync:
                 raise E2ESyncError("manifest entries must contain ciphertext envelopes only")
             if set(env) - {"v", "device", "ct", "ts"}:
                 raise E2ESyncError("plaintext fields are forbidden in ciphertext envelopes")
+        manifest = {**manifest, "device": device}
         with self._lock:
-            if len(self._mailbox) >= _MAX_MAILBOX_ITEMS and device not in self._mailbox:
-                oldest = next(iter(self._mailbox))
-                self._mailbox.pop(oldest, None)
-            self._mailbox[device] = dict(manifest)
+            try:
+                self._mailbox.pop(device, None)      # its file stays until the new one replaces it
+                while self._mailbox and (
+                        len(self._mailbox) >= _MAX_MAILBOX_ITEMS
+                        or raw_len + sum(len(json.dumps(m)) for m in self._mailbox.values()) > _MAX_MAILBOX_TOTAL_BYTES):
+                    self._drop_mailbox(next(iter(self._mailbox)))
+                _write_private_json(self._mailbox_file(device), manifest)
+            except OSError as exc:
+                raise E2ESyncError("this hub could not store the manifest") from exc
+            self._mailbox[device] = manifest
         return {"ok": True, "device": device, "count": len(entries)}
 
     def list_peer_manifests(self) -> list[dict[str, Any]]:
@@ -529,7 +1108,8 @@ class E2ESync:
                 # Device-state identity comes from authenticated plaintext, never
                 # the mutable outer transport label. Keep legacy memory behavior.
                 identity = record.get("device_id") if isinstance(record, dict) else None
-                if identity == self.device_id or identity is None and env.get("device") == self.device_id:
+                if (identity == self.device_id or identity is None and env.get("device") == self.device_id
+                        or identity and identity == self._former_device_id):
                     continue
                 out.append(record)
             except E2ESyncError:
@@ -685,8 +1265,22 @@ class E2ESync:
         }
         specs = {(row["category"], row["key"]) for row in settings_db.DEFAULTS}
         seen = set()
+        packages = [rec for rec in records if isinstance(rec, dict)
+                    and rec.get("artefact_type") in (transfer.PACKAGE, transfer.BLOB)]
+        if packages:
+            result["skill_offers"] = self._offer_packages(packages, tier="devices")
+            result["packages_refused"] = len(result["skill_offers"]["refused"])
+        withdrawals = [rec for rec in records if isinstance(rec, dict) and rec.get("artefact_type") == transfer.WITHDRAWN]
+        if withdrawals:
+            result["skills_withdrawn"] = self._take_withdrawals(
+                withdrawals, {(rec.get("device_id"), rec.get("folder")) for rec in packages
+                              if isinstance(rec.get("device_id"), str) and isinstance(rec.get("folder"), str)})
+            result["packages_refused"] = result.get("packages_refused", 0) + sum(
+                not row["ok"] for row in result["skills_withdrawn"])
         for rec in records:
             kind = rec.get("artefact_type") if isinstance(rec, dict) else None
+            if kind in (transfer.PACKAGE, transfer.BLOB, transfer.WITHDRAWN):
+                continue
             if not isinstance(kind, str) or kind not in {"config", "skill"}:
                 result["staging_errors"].append({"reason": "invalid_candidate"})
                 continue
@@ -766,6 +1360,17 @@ class E2ESync:
             result["config_pending_import" if kind == "config" else "skills_pending_install"].append(pending)
             if source not in result["source_devices"]:
                 result["source_devices"].append(source)
+            if kind == "skill":
+                # One SKILL.md from the synced folder: offered like any other skill. It is staged
+                # either way, so one that cannot be offered is named but does not fail the pull.
+                files = {"SKILL.md": raw}
+                offered = self._offer_packages(
+                    [{**row, "device_id": source, "device_label": rec.get("device_label")}
+                     for row in transfer.records(transfer.Package(slug, files, transfer.address_of(files)))],
+                    tier="devices")
+                known = result.setdefault("skill_offers", {"offers": [], "refused": []})
+                known["offers"].extend(offered["offers"])
+                known["refused"].extend(offered["refused"])
         return result
 
     def push_state(
@@ -774,7 +1379,23 @@ class E2ESync:
         include_config: bool = True,
         include_skills: bool = True,
     ) -> dict[str, Any]:
-        """Collect config + enabled skills, encrypt into an E2E manifest, and ship via transports."""
+        """Send config and opted-in skills to the owner's devices, and shared skills to the
+        organisation's mirror. Each has its own key and either works without the other."""
+        self._ensure_device_id()
+        pushed = self._push_devices(include_config=include_config, include_skills=include_skills)
+        org = None
+        with self._org_use:
+            if include_skills and self._org and sync_enabled():
+                org = self._push_org()
+        if org is not None:
+            pushed["org"] = org
+            if pushed["enabled"]:
+                pushed["ok"] = pushed["ok"] and org["ok"]
+            else:
+                pushed.update(ok=org["ok"], enabled=True, reason="no_device_key", artefact_count=len(org["skills"]))
+        return pushed
+
+    def _push_devices(self, *, include_config: bool, include_skills: bool) -> dict[str, Any]:
         if not self.enabled():
             return {
                 "ok": False,
@@ -785,23 +1406,65 @@ class E2ESync:
         artefacts = self.collect_sync_artefacts(
             include_config=include_config, include_skills=include_skills
         )
+        # Opted in by name, or used here when the owner asked for those (H349); the rest stay.
+        chosen = {slug for slug, on in self._skill_policies.items() if on and include_skills
+                  and (self._installed_folder(slug) or not (self._resolved_skills_dir() / slug).is_dir())}
+        if include_skills:
+            chosen |= {row["skill"] for row in self.skill_decisions() if row["send"]}
+        chosen = sorted(chosen)
+        # One that is installed travels whole, not also as the lone SKILL.md of the synced folder.
+        artefacts = [row for row in artefacts if row.get("artefact_type") != "skill" or row.get("slug") not in chosen]
         manifest = self.build_push(artefacts, kind="device_state")
+        sent: list[dict] = []
+        left_out: list[dict] = []
+        withdrawn: dict[str, float] = {}
+        if include_skills:
+            entries, sent, left_out = self._skill_entries(
+                chosen, self._fernet, {"device_id": self.device_id, "device_label": self.device_label})
+            withdrawn = self._still_withdrawn()
+            entries.extend(self.encrypt_record({
+                "artefact_type": transfer.WITHDRAWN, "folder": slug, "at": at, "device_id": self.device_id,
+                "device_label": self.device_label}) for slug, at in sorted(withdrawn.items()))
+            manifest["entries"].extend(entries)
+            manifest["count"] = len(manifest["entries"])
+            manifest["digest"] = hashlib.sha256("".join(e["ct"] for e in manifest["entries"]).encode("ascii")).hexdigest()
+        with self._lock:
+            self._sent_skills.update(row["skill"] for row in sent)
         deliveries = [t.send_manifest(manifest) for t in self._active_transports()]
         with self._lock:
             self._last_push_at = time.time()
             self._save_state()
         return {
-            "ok": True,
+            "ok": all(d.get("ok") for d in deliveries),
             "enabled": True,
             "device_id": self.device_id,
             "device_label": self.device_label,
-            "artefact_count": len(artefacts),
+            "artefact_count": len(artefacts) + len(sent),
+            "skills_sent": sent,
+            "skills_left_out": left_out,
+            "skills_withdrawn": sorted(withdrawn),
             "deliveries": deliveries,
             "manifest": manifest,
         }
 
     def pull_state(self, *, manifest: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-        """Fetch inbound manifests from explicit payload, mailbox, and active transports, then apply."""
+        """Fetch what the owner's devices and the organisation sent, and keep it for review."""
+        self._ensure_device_id()
+        pulled = self._pull_devices(manifest=manifest)
+        org = None
+        with self._org_use:
+            if self._org and sync_enabled():
+                org = self._pull_org()
+        if org is not None:
+            pulled["org"] = org
+            if pulled["enabled"]:
+                pulled["ok"] = pulled["ok"] and org["ok"]
+            else:
+                pulled.update(ok=org["ok"], enabled=True, reason="no_device_key")
+        pulled["offers_waiting"] = self.inbox.pending_count()
+        return pulled
+
+    def _pull_devices(self, *, manifest: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         if not self.enabled():
             return {"ok": False, "enabled": False, "reason": "sync_disabled", "records_decrypted": 0,
                     "inbound_mode": "stage_only", "config_pending_import": [], "skills_pending_install": [], "staging_errors": []}
@@ -812,11 +1475,15 @@ class E2ESync:
         for mb in self.list_peer_manifests():
             if mb.get("device") != self.device_id:
                 manifests.append(mb)
+        unreached: list[str] = []
         for t in self._active_transports():
             manifests.extend(t.fetch_manifests(exclude_device=self.device_id))
+            unreached.extend(getattr(t, "unreached", []))
 
         decrypted: list[dict[str, Any]] = []
         for incoming in manifests:
+            if incoming.get("kind") == "org_skills":
+                continue                      # the organisation's, read under its own key
             # The peer's outer digest is not authentication or replay authority.
             decrypted.extend(self.apply_pull(incoming))
 
@@ -825,7 +1492,9 @@ class E2ESync:
             self._last_pull_at = time.time()
             self._save_state()
         return {
-            "ok": not applied["staging_errors"],
+            "ok": (not applied["staging_errors"] and not unreached
+                   and not applied.get("packages_refused")),
+            "unreached": unreached,
             "enabled": True,
             "device_id": self.device_id,
             "device_label": self.device_label,
@@ -836,7 +1505,7 @@ class E2ESync:
 
     def sync_now(self) -> dict[str, Any]:
         """Stage incoming candidates, then export local state; never reconcile/apply incoming state."""
-        if not self.enabled():
+        if not self.enabled() and not (self._org and sync_enabled()):
             return {"ok": False, "enabled": False, "inbound_mode": "stage_only", "reason": "sync_disabled"}
         pulled = self.pull_state()
         pushed = self.push_state()

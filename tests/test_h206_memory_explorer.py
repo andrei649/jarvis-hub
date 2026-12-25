@@ -683,6 +683,7 @@ def test_add_fact_refuses_nan_and_the_exact_limit_is_allowed(tmp_path, monkeypat
                                                 key: float("nan")})))
         assert _status(resp) == 400, key
     assert bt.believed_as_of(10**12) == []
+    monkeypatch.setattr(memory_kg, "_is_owner", lambda req: True)       # H447: only the owner dates a fact ahead
     ok = _run(memory_kg.kg_add_fact(_Req({"subject": "A", "predicate": "p", "object": "B",
                                           "valid_from": 8.64e12, "ingested_at": -8.64e12})))
     assert _status(ok) == 200

@@ -1,5 +1,7 @@
 # Brand Review — Nerva (2026-06-11)
 
+> Dated record of 2026-06-11: its counts and channels were true that day, so do not paste from it.
+>
 > A consistency audit of the brand across every surface a buyer or contributor sees, measured
 > against [`docs/BRAND_BOOK.md`](../../docs/BRAND_BOOK.md). Goal: find drift before launch, fix the
 > cheap ones, flag the owner-only ones. Scored, dated, actionable.

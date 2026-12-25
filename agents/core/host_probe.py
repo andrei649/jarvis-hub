@@ -31,8 +31,9 @@ Contract (MOONSHOT §5 — honesty, local-first, never noisy):
 The refusal vocabulary is a closed set (``REFUSAL_REASONS``).  Drivers and the
 factory pin their own reason strings to it so a refusal in a log, a route
 payload and the HUD is always the same word.  ``target_elevated`` is part of
-the vocabulary but is a *per-step* fact only a driver can establish; the probe
-never emits it.
+the vocabulary but is a *per-step* fact only a driver can establish;
+``desktop_host_disabled`` and ``desktop_driver_failed`` are what the factory
+finds when it builds the driver.  The probe never emits any of the three.
 """
 
 from __future__ import annotations
@@ -100,6 +101,8 @@ REFUSAL_REASONS: frozenset[str] = frozenset(
         "atspi_unavailable",
         "target_elevated",
         "desktop_dependency_unavailable",
+        "desktop_host_disabled",
+        "desktop_driver_failed",
         "local_vlm_not_proven_local",
     }
 )
@@ -114,7 +117,9 @@ REFUSAL_HINTS: Mapping[str, str] = {
     "wayland_capture_unavailable": "Wayland capture needs the ScreenCast portal or the grim tool; X11-only grabbers (mss, ImageGrab) do not work here.",
     "atspi_unavailable": "The accessibility-first route needs PyGObject with the AT-SPI typelib (gi.repository.Atspi).",
     "target_elevated": "The target window runs at a higher integrity level than Nerva; UIPI blocks it and Nerva refuses rather than escalate.",
-    "desktop_dependency_unavailable": "An optional desktop library is not installed in the Nerva environment (pywinauto or uiautomation on Windows, pyobjc on macOS).",
+    "desktop_dependency_unavailable": "An optional desktop library is not installed in the Nerva environment (pywinauto on Windows, pyobjc on macOS).",
+    "desktop_host_disabled": "The desktop operator is switched off; it needs both JARVIS_DESKTOP_HOST=1 and JARVIS_DESKTOP_ISOLATED=1, then a restart of the hub.",
+    "desktop_driver_failed": "The desktop driver for this platform failed to start. This is a fault in the driver, not a missing library; the hub log names the kind of error.",
     "local_vlm_not_proven_local": "A vision model is configured but does not resolve to a loopback base; screen bytes never leave the host, so the visual route stays off.",
 }
 
@@ -452,7 +457,8 @@ def probe_host(
         refuse("desktop_platform_unsupported")
 
     elif platform == "windows":
-        if not (deps["pywinauto"] or deps["uiautomation"]):
+        # The Windows driver imports only pywinauto; uiautomation is reported, not enough.
+        if not deps["pywinauto"]:
             refuse("desktop_dependency_unavailable")
         permissions["process_elevated"] = _tri(_safe_call(ops, "process_elevated"))
         if permissions["process_elevated"] is True:

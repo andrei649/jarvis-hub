@@ -59,7 +59,7 @@ describe('Remote Members panel', () => {
     fireEvent.click(screen.getByText('invite…'));
     await screen.findByText(/card #12/);
     const invite = calls.find((c) => c.url.endsWith('/api/room-peers/invitations'));
-    expect(invite.body).toEqual({ room_id: 'room1', member_id: 'bob', tools: ['room_read', 'room_write'], target_url: 'http://192.168.1.5:8000' });
+    expect(invite.body).toEqual({ room_id: 'room1', member_id: 'bob', tools: ['room_read', 'room_write'], permissions: ['dispatch', 'status'], target_url: 'http://192.168.1.5:8000' });
     fireEvent.click(screen.getByText('bundle'));
     await screen.findByText('nrb1.xyz');
     fireEvent.click(screen.getByText('revoke'));
@@ -67,5 +67,85 @@ describe('Remote Members panel', () => {
     fireEvent.change(screen.getByLabelText('tool'), { target: { value: 'room_write' } });
     fireEvent.click(screen.getByText('call'));
     await screen.findByText(/approval_required/);
+  });
+
+  it('invites a hub to keep a copy and stand in, without any tool', async () => {
+    const calls = hub(standard);
+    render(<RoomPeersPanel />);
+    await screen.findByText('roommember:room1:ana@bbbb');
+    for (const [label, value] of [['Room', 'room1'], ['Member', 'laptop'], ["This hub's address", 'http://192.168.1.5:8000']]) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    }
+    expect(screen.getByText('invite…').disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText('take the room over when this hub is gone'));
+    expect(screen.getByLabelText('keep a copy of the room').checked).toBe(true);          // the one needs the other
+    fireEvent.click(screen.getByText('invite…'));
+    await screen.findByText(/card #12/);
+    const sent = calls.find((c) => c.url.endsWith('/api/room-peers/invitations'));
+    expect([sent.body.tools, sent.body.permissions]).toEqual([[], ['follow', 'stand_in']]);
+    fireEvent.click(screen.getByLabelText('keep a copy of the room'));
+    expect(screen.getByLabelText('take the room over when this hub is gone').checked).toBe(false);
+  });
+
+  it('lets the other hub answer a chat, and hands a conversation over and takes it back', async () => {
+    const link = { ...STATUS.links[0], permissions: ['message', 'sessions'] };
+    let conversations: any[] = [];
+    const calls = hub((url, method, body) => {
+      if (url.includes('/sessions/page')) return { status: 200, body: { sessions: [{ id: 'web_1', title: 'Trip' }, { id: 'web_2', title: null }] } };
+      if (url.endsWith('/links/l1/chats')) return body.chats.some((c) => c.chat === 'taken') ? { status: 409, body: { ok: false, reason: 'chat_already_given' } } : { status: 200, body: { ok: true } };
+      if (url.endsWith('/conversations') && method === 'POST') { conversations = [{ session_id: 'web_1', direction: 'given', state: 'away', peer: 'Home', problem: '' }]; return { status: 200, body: { ok: true } }; }
+      if (url.endsWith('/conversations/web_1/back')) {
+        if (!body.alone) { conversations = [{ ...conversations[0], problem: 'transport_failed' }]; return { status: 502, body: { ok: false, reason: 'transport_failed' } }; }
+        conversations = [{ session_id: 'web_1', direction: 'given', state: 'back', peer: 'Home', owed: true }];
+        return { status: 200, body: { ok: true, conversation: { came_back_as: null } } };
+      }
+      if (url.endsWith('/conversations')) return { status: 200, body: { conversations } };
+      if (url.endsWith('/api/room-peers')) return { status: 200, body: { ...STATUS, links: [link] } };
+      return { status: 404, body: {} };
+    });
+    const prompt = vi.spyOn(window, 'prompt').mockReturnValue('telegram:-100:7, telegram:1000');
+    render(<RoomPeersPanel />);
+    fireEvent.click(await screen.findByText('chats…'));
+    await screen.findByText('the other hub answers these chats now');
+    expect(calls.find((c) => c.method === 'PUT').body).toEqual({ chats: [{ channel: 'telegram', chat: '-100:7' }, { channel: 'telegram', chat: '1000' }] });
+    prompt.mockReturnValue('telegram:taken');
+    fireEvent.click(screen.getByText('chats…'));
+    await screen.findByText(/another link answers this chat already/);
+
+    expect(screen.getByText('hand over').disabled).toBe(true);
+    fireEvent.change(await screen.findByLabelText('Conversation for Garage'), { target: { value: 'web_1' } });
+    fireEvent.click(screen.getByText('hand over'));
+    await screen.findByText('is at Home');
+    expect(screen.queryByText('go on without it')).toBeNull();
+    fireEvent.click(screen.getByText('take back'));
+    fireEvent.click(await screen.findByText('go on without it'));
+    await screen.findByText(/goes on here; Home has yet to hear of it/);
+    expect(calls.filter((c) => c.url.endsWith('/back')).map((c) => c.body)).toEqual([{ alone: false }, { alone: true }]);
+  });
+
+  it('keeps a copy here, says how it stands in words, and offers no tool call the link does not allow', async () => {
+    const link = { ...STATUS.links[0], permissions: ['follow', 'stand_in'] };
+    let now = { ...link };
+    const calls = hub((url, method, body) => {
+      if (url.endsWith('/links/l1/follow') && method === 'PUT') { now = { ...link, follow: body.on, copy: { role: 'replica', last_seq: 12, epoch: 1, host: 'home', problem: '', at: 1800000000 } }; return { status: 200, body: { ok: true, link: now } }; }
+      if (url.endsWith('/links/l1/sync')) return { status: 200, body: { ok: true, link: now } };
+      if (url.endsWith('/api/room-peers') && method === 'GET') return { status: 200, body: { ...STATUS, links: [now] } };
+      return { status: 404, body: {} };
+    });
+    const view = render(<RoomPeersPanel />);
+    fireEvent.click(await screen.findByText('keep a copy here'));
+    expect(await screen.findByText(/copy up to message 12 · in step/)).toBeTruthy();
+    expect(screen.queryByText('call')).toBeNull();
+    fireEvent.click(screen.getByText('copy now'));
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/links/l1/sync'))).toBe(true));
+    fireEvent.click(await screen.findByText('stop copying'));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PUT').map((c) => c.body)).toEqual([{ on: true }, { on: false }]));
+    view.unmount();
+    for (const [problem, words] of [['transport_failed', /the other hub does not answer/], ['both_hold_it', /promote it once more/], ['something_new', /something_new/]]) {
+      now = { ...link, follow: true, copy: { role: 'owner', problem, at: null } };
+      const next = render(<RoomPeersPanel />);
+      expect(await screen.findByText(words)).toBeTruthy();
+      next.unmount();
+    }
   });
 });

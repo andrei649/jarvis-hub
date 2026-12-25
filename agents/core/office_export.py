@@ -1,7 +1,10 @@
 """Local, data-only Word and spreadsheet exports."""
 
+import contextlib
+import math
 import re
 import tempfile
+import unicodedata
 from html import escape
 from io import BytesIO
 from pathlib import Path
@@ -9,6 +12,22 @@ from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from agents.core.archive_safe import ArchiveLimits, ArchiveRejected, extract_zip_bytes
+from agents.core.workbook_formulas import (
+    Cell,
+    FormulaError,
+    Node,
+    NotCalculated,
+    OpaqueText,
+    Value,
+    bind_sheets,
+    calculate,
+    dependents,
+    formula_text,
+    named_areas,
+    parse_formula,
+    sheet_index,
+    shifted,
+)
 
 WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 EXCEL_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -21,13 +40,8 @@ _BLOCKQUOTE = re.compile(r"^\s{0,3}>\s?(.*)$")
 _HRULE = re.compile(r"^\s{0,3}(?:-\s*-\s*-[-\s]*|\*\s*\*\s*\*[\*\s]*)\s*$")
 _TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$")
 _NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]*[1-9])?")
+_DECIMAL = re.compile(r"-?(?:0|[1-9][0-9]{0,14})\.[0-9]{1,30}")
 _OOXML_ESCAPE = re.compile(r"_(?=[xX][0-9A-Fa-f]{4}_)")
-_SAFE_FORMULA = re.compile(
-    r"^=\s*(SUM|AVERAGE|MIN|MAX|COUNT|COUNTA|ROUND)\("
-    r"([A-Z]{1,3}[1-9][0-9]{0,5}(?::[A-Z]{1,3}[1-9][0-9]{0,5})?"
-    r"(?:\s*,\s*(?:[A-Z]{1,3}[1-9][0-9]{0,5}(?::[A-Z]{1,3}[1-9][0-9]{0,5})?|-?[0-9]{1,2}))*)\)\s*$",
-    re.IGNORECASE,
-)
 _BAD_SHEET_CHARS = re.compile(r"[:\\/?*\[\]\x00-\x1f]")
 
 
@@ -204,6 +218,14 @@ def create_docx(text: str) -> bytes:
     return output.getvalue()
 
 
+def _column_name(number: int) -> str:
+    name = ""
+    while number:
+        number, letter = divmod(number - 1, 26)
+        name = chr(65 + letter) + name
+    return name
+
+
 def _number(text: str) -> bool:
     # Excel retains at most 15 significant decimal digits; keep everything else as text.
     return (len(text) <= 18 and bool(_NUMBER.fullmatch(text))
@@ -211,13 +233,30 @@ def _number(text: str) -> bool:
             and text != "-0")
 
 
-def _safe_formula_expr(text: str) -> str | None:
-    match = _SAFE_FORMULA.fullmatch(text)
-    if match is None:
+def _decimal(text: str) -> str | None:
+    """*text* as a stored number when a formula may read the cell: also 12.50, which SUM would skip as text."""
+    if _number(text):
+        return text
+    return _cached_value(float(text) + 0.0)[1] if _DECIMAL.fullmatch(text) else None
+
+
+def _safe_formula(text: str, sheets: dict[str, str]) -> Node | None:
+    """The allowlisted formula in *text*, naming only sheets of its own workbook, or None."""
+    try:
+        return bind_sheets(parse_formula(text), sheets)
+    except FormulaError:
         return None
-    fn_name = match.group(1).upper()
-    args_str = re.sub(r"\s+", "", match.group(2)).upper()
-    return f"{fn_name}({args_str})"
+
+
+def _cached_value(value: Value) -> tuple[str, str] | None:
+    """``(cell type, <v> text)`` for a formula's result; None leaves it to the spreadsheet app."""
+    if value is None or isinstance(value, NotCalculated):
+        return None
+    if isinstance(value, FormulaError):
+        return "e", value.code
+    if isinstance(value, str):
+        return "str", _OOXML_ESCAPE.sub("_x005F_", value)
+    return "n", str(int(value)) if value.is_integer() and abs(value) < 1e15 else repr(value)
 
 
 def _sanitize_sheet_title(raw: str, used_lower: set[str], fallback_idx: int) -> str:
@@ -257,7 +296,7 @@ def _build_sheet_xml(
     namespace: str,
     freeze_header: bool,
     bold_header: bool,
-    allow_safe_formulas: bool,
+    formulas: dict[tuple[int, int], tuple[str, Value]] | None,
 ) -> str:
     cells = []
     widths = [10] * max(map(len, rows))
@@ -266,12 +305,18 @@ def _build_sheet_xml(
         style_attr = ' s="1"' if (bold_header and row_num == 1) else ""
         for col_num, value in enumerate(row):
             widths[col_num] = max(widths[col_num], min(40, len(value) + 2))
-            ref = f"{chr(65 + col_num) if col_num < 26 else chr(64 + col_num // 26) + chr(65 + col_num % 26)}{row_num}"
-            formula = _safe_formula_expr(value) if allow_safe_formulas else None
+            ref = f"{_column_name(col_num + 1)}{row_num}"
+            formula = formulas.get((col_num + 1, row_num)) if formulas is not None else None
             if formula is not None:
-                columns.append(f'<c r="{ref}"{style_attr}><f>{escape(formula, quote=False)}</f></c>')
-            elif _number(value):
-                columns.append(f'<c r="{ref}"{style_attr}><v>{value}</v></c>')
+                kind, cached = _cached_value(formula[1]) or ("n", "")
+                type_attr = f' t="{kind}"' if kind != "n" else ""
+                result = f"<v>{escape(cached, quote=False)}</v>" if cached else ""
+                columns.append(f'<c r="{ref}"{style_attr}{type_attr}><f>{escape(formula[0], quote=False)}</f>{result}</c>')
+            elif formulas is not None and not value:
+                # An empty string would make arithmetic on the cell fail; a blank counts as 0.
+                columns.append(f'<c r="{ref}"{style_attr}/>')
+            elif number := (_decimal(value) if formulas is not None else value if _number(value) else None):
+                columns.append(f'<c r="{ref}"{style_attr}><v>{number}</v></c>')
             else:
                 safe = escape(_OOXML_ESCAPE.sub("_x005F_", value), quote=False).replace("\r", "&#13;")
                 columns.append(
@@ -310,14 +355,47 @@ def _styles_xml(namespace: str) -> str:
     )
 
 
+def _workbook_formulas(
+    sheets: list[tuple[str, list[list[str]]]], *, link_sheets: bool,
+) -> tuple[dict[str, dict[tuple[int, int], tuple[str, Value]]], list[str]]:
+    """Each sheet's formula cells as ``(text, result)``, and the ``=`` cells that stay text."""
+    index = sheet_index(title for title, _rows in sheets) if link_sheets else {}
+    cells: dict[Cell, Value] = {}
+    nodes: dict[Cell, Node] = {}
+    kept: list[str] = []
+    for title, rows in sheets:
+        for row_num, row in enumerate(rows, 1):
+            for col_num, value in enumerate(row, 1):
+                key = (title, col_num, row_num)
+                node = _safe_formula(value, index) if value.startswith("=") else None
+                if node is not None:
+                    nodes[key] = node
+                    continue
+                if value.startswith("="):
+                    kept.append(f"{title}!{_column_name(col_num)}{row_num}")
+                number = _decimal(value)
+                cells[key] = float(number) if number else value or None
+    formulas: dict[str, dict[tuple[int, int], tuple[str, Value]]] = {title: {} for title, _rows in sheets}
+    for key, result in calculate(cells, nodes).items():
+        formulas[key[0]][key[1:]] = (formula_text(nodes[key]), result)
+    return formulas, kept
+
+
 def create_xlsx_workbook(
     sheets: list[tuple[str, list[list[str]]]],
     *,
     freeze_header: bool = True,
     bold_header: bool = True,
     allow_safe_formulas: bool = False,
+    kept_as_text: list[str] | None = None,
+    link_sheets: bool = True,
 ) -> bytes:
-    """Build a multi-sheet XLSX workbook with optional frozen bold headers and allowlisted formulas."""
+    """Build a multi-sheet XLSX workbook with optional frozen bold headers and allowlisted formulas.
+
+    With *allow_safe_formulas*, a cell inside the grammar of :mod:`workbook_formulas` becomes a
+    formula with its result, and a plain decimal such as 12.50 a number; every other cell is written
+    as in a plain workbook. *kept_as_text* receives the addresses of the ``=`` cells that stay text.
+    """
     if not isinstance(sheets, list) or not (1 <= len(sheets) <= 16):
         raise ValueError("workbook must contain 1..16 sheets")
     total_chars = 0
@@ -342,8 +420,15 @@ def create_xlsx_workbook(
     wb_rels = []
     parts: dict[str, str] = {}
 
-    for idx, (raw_title, rows) in enumerate(sheets, 1):
-        title = _sanitize_sheet_title(raw_title, used_names, idx)
+    sheets = [(_sanitize_sheet_title(raw_title, used_names, idx), rows)
+              for idx, (raw_title, rows) in enumerate(sheets, 1)]
+    formulas: dict[str, dict[tuple[int, int], tuple[str, Value]]] = {}
+    if allow_safe_formulas:
+        formulas, kept = _workbook_formulas(sheets, link_sheets=link_sheets)
+        if kept_as_text is not None:
+            kept_as_text += kept
+
+    for idx, (title, rows) in enumerate(sheets, 1):
         rid = f"rId{idx}"
         overrides.append(
             f'<Override PartName="/xl/worksheets/sheet{idx}.xml" '
@@ -356,7 +441,7 @@ def create_xlsx_workbook(
             namespace=namespace,
             freeze_header=freeze_header,
             bold_header=bold_header,
-            allow_safe_formulas=allow_safe_formulas,
+            formulas=formulas[title] if allow_safe_formulas else None,
         )
 
     if bold_header:
@@ -384,7 +469,9 @@ def create_xlsx_workbook(
         ),
         "xl/workbook.xml": (
             f'<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="{namespace}" xmlns:r="{office_ns}">'
-            f'<sheets>{"".join(wb_sheets)}</sheets></workbook>'
+            f'<sheets>{"".join(wb_sheets)}</sheets>'
+            + ('<calcPr fullCalcOnLoad="1"/>' if any(formulas.values()) else "")
+            + "</workbook>"
         ),
         "xl/_rels/workbook.xml.rels": (
             f'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="{package_ns}">'
@@ -406,14 +493,21 @@ def create_xlsx(
     freeze_header: bool = False,
     bold_header: bool = False,
     allow_safe_formulas: bool = False,
+    kept_as_text: list[str] | None = None,
 ) -> bytes:
-    """Build a single-sheet XLSX, keeping ambiguous values and formulas as text by default."""
+    """Build a single-sheet XLSX, keeping ambiguous values and formulas as text by default.
+
+    The caller's table has no sheet name, so a formula that names a sheet means another table and
+    stays text.
+    """
     _validate_rows(rows)
     return create_xlsx_workbook(
         [(sheet_name, rows)],
         freeze_header=freeze_header,
         bold_header=bold_header,
         allow_safe_formulas=allow_safe_formulas,
+        kept_as_text=kept_as_text,
+        link_sheets=False,
     )
 
 
@@ -480,7 +574,54 @@ def _pptx_para_xml(text: str, *, level: int = 0, bullet: bool = False, bold: boo
     )
 
 
+_PPTX_TITLE_BOX = (685800, 365125, 10820400, 1143000)
+_PPTX_BODY_BOX = (685800, 1600200, 10820400, 4572000)
+#: Body text is never shrunk below 8 pt. One bullet of the longest accepted length and 32
+#: one-line bullets fit at this scale; much more text than that still runs past its box.
+_PPTX_MIN_SCALE = 40
+_EMU_PER_POINT = 12700
+
+
+def _pptx_fit_scale(paragraphs: list[tuple[str, float, int]], width: int, height: int) -> int:
+    """The largest font percentage at which *paragraphs* are estimated to fit a text box.
+
+    Each paragraph is ``(text, size in points, indent steps)``; the box is in EMU. There is no
+    font to measure with, so widths are averages for Arial and Calibri text, rounded up.
+    """
+    inner_width = width / _EMU_PER_POINT - 14.4   # PowerPoint's default side insets
+    inner_height = height / _EMU_PER_POINT - 7.2  # and its top and bottom ones
+    measured = [
+        (sum(1.0 if unicodedata.east_asian_width(char) in "WF" else 0.7 if char.isupper() else 0.54
+             for char in text), size, indent)
+        for text, size, indent in paragraphs
+    ]
+    for scale in range(100, _PPTX_MIN_SCALE, -1):
+        used = 0.0
+        for ems, size, indent in measured:
+            points = size * scale / 100
+            # Wrapping leaves part of a word's width unused at the end of each line.
+            line = max(points, 1.0, inner_width - 27 * indent - 1.5 * points)
+            used += max(1, math.ceil(ems * points / line)) * points * 1.2
+        if used <= inner_height:
+            return scale
+    return _PPTX_MIN_SCALE
+
+
+def _pptx_body_pr(paragraphs: list[tuple[str, float, int]], box: tuple[int, int, int, int]) -> str:
+    """Text properties that shrink the text into *box* when it would run past its end."""
+    scale = _pptx_fit_scale(paragraphs, box[2], box[3])
+    attribute = f' fontScale="{scale * 1000}"' if scale < 100 else ""
+    return f"<a:bodyPr><a:normAutofit{attribute}/></a:bodyPr>"
+
+
+def _pptx_box_xml(box: tuple[int, int, int, int]) -> str:
+    x, y, cx, cy = box
+    return f'<p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm></p:spPr>'
+
+
 def _pptx_slide_xml(title: str, bullets: list[tuple[int, str]]) -> str:
+    title_fit = _pptx_body_pr([(title, 32, 0)], _PPTX_TITLE_BOX)
+    body_fit = _pptx_body_pr([(item, 20, lvl + 1) for lvl, item in bullets], _PPTX_BODY_BOX)
     title_para = _pptx_para_xml(title or " ", bullet=False, bold=True, sz=3200)
     if bullets:
         body_paras = "".join(_pptx_para_xml(item, level=lvl, bullet=True, sz=2000) for lvl, item in bullets)
@@ -496,16 +637,16 @@ def _pptx_slide_xml(title: str, bullets: list[tuple[int, str]]) -> str:
         "<p:sp>"
         '<p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>'
         '<p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
-        '<p:spPr><a:xfrm><a:off x="685800" y="365125"/><a:ext cx="10820400" cy="1143000"/></a:xfrm></p:spPr>'
-        f"<p:txBody><a:bodyPr/><a:lstStyle/>{title_para}</p:txBody>"
+        f"{_pptx_box_xml(_PPTX_TITLE_BOX)}"
+        f"<p:txBody>{title_fit}<a:lstStyle/>{title_para}</p:txBody>"
         "</p:sp>"
         + (
             "<p:sp>"
             '<p:nvSpPr><p:cNvPr id="3" name="Content Placeholder 2"/>'
             '<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>'
             '<p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr>'
-            '<p:spPr><a:xfrm><a:off x="685800" y="1600200"/><a:ext cx="10820400" cy="4572000"/></a:xfrm></p:spPr>'
-            f"<p:txBody><a:bodyPr/><a:lstStyle/>{body_paras}</p:txBody>"
+            f"{_pptx_box_xml(_PPTX_BODY_BOX)}"
+            f"<p:txBody>{body_fit}<a:lstStyle/>{body_paras}</p:txBody>"
             "</p:sp>"
             if bullets
             else ""
@@ -996,6 +1137,10 @@ def _address(value: str) -> tuple[int, int]:
     return column, row
 
 
+class _NoCells(ValueError):
+    """A sheet that holds a chart and no cells."""
+
+
 def _sheet_part(parts: dict[str, bytes], sheet: str | None) -> str:
     workbook = _edit_xml(parts["xl/workbook.xml"])
     sheets = list(workbook.iter(f"{{{_SHEET_NS}}}sheet"))
@@ -1007,7 +1152,9 @@ def _sheet_part(parts: dict[str, bytes], sheet: str | None) -> str:
     matches = [rel for rel in rels.iter(f"{{{_PACKAGE_REL_NS}}}Relationship")
                if rel.get("Id") == relation_id and rel.get("Type") == f"{_OFFICE_REL_NS}/worksheet"]
     if len(matches) != 1:
-        raise ValueError("Selected sheet has no safe worksheet part")
+        chart = any(rel.get("Id") == relation_id and rel.get("Type") == f"{_OFFICE_REL_NS}/chartsheet"
+                    for rel in rels.iter(f"{{{_PACKAGE_REL_NS}}}Relationship"))
+        raise (_NoCells if chart else ValueError)("Selected sheet has no safe worksheet part")
     target = matches[0].get("Target", "")
     if target.startswith("/xl/"):
         name = target[1:]
@@ -1043,13 +1190,14 @@ def _replace_xlsx(parts: dict[str, bytes], target: str, replacement: str,
         if formula.get("t") in ("shared", "array", "dataTable"):
             raise ValueError("Shared or array formulas cannot be edited safely")
     cell = matches[0]
-    formula = _safe_formula_expr(replacement) if formula_mode else None
+    sheets = _sheet_titles(parts)
+    formula = _safe_formula(replacement, sheets) if formula_mode else None
     if formula_mode and formula is None:
         raise ValueError("Formula is outside the safe formula grammar")
     existing_formula = cell.find(f"{{{_SHEET_NS}}}f")
     if existing_formula is not None and (
             not formula_mode or existing_formula.attrib or
-            _safe_formula_expr("=" + (existing_formula.text or "")) is None):
+            _safe_formula("=" + (existing_formula.text or ""), sheets) is None):
         raise ValueError("Formula cell cannot be edited safely")
     if formula_mode and "xl/calcChain.xml" in parts:
         raise ValueError("Formula calculation chain cannot be edited safely")
@@ -1061,14 +1209,15 @@ def _replace_xlsx(parts: dict[str, bytes], target: str, replacement: str,
         raise ValueError("Formula or structured cell cannot be edited safely")
     if cell.find(f"{{{_SHEET_NS}}}is/{{{_SHEET_NS}}}r") is not None:
         raise ValueError("Rich text cell cannot be edited safely")
+    was_text = cell.get("t", "n") != "n"
     for child in list(cell):
         cell.remove(child)
-    if formula_mode:
+    if formula is not None:
         cell.attrib.pop("t", None)
-        ET.SubElement(cell, f"{{{_SHEET_NS}}}f").text = formula
-    elif _number(replacement):
+        ET.SubElement(cell, f"{{{_SHEET_NS}}}f").text = formula_text(formula)
+    elif number := (replacement if _number(replacement) else None if was_text else _decimal(replacement)):
         cell.attrib.pop("t", None)
-        ET.SubElement(cell, f"{{{_SHEET_NS}}}v").text = replacement
+        ET.SubElement(cell, f"{{{_SHEET_NS}}}v").text = number
     else:
         cell.set("t", "inlineStr")
         inline = ET.SubElement(cell, f"{{{_SHEET_NS}}}is")
@@ -1076,6 +1225,157 @@ def _replace_xlsx(parts: dict[str, bytes], target: str, replacement: str,
         text.set(_XML_SPACE, "preserve")
         text.text = _OOXML_ESCAPE.sub("_x005F_", replacement)
     parts[name] = _xml_bytes(root)
+    _refresh_results(parts, sheets, (sheet or next(iter(sheets.values())), column, row))
+
+
+def _sheet_titles(parts: dict[str, bytes]) -> dict[str, str]:
+    workbook = _edit_xml(parts["xl/workbook.xml"])
+    return sheet_index(sheet.get("name") or "" for sheet in workbook.iter(f"{{{_SHEET_NS}}}sheet"))
+
+
+def _stored_value(cell) -> Value:
+    """What a cell without a formula holds, as :func:`calculate` reads it."""
+    kind = cell.get("t") or "n"
+    if kind == "inlineStr":
+        return "".join(node.text or "" for node in cell.iter(f"{{{_SHEET_NS}}}t"))
+    text = cell.findtext(f"{{{_SHEET_NS}}}v")
+    if not text:
+        return None
+    if kind == "e":
+        return FormulaError(text)
+    if kind != "n":
+        return text if kind == "str" else OpaqueText(text)
+    try:
+        return float(text)
+    except ValueError:
+        return OpaqueText(text)
+
+
+#: The most cells that the formulas with many results may cover.
+_MAX_SPREAD_CELLS = 1_000_000
+
+
+def _shared_formulas(root) -> dict[str, tuple[int, int, str]]:
+    """The formulas that a program stored once for a range: where each was written, and its text."""
+    found = {}
+    for cell in root.iter(f"{{{_SHEET_NS}}}c"):
+        formula = cell.find(f"{{{_SHEET_NS}}}f")
+        if formula is not None and formula.get("t") == "shared" and formula.text and formula.get("si"):
+            with contextlib.suppress(ValueError):
+                found[formula.get("si")] = (*_address(cell.get("r") or ""), formula.text)
+    return found
+
+
+def _formula_of(formula, key: Cell, shared: dict[str, tuple[int, int, str]],
+                sheets: dict[str, str]) -> tuple[Node | None, list | None]:
+    """The formula of the cell *key* as Nerva works it out, or None and the cells it may read (None: any)."""
+    kind, text = formula.get("t") or "normal", formula.text or ""
+    if kind == "dataTable":
+        return None, None
+    if kind == "array":
+        return None, named_areas(text, key[0], sheets)
+    if kind == "shared":
+        if formula.get("si") not in shared:
+            return None, None
+        column, row, text = shared[formula.get("si")]
+        right, down = key[1] - column, key[2] - row
+    else:
+        right = down = 0
+    node = _safe_formula("=" + text, sheets)
+    if node is None:
+        return None, named_areas(text, key[0], sheets, right, down)
+    try:
+        return shifted(node, right, down), None
+    except FormulaError:
+        return None, None
+
+
+def _refresh_results(parts: dict[str, bytes], sheets: dict[str, str], edited: Cell) -> None:
+    """Work out the stored results again after an edit.
+
+    A result Nerva cannot work out stays as it was, unless it rests on the *edited* cell, or may: that one is
+    taken out, and so is each that rests on it. The workbook asks for a full calculation on opening:
+    Excel does it, LibreOffice shows the results stored here unless it is set to calculate, and calculates
+    those that are not here.
+    """
+    from lxml import etree as ET
+
+    workbook = _edit_xml(parts["xl/workbook.xml"])
+    settings = workbook.find(f"{{{_SHEET_NS}}}calcPr")
+    if settings is not None and settings.get("fullCalcOnLoad") != "1":
+        settings.set("fullCalcOnLoad", "1")
+        parts["xl/workbook.xml"] = _xml_bytes(workbook)
+    cells: dict[Cell, Value] = {}
+    formulas: dict[Cell, Node] = {}
+    others: dict[Cell, list | None] = {}       # the formulas Nerva cannot work out, and what each reads
+    elements = {}
+    roots = {}
+    looked = 0
+    for title in sheets.values():
+        try:
+            name = _sheet_part(parts, title)
+        except _NoCells:
+            continue
+        except ValueError:
+            return  # a part that is not safe to read
+        roots[name] = root = _edit_xml(parts[name])
+        shared, spread = _shared_formulas(root), []
+        for cell in root.iter(f"{{{_SHEET_NS}}}c"):
+            try:
+                key = (title, *_address(cell.get("r") or ""))
+            except ValueError:
+                return
+            elements[key] = (name, cell)
+            formula = cell.find(f"{{{_SHEET_NS}}}f")
+            if formula is None:
+                cells[key] = _stored_value(cell)
+                continue
+            node, reads = _formula_of(formula, key, shared, sheets)
+            if node is not None:
+                formulas[key] = node
+            else:
+                others[key] = reads
+                if formula.get("t") in ("array", "dataTable"):
+                    spread.append((key, formula.get("ref") or ""))
+        for key, ref in spread:                 # one formula whose results lie in all these cells
+            try:
+                (left, top), (right, bottom) = _address(ref.split(":")[0]), _address(ref.split(":")[-1])
+            except ValueError:
+                return
+            looked += (right - left + 1) * (bottom - top + 1)
+            if looked > _MAX_SPREAD_CELLS:
+                return
+            for at in ((title, column, row) for row in range(top, bottom + 1) for column in range(left, right + 1)):
+                if at in elements and at not in formulas:
+                    others.setdefault(at, others[key])
+    changed = set()
+    outdated = dependents(formulas, edited, others) if others else None
+    for key in others:
+        cells[key] = NotCalculated() if key in outdated else _stored_value(elements[key][1])
+    results = calculate(cells, formulas)
+    if outdated is None:
+        left = any(isinstance(result, NotCalculated) for result in results.values())
+        outdated = dependents(formulas, edited) if left else set()
+    results.update({key: NotCalculated() for key in others if key in outdated})
+    for key, result in results.items():
+        name, cell = elements[key]
+        if isinstance(result, NotCalculated) and key not in outdated:
+            continue
+        kind, cached = _cached_value(result) or ("n", "")
+        stored = cell.find(f"{{{_SHEET_NS}}}v")
+        before = _stored_value(cell)
+        if before == result and type(before) is type(result):
+            continue
+        changed.add(name)
+        cell.attrib.pop("t", None)
+        if kind != "n":
+            cell.set("t", kind)
+        if stored is not None:
+            cell.remove(stored)
+        if cached:
+            ET.SubElement(cell, f"{{{_SHEET_NS}}}v").text = cached
+    for name in changed:
+        parts[name] = _xml_bytes(roots[name])
 
 
 def _slide_parts(parts: dict[str, bytes], slide_selector: str | None) -> list[str]:
@@ -1113,6 +1413,48 @@ def _slide_parts(parts: dict[str, bytes], slide_selector: str | None) -> list[st
     return [ordered[idx_num - 1]]
 
 
+def _pptx_number(text: str | None) -> int | None:
+    return int(text) if text and len(text) <= 9 and text.isdecimal() else None
+
+
+def _pptx_shape_fit(root, paragraph):
+    """The ``normAutofit`` element of the shape holding *paragraph* and the scale estimated for it.
+
+    ``None`` when the shape does not shrink its text, or when the slide itself does not state its
+    box and font sizes, or states insets, line spacing or breaks the estimate does not know.
+    """
+    def tag(name: str) -> str:
+        return f"{{{_DRAWING_NS}}}{name}"
+
+    body = paragraph.getparent()
+    shape = body.getparent() if body is not None else None
+    tree = root.find(f"{{{_PPT_NS}}}cSld/{{{_PPT_NS}}}spTree")
+    if tree is None or shape is None or shape.getparent() is not tree:
+        return None
+    fit = body.find(f"{tag('bodyPr')}/{tag('normAutofit')}")
+    extent = shape.find(f"{{{_PPT_NS}}}spPr/{tag('xfrm')}/{tag('ext')}")
+    if fit is None or extent is None or fit.getparent().attrib or fit.get("lnSpcReduction"):
+        return None
+    width, height = _pptx_number(extent.get("cx")), _pptx_number(extent.get("cy"))
+    if not width or not height:
+        return None
+    paragraphs = []
+    for item in body.iter(tag("p")):
+        sizes = [_pptx_number(run.get("sz")) for run in item.iter(tag("rPr"))]
+        properties = item.find(tag("pPr"))
+        if (not sizes or not all(sizes) or len(sizes) != sum(1 for _ in item.iter(tag("r")))
+                or properties is None
+                or any(next(item.iter(tag(name)), None) is not None
+                       for name in ("lnSpc", "spcBef", "spcAft", "br", "fld"))):
+            return None
+        steps = _pptx_number(properties.get("lvl", "0")) or 0
+        if properties.find(tag("buChar")) is not None:
+            steps += 1
+        text = "".join(node.text or "" for node in item.iter(tag("t")))
+        paragraphs.append((text, max(sizes) / 100, steps))
+    return fit, _pptx_fit_scale(paragraphs, width, height)
+
+
 def _replace_pptx(parts: dict[str, bytes], target: str, replacement: str,
                   slide: str | None) -> None:
     candidate_parts = _slide_parts(parts, slide)
@@ -1144,6 +1486,7 @@ def _replace_pptx(parts: dict[str, bytes], target: str, replacement: str,
             node.tag not in (f"{{{_DRAWING_NS}}}rPr", text_tag) for node in child
         ):
             raise ValueError("Selected slide paragraph contains non-text content")
+    was = _pptx_shape_fit(root, paragraph)
     stop = at + len(target)
     cursor = 0
     inserted = False
@@ -1158,6 +1501,15 @@ def _replace_pptx(parts: dict[str, bytes], target: str, replacement: str,
             if node.text and (node.text[0].isspace() or node.text[-1].isspace()):
                 node.set(_XML_SPACE, "preserve")
         cursor = end
+    # PowerPoint applies the stored scale on open and works out a new one only when it edits the
+    # text itself. A scale that is not this file's own estimate was measured by another program,
+    # with fonts and master spacing unknown here, and is kept.
+    if was and was[0].get("fontScale", "100000") == str(was[1] * 1000):
+        fit, scale = _pptx_shape_fit(root, paragraph)
+        if scale < 100:
+            fit.set("fontScale", str(scale * 1000))
+        else:
+            fit.attrib.pop("fontScale", None)
     parts[part_name] = _xml_bytes(root)
 
 

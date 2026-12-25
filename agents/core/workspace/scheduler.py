@@ -14,7 +14,9 @@ One :meth:`WorkspaceScheduler.tick` every 30 s does, in order:
    (``interrupted``);
 4. deletes what nobody needs any more: login attempts older than a day, invites
    expired a week ago, sessions revoked or expired a week ago, notifications read 90
-   days ago.
+   days ago;
+5. for up to 10 s, looks which PDFs indexed before schema 9 were read from a scan
+   (``documents.settle_scan_marks``): each is opened once, then nothing is left to do.
 
 Each step runs in its own short transactions and one failing step never stops the
 others. The database work runs in a worker thread; only spawning the claimed runs
@@ -125,6 +127,8 @@ class WorkspaceScheduler:
         self._tasks: dict[asyncio.AbstractEventLoop, asyncio.Task] = {}
         #: :func:`audit.key_check`'s answer at the last tick: the pause is logged on a change.
         self._key_state = KEY_OK
+        #: Old documents this process already looked at (:func:`documents.settle_scan_marks`).
+        self._scan_marks_tried: set[int] = set()
 
     def _prune(self) -> None:
         """Forget finished tasks and the tasks of closed loops (nothing can stop those)."""
@@ -166,6 +170,10 @@ class WorkspaceScheduler:
         summary = await asyncio.to_thread(self._sweep, moment)
         for run_id in summary.get("runs_started", []):
             reports.spawn_run(run_id)
+        try:
+            await documents.settle_scan_marks(self._scan_marks_tried)
+        except Exception:  # like a failing step: the tick is still done
+            logger.exception("workspace scheduler could not look for scans among old documents")
         return summary
 
     def _sweep(self, now: float) -> dict:

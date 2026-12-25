@@ -293,7 +293,21 @@ type KanbanMessages = {
     optionalProvider: string
     reasoningEffort: string
     inheritCap: string
-    goalModeUnavailable: string
+    goalTurns: string
+    goalSection: string
+    goalAgreed: string
+    goalRefused: string
+    goalUnjudged: string
+    goalNoVerdict: string
+    goalWhatWasDone: string
+    goalHandIn: string
+    goalAccept: string
+    updateWaiting: string
+    updateUnknown: string
+    diagUnavailable: string
+    diagChooseAgent: string
+    diagCopyFailed: (command: string) => string
+    updatesOff: string
     taskDetails: string
     closeTask: string
     loadingTask: string
@@ -328,7 +342,61 @@ type KanbanMessages = {
     workerControls: string
     reasonOptional: string
     recoverInterruptedRun: string
+    stopAndReassign: string
+    wakeDate: string
+    parkUntil: string
+    changeDate: string
+    wakeNow: string
+    wakesOn: (when: string) => string
+    parkedUntilYou: string
+    wakeDateNote: string
+    pauseDispatch: string
+    resumeDispatch: string
+    boardPaused: string
     reassign: string
+    reviewSection: string
+    reviewHandedIn: (who: string, reviewer: string) => string
+    reviewWhatWasDone: string
+    reviewSend: string
+    reviewReviewer: string
+    reviewNobody: string
+    reviewWhatChanges: string
+    reviewRequestChanges: string
+    reviewReopen: string
+    reviewAccept: string
+    reviewNote: string
+    reviewStop: string
+    reviewStopWhy: string
+    reviewForced: (run: number) => string
+    reviewSentBack: (who: string) => string
+    reviewAccepted: string
+    reviewWaiting: string
+    reviewFolderKept: (path: string) => string
+    reviewReviewerAtWork: string
+    boardOff: string
+    dispatchOff: string
+    orchestrationNote: string
+    autoDecomposeNote: (perPass: number) => string
+    planningUsed: (used: number | null, daily: number) => string
+    readFirst: string
+    readFirstNote: string
+    splitInto: (n: number, held: boolean) => string
+    writtenOut: (held: boolean) => string
+    swarm: string
+    newSwarm: string
+    swarmNote: string
+    swarmGoal: string
+    swarmWorker: (n: number) => string
+    swarmWorkerTitle: (n: number) => string
+    swarmAddWorker: string
+    swarmRemoveWorker: (n: number) => string
+    swarmVerifier: string
+    swarmSynthesizer: string
+    swarmCreate: string
+    swarmState: Record<string, string>
+    swarmStep: Record<string, string>
+    swarmBlackboard: string
+    nobody: string
     specify: string
     decompose: string
     taskLog: string
@@ -357,7 +425,7 @@ export const en: KanbanMessages = {
   locked: {
     review: 'Review is entered by the dispatcher when a review agent takes the card.',
     running: 'Running is set by the dispatcher when a worker claims the card.',
-    scheduled: 'Scheduled needs a wake-up time — agents set it; it can’t be dragged into.'
+    scheduled: 'Scheduled needs a date: open the card and park it there. It can’t be dragged into.'
   },
   arcRunning: 'An agent is working on this now.',
   arcStale: 'Claimed, but no worker heartbeat for 2+ minutes — the dispatcher will reclaim it.',
@@ -627,7 +695,21 @@ export const en: KanbanMessages = {
     optionalProvider: 'Optional provider',
     reasoningEffort: 'Reasoning effort',
     inheritCap: 'Inherit',
-    goalModeUnavailable: 'Goal mode — adapter unavailable',
+    goalTurns: 'Turns and refused hand-offs before it waits for you',
+    goalSection: 'Judge',
+    goalAgreed: 'The judge agreed',
+    goalRefused: 'The judge asks for more',
+    goalUnjudged: 'Nobody could judge it',
+    goalNoVerdict: 'Nothing was handed in yet',
+    goalWhatWasDone: 'What was done',
+    goalHandIn: 'Hand in to the judge',
+    goalAccept: 'Accept without the judge',
+    updateWaiting: 'The last update did not arrive and is tried again',
+    updateUnknown: 'The last update may not have arrived; it is not sent again',
+    diagUnavailable: 'not possible now',
+    diagChooseAgent: 'Choose an agent',
+    diagCopyFailed: command => `Could not copy. The command is: ${command}`,
+    updatesOff: 'Updates cannot be sent now',
     taskDetails: 'Task details',
     closeTask: 'Close task',
     loadingTask: 'Loading task…',
@@ -662,7 +744,61 @@ export const en: KanbanMessages = {
     workerControls: 'Worker controls',
     reasonOptional: 'Reason (optional)',
     recoverInterruptedRun: 'Check and recover interrupted run',
+    stopAndReassign: 'Stop the worker and reassign',
+    wakeDate: 'Goes on by itself',
+    parkUntil: 'Park until then',
+    changeDate: 'Change the date',
+    wakeNow: 'Let it go on now',
+    wakesOn: (when: string) => `Waits until ${when}`,
+    parkedUntilYou: 'Parked until you let it go on.',
+    wakeDateNote: 'On your clock. On that date the card is ready again, or waits for the cards it depends on. It still starts only after you approve it.',
+    pauseDispatch: 'Pause dispatch',
+    resumeDispatch: 'Resume dispatch',
+    boardPaused: 'Dispatch on this board is paused. Nothing on it is proposed or started, not even a card you approved. Resume it from the board actions.',
     reassign: 'Reassign',
+    reviewSection: 'Review',
+    reviewHandedIn: (who, reviewer) => `Handed in by ${who}` + (reviewer ? ` · reviewer: ${reviewer}` : ''),
+    reviewWhatWasDone: 'What was done, for the reviewer',
+    reviewSend: 'Send to review',
+    reviewReviewer: 'Reviewer',
+    reviewNobody: 'Nobody named',
+    reviewWhatChanges: 'What has to change',
+    reviewRequestChanges: 'Request changes',
+    reviewReopen: 'Reopen without a comment',
+    reviewAccept: 'Accept as done',
+    reviewNote: 'An agent reviews only after you approve it: the one named as reviewer or, when nobody is named, the agent the card is assigned to. If you decide here first, it is not asked.',
+    reviewStop: 'Stop the worker and review',
+    reviewStopWhy: 'Why you take it from the worker',
+    reviewForced: run => `Run #${run} was ended and the card is in review. What the worker already did is not undone.`,
+    reviewSentBack: who => `Sent back to ${who}. It starts again only after you approve it.`,
+    reviewAccepted: 'Accepted. The card is done.',
+    reviewWaiting: 'The card is in review.',
+    reviewFolderKept: path => `Its folder is left as it is: ${path}`,
+    reviewReviewerAtWork: 'A reviewer is at work on this card. Its verdict will show here; to decide yourself, terminate its run in the worker history and unblock the card.',
+    boardOff: 'The board is switched off. Turn on “Owner Kanban board tools” (llm.kanban) in Settings, then come back here.',
+    dispatchOff: 'Agents cannot start cards yet. In Settings turn on “Governed Kanban worker dispatch” (llm.kanban_dispatch) and the agent tool loop (llm.tool_loop_enabled). Each card still needs your approval.',
+    orchestrationNote: 'The default assignee is chosen for you when you make a card on this page, and for cards made by Specify or Decompose. The orchestrator gets a card that was split, to put the parts together.',
+    autoDecomposeNote: (n) => `While its workers are on, the hub plans up to ${n} of the oldest Triage cards a pass with the local model: each becomes one clear card, or linked cards for the agents that fit. None of them starts without your approval. A card that came back to Triage waits for you.`,
+    planningUsed: (used, daily) => `Planning requests to the local model today: ${used ?? '?'} of ${daily}.`,
+    readFirst: 'Let me read new cards first',
+    readFirstNote: 'Cards made by Decompose are blocked until you unblock them.',
+    splitInto: (n, held) => `Split into ${n} cards; this one waits for them.${held ? ' Read them, then unblock them to let them start.' : ''}`,
+    writtenOut: held => `One piece of work, so it was written out and not split.${held ? ' Read it, then unblock it to let it start.' : ''}`,
+    swarm: 'Swarm',
+    newSwarm: 'New swarm',
+    swarmNote: 'Workers go side by side, the verifier checks what they hand in, and only then the synthesizer writes the answer. Each card waits for your approval before it starts.',
+    swarmGoal: 'Goal',
+    swarmWorker: n => `Agent of worker ${n}`,
+    swarmWorkerTitle: n => `Task of worker ${n}`,
+    swarmAddWorker: 'Add a worker',
+    swarmRemoveWorker: n => `Remove worker ${n}`,
+    swarmVerifier: 'Verifier (not one of the workers)',
+    swarmSynthesizer: 'Synthesizer',
+    swarmCreate: 'Create swarm',
+    swarmState: { open: 'Open', blocked: 'Waits for you', done: 'Done', stopped: 'Stopped' },
+    swarmStep: { worker: 'Worker', verifier: 'Verifier', synthesizer: 'Synthesizer' },
+    swarmBlackboard: 'Blackboard',
+    nobody: 'Nobody',
     specify: 'Specify',
     decompose: 'Decompose',
     taskLog: 'Task log',
@@ -691,7 +827,7 @@ export const ro: KanbanMessages = {
   locked: {
     review: 'Starea Verificare este setată de dispecer când un agent de revizuire preia cardul.',
     running: 'Starea În execuție este setată de dispecer când un worker preia cardul.',
-    scheduled: 'Starea Programate necesită o oră de trezire — agenții o setează; nu poate fi trasă manual.'
+    scheduled: 'Starea Programate cere o dată: deschide cardul și parchează-l acolo. Nu poate fi trasă manual.'
   },
   arcRunning: 'Un agent lucrează la această sarcină acum.',
   arcStale: 'Preluată, dar fără semnal de viață de peste 2 minute — dispecerul o va recupera.',
@@ -961,7 +1097,21 @@ export const ro: KanbanMessages = {
     optionalProvider: 'Furnizor opțional',
     reasoningEffort: 'Efort de raționament',
     inheritCap: 'Moștenește',
-    goalModeUnavailable: 'Mod obiectiv — adaptor indisponibil',
+    goalTurns: 'Ture și predări refuzate până când te așteaptă',
+    goalSection: 'Arbitru',
+    goalAgreed: 'Arbitrul a fost de acord',
+    goalRefused: 'Arbitrul cere mai mult',
+    goalUnjudged: 'Nu a putut fi judecat',
+    goalNoVerdict: 'Încă nu s-a predat nimic',
+    goalWhatWasDone: 'Ce s-a făcut',
+    goalHandIn: 'Predă arbitrului',
+    goalAccept: 'Acceptă fără arbitru',
+    updateWaiting: 'Ultima actualizare nu a ajuns și se încearcă din nou',
+    updateUnknown: 'Ultima actualizare poate nu a ajuns; nu se trimite din nou',
+    diagUnavailable: 'nu se poate acum',
+    diagChooseAgent: 'Alege un agent',
+    diagCopyFailed: command => `Nu s-a putut copia. Comanda este: ${command}`,
+    updatesOff: 'Acum nu se pot trimite actualizări',
     taskDetails: 'Detalii sarcină',
     closeTask: 'Închide sarcina',
     loadingTask: 'Se încarcă sarcina…',
@@ -996,7 +1146,61 @@ export const ro: KanbanMessages = {
     workerControls: 'Controale worker',
     reasonOptional: 'Motiv (opțional)',
     recoverInterruptedRun: 'Verifică și recuperează rularea întreruptă',
+    stopAndReassign: 'Oprește lucrătorul și realocă',
+    wakeDate: 'Continuă singur',
+    parkUntil: 'Parchează până atunci',
+    changeDate: 'Schimbă data',
+    wakeNow: 'Lasă-l să continue acum',
+    wakesOn: (when: string) => `Așteaptă până la ${when}`,
+    parkedUntilYou: 'Parcat până îl lași tu să continue.',
+    wakeDateNote: 'După ceasul tău. La acea dată cardul este din nou gata sau așteaptă cardurile de care depinde. Pornește tot numai după ce îl aprobi.',
+    pauseDispatch: 'Oprește temporar pornirea lucrului',
+    resumeDispatch: 'Reia pornirea lucrului',
+    boardPaused: 'Pornirea lucrului pe acest panou este oprită temporar. Nimic nu se propune și nu pornește, nici un card aprobat de tine. O reiei din acțiunile panoului.',
     reassign: 'Realocă',
+    reviewSection: 'Revizie',
+    reviewHandedIn: (who, reviewer) => `Predat de ${who}` + (reviewer ? ` · revizor: ${reviewer}` : ''),
+    reviewWhatWasDone: 'Ce s-a făcut, pentru revizor',
+    reviewSend: 'Trimite la revizie',
+    reviewReviewer: 'Revizor',
+    reviewNobody: 'Nimeni numit',
+    reviewWhatChanges: 'Ce trebuie schimbat',
+    reviewRequestChanges: 'Cere modificări',
+    reviewReopen: 'Redeschide fără comentariu',
+    reviewAccept: 'Acceptă ca finalizat',
+    reviewNote: 'Un agent revizuiește doar după ce aprobi: cel numit revizor sau, dacă nu e numit nimeni, agentul căruia îi este alocat cardul. Dacă decizi aici mai întâi, nu mai este întrebat.',
+    reviewStop: 'Oprește lucrătorul și trimite la revizie',
+    reviewStopWhy: 'De ce îl iei de la lucrător',
+    reviewForced: run => `Rularea #${run} a fost încheiată și cardul este în revizie. Ce a făcut deja lucrătorul nu se anulează.`,
+    reviewSentBack: who => `Trimis înapoi la ${who}. Pornește din nou doar după ce aprobi.`,
+    reviewAccepted: 'Acceptat. Cardul este finalizat.',
+    reviewWaiting: 'Cardul este în revizie.',
+    reviewFolderKept: path => `Dosarul lui rămâne cum este: ${path}`,
+    reviewReviewerAtWork: 'Un revizor lucrează la acest card. Verdictul lui apare aici; ca să decizi tu, încheie rularea din istoricul lucrătorului și deblochează cardul.',
+    boardOff: 'Panoul este oprit. Pornește „Owner Kanban board tools” (llm.kanban) în Setări, apoi revino aici.',
+    dispatchOff: 'Agenții nu pot începe încă sarcini. În Setări pornește „Governed Kanban worker dispatch” (llm.kanban_dispatch) și bucla de unelte (llm.tool_loop_enabled). Fiecare card cere în continuare aprobarea ta.',
+    orchestrationNote: 'Responsabilul implicit este ales când creezi un card pe această pagină și pentru cardurile făcute de Specifică sau Descompune. Orchestratorul primește cardul împărțit, ca să pună părțile laolaltă.',
+    autoDecomposeNote: (n) => `Cât timp workerii sunt porniți, hub-ul planifică la fiecare trecere până la ${n} dintre cele mai vechi carduri din Triaj, cu modelul local: fiecare devine un card clar sau carduri legate, pentru agenții potriviți. Niciunul nu pornește fără aprobarea ta. Un card care s-a întors în Triaj te așteaptă pe tine.`,
+    planningUsed: (used, daily) => `Cereri de planificare către modelul local azi: ${used ?? '?'} din ${daily}.`,
+    readFirst: 'Vreau să citesc întâi cardurile noi',
+    readFirstNote: 'Cardurile făcute de Descompune sunt blocate până le deblochezi.',
+    splitInto: (n, held) => `Împărțit în ${n} carduri; acesta le așteaptă.${held ? ' Citește-le, apoi deblochează-le ca să pornească.' : ''}`,
+    writtenOut: held => `E o singură lucrare, așa că a fost scris clar și nu a fost împărțit.${held ? ' Citește-l, apoi deblochează-l ca să pornească.' : ''}`,
+    swarm: 'Roi',
+    newSwarm: 'Roi nou',
+    swarmNote: 'Workerii lucrează în paralel, verificatorul controlează ce predau, și abia apoi sintetizatorul scrie răspunsul. Fiecare card așteaptă aprobarea ta înainte să pornească.',
+    swarmGoal: 'Obiectiv',
+    swarmWorker: n => `Agentul workerului ${n}`,
+    swarmWorkerTitle: n => `Sarcina workerului ${n}`,
+    swarmAddWorker: 'Adaugă un worker',
+    swarmRemoveWorker: n => `Scoate workerul ${n}`,
+    swarmVerifier: 'Verificator (nu unul dintre workeri)',
+    swarmSynthesizer: 'Sintetizator',
+    swarmCreate: 'Creează roiul',
+    swarmState: { open: 'Deschis', blocked: 'Te așteaptă', done: 'Gata', stopped: 'Oprit' },
+    swarmStep: { worker: 'Worker', verifier: 'Verificator', synthesizer: 'Sintetizator' },
+    swarmBlackboard: 'Tablă comună',
+    nobody: 'Nimeni',
     specify: 'Specifică',
     decompose: 'Descompune',
     taskLog: 'Jurnal sarcină',
@@ -1025,7 +1229,7 @@ const ja: KanbanMessages = {
   locked: {
     review: 'レビューは、レビューエージェントがカードを取得するとディスパッチャによって設定されます。',
     running: '実行中は、ワーカーがカードを取得するとディスパッチャによって設定されます。',
-    scheduled: 'スケジュールには起動時刻が必要です — エージェントが設定します。ドラッグでは移動できません。'
+    scheduled: 'スケジュールには日時が必要です。カードを開いてそこで保留にしてください。ドラッグでは移動できません。'
   },
   arcRunning: 'エージェントが現在作業中です。',
   arcStale: '取得済みですが、2分以上ワーカーのハートビートがありません — ディスパッチャが再取得します。',
@@ -1294,7 +1498,21 @@ const ja: KanbanMessages = {
     optionalProvider: '任意のプロバイダ',
     reasoningEffort: '推論強度',
     inheritCap: '継承',
-    goalModeUnavailable: 'ゴールモード — アダプタ未接続',
+    goalTurns: 'あなたの確認待ちになるまでのターン数と差し戻し数',
+    goalSection: 'ジャッジ',
+    goalAgreed: 'ジャッジが完了と認めました',
+    goalRefused: 'ジャッジが追加を求めています',
+    goalUnjudged: '判定できませんでした',
+    goalNoVerdict: 'まだ提出されていません',
+    goalWhatWasDone: '行った内容',
+    goalHandIn: 'ジャッジに提出',
+    goalAccept: 'ジャッジなしで承認',
+    updateWaiting: '前回の通知は届かず、再送されます',
+    updateUnknown: '前回の通知は届いていない可能性があります。再送されません',
+    diagUnavailable: '今はできません',
+    diagChooseAgent: 'エージェントを選択',
+    diagCopyFailed: command => `コピーできませんでした。コマンド: ${command}`,
+    updatesOff: '現在、通知を送信できません',
     taskDetails: 'タスク詳細',
     closeTask: 'タスクを閉じる',
     loadingTask: 'タスクを読み込み中…',
@@ -1329,7 +1547,61 @@ const ja: KanbanMessages = {
     workerControls: 'ワーカー操作',
     reasonOptional: '理由（任意）',
     recoverInterruptedRun: '中断された実行を確認して回復',
+    stopAndReassign: 'ワーカーを停止して再割り当て',
+    wakeDate: '自動で再開',
+    parkUntil: 'その時まで保留',
+    changeDate: '日時を変更',
+    wakeNow: '今すぐ再開',
+    wakesOn: (when: string) => `${when} まで待機`,
+    parkedUntilYou: 'あなたが再開するまで保留中です。',
+    wakeDateNote: 'あなたの時計の時刻です。その日時にカードは準備完了に戻るか、依存するカードを待ちます。開始には引き続きあなたの承認が必要です。',
+    pauseDispatch: 'ディスパッチを一時停止',
+    resumeDispatch: 'ディスパッチを再開',
+    boardPaused: 'このボードのディスパッチは一時停止中です。承認済みのカードも含め、何も提案・開始されません。ボードの操作から再開できます。',
     reassign: '再割り当て',
+    reviewSection: 'レビュー',
+    reviewHandedIn: (who, reviewer) => `${who} が提出` + (reviewer ? ` · レビュー担当: ${reviewer}` : ''),
+    reviewWhatWasDone: 'レビュー担当への作業内容',
+    reviewSend: 'レビューに送る',
+    reviewReviewer: 'レビュー担当',
+    reviewNobody: '指名なし',
+    reviewWhatChanges: '変更が必要な点',
+    reviewRequestChanges: '変更を依頼',
+    reviewReopen: 'コメントなしで再開',
+    reviewAccept: '完了として承認',
+    reviewNote: 'エージェントによるレビューは、あなたの承認後にのみ始まります。担当は指名されたレビュー担当、指名がなければカードの担当エージェントです。先にここで判断すれば、依頼されません。',
+    reviewStop: 'ワーカーを停止してレビュー',
+    reviewStopWhy: 'ワーカーから引き取る理由',
+    reviewForced: run => `実行 #${run} を終了し、カードをレビューに移しました。すでに行われた作業は元に戻りません。`,
+    reviewSentBack: who => `${who} に差し戻しました。承認後にのみ再開します。`,
+    reviewAccepted: '承認しました。カードは完了です。',
+    reviewWaiting: 'カードはレビュー中です。',
+    reviewFolderKept: path => `フォルダーはそのまま残ります: ${path}`,
+    reviewReviewerAtWork: 'レビュー担当が作業中です。結果はここに表示されます。自分で判断するには、ワーカー履歴で実行を終了し、カードのブロックを解除してください。',
+    boardOff: 'ボードは無効です。設定で「Owner Kanban board tools」(llm.kanban) を有効にしてから戻ってください。',
+    dispatchOff: 'エージェントはまだカードを開始できません。設定で「Governed Kanban worker dispatch」(llm.kanban_dispatch) とツールループ (llm.tool_loop_enabled) を有効にしてください。各カードには引き続き承認が必要です。',
+    orchestrationNote: '既定の担当者は、このページで作るカードと、仕様化・分解で作られるカードに使われます。オーケストレーターは分解されたカードを受け取り、結果をまとめます。',
+    autoDecomposeNote: (n) => `ワーカーが有効な間、ハブは巡回ごとにトリアージの古いカードを最大 ${n} 件、ローカルモデルで計画します。明確なカード 1 枚、または適したエージェント向けの連結カードになります。承認なしに始まるものはありません。トリアージに戻ったカードはあなたを待ちます。`,
+    planningUsed: (used, daily) => `今日のローカルモデルへの計画依頼: ${daily} 件中 ${used ?? '?'} 件。`,
+    readFirst: '新しいカードを先に読む',
+    readFirstNote: '分解で作られたカードは、ブロックを解除するまで止まっています。',
+    splitInto: (n, held) => `${n} 枚のカードに分解しました。このカードはそれらを待ちます。${held ? '読んでからブロックを解除すると始まります。' : ''}`,
+    writtenOut: held => `1 つの作業なので、分解せずに書き直しました。${held ? '読んでからブロックを解除すると始まります。' : ''}`,
+    swarm: 'スウォーム',
+    newSwarm: '新しいスウォーム',
+    swarmNote: 'ワーカーが並行して作業し、検証者がその結果を確認し、その後で統合者が答えを書きます。各カードは開始前にあなたの承認を待ちます。',
+    swarmGoal: '目標',
+    swarmWorker: n => `ワーカー ${n} のエージェント`,
+    swarmWorkerTitle: n => `ワーカー ${n} の作業`,
+    swarmAddWorker: 'ワーカーを追加',
+    swarmRemoveWorker: n => `ワーカー ${n} を削除`,
+    swarmVerifier: '検証者（ワーカー以外）',
+    swarmSynthesizer: '統合者',
+    swarmCreate: 'スウォームを作成',
+    swarmState: { open: '進行中', blocked: 'あなたを待っています', done: '完了', stopped: '停止' },
+    swarmStep: { worker: 'ワーカー', verifier: '検証者', synthesizer: '統合者' },
+    swarmBlackboard: '共有ボード',
+    nobody: 'なし',
     specify: '仕様化',
     decompose: '分解',
     taskLog: 'タスクログ',
@@ -1358,7 +1630,7 @@ const zh: KanbanMessages = {
   locked: {
     review: '审查状态由调度器在审查代理领取卡片时设置。',
     running: '运行中由调度器在工作单元领取卡片时设置。',
-    scheduled: '排期需要唤醒时间 — 由代理设置；无法拖入。'
+    scheduled: '排期需要日期：打开卡片并在其中搁置。无法拖入。'
   },
   arcRunning: '有代理正在处理它。',
   arcStale: '已领取，但超过 2 分钟没有工作单元心跳 — 调度器将重新领取。',
@@ -1624,7 +1896,21 @@ const zh: KanbanMessages = {
     optionalProvider: '可选提供商',
     reasoningEffort: '推理强度',
     inheritCap: '继承',
-    goalModeUnavailable: '目标模式 — 适配器不可用',
+    goalTurns: '等待您处理之前的轮数和被退回次数',
+    goalSection: '评判',
+    goalAgreed: '评判已认可',
+    goalRefused: '评判要求补充',
+    goalUnjudged: '无法评判',
+    goalNoVerdict: '尚未提交',
+    goalWhatWasDone: '完成的内容',
+    goalHandIn: '提交给评判',
+    goalAccept: '不经评判直接接受',
+    updateWaiting: '上次通知未送达，将再次尝试',
+    updateUnknown: '上次通知可能未送达；不会再次发送',
+    diagUnavailable: '现在无法执行',
+    diagChooseAgent: '选择代理',
+    diagCopyFailed: command => `无法复制。命令：${command}`,
+    updatesOff: '目前无法发送通知',
     taskDetails: '任务详情',
     closeTask: '关闭任务',
     loadingTask: '正在加载任务…',
@@ -1659,7 +1945,61 @@ const zh: KanbanMessages = {
     workerControls: '工作单元控制',
     reasonOptional: '原因（可选）',
     recoverInterruptedRun: '检查并恢复中断的运行',
+    stopAndReassign: '停止工作进程并重新分配',
+    wakeDate: '自动继续',
+    parkUntil: '搁置到那时',
+    changeDate: '更改日期',
+    wakeNow: '立即继续',
+    wakesOn: (when: string) => `等待至 ${when}`,
+    parkedUntilYou: '已搁置，直到你让它继续。',
+    wakeDateNote: '按你的时钟。到时卡片会重新就绪，或等待它依赖的卡片。仍需你批准后才会开始。',
+    pauseDispatch: '暂停调度',
+    resumeDispatch: '恢复调度',
+    boardPaused: '此面板的调度已暂停。不会提议或启动任何内容，包括你已批准的卡片。可在面板操作中恢复。',
     reassign: '重新分配',
+    reviewSection: '审核',
+    reviewHandedIn: (who, reviewer) => `由 ${who} 提交` + (reviewer ? ` · 审核人：${reviewer}` : ''),
+    reviewWhatWasDone: '给审核人的工作说明',
+    reviewSend: '提交审核',
+    reviewReviewer: '审核人',
+    reviewNobody: '未指定',
+    reviewWhatChanges: '需要修改的内容',
+    reviewRequestChanges: '要求修改',
+    reviewReopen: '不留言直接退回',
+    reviewAccept: '接受为完成',
+    reviewNote: '智能体只有在你批准后才会审核：由指定的审核人审核；未指定时，由卡片所分配的智能体审核。如果你先在这里决定，就不会再请它审核。',
+    reviewStop: '停止工作单元并审核',
+    reviewStopWhy: '收回卡片的原因',
+    reviewForced: run => `运行 #${run} 已结束，卡片进入审核。工作单元已做的事不会撤销。`,
+    reviewSentBack: who => `已退回给 ${who}。只有在你批准后才会重新开始。`,
+    reviewAccepted: '已接受。卡片已完成。',
+    reviewWaiting: '卡片正在审核中。',
+    reviewFolderKept: path => `其文件夹保持不变：${path}`,
+    reviewReviewerAtWork: '审核人正在处理此卡片，结论会显示在这里。若要自己决定，请在工作单元历史中终止该运行并解除卡片阻塞。',
+    boardOff: '看板已关闭。请在设置中打开“Owner Kanban board tools”(llm.kanban)，然后回到这里。',
+    dispatchOff: '智能体尚不能开始卡片。请在设置中打开“Governed Kanban worker dispatch”(llm.kanban_dispatch) 和工具循环 (llm.tool_loop_enabled)。每张卡片仍需你的批准。',
+    orchestrationNote: '默认负责人用于你在此页创建的卡片，以及“细化规格”或“分解任务”生成的卡片。编排者会收到被拆分的卡片，以汇总各部分。',
+    autoDecomposeNote: (n) => `当工作单元开启时，中枢每轮用本地模型规划最多 ${n} 张最早的分诊卡片：每张变成一张清晰的卡片，或分给合适代理的关联卡片。未经你批准不会开始。退回分诊的卡片等你处理。`,
+    planningUsed: (used, daily) => `今天向本地模型发出的规划请求：${used ?? '?'} / ${daily}。`,
+    readFirst: '让我先阅读新卡片',
+    readFirstNote: '“分解任务”生成的卡片会保持阻塞，直到你解除阻塞。',
+    splitInto: (n, held) => `已拆分为 ${n} 张卡片；此卡片等待它们完成。${held ? '请阅读后解除阻塞，让它们开始。' : ''}`,
+    writtenOut: held => `这是一项完整的工作，因此已写清楚而未拆分。${held ? '请阅读后解除阻塞，让它开始。' : ''}`,
+    swarm: '协作组',
+    newSwarm: '新建协作组',
+    swarmNote: '工作代理并行工作，核验者检查其结果，之后汇总者才撰写答案。每张卡片开始前都等待你的批准。',
+    swarmGoal: '目标',
+    swarmWorker: n => `工作代理 ${n}`,
+    swarmWorkerTitle: n => `工作代理 ${n} 的任务`,
+    swarmAddWorker: '添加工作代理',
+    swarmRemoveWorker: n => `移除工作代理 ${n}`,
+    swarmVerifier: '核验者（不能是工作代理之一）',
+    swarmSynthesizer: '汇总者',
+    swarmCreate: '创建协作组',
+    swarmState: { open: '进行中', blocked: '等待你处理', done: '完成', stopped: '已停止' },
+    swarmStep: { worker: '工作代理', verifier: '核验者', synthesizer: '汇总者' },
+    swarmBlackboard: '共享黑板',
+    nobody: '无人',
     specify: '细化规格',
     decompose: '分解任务',
     taskLog: '任务日志',
@@ -1688,7 +2028,7 @@ const zhHant: KanbanMessages = {
   locked: {
     review: '審查狀態由排程器在審查代理領取卡片時設定。',
     running: '執行中由排程器在工作單元領取卡片時設定。',
-    scheduled: '排程需要喚醒時間 — 由代理設定；無法拖入。'
+    scheduled: '排程需要日期：開啟卡片並在其中擱置。無法拖入。'
   },
   arcRunning: '有代理正在處理它。',
   arcStale: '已領取，但超過 2 分鐘沒有工作單元心跳 — 排程器將重新領取。',
@@ -1954,7 +2294,21 @@ const zhHant: KanbanMessages = {
     optionalProvider: '選填供應商',
     reasoningEffort: '推理強度',
     inheritCap: '繼承',
-    goalModeUnavailable: '目標模式 — 轉接器無法使用',
+    goalTurns: '等待您處理之前的輪數和被退回次數',
+    goalSection: '評判',
+    goalAgreed: '評判已認可',
+    goalRefused: '評判要求補充',
+    goalUnjudged: '無法評判',
+    goalNoVerdict: '尚未提交',
+    goalWhatWasDone: '完成的內容',
+    goalHandIn: '提交給評判',
+    goalAccept: '不經評判直接接受',
+    updateWaiting: '上次通知未送達，將再次嘗試',
+    updateUnknown: '上次通知可能未送達；不會再次傳送',
+    diagUnavailable: '現在無法執行',
+    diagChooseAgent: '選擇代理',
+    diagCopyFailed: command => `無法複製。命令：${command}`,
+    updatesOff: '目前無法傳送通知',
     taskDetails: '任務詳情',
     closeTask: '關閉任務',
     loadingTask: '正在載入任務…',
@@ -1989,7 +2343,61 @@ const zhHant: KanbanMessages = {
     workerControls: '工作單元控制',
     reasonOptional: '原因（選填）',
     recoverInterruptedRun: '檢查並復原中斷的執行',
+    stopAndReassign: '停止工作程序並重新指派',
+    wakeDate: '自動繼續',
+    parkUntil: '擱置到那時',
+    changeDate: '變更日期',
+    wakeNow: '立即繼續',
+    wakesOn: (when: string) => `等待至 ${when}`,
+    parkedUntilYou: '已擱置，直到你讓它繼續。',
+    wakeDateNote: '依你的時鐘。到時卡片會重新就緒，或等待它相依的卡片。仍需你核准後才會開始。',
+    pauseDispatch: '暫停調度',
+    resumeDispatch: '恢復調度',
+    boardPaused: '此面板的調度已暫停。不會提議或啟動任何內容，包括你已核准的卡片。可在面板操作中恢復。',
     reassign: '重新指派',
+    reviewSection: '審核',
+    reviewHandedIn: (who, reviewer) => `由 ${who} 提交` + (reviewer ? ` · 審核人：${reviewer}` : ''),
+    reviewWhatWasDone: '給審核人的工作說明',
+    reviewSend: '提交審核',
+    reviewReviewer: '審核人',
+    reviewNobody: '未指定',
+    reviewWhatChanges: '需要修改的內容',
+    reviewRequestChanges: '要求修改',
+    reviewReopen: '不留言直接退回',
+    reviewAccept: '接受為完成',
+    reviewNote: '代理只有在你核准後才會審核：由指定的審核人審核；未指定時，由卡片所指派的代理審核。如果你先在這裡決定，就不會再請它審核。',
+    reviewStop: '停止工作單元並審核',
+    reviewStopWhy: '收回卡片的原因',
+    reviewForced: run => `執行 #${run} 已結束，卡片進入審核。工作單元已做的事不會復原。`,
+    reviewSentBack: who => `已退回給 ${who}。只有在你核准後才會重新開始。`,
+    reviewAccepted: '已接受。卡片已完成。',
+    reviewWaiting: '卡片正在審核中。',
+    reviewFolderKept: path => `其資料夾保持不變：${path}`,
+    reviewReviewerAtWork: '審核人正在處理此卡片，結論會顯示在這裡。若要自己決定，請在工作單元歷史中終止該執行並解除卡片封鎖。',
+    boardOff: '看板已關閉。請在設定中開啟「Owner Kanban board tools」(llm.kanban)，然後回到這裡。',
+    dispatchOff: '代理尚無法開始卡片。請在設定中開啟「Governed Kanban worker dispatch」(llm.kanban_dispatch) 和工具迴圈 (llm.tool_loop_enabled)。每張卡片仍需你的核准。',
+    orchestrationNote: '預設負責人用於你在此頁建立的卡片，以及「細化規格」或「分解任務」產生的卡片。編排者會收到被拆分的卡片，以彙整各部分。',
+    autoDecomposeNote: (n) => `工作單元開啟時，中樞每輪用本機模型規劃最多 ${n} 張最早的分流卡片：每張變成一張清楚的卡片，或分給合適代理的關聯卡片。未經你核准不會開始。退回分流的卡片等你處理。`,
+    planningUsed: (used, daily) => `今天向本機模型發出的規劃請求：${used ?? '?'} / ${daily}。`,
+    readFirst: '讓我先閱讀新卡片',
+    readFirstNote: '「分解任務」產生的卡片會保持封鎖，直到你解除封鎖。',
+    splitInto: (n, held) => `已拆分為 ${n} 張卡片；此卡片等待它們完成。${held ? '請閱讀後解除封鎖，讓它們開始。' : ''}`,
+    writtenOut: held => `這是一項完整的工作，因此已寫清楚而未拆分。${held ? '請閱讀後解除封鎖，讓它開始。' : ''}`,
+    swarm: '協作組',
+    newSwarm: '新增協作組',
+    swarmNote: '工作代理並行工作，核驗者檢查其結果，之後彙整者才撰寫答案。每張卡片開始前都等待你的核准。',
+    swarmGoal: '目標',
+    swarmWorker: n => `工作代理 ${n}`,
+    swarmWorkerTitle: n => `工作代理 ${n} 的任務`,
+    swarmAddWorker: '新增工作代理',
+    swarmRemoveWorker: n => `移除工作代理 ${n}`,
+    swarmVerifier: '核驗者（不能是工作代理之一）',
+    swarmSynthesizer: '彙整者',
+    swarmCreate: '建立協作組',
+    swarmState: { open: '進行中', blocked: '等待你處理', done: '完成', stopped: '已停止' },
+    swarmStep: { worker: '工作代理', verifier: '核驗者', synthesizer: '彙整者' },
+    swarmBlackboard: '共享黑板',
+    nobody: '無人',
     specify: '細化規格',
     decompose: '分解任務',
     taskLog: '任務日誌',

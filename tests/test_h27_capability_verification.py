@@ -198,8 +198,8 @@ async def test_all_executable_capability_cases_pass_hermetically_without_flag_le
     assert {case.capability_id for case in ACTION_CAPABILITY_CASES if
             case.capability_id == "action:plugin.load"} == {"action:plugin.load"}
     assert any(case.capability_id == "action:memory.forget" for case in ACTION_CAPABILITY_CASES)
-    assert result["total"] == 64
-    assert result["passed"] == 64, rh.format_reality_failures(result)
+    assert result["total"] == 94
+    assert result["passed"] == 94, rh.format_reality_failures(result)
     assert result["skipped"] == 0
     assert result["promoted"] == []
     assert all(item["passed"] for item in result["results"]), rh.format_reality_failures(result)
@@ -302,18 +302,22 @@ def test_every_boot_registry_verification_ref_matches_one_real_case():
     # H086 browser_broker and H214/H238/H590 pets add two constructed-component probes.
     # - plugin:signal-layer and the nine messaging manifests (ntfy, whatsapp-bridge, sms-alerts,
     # channel_sms and the five webhook channels), removed 2026-11-25; - plugin:osint_enrich (F25).
-    assert len(records) == len(cases) == len(by_ref) == 80 - len(H696_OPTIONAL_SKILL_TITLES) == 73
+    # + plugin:provider-key-check (H008): the egress rail of `nerva doctor --providers`.
+    # + plugin:stock-quotes: the quotes of the owner's watchlist (T-0.39).
+    # + plugin:reply-pace: how quickly each model answers (H414).
+    assert len(records) == len(cases) == len(by_ref) == 83 - len(H696_OPTIONAL_SKILL_TITLES) == 76
     assert by_ref["reality-v1:plugin:cloud-image"].capability_id == "plugin:cloud-image"
     assert by_ref["reality-v1:plugin:kanban-attachments"].capability_id == "plugin:kanban-attachments"
     assert {
         kind: sum(case.capability_id.startswith(f"{kind}:") for case in cases)
         for kind in ("plugin", "component", "skill")
     } == {
-        "plugin": 42,
+        "plugin": 45,
         "component": 26,
         "skill": 5,
     }
-    assert len({case.capability_id for case in cases}) == 73
+    assert len({case.capability_id for case in cases}) == 76
+    assert by_ref["reality-v1:plugin:provider-key-check"].capability_id == "plugin:provider-key-check"
     for name in ("browser_broker", "pets"):
         assert orch.components.status[name] == "ok"
         assert getattr(orch, name) is not None
@@ -324,7 +328,7 @@ def test_every_boot_registry_verification_ref_matches_one_real_case():
 
     combined = all_reality_cases(orch)
     assert combined[: len(CASES)] == CASES
-    assert len(combined) == len(CASES) + 73
+    assert len(combined) == len(CASES) + 76
     all_refs = [case.ref for case in combined]
     assert len(all_refs) == len(set(all_refs))
 
@@ -337,11 +341,12 @@ def test_every_boot_registry_verification_ref_matches_one_real_case():
     assert ("reality-v1:action-provider-selection-kernel-halt", "action:provider.selection") in verification_pairs
     assert ("reality-v1:action-provider-custom_endpoint-owner-receipt-unavailable",
             "action:provider.custom_endpoint") in verification_pairs
-    assert len(ACTION_CAPABILITY_MANIFESTS) == 65
+    assert len(ACTION_CAPABILITY_MANIFESTS) == 95
     assert len(tool_records) == 2
     # + the three default-off cloud video providers, + channel_sms (G16), + hook.exec (G17),
-    # + plugin:room-peers (H658), browser_broker, pets, and 22 DRA-59 task kinds; - osint_enrich (F25)
-    assert len(verification_pairs) == 65 + 2 + 73 == 140
+    # + plugin:room-peers (H658), browser_broker, pets, and 47 DRA-59 task kinds; - osint_enrich (F25)
+    # + skills.publish_target (H352), admin.provider_key_pool (H033) and a2a.task (H246)
+    assert len(verification_pairs) == 95 + 2 + 76 == 173
     for verification_ref, capability_id in verification_pairs:
         matches = [case for case in combined if case.ref == verification_ref]
         assert len(matches) == 1
@@ -359,10 +364,13 @@ async def test_registry_policy_cases_pass_while_default_off_plugins_remain_seams
     by_id = {item["capability_id"]: item for item in result["results"]}
 
     _assert_h696_boot_skill_split(records.values())
-    assert result["total"] == 73   # + browser_broker and pets construction probes; - signal-layer; - nine messaging manifests; - osint_enrich
-    assert result["passed"] == 72, rh.format_reality_failures(result, excusable={"skill:Weather Intel"})
+    # + browser_broker and pets construction probes; - signal-layer; - nine messaging manifests;
+    # - osint_enrich; + provider-key-check, reply-pace
+    assert result["total"] == 76
+    assert result["passed"] == 75, rh.format_reality_failures(result, excusable={"skill:Weather Intel"})
     assert by_id["component:browser_broker"]["passed"] is True
     assert by_id["component:pets"]["passed"] is True
+    assert by_id["plugin:provider-key-check"]["passed"] is True
     assert result["skipped"] == 0
     assert all(
         by_id[case.capability_id]["passed"]

@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Markdown } from '../../markdown';
 import { fetchWorkshopContext, projectLink, WorkshopProjects } from '../../workshop-projects';
+import { showDateTime } from '../../clock';
 import * as api from './api';
 import { ago, shortId } from './board';
+import { Diagnostics } from './diagnostics';
 import { columnLabel, useKanban } from './i18n';
 import {
-  SEVERITY_TONE,
-  type DiagnosticAction,
+  type DecomposeAnswer,
+  type DiagnosticPress,
+  type DiagnosticTab,
   type HomeChannelsResponse,
   type KanbanAssignee,
   type KanbanAttachment,
@@ -16,12 +19,15 @@ import {
   type KanbanRunDetail,
   type KanbanTask,
   type KanbanTaskDetail,
+  type ReviewAnswer,
+  type ReviewStep,
   type RunProcessInspection,
   type TaskEstimate,
 } from './types';
 import { errText, isLockedTarget } from './KanbanView';
+import { SwarmSection } from './swarm';
 
-type Tab = 'comments' | 'activity' | 'runs';
+type Tab = DiagnosticTab;
 function runState(value: string): string {
   return ({ nerva_worker_interrupted: 'Interrupted', nerva_worker_failed: 'Failed', gave_up: 'Stopped after repeated failures', completed: 'Completed' } as Record<string, string>)[value] || value.replace(/_/g, ' ');
 }
@@ -43,11 +49,21 @@ function eventText(event: KanbanEvent): string {
       return str('mode') === 'owner_joined'
         ? `Owner joined${str('joined_by') ? ` (${str('joined_by')})` : ''}${str('status') ? ` → ${str('status')}` : ''}`
         : `Unblocked${str('status') ? ` → ${str('status')}` : ''}`;
+    case 'review_requested': return `Handed in for review${str('implementer') ? ` by ${str('implementer')}` : ''}${str('reviewer') ? ` to ${str('reviewer')}` : ''}${str('summary') ? ` · ${str('summary')}` : ''}`;
+    case 'changes_requested': return `Changes requested${str('by') || str('reviewer') ? ` by ${str('by') || str('reviewer')}` : ''}${str('reason') ? ` · ${str('reason')}` : ''}`;
+    case 'review_reopened': return `Review reopened${str('by') ? ` by ${str('by')}` : ''}${str('reason') ? ` · ${str('reason')}` : ''}`;
+    case 'review_forced': return `Taken from ${str('worker') || 'its worker'} (run #${data.run_id ?? '?'}) for review by ${str('by') || 'the owner'}${str('reason') ? ` · ${str('reason')}` : ''}`;
     case 'reclaimed': return `Reclaimed${str('reason') ? ` · ${str('reason')}` : ''}`;
+    case 'nerva_hub_recovery': return (str('how') === 'owner_stopped' ? 'You ended the run' : 'Released from a lost worker')
+      + (str('reason') ? ` · ${str('reason')}` : '');
     case 'specified': return 'Specified';
     case 'promoted': return 'Promoted';
-    case 'scheduled': return `Scheduled${str('reason') ? ` · ${str('reason')}` : ''}`;
+    case 'scheduled': return `Scheduled${typeof data.wake_at === 'number' ? ` until ${showDateTime(data.wake_at * 1000)}` : ''}${str('reason') ? ` · ${str('reason')}` : ''}`;
+    case 'deadline_woken': return `Its date came${str('status') ? ` → ${str('status')}` : ''}`;
     case 'archived': return 'Archived';
+    case 'goal_judged': return (data.passed === true ? 'The judge agreed' : data.judged === false ? 'Nobody could judge it' : 'The judge asked for more')
+      + (str('reason') ? ` · ${str('reason')}` : '');
+    case 'goal_accepted': return 'Accepted without the judge';
     case 'reprioritized': return `Priority changed to ${data.priority ?? '?'}`;
     default: return [event.kind.replace(/_/g, ' '), ...Object.entries(data).filter(([, v]) => v != null && typeof v !== 'object').map(([key, v]) => `${key}=${String(v)}`)].join(' · ');
   }
@@ -81,12 +97,64 @@ function AttachmentList({ slug, attachments, onUpload, pending, onError }: {
     <label>{k.uploadAttachment}<input ref={fileRef} aria-label={k.uploadAttachment} type="file" disabled={pending} onChange={e => { const file = e.target.files?.[0]; if (file) onUpload(file); if (fileRef.current) fileRef.current.value = ''; }} /></label>
   </Section>;
 }
+/** A card's way through review, for its owner. The decision is about the hand-in that is on the page. */
+function ReviewSection({ detail, reviewers, busy, onStep }: {
+  detail: KanbanTaskDetail; reviewers: string[]; busy: boolean; onStep: (step: ReviewStep) => Promise<boolean>;
+}) {
+  const k = useKanban();
+  const [text, setText] = useState(''); const [reviewer, setReviewer] = useState('');
+  const { task } = detail;
+  useEffect(() => { setText(''); setReviewer(''); }, [task.id, task.status]);
+  const events = Array.isArray(detail.events) ? detail.events : [];
+  const handedIn = events.filter(e => e.kind === 'review_requested').sort((a, b) => b.id - a.id)[0];
+  let said: Record<string, unknown> = {};
+  if (typeof handedIn?.payload === 'string') { try { said = JSON.parse(handedIn.payload); } catch { /* an event that cannot be read says nothing */ } }
+  else if (handedIn?.payload && typeof handedIn.payload === 'object') said = handedIn.payload as Record<string, unknown>;
+  const runs = Array.isArray(detail.runs) ? detail.runs : [];
+  const run = handedIn?.run_id == null ? undefined : runs.find(r => Number(r.id) === handedIn.run_id);
+  const summary = run?.summary || (typeof said.summary === 'string' ? said.summary : '');
+  const step = (action: ReviewStep['action'], more: Partial<ReviewStep> = {}) => void onStep({
+    action, ...(handedIn && action !== 'request_review' ? { reviewed_event: handedIn.id } : {}), ...more,
+  }).then(ok => { if (ok) setText(''); });
+  const chooseReviewer = <label>{k.ui.reviewReviewer}<select value={reviewer} disabled={busy} onChange={e => setReviewer(e.target.value)}>
+    <option value="">{k.ui.reviewNobody}</option>{reviewers.map(name => <option key={name} value={name}>{name}</option>)}
+  </select></label>;
+  const written = text.trim();
+  if (task.status === 'review') return <Section title={k.ui.reviewSection}>
+    {handedIn && <div>{k.ui.reviewHandedIn(typeof said.implementer === 'string' ? said.implementer : task.assignee || k.ui.nobody, typeof said.reviewer === 'string' ? said.reviewer : '')}</div>}
+    {summary && summary !== task.latest_summary && <Markdown text={summary} className="md kb-markdown" />}
+    <label>{k.ui.reviewWhatChanges}<textarea value={text} maxLength={8000} onChange={e => setText(e.target.value)} /></label>
+    <div className="kb-inline-actions">
+      <button type="button" disabled={busy || !written} onClick={() => step('request_changes', { reason: written })}>{k.ui.reviewRequestChanges}</button>
+      <button type="button" disabled={busy || !!written} onClick={() => step('reopen')}>{k.ui.reviewReopen}</button>
+      {!task.goal_mode && <button type="button" disabled={busy || !!written} onClick={() => step('accept')}>{k.ui.reviewAccept}</button>}
+    </div>
+    <p className="kb-muted">{k.ui.reviewNote}</p>
+  </Section>;
+  if (task.status === 'ready' && !task.goal_mode) return <Section title={k.ui.reviewSection}>
+    <label>{k.ui.reviewWhatWasDone}<textarea value={text} maxLength={16000} onChange={e => setText(e.target.value)} /></label>
+    {chooseReviewer}
+    <button type="button" disabled={busy} onClick={() => step('request_review', { ...(written ? { summary: written } : {}), ...(reviewer ? { reviewer } : {}) })}>{k.ui.reviewSend}</button>
+  </Section>;
+  const runId = task.current_run_id;
+  if (task.status !== 'running' || typeof runId !== 'number') return null;
+  const claimed = events.find(e => e.kind === 'claimed' && e.run_id === runId);
+  const source = claimed?.payload && typeof claimed.payload === 'object' ? (claimed.payload as Record<string, unknown>).source_status : '';
+  if (source === 'review') return <Section title={k.ui.reviewSection}><p>{k.ui.reviewReviewerAtWork}</p></Section>;
+  return <Section title={k.ui.reviewSection}>
+    <label>{k.ui.reviewStopWhy}<input value={text} maxLength={500} onChange={e => setText(e.target.value)} /></label>
+    {chooseReviewer}
+    <button type="button" disabled={busy || !written} onClick={() => step('request_review', { force: true, expected_run_id: runId, reason: written, ...(reviewer ? { reviewer } : {}) })}>{k.ui.reviewStop}</button>
+  </Section>;
+}
 type DrawerProps = {
   slug: string; id: string; columns: string[]; profiles: KanbanProfile[]; knownAssignees?: KanbanAssignee[];
   allTasks?: KanbanTask[]; modelOptions?: KanbanModelOptionsResponse | null; modelOptionsError?: string;
   onRefreshModelOptions?: () => Promise<void> | void;
   onOpen: (id: string) => void; onClose: () => void; onChanged: () => Promise<unknown> | void;
   onDiscussResult?: (ref: { board: string; taskId: string }) => void;
+  /** The part of the card to show first. */
+  initialTab?: DiagnosticTab;
 };
 export function TaskDrawer(props: DrawerProps) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -98,19 +166,22 @@ export function TaskDrawer(props: DrawerProps) {
 }
 function TaskDetails({
   slug, id, columns, profiles, knownAssignees = [], allTasks = [], modelOptions = null, modelOptionsError = '',
-  onRefreshModelOptions, onOpen, onClose, onChanged, onDiscussResult, comment, updateDraft,
+  onRefreshModelOptions, onOpen, onClose, onChanged, onDiscussResult, initialTab, comment, updateDraft,
 }: DrawerProps & { comment:string; updateDraft: (change: (previous: string) => string) => void }) {
   const k = useKanban();
   const discussLabel = k.ui.discussInChat;
   const [detail, setDetail] = useState<KanbanTaskDetail | null>(null);
   const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<Tab>('comments'); const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<Tab>(initialTab || 'comments'); const [busy, setBusy] = useState(false);
   const [reviewedEventId, setReviewedEventId] = useState<number | null>(null);
   const [staleResume, setStaleResume] = useState(false);
   const [editBody, setEditBody] = useState(false); const [bodyDraft, setBodyDraft] = useState('');
   const [actions, setActions] = useState(false);
   const [reassignTarget, setReassignTarget] = useState('');
   const [workerReason, setWorkerReason] = useState('');
+  const [wakeAt, setWakeAt] = useState('');
+  const [handOff, setHandOff] = useState('');
+  useEffect(() => setWakeAt(''), [id]);
   const [taskEstimate, setTaskEstimate] = useState<TaskEstimate | null>(null);
   const [linkDir, setLinkDir] = useState<'parent' | 'child'>('parent');
   const [linkTarget, setLinkTarget] = useState('');
@@ -121,7 +192,10 @@ function TaskDetails({
   const [channelsNote, setChannelsNote] = useState('');
   const [channelPlatform, setChannelPlatform] = useState('telegram');
   const serial = useRef(0);
-  const initialTabSet = useRef(false);
+  const initialTabSet = useRef(Boolean(initialTab));
+  const [focusTab, setFocusTab] = useState(Boolean(initialTab));
+  const commentBox = useRef<HTMLTextAreaElement>(null);
+  const tabs = useRef<HTMLDivElement>(null);
   const load = async () => {
     const request = ++serial.current; setLoading(true);
     try {
@@ -224,11 +298,17 @@ function TaskDetails({
     } finally { setBusy(false); }
   };
   const upload = (file: File) => void mutate(() => api.uploadAttachment(slug, id, file));
-  const submitReassign = (profileValue: string) => {
+  /** With `fromRun`, the worker of that run is stopped first; the card then waits for the owner. */
+  const submitReassign = (profileValue: string, fromRun?: number) => {
     void mutate(() => api.reassignTask(slug, id, {
       profile: profileValue || null,
+      ...(fromRun === undefined ? {} : { reclaim_first: true, expected_run_id: fromRun }),
       ...(workerReason.trim() ? { reason: workerReason.trim() } : {}),
-    }), () => setNotice(profileValue ? `Reassigned to ${profileValue}.` : 'Task unassigned.'));
+    }), result => {
+      const ended = (result as {reclaimed_run_id?: number} | null)?.reclaimed_run_id;
+      setNotice((profileValue ? `Reassigned to ${profileValue}.` : 'Task unassigned.')
+        + (ended === undefined ? '' : ` Run #${ended} was ended; unblock the task to let it go on.`));
+    });
   };
   const runTaskEstimate = async () => {
     setBusy(true); setError(''); setNotice('');
@@ -256,10 +336,23 @@ function TaskDetails({
     finally { setBusy(false); }
   };
   const stopRun = (runId: number | string) => {
-    void mutate(() => api.terminateRun(slug, runId, workerReason.trim() || undefined), () => {
-      setNotice(`Run #${runId} terminated.`);
+    void mutate(() => api.terminateRun(slug, runId, workerReason.trim() || undefined), result => {
+      const status = (result as {status?: string} | null)?.status;
+      setNotice(status === 'board_effect_preserved' ? `Run #${runId} had already saved its result; that is kept.`
+        : `Run #${runId} ended. The task waits for you: unblock it to let it go on.`);
       setInspectedRun(null);
     });
+  };
+  const reviewStep = async (step: ReviewStep): Promise<boolean> => {
+    let moved = false;
+    await mutate(() => api.reviewTask(slug, id, step), result => {
+      moved = true;
+      const answer = result as ReviewAnswer;
+      setNotice(answer.ended_run_id !== undefined ? k.ui.reviewForced(answer.ended_run_id)
+        : step.action === 'accept' ? [k.ui.reviewAccepted, answer.workspace_kept ? k.ui.reviewFolderKept(answer.workspace_kept) : ''].filter(Boolean).join(' ')
+        : step.action === 'request_review' ? k.ui.reviewWaiting : k.ui.reviewSentBack(answer.task.assignee || k.ui.nobody));
+    });
+    return moved;
   };
   const loadTaskLog = async () => {
     setBusy(true); setError('');
@@ -284,18 +377,23 @@ function TaskDetails({
           : 'Worker history refreshed.');
       });
   };
-  const handleDiagnosticAction = (action: DiagnosticAction) => {
-    if (action.kind === 'reclaim') {
-      recover();
-    } else if (action.kind === 'reassign') {
-      if (!action.payload?.reclaim_first) submitReassign(reassignTarget);
-    } else if (action.kind === 'unblock') {
-      void patch({ status: 'ready' });
-    } else if (action.kind === 'cli_hint' && typeof action.payload?.command === 'string') {
-      void navigator.clipboard?.writeText(action.payload.command);
-      setNotice(k.commandCopied);
-    }
+  /** One button of a warning. The card is read again also after a refusal: that is what the refusal is about. */
+  const pressDiagnostic = async (press: DiagnosticPress): Promise<boolean> => {
+    setBusy(true); setError(''); setNotice('');
+    let said = '', refused = '';
+    try { said = (await api.pressDiagnosticAction(slug, id, { ...press, ...(workerReason.trim() ? { reason: workerReason.trim() } : {}) })).said; }
+    catch (e) { refused = errText(e); }
+    await Promise.all([load(), Promise.resolve(onChanged())]).catch(() => undefined);
+    if (refused) setError(refused); else setNotice(said);
+    setBusy(false);
+    return !refused;
   };
+  const openTab = (next: Tab) => { setTab(next); setFocusTab(true); };
+  useEffect(() => {
+    if (!focusTab || !detail) return;
+    (tab === 'comments' ? commentBox.current : tabs.current?.querySelector<HTMLElement>('[aria-selected="true"]'))?.focus();
+    setFocusTab(false);
+  }, [focusTab, tab, detail]);
   const submitLink = (e: FormEvent) => {
     e.preventDefault();
     const other = linkTarget.trim();
@@ -322,6 +420,19 @@ function TaskDetails({
     } catch (e) { setError(errText(e)); }
     finally { setBusy(false); }
   };
+  /** A goal card: to its judge, or done on the owner's word. A refusal is a verdict to read, so the card is read again. */
+  const handIn = async (accept: boolean) => {
+    await mutate(() => api.patchTask(slug, id, {
+      status: 'done', ...(handOff.trim() ? { summary: handOff.trim() } : {}), ...(accept ? { accept_unjudged: true } : {}),
+    }), () => setHandOff(''));
+    const request = ++serial.current;
+    try {
+      const next = await api.fetchTask(slug, id);
+      if (request === serial.current) setDetail(next);
+    } catch { /* the message of the hand-in stays; the next poll reads the card */ }
+  };
+  const channelOff = homeChannels?.channels?.find(ch => ch.platform === channelPlatform && ch.configured === false);
+  const lateUpdate = homeChannels?.updates?.find(update => update.state === 'waiting' || update.state === 'unknown');
   const refreshModels = async () => {
     if (!('fetchModelOptions' in api)) return;
     setBusy(true); setError('');
@@ -341,10 +452,9 @@ function TaskDetails({
       <main className="kb-drawer-main">
         {task.status === 'ready' && !task.assignee && <div className="kb-alert">{k.ui.readyUnassignedBanner}</div>}
         {task.status === 'blocked' && task.block_kind === 'needs_input' && <div className="kb-notice" role="status">{k.ui.decisionNeededBanner}</div>}
-        {!!task.diagnostics?.length && <Section title={k.diagnosticsN(task.diagnostics.length)}>{task.diagnostics.map((d, i) => <article className="kb-diagnostic" key={`${d.kind}-${i}`} style={{borderLeft:`3px solid ${SEVERITY_TONE[d.severity]}`}}><strong>{d.title}</strong><p>{d.detail}</p><div className="kb-inline-actions">{d.actions.map((a, j) => {
-          const supported = (a.kind === 'reclaim' && Boolean(activeRun)) || (a.kind === 'reassign' && !a.payload?.reclaim_first) || a.kind === 'unblock' || a.kind === 'cli_hint';
-          return <button key={j} type="button" disabled={busy || !supported} onClick={() => handleDiagnosticAction(a)}>{supported ? a.label : `${a.label} · unavailable`}</button>;
-        })}</div></article>)}</Section>}
+        {!!task.diagnostics?.length && <Section title={k.diagnosticsN(task.diagnostics.length)}>
+          <Diagnostics items={task.diagnostics} busy={busy} onPress={pressDiagnostic} onOpen={openTab} onSay={setNotice} /></Section>}
+        {task.workflow_template_id?.startsWith('swarm:') && <SwarmSection slug={slug} rootId={task.workflow_template_id.slice(6)} stamp={detail} onOpen={onOpen} />}
         <Section title={k.description}>{editBody ? <form onSubmit={e => { e.preventDefault(); void patch({body: bodyDraft}).then(ok => { if (ok) setEditBody(false); }); }}><textarea aria-label={k.editDescription} value={bodyDraft} onChange={e => setBodyDraft(e.target.value)} /><footer><button type="button" onClick={() => setEditBody(false)}>{k.cancel}</button><button type="submit" disabled={busy}>{k.ui.saveDescription}</button></footer></form> : <><div className="kb-markdown">{task.body ? <Markdown text={task.body} className="md" /> : <span className="kb-muted">{k.ui.noDescriptionShort}</span>}</div><button type="button" onClick={() => setEditBody(true)}>{k.editDescription}</button></>}</Section>
         {task.result && <Section title={k.result}><Markdown text={task.result} className="md kb-markdown" /></Section>}
         {task.latest_summary && <Section title={k.latestSummary}><Markdown text={task.latest_summary} className="md kb-markdown" /></Section>}
@@ -365,10 +475,10 @@ function TaskDetails({
             </article>;
           })}
         </div></Section>}
-        <Section title={k.ui.activitySection}><div className="kb-tabs" role="tablist">{(['runs','activity','comments'] as const).map(x => <button type="button" role="tab" aria-selected={tab === x} key={x} onClick={() => setTab(x)}>{x === 'runs' ? k.ui.workerHistoryTab : x === 'activity' ? k.ui.activityTab : k.ui.commentsTab}</button>)}</div>
+        <Section title={k.ui.activitySection}><div className="kb-tabs" role="tablist" ref={tabs}>{(['runs','activity','comments'] as const).map(x => <button type="button" role="tab" aria-selected={tab === x} key={x} onClick={() => setTab(x)}>{x === 'runs' ? k.ui.workerHistoryTab : x === 'activity' ? k.ui.activityTab : k.ui.commentsTab}</button>)}</div>
           {tab === 'comments' && <><div className="kb-feed">{detail.comments.map(c => <article key={c.id}><strong>{c.author}</strong> <time>{ago(c.created_at)}</time><Markdown text={c.body} className="md kb-markdown" /></article>)}</div>
             <form onSubmit={postComment}>
-              <label>{k.comment}<textarea value={comment} onChange={e => {
+              <label>{k.comment}<textarea ref={commentBox} value={comment} onChange={e => {
                 const value = e.target.value;
                 if (!value.trim()) setReviewedEventId(null);
                 else if (!comment.trim() && resumeContextReady) setReviewedEventId(latestEventId);
@@ -428,6 +538,27 @@ function TaskDetails({
       </main>
       <aside className="kb-drawer-aside">
         <Section title={k.ui.statusLabel}><label>{k.ui.statusLabel}<select aria-label={k.ui.statusLabel} value={task.status} disabled={busy} onChange={e => { if (isLockedTarget(e.target.value)) { setError(k.ui.lockedLaneError); return; } void patch({status:e.target.value}); }}>{columns.map(c => <option key={c} value={c} disabled={isLockedTarget(c) && c !== task.status}>{columnLabel(k,c)}</option>)}</select></label></Section>
+        {['todo', 'ready', 'blocked', 'scheduled'].includes(task.status) && <Section title={k.ui.wakeDate}>
+          {task.status === 'scheduled' && <div>{task.wake_at ? k.ui.wakesOn(showDateTime(task.wake_at * 1000)) : k.ui.parkedUntilYou}</div>}
+          <form className="kb-link-form" onSubmit={e => { e.preventDefault(); void mutate(() => api.patchTask(slug, id, { status: 'scheduled', wake_at: wakeAt }), () => setWakeAt('')); }}>
+            <input aria-label={k.ui.wakeDate} type="datetime-local" value={wakeAt} onChange={e => setWakeAt(e.target.value)} />
+            <button type="submit" disabled={busy || !wakeAt}>{task.status === 'scheduled' ? k.ui.changeDate : k.ui.parkUntil}</button>
+            {task.status === 'scheduled' && <button type="button" disabled={busy} onClick={() => void patch({ status: 'ready' })}>{k.ui.wakeNow}</button>}
+          </form>
+          <p className="kb-muted">{k.ui.wakeDateNote}</p>
+        </Section>}
+        <ReviewSection detail={detail} reviewers={assigneeOptions} busy={busy} onStep={reviewStep} />
+        {task.goal_mode && <Section title={k.ui.goalSection}>
+          <div>{!task.goal_verdict ? k.ui.goalNoVerdict : task.goal_verdict.passed ? k.ui.goalAgreed : task.goal_verdict.judged ? k.ui.goalRefused : k.ui.goalUnjudged}</div>
+          {task.goal_verdict?.reason && <p>{task.goal_verdict.reason}</p>}
+          {['ready', 'blocked', 'review', 'triage'].includes(task.status) && <>
+            <label>{k.ui.goalWhatWasDone}<textarea value={handOff} onChange={e => setHandOff(e.target.value)} /></label>
+            <div className="kb-inline-actions">
+              {task.status !== 'triage' && <button type="button" disabled={busy || (!handOff.trim() && task.status !== 'review')} onClick={() => void handIn(false)}>{k.ui.goalHandIn}</button>}
+              <button type="button" disabled={busy || (!handOff.trim() && task.status !== 'review' && !task.goal_verdict)} onClick={() => void handIn(true)}>{k.ui.goalAccept}</button>
+            </div>
+          </>}
+        </Section>}
         <Section title={k.assignee}>
           <select aria-label={k.ui.assignProfile} value={task.assignee || ''} disabled={busy} onChange={e => { setReassignTarget(e.target.value); submitReassign(e.target.value); }}>
             <option value="">{k.ui.unassignedCap}</option>
@@ -471,6 +602,8 @@ function TaskDetails({
         </Section>
         <Section title={k.ui.notifications}>
           {channelsNote && <div className="kb-muted">{channelsNote}</div>}
+          {channelOff && <div className="kb-muted">{k.ui.updatesOff}{channelOff.reason ? `: ${channelOff.reason}` : ''}</div>}
+          {lateUpdate && <div className="kb-muted">{lateUpdate.state === 'waiting' ? k.ui.updateWaiting : k.ui.updateUnknown}</div>}
           {!!homeChannels?.subscribed?.length && <div className="kb-muted">Subscribed: {homeChannels.subscribed.join(', ')}</div>}
           <label>{k.ui.channelLabel}
             <select aria-label="Notification channel" value={channelPlatform} onChange={e => setChannelPlatform(e.target.value)}>
@@ -484,13 +617,18 @@ function TaskDetails({
         </Section>
         <Section title={k.ui.taskMetadata}><div>{k.metaCreatedBy}: {task.created_by || 'unknown'}</div><div>{k.metaCreated}: {ago(task.created_at)}</div>{task.worker_pid && <div>{k.metaWorkerPid}: {task.worker_pid}</div>}</Section>
         <Section title={k.ui.workerControls}>
-          <input aria-label="Worker action reason" value={workerReason} onChange={e => setWorkerReason(e.target.value)} placeholder={k.ui.reasonOptional} />
+          <input aria-label="Worker action reason" maxLength={500} value={workerReason} onChange={e => setWorkerReason(e.target.value)} placeholder={k.ui.reasonOptional} />
           <div className="kb-inline-actions">
             {activeRun && <button type="button" disabled={busy} onClick={recover}>{k.ui.recoverInterruptedRun}</button>}
             <button type="button" disabled={busy} onClick={() => submitReassign(reassignTarget)}>{reassignTarget === (task.assignee || '') ? k.ui.reassign : reassignTarget ? `Retry assigning to ${reassignTarget}` : 'Retry unassigning'}</button>
+            {activeRun && reassignTarget !== (task.assignee || '') && <button type="button" disabled={busy}
+              onClick={() => submitReassign(reassignTarget, Number(activeRun.id))}>{k.ui.stopAndReassign}</button>}
             <button type="button" disabled={busy} onClick={() => void runTaskEstimate()}>{k.estimate}</button>
             <button type="button" disabled={busy} onClick={() => void mutate(() => api.specifyTask(slug, id))}>{k.ui.specify}</button>
-            <button type="button" disabled={busy} onClick={() => void mutate(() => api.decomposeTask(slug, id))}>{k.ui.decompose}</button>
+            <button type="button" disabled={busy} onClick={() => void mutate(() => api.decomposeTask(slug, id), result => {
+              const made = result as DecomposeAnswer;
+              setNotice(made.children?.length ? k.ui.splitInto(made.children.length, made.held) : k.ui.writtenOut(made.held));
+            })}>{k.ui.decompose}</button>
             <button type="button" disabled={busy} onClick={() => void loadTaskLog()}>{k.ui.taskLog}</button>
           </div>
           {taskEstimate && <div role="status" className="kb-muted">{taskEstimate.complexity ? `${taskEstimate.complexity} · ` : ''}{typeof taskEstimate.est_tokens === 'number' ? `${taskEstimate.est_tokens} ${k.tokUnit}` : k.roughEstimate}{taskEstimate.rationale ? ` — ${taskEstimate.rationale}` : ''}</div>}

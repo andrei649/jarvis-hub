@@ -2,7 +2,8 @@
 
 Search reads the hub's one cross-source search route; check compares each installed pinned
 skill with its source's current commit; update repairs catalog skills to the catalog commit
-through the owner route (an edited skill refuses, nothing is forced); list-modified diffs
+through the owner route (an edited skill refuses, nothing is forced) — a tap or import-pin
+skill's in-place update is ``test_h024_pinned_update.py``; list-modified diffs
 every stock install offline; reset is the catalog repair with --force. Hub text is
 sanitised before it reaches the terminal."""
 
@@ -93,7 +94,7 @@ def test_check_lists_skills_behind_their_source():
     code, out, _ = run_cli(["check"], FakeHub(gets=_state()))
     assert code == EXIT_OK
     assert "agentmail" in out and "lint" in out and "pinned" not in out
-    assert "nerva skills update" in out and "installing it again" in out
+    assert "nerva skills update" in out and "waits for your review again" in out
     code, out, _ = run_cli(["check"], FakeHub(gets=_state(catalog_commit=OLD, tap_commit=OLD)))
     assert "every installed pinned skill is at its source's current commit" in out
 
@@ -107,7 +108,7 @@ def local_agentmail(tmp_path, monkeypatch):
 
 
 def test_update_repairs_only_unedited_catalog_skills_without_force(local_agentmail):
-    hub = FakeHub(gets=_state())
+    hub = FakeHub(gets=_state(tap_commit=OLD))
     code, out, _ = run_cli(["update"], hub)
     assert code == EXIT_OK
     posts = [c for c in hub.calls if c[0] == "POST"]
@@ -117,16 +118,21 @@ def test_update_repairs_only_unedited_catalog_skills_without_force(local_agentma
 
 
 def test_update_reports_a_hub_refusal_sanitised(local_agentmail):
-    hub = FakeHub(gets=_state(), posts={ss.CATALOG_INSTALL: HubError(409, "local_edits: SKILL.md\x1b[2J")})
+    hub = FakeHub(gets=_state(tap_commit=OLD), posts={
+        ss.CATALOG_INSTALL: HubError(409, "SKILL.md was edited\x1b[2J", code="local_edits")})
     code, out, _ = run_cli(["update", "agentmail"], hub)
     assert code == EXIT_FAILED and "\x1b" not in out and "nerva skills reset" in out
+    down = FakeHub(gets=_state(tap_commit=OLD), posts={
+        ss.CATALOG_INSTALL: HubError(503, "the vendored Hermes catalog does not match", code="catalog_unavailable")})
+    code, out, _ = run_cli(["update", "agentmail"], down)
+    assert code == EXIT_FAILED and "does not match" in out and "you edited" not in out
     assert all(c[2]["force"] is False for c in hub.calls if c[0] == "POST")
 
 
 def test_update_never_restores_a_file_the_owner_deleted(local_agentmail):
     target, _files = local_agentmail
     (target / "references" / "core.md").unlink()
-    hub = FakeHub(gets=_state())
+    hub = FakeHub(gets=_state(tap_commit=OLD))
     code, out, _ = run_cli(["update"], hub)
     assert code == EXIT_FAILED and "removed" in out and "--force" in out
     assert not [c for c in hub.calls if c[0] == "POST"]
@@ -139,16 +145,16 @@ def test_update_refuses_a_skill_it_cannot_check_from_here(tmp_path, monkeypatch)
     from agents.core.skills import loader
 
     monkeypatch.setattr(loader, "_writable_skills_dir", lambda: tmp_path)
-    hub = FakeHub(gets=_state())
+    hub = FakeHub(gets=_state(tap_commit=OLD))
     code, out, _ = run_cli(["update"], hub)
     assert code == EXIT_FAILED and "cannot be checked" in out
     assert not [c for c in hub.calls if c[0] == "POST"]
 
 
 def test_update_refuses_a_name_that_is_not_behind():
-    hub = FakeHub(gets=_state())
+    hub = FakeHub(gets=_state(tap_commit=OLD))
     code, _, err = run_cli(["update", "lint"], hub)
-    assert code == EXIT_USAGE and "not a catalog skill behind" in err
+    assert code == EXIT_USAGE and "not behind its source" in err
     assert not [c for c in hub.calls if c[0] == "POST"]
 
 

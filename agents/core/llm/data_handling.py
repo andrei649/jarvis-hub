@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 from agents.core import settings_db
 
+from .provider_routing import ProviderRoutingInvalid
 from .providers import DATA_POLICIES, get_profile, list_profiles
 
 logger = logging.getLogger("jarvis.llm.data_handling")
@@ -98,6 +99,7 @@ def auxiliary_request_scope(router, backend, model, *, role, request_check=None)
     """
     from agents.core.action_origin import DEFAULT_ACTION_ORIGIN
     from agents.core.commands import Principal
+    from agents.core.security.credential_scope import hub_work
 
     principal = Principal(channel="internal", admin=False)
 
@@ -105,11 +107,14 @@ def auxiliary_request_scope(router, backend, model, *, role, request_check=None)
         return authorize(router, backend, model, route=role,
                          principal=principal, origin=DEFAULT_ACTION_ORIGIN)
 
-    check()
     from .request_context import without_primary_ollama
 
-    with without_primary_ollama(), physical_request_scope(check, request_check=request_check, auxiliary_task=role):
-        yield
+    # H496: the hub's own work is not paid with the key of the guest whose turn it runs in.
+    with hub_work():
+        check()
+        with without_primary_ollama(), physical_request_scope(
+                check, request_check=request_check, auxiliary_task=role):
+            yield
 
 
 async def check_physical_request(request):
@@ -136,6 +141,13 @@ async def check_physical_request(request):
     except Exception as exc:
         state.error = exc
         raise
+
+
+def remember_refusal(exc: Exception) -> None:
+    """A refusal after the policy check: the scope raises it again if the adapter hid it."""
+    state = _physical_guard.get()
+    if state is not None and state.active and state.error is None:
+        state.error = exc
 
 
 def check_physical_request_sync(request):
@@ -172,6 +184,15 @@ class DataHandlingRefused(RuntimeError):
         return f"[data handling error: {self}]"
 
 
+class DailyLimitRefused(DataHandlingRefused):
+    """H370: the request does not fit in what is left of the daily cloud limit; it was not sent."""
+
+    PREFIX = "⚠️ The cloud model was not asked. "
+
+    def reply(self):
+        return f"{self.PREFIX}{self}"
+
+
 class StaleAcknowledgment(ValueError):
     """The configuration shown to the owner no longer matches."""
 
@@ -202,7 +223,7 @@ def _provider(router, backend):
     if profile is not None:
         return backend, profile
     known = (("_gemini_backend", "gemini"), ("_claude_backend", "anthropic"),
-             ("_ollama_backend", "ollama"), ("_backend", getattr(router, "_backend_name", "")))
+             ("_ollama_backend", "ollama"), ("_task_lm_studio", "lm-studio"), ("_backend", getattr(router, "_backend_name", "")))
     for attr, provider in known:
         if backend is getattr(router, attr, None) and provider:
             try:
@@ -268,8 +289,12 @@ def role_target_scope(descriptor):
             or descriptor.mode not in {"active", "dedicated"} or descriptor.policy not in DATA_POLICIES
             or not isinstance(descriptor.model, str) or not 0 < len(descriptor.model) <= 256):
         raise ValueError("invalid role data target")
+    # As for a chat provider (resolve, below), the consent covers every account of the pool:
+    # which of them is ready does not change what the owner agreed to; another account does.
+    from .key_pools import every_account
+
     material = [descriptor.target_id, descriptor.provider, descriptor.model, descriptor.mode,
-                descriptor.policy, descriptor.binding]
+                descriptor.policy, every_account(descriptor.provider, descriptor.binding)]
     try:
         wire = json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
         return hmac.new(_scope_key(), b"H513:role-target:v1\0" + wire, hashlib.sha256).hexdigest()
@@ -368,7 +393,11 @@ def resolve(router, backend, model, route="") -> Resolved:
             scope = ''
         return Resolved(profile.id, policy, 'Signed selected provider declaration.', scope)
     policy, note = profile.data_policy_for(model)
-    endpoint = getattr(backend, "endpoint", None) or getattr(backend, "base_url", None) or profile.default_base_url
+    endpoint = getattr(backend, "endpoint", None) or getattr(backend, "base_url", None)
+    if not endpoint and profile.id not in ("gemini", "anthropic"):
+        # Those two adapters dial one fixed address and carry none. It stays out of the scope:
+        # with it, every acknowledgment stored by an earlier build would stop counting.
+        endpoint = profile.default_base_url
     if policy == "local":
         from .model_roles import _is_loopback_base
         if not _is_loopback_base(str(endpoint)):
@@ -377,7 +406,10 @@ def resolve(router, backend, model, route="") -> Resolved:
     if profile.id == "openrouter":
         # This reader is the exact H583 wire policy, including live owner changes.
         probe = getattr(backend, "_current_block", None)
-        routing = probe() if callable(probe) else None
+        try:
+            routing = probe() if callable(probe) else None
+        except ProviderRoutingInvalid as exc:
+            raise DataHandlingRefused(exc.why) from exc
         if routing and routing.get("data_collection") == "allow":
             policy, note = "trains-on-inputs", "OpenRouter data collection is allowed on this route."
         elif routing and routing.get("data_collection") == "deny":
@@ -387,6 +419,9 @@ def resolve(router, backend, model, route="") -> Resolved:
     pool = getattr(backend, "auth_pool", None)
     profiles = getattr(pool, "_profiles", ()) if pool is not None else ()
     keys = sorted({str(p.api_key) for p in profiles}) if profiles else [str(getattr(backend, "api_key", ""))]
+    own = _guest_account(backend, profile.id)
+    if own is not None:                # H496: another account, so no consent the owner gave covers it
+        keys = ["guest", own]
     material = [profile.id, str(endpoint), keys, policy, profile.data_policy, profile.data_policy_models, routing]
     if profile.id == "chatgpt-plan":
         from agents.core import chatgpt_connection
@@ -404,6 +439,27 @@ def resolve(router, backend, model, route="") -> Resolved:
     return Resolved(profile.id, policy, note, scope)
 
 
+def _guest_account(backend, provider, principal=None, origin=None) -> str | None:
+    """H496 — the key the running turn's guest holds for *provider* itself, when *backend* would send
+    it: an adapter takes its key from its pool, which asks for the bound turn. With *principal* that
+    turn must also be the one being authorized. ``""`` when the hub cannot read what the guest holds."""
+    from agents.core.security.credential_scope import (
+        KIND_PROVIDER,
+        CredentialNotShared,
+        own_value,
+        turn_identity,
+    )
+
+    if getattr(backend, "auth_pool", None) is None:
+        return None
+    if principal is not None and turn_identity(principal, origin).guest != turn_identity().guest:
+        return None
+    try:
+        return own_value(KIND_PROVIDER, provider)
+    except CredentialNotShared:
+        return ""
+
+
 def _configured(router):
     seen = set()
     for attr, model_attr in (("_backend", "_local_model"), ("_ollama_backend", "_howard_model"),
@@ -414,6 +470,22 @@ def _configured(router):
             continue
         seen.add(id(backend))
         yield resolve(router, backend, getattr(router, model_attr, "") or "")
+    # H379: a background route the owner chose is listed (and acknowledged) like the
+    # others, before its first call. The router's own adapter is not repeated.
+    from .auxiliary_routes import configured_backends
+
+    for backend, model in configured_backends(router):
+        if id(backend) not in seen:
+            seen.add(id(backend))
+            yield resolve(router, backend, model)
+
+
+def needs_acknowledgment(router, backend, model) -> bool:
+    """Whether unattended use of this route waits for the owner's acknowledgment."""
+    resolved = resolve(router, backend, model)
+    acks, readable = _read_ack()
+    return bool(resolved.warning) and not (readable and bool(resolved.scope)
+                                           and acks.get(resolved.provider) == resolved.scope)
 
 
 def posture(router, *, role_context=None):
@@ -476,15 +548,26 @@ def authorize(router, backend, model, route="", *, principal=None, origin=None, 
         if actual_use:
             from agents.core.chat_cloud_history import check_cloud_call
             check_cloud_call(resolved, model)
-        # H496: a cloud route spends the owner's provider credential; a guest turn may
-        # use it only when the owner shared that provider with guests.
+        # H496: a cloud route spends the owner's provider credential, unless the guest whose turn
+        # this is holds a key of its own; else a guest turn may use it only when the owner
+        # shared that provider with guests.
         from agents.core.security.credential_scope import KIND_PROVIDER, CredentialNotShared, check
+        from agents.core.security.guest_credentials import GuestCredentialUnreadable
+
+        from .key_pools import not_for_this_guest
+
         try:
-            check(KIND_PROVIDER, resolved.provider, principal=principal, origin=origin)
+            own = _guest_account(_unwrap(backend), resolved.provider, principal, origin)
+            if own is None:
+                check(KIND_PROVIDER, resolved.provider, principal=principal, origin=origin)
+            elif not own:
+                raise GuestCredentialUnreadable(resolved.provider)
         except CredentialNotShared as exc:
-            raise DataHandlingRefused(
-                f"{exc.reason}: the owner has not shared the {resolved.provider} provider with "
-                "guests; guest turns use local models") from None
+            raise DataHandlingRefused(not_for_this_guest(exc, resolved.provider)) from None
+        if actual_use:
+            from . import cloud_ledger
+
+            cloud_ledger.note_route(router, guest_pays=bool(own))
     selected = getattr(_unwrap(backend), '_selected_provider_runtime', None)
     custom = getattr(_unwrap(backend), '_custom_endpoint_runtime', None)
     if custom is not None:
@@ -509,10 +592,10 @@ def authorize(router, backend, model, route="", *, principal=None, origin=None, 
     if not actual_use:
         return resolved.public(acknowledged)
     if resolved.policy != "local":
-        from .cloud_spend import refusal
+        from .cloud_spend import request_refusal
 
-        if reason := refusal(router):
-            raise DataHandlingRefused(reason)
+        if reason := request_refusal(router):
+            raise DailyLimitRefused(reason)
     if resolved.warning:
         logger.warning("%s (surface=%s, acknowledged=%s)", resolved.warning, surface, acknowledged)
         record_turn_notice(f"data_handling:{resolved.provider}", resolved.warning)

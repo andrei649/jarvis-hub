@@ -256,7 +256,10 @@ class WorkJudge:
                 "scope",
                 {"kinds": out_of_scope},
             )
-        failed_steps = [s["seq"] for s in steps if s["outcome"] == "failed"]
+        # Recovered: a later step for the same row did not fail (the retry of H464d).
+        done = {(s["kind"], s["summary"]): s["seq"] for s in steps if s["outcome"] != "failed"}
+        failed_steps = [s["seq"] for s in steps if s["outcome"] == "failed"
+                        and done.get((s["kind"], s["summary"]), 0) < s["seq"]]
         if failed_steps:
             return Judgement(
                 False,

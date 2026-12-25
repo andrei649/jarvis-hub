@@ -52,4 +52,11 @@ class OutboundStream:
 
     def finish(self, text: str) -> tuple[str, str]:
         clean = final_text(text)
-        return self._delta(clean), clean
+        tail = self._delta(clean)
+        if not tail and clean and not clean.startswith(self._shown):
+            # A tool loop shows every round, and its reply is the last one: what was held back
+            # belongs to the whole of what was written, which must end as the reply does.
+            whole = str(sanitize_outbound(self._raw)).rstrip()
+            if whole.endswith(clean.strip()):
+                tail = self._delta(whole)
+        return tail, clean

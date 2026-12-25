@@ -8,7 +8,7 @@ function SubH4({ children, style }: { children?: any; style?: any }){ return <di
 
 /* ============ FINANCE ============ */
 function FinanceMode({ t }){
-  const F = V2.FINANCE;
+  const F: any = V2.FINANCE;
   return (
     <PageSection title={t.finance} meta="Gecko">
       <div className="fin-hero">
@@ -17,6 +17,7 @@ function FinanceMode({ t }){
       <div className="admin-grid">
         <div>
           <SubH4>ACCOUNTS</SubH4>
+          {F.note && <div className="acct-d" role="status">{F.note}</div>}
           {F.accounts.map((a,i)=>(
             <div className="acct-row" key={i}>
               <div><div className="acct-n">{a.name}</div><div className="acct-d">{a.delta}</div></div>

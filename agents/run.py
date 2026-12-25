@@ -31,7 +31,11 @@ setup_logging()
 async def main():
     load_hub_env()                     # once per process: the import above already loaded
     config = JarvisConfig()
+    # H254: a provider key bound to a password manager or vault, as the hub reads it.
+    from agents.core.security.secret_sources import hub as secret_hub
+    await secret_hub.open_leases()
     orch = Orchestrator(config)
+    secret_hub.follow(lambda: orch)
     await orch.load_agents()
     skin = get_active_skin()
     print(
@@ -62,6 +66,8 @@ async def main():
         response = await orch.handle_input(text)
         print(f"\n{response}\n")
     await _flush_embeddings(orch)
+    await _drain_writes(orch)
+    secret_hub.leases.stop()
 
 
 async def _prompt(text: str) -> str | None:
@@ -95,6 +101,16 @@ async def _flush_embeddings(orch, timeout: float = 30.0) -> None:
         await asyncio.wait_for(flush(), timeout=timeout)
     except TimeoutError:
         print("(long-term memory did not finish writing; the last turns may not be remembered)")
+
+
+async def _drain_writes(orch) -> None:
+    """H426: the last messages are on disk before the REPL exits, or it says that some are not."""
+    drain = getattr(orch, "drain_writes", None)
+    if drain is None:
+        return
+    chat = (await drain())["transcript"]
+    if chat.get("abandoned") or chat.get("unsaved_conversations"):
+        print("(the disk did not confirm every chat message; the last ones may be missing from the saved history)")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 /* HUD v2 · PRIMITIVES — icons, glyph, hooks */
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { V2 } from './data';
+import { onOwnerClock, showHour, two } from './clock';
 
 /* ---- line icons (stroke, currentColor) ---- */
 function Icon({ d, size, sw }: { d?: any; size?: any; sw?: any }) {
@@ -60,14 +61,14 @@ function useClock(){
   useEffect(()=>{ const i=setInterval(()=>setT(new Date()),1000); return ()=>clearInterval(i); },[]);
   return t;
 }
-const pad=n=>String(n).padStart(2,'0');
-function fmtTime(d){ return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; }
-function fmtTimeShort(d){ return `${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+function fmtTime(d){ const p = onOwnerClock(d); return `${two(p.hour)}:${two(p.minute)}:${two(p.second)}`; }
+function fmtTimeShort(d){ return showHour(d); }
 function fmtDate(d,lang){
   const days = lang==='ro' ? ['DUM','LUN','MAR','MIE','JOI','VIN','SÂM'] : ['SUN','MON','TUE','WED','THU','FRI','SAT'];
   const mon = lang==='ro' ? ['IAN','FEB','MAR','APR','MAI','IUN','IUL','AUG','SEP','OCT','NOI','DEC']
                           : ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
-  return `${days[d.getDay()]} ${pad(d.getDate())} ${mon[d.getMonth()]} ${d.getFullYear()}`;
+  const p = onOwnerClock(d);
+  return `${days[p.weekday]} ${two(p.day)} ${mon[p.month - 1]} ${p.year}`;
 }
 
 /* Meter — a reading and its bar. The HUD v2 classes (.meter .ml .mt .mf) draw it in

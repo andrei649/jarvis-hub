@@ -66,7 +66,36 @@ Legacy repo-local `data/` is also gitignored. If it contains imports from an exi
 Howard keeps watching it rather than orphaning it, but it is outside the configured data-root
 authority: Nerva does not silently move or erase it and marks export/forget incomplete until the
 owner resolves it. A clean install uses the central data root. Credentials in `settings.db` are
-**Fernet-encrypted at rest**; backups can be written **encrypted** (`.tar.gz.enc`).
+**Fernet-encrypted at rest**; backups are written **encrypted** (`.tar.gz.enc`)
+and do not hold the generated key file that opens them.
+
+A reply to a Telegram chat waits next to its delivery receipt until Telegram confirms it, so that a
+crash or an outage does not lose it. That copy is encrypted whole with the hub's at-rest key. It is
+deleted when the reply arrives, when Telegram refuses it for good, after three tries, with its
+conversation, and after 24 hours (or at the next start, if the hub was off then), and a backup does
+not hold it. Without that key the reply is sent and no copy is kept.
+
+A key or a password that turns up in ordinary text is not kept as written. Where nobody needs it
+again (a conversation, the search index, a trace, a large tool result, a data export) the hub keeps
+`[REDACTED:…]` in its place. Where the text must come back exactly (a command waiting for your
+approval, a job, a note, a room, a board card) that part of it is encrypted with the hub's at-rest
+key, `security/secrets.enc.key` (or the keychain that file names) or `NERVA_SECRET_KEY`. Without that key such a task or job does not
+run, and says so. The lists and cards on the screen show the mask in both cases. The model reads a
+key you type in the turn you type it in; from the next turn on the conversation holds the mask, so
+give a key that is needed later to the secret store instead. What counts as a key: the format of a
+known provider, a value the hub itself holds, or a value that a name or its place marks as one
+(`SERVICE_PASSWORD="…"`, `--api-key …`, `curl -u user:…`, `https://user:…@host`,
+`{"name": "API_KEY", "value": "…"}`), also inside a JSON text.
+
+This finds ordinary ways to write a key, not every way. A password in a sentence that nothing names
+reads as a word. So does one of letters alone after `api key:`, one that looks like code after its
+name (`SERVICE_PASSWORD=settings.password`), and one of fewer than four characters. Without quotes a
+value ends at a space, a quote, `<`, `>` or `|`. Some places show or keep the text as it is: the
+notes and a Workshop board in their editors, a message that waits after Stop (to the person who wrote
+it, in Nerva's own window and terminal), the names in the vault, a room's log page that the owner
+hands to another hub (that hub checks it word for word), the owner's own files and imported archives,
+what the hub wrote on disk of a conversation before December 24, 2026 (the screen and the model get it
+masked), and Nerva Workspace, which has its own store.
 
 ## What can leave the machine — and only when you opt in
 
@@ -81,6 +110,16 @@ agents make zero outbound calls:
 | Message contents | Only via a **channel** you enable | Telegram / Gmail APIs |
 | OSINT queries | Only in **WorldView** flows | The providers you configure |
 | LAN-only data (family/home) | Stays on your **local network** | Pi / homebridge (`LAN`-scoped, never cloud) |
+
+A key you bind to a service in `security.credential_bindings` lets a sandboxed script or a local
+MCP server send requests to that service through the hub. The key goes to that address only, the
+script holds a token instead of it, and each request is a `credential-boundary` row in the network
+monitor.
+
+The websites you refuse (`security.website_blocklist`) are refused to the programs that run the
+agent's commands and code, to hooks, and to local MCP servers as well. Which programs are held, which
+are not, and what a list of refused websites cannot stop is in
+[`EGRESS_INVARIANTS.md`](EGRESS_INVARIANTS.md).
 
 Strict-local agents (`frigga`, `ultron`, `howard`) are **never** forced to make a cloud
 hop. Local-first is enforced, not just promised.
@@ -106,7 +145,7 @@ hop. Local-first is enforced, not just promised.
   their own `retention.ingestion_ttl_days` and default to `0` (keep forever). Retention is globally
   off by default.
 - **Kill-switch** — one engage halts new privileged actions (and, as the kernel syscall lands, quarantines credentials).
-- **Encryption** — secret columns + opt-in encrypted backups.
+- **Encryption** — secret columns and backups. A plain backup is made only with `--plain` (`-Plain` in the PowerShell script), and the hub does not serve one for download.
 
 ## Third parties
 

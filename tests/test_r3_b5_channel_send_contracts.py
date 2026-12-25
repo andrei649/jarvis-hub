@@ -2,14 +2,23 @@ import pytest
 
 from agents.core.automation_contracts import ContractDecision, ContractTemplate, predicate
 from agents.core.channels import manager as manager_mod
+from agents.core.channels.base import ChannelAdapter
+from agents.core.channels.catalog import SHIPPED
 from agents.core.channels.manager import ChannelManager
 
 
-class _FakeTelegram:
-    channel_id = "telegram"
+class _FakeTelegram(ChannelAdapter):
+    descriptor = SHIPPED["telegram"]
 
     def __init__(self):
+        super().__init__("telegram")
         self.sent = []
+
+    async def start(self):
+        self._running = True
+
+    async def stop(self):
+        self._running = False
 
     async def send(self, message, **kwargs):
         self.sent.append((message, kwargs))
@@ -37,7 +46,7 @@ async def test_channel_send_contract_denial_blocks_adapter(monkeypatch):
 
     ok = await manager.send("telegram", "private body", chat_id=99)
 
-    assert ok is False
+    assert bool(ok) is False
     assert adapter.sent == []
 
 
@@ -69,7 +78,7 @@ async def test_channel_send_contract_payload_is_shape_only(monkeypatch):
         token="secret-token",
     )
 
-    assert ok is True
+    assert bool(ok) is True
     assert adapter.sent == [
         ("private body", {"chat_id": 99, "token": "secret-token"}),
     ]

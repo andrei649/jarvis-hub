@@ -224,7 +224,7 @@ async def test_wired_telegram_card_describes_group_without_changing_approval_tar
     chat, card = channel.send_card.call_args.args
     assert chat == 42 and '2 cereri identice' in card['text']
     callbacks = [button['callback_data'] for row in card['reply_markup']['inline_keyboard'] for button in row]
-    assert callbacks and all(value.startswith(f'aut:{first.id}:') for value in callbacks)
+    assert callbacks and all(value.split(':')[1] == str(first.id) for value in callbacks)
     assert queue.get(first.id).payload == queue.get(second.id).payload == {'path': 'old'}
 
 

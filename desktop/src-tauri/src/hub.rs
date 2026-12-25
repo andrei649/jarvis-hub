@@ -314,6 +314,8 @@ impl Owner {
         command
             .arg("serve.py")
             .current_dir(&launch.dir)
+            // The hub reports who started it; it believes this only from its own parent.
+            .env("NERVA_DESKTOP_SHELL_PID", std::process::id().to_string())
             .stdin(Stdio::null())
             .stdout(log)
             .stderr(err_log);

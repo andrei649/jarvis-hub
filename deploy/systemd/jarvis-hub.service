@@ -17,6 +17,10 @@ Description=Jarvis Hub — personal AI cabinet (FastAPI)
 Documentation=https://github.com/andrei649/jarvis-hub
 After=network-online.target
 Wants=network-online.target
+# The same hub under its other name (README.md, "Rename the services"): never both at once,
+# starting one stops the other. In a renamed copy these two lines name jarvis-hub.service.
+Conflicts=nerva.service
+After=nerva.service
 
 [Service]
 # H283: the hub tells systemd when it is ready (sd_notify READY=1, once its port is
@@ -58,6 +62,7 @@ Restart=on-failure
 # open bind without a token, an unguarded channel, a mistyped posture flag), one variable
 # under both the NERVA_ and the JARVIS_ spelling in this unit's environment, or a .env
 # refusal that persists (exit 1 and retried until it has lasted 60 s or three starts).
+# Also the start after five crashes in a row (H082); `systemctl start` tries again.
 RestartPreventExitStatus=78
 RestartSec=5
 

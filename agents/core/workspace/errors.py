@@ -26,6 +26,9 @@ API_PREFIX = "/api/workspace"
 class WorkspaceError(Exception):
     """A user-facing workspace failure: ``code`` (stable), ``message``, ``status``, ``extra``."""
 
+    #: The reason the hub's own audit records when the code alone does not say it; never sent.
+    audit_reason: str = ""
+
     def __init__(self, code: str, message: str = "", status: int = 400, **extra: Any) -> None:
         self.code = code
         self.message = message or code.replace("_", " ")
@@ -87,10 +90,12 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
 
     The first failing location names the ``field`` (``limit``, ``user_id`` …) and its
     ``reason`` uses the same words as the body validators of ``http.py``, so the UI
-    handles both alike; elsewhere FastAPI's default handler answers unchanged.
+    handles both alike. Elsewhere FastAPI's default handler answers, without ``input``: what
+    was sent to a key's route may be the key (H272), and a missing field echoes the whole body.
     """
     if not is_workspace_path(request):
-        return await request_validation_exception_handler(request, exc)
+        told = [{key: value for key, value in error.items() if key != "input"} for error in exc.errors()]
+        return await request_validation_exception_handler(request, RequestValidationError(told))
     errors = exc.errors()
     field = ""
     reason = "invalid"

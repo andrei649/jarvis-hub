@@ -41,6 +41,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from agents.core.security.store_seal import open_text, seal_text
+
 from . import local_providers as lp
 from . import provider_store as providers
 
@@ -73,7 +75,7 @@ def _records_path() -> Path:
 
 def _load_records() -> dict[str, dict]:
     try:
-        raw = json.loads(_records_path().read_text(encoding="utf-8"))
+        raw = json.loads(open_text(_records_path().read_text(encoding="utf-8")))
     except (OSError, ValueError):
         return {}
     return {str(k): v for k, v in raw.items() if isinstance(v, dict)} if isinstance(raw, dict) else {}
@@ -85,7 +87,7 @@ def _save_records(records: dict[str, dict]) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(records, fh, ensure_ascii=False)
+        fh.write(seal_text(json.dumps(records, ensure_ascii=False)))      # H495
     os.replace(tmp, path)
 
 

@@ -284,7 +284,7 @@ def test_clear_pending_endpoint_clears_and_audits(monkeypatch, tmp_path, enabled
     assert r.status_code == 200 and r.json() == {"ok": True, "cleared": 2, "audited": True}
     summary = client.get("/api/channels/pairing", headers=hdr).json()["summary"]
     assert summary["pending"] == 0 and summary["allowed"] == 1
-    rows = _pairing_rows(events)
+    rows = [row for row in _pairing_rows(events) if row.action_taken != "pairing_approve"]      # H201
     assert len(rows) == 1
     assert rows[0].action_taken == "pairing_clear_pending"
     assert rows[0].event_type.value == "settings_change"

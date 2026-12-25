@@ -53,11 +53,30 @@ starting a successor in a new console and exiting; the successor waits for the o
 process to be gone (at most `JARVIS_RESTART_PREDECESSOR_WAIT_SECONDS`, default 60) before
 it applies the restore.
 
+## Rename the service
+
+The service is called `JarvisHub`. Nothing requires another name, and an update never renames it.
+If you want `Nerva`, remove the old service first and install it again **with the same options**
+(`-DataRoot`, `-Port`, `-BindHost`), so the hub finds its data:
+
+```powershell
+nssm get JarvisHub AppEnvironmentExtra      # note what you set; the script sets only its own five
+.\deploy\windows\install-service.ps1 -Uninstall -ServiceName JarvisHub
+.\deploy\windows\install-service.ps1 -ServiceName Nerva -InstallRoot C:\jarvis-hub -DataRoot C:\ProgramData\jarvis-hub
+```
+
+The script refuses to install one of these two names while a service with the other exists: two hub
+services can start two hubs on one data folder. `nerva status` and `nerva service show` recognise both
+names. Neither they nor the script look for a service under a name of your own choice.
+
 ## Uninstall
 
 ```powershell
-.\deploy\windows\install-service.ps1 -Uninstall
+.\deploy\windows\install-service.ps1 -Uninstall      # the one that is installed, JarvisHub or Nerva
 ```
+
+With both installed it refuses and asks for `-ServiceName`. A service under a name of your own
+needs `-ServiceName` too.
 
 ## Health check
 

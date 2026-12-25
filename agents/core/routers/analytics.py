@@ -2,7 +2,8 @@
 
 Covers the observability read surface across four address spaces:
 
-* `/api/analytics/*` — per-agent LLM usage + cost summary (H7.10), model-tier
+* `/api/analytics/*` — per-agent LLM usage + cost summary (H7.10), the usage insights of a
+  period (H417), model-tier
   classification, and the on-device-vs-cloud locality counter-metric (MOONSHOT §6).
 * `/api/cost` — estimated $ cost per agent + per day off the tracer (H10.24).
 * `/api/traces/*` — the H9.2 Trace Explorer (list / get / clear) over the
@@ -16,13 +17,16 @@ web-module globals. The cost/model-tier handlers are pure leaf calls into
 """
 
 import asyncio
+import contextlib
 import json as _json
+import sqlite3
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
 from agents.core.app_state import get_orch
-from agents.core.routers._deps import admin_guard, user_guard
+from agents.core.routers._deps import admin_guard, refused_to_guests, user_guard
+from agents.core.session_access import without_words
 from agents.core.web_helpers import error_json, nocache_json, safe_reflect
 
 router = APIRouter(tags=["observe"])
@@ -109,6 +113,21 @@ async def get_session_usage(session_id: str = Query("default", min_length=1, max
     return nocache_json({"session_id": session_id, "found": row is not None, "usage": row})
 
 
+@router.get("/api/analytics/insights", dependencies=[Depends(admin_guard)])
+async def get_usage_insights(days: int = Query(30, ge=1, le=365)):
+    """H417 — what the hub measured over the last ``days`` UTC days: calls, tokens and
+    estimated cost by day and model, chats and messages, which tools replies called and in
+    which order, the hours and weekdays messages came in, how agents' runs went, the skills
+    used and what was learned (``observability/usage_insights.py``). Read-only, no model.
+    ``missing`` names a store that could not be read; its part is null, never a zero."""
+    from agents.core.observability.usage_insights import insights
+
+    orch = get_orch()
+    if not orch:
+        return nocache_json({"error": "not initialized"}, status_code=503)
+    return nocache_json(await insights(orch, days))
+
+
 @router.get("/api/analytics/model-tiers")
 async def get_model_tiers():
     """Return per-agent model tier classification and usage summary."""
@@ -118,6 +137,10 @@ async def get_model_tiers():
 
     def classify_tier(model: str) -> str:
         m = (model or "").lower()
+        if m.startswith("custom:"):
+            # The meter names a named endpoint as "custom:<key>/<model>"; the key is the
+            # owner's word for a machine and says nothing about the model.
+            m = m.partition("/")[2]
         if not m or m == cost_tracker.UNPRICED_MODEL:
             # The router could not name what ran. It is not a tier — putting it in
             # "standard" would claim a mid-priced cloud turn we never measured, which
@@ -251,6 +274,8 @@ async def metrics_capabilities():
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
     from agents.core.observability.capability_registry import snapshot
+    from agents.core.plugins.honesty import check_bridges
+    await check_bridges(orch)
     # Keep static H296 schemas; connected tool descriptions still need the user guard.
     return nocache_json(snapshot(orch, live_schemas=False))
 
@@ -266,6 +291,8 @@ async def capabilities():
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
     from agents.core.observability.capability_registry import snapshot
+    from agents.core.plugins.honesty import check_bridges
+    await check_bridges(orch)
     return nocache_json(snapshot(orch))
 
 
@@ -327,9 +354,17 @@ async def metrics_kernel():
     In-memory observability (resets on restart; the IntentLog audit chain is the durable
     record). Owner-authenticated because denial reasons may contain private scopes.
     Empty until `JARVIS_ACTION_KERNEL` is on and
-    actions are actually mediated — no orchestrator dependency (a module-level meter)."""
+    actions are actually mediated — no orchestrator dependency (a module-level meter).
+    `evidence` is what outlives a restart: the days in a row that count towards making the
+    kernel the default, or null before both of its switches were on once."""
     from agents.core.kernel.metrics import KERNEL_METRICS
-    return nocache_json(KERNEL_METRICS.snapshot())
+
+    evidence, report = KERNEL_METRICS.evidence, None
+    if evidence is not None:
+        with contextlib.suppress(OSError, sqlite3.Error):  # the hub's log already names the damaged file
+            report = await asyncio.to_thread(evidence.report)
+    kept = {key: report[key] for key in ("needed", "run", "since", "unreviewed", "ready")} if report else None
+    return nocache_json({**KERNEL_METRICS.snapshot(), "evidence": kept})
 
 
 @router.get("/api/reflection/status", dependencies=[Depends(user_guard)])
@@ -338,12 +373,16 @@ async def reflection_status():
     orch = get_orch()
     if not orch or not hasattr(orch, "reflector") or not orch.reflector:
         return nocache_json({"enabled": False, "last_run": None, "last_result": None})
-    return nocache_json(orch.reflector.status())
+    return nocache_json(without_words(orch.reflector.status(), "lessons"))
 
 
 @router.post("/api/reflection/run", dependencies=[Depends(user_guard)])
 async def reflection_run():
-    """Trigger nightly reflection manually (H5.15)."""
+    """Trigger nightly reflection manually (H5.15). It reads the conversation the owner is on,
+    so somebody kept apart from the owner cannot start it (H435)."""
+    refused = refused_to_guests("a reflection reads the owner's conversation")
+    if refused is not None:
+        return refused
     orch = get_orch()
     if not orch or not hasattr(orch, "reflector") or not orch.reflector:
         return nocache_json({"ok": False, "error": "reflector not initialized"})
@@ -369,12 +408,14 @@ async def list_traces(limit: int = Query(50, ge=1, le=200)):
     if tracer is None:
         return nocache_json({"traces": [], "error": "tracer not available"})
     limit = max(1, min(limit, 500))
-    return nocache_json({"traces": tracer.list(limit)})
+    return nocache_json({"traces": [without_words(trace) for trace in tracer.list(limit)]})
 
 
 @router.get("/api/cost", dependencies=[Depends(user_guard)])
 async def cost_breakdown():
-    """H10.24 — estimated $ cost per agent and per day (local models = $0)."""
+    """H10.24 — $ cost per agent and per day over the retained traces, as the cost meter
+    priced each turn (local models = $0). ``unpriced_calls`` counts the model calls these
+    dollars do not cover, because no price is known for them."""
     orch = get_orch()
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
@@ -402,7 +443,7 @@ async def get_trace(trace_id: str):
     item = tracer.get(trace_id)
     if item is None:
         return nocache_json({"error": f"trace '{safe_reflect(trace_id)}' not found"}, status_code=404)
-    return nocache_json(item)
+    return nocache_json(without_words(item))
 
 
 @router.post("/api/traces/clear", dependencies=[Depends(admin_guard)])

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 
-import { apiFetchOnce, getAdminToken } from './api/client';
-import { appUrl } from './base-path';
+import { apiFetchOnce } from './api/client';
+import { openOwnerSocket } from './api/owner-socket';
 
 type RuntimeStatus = {
   enabled: boolean;
@@ -117,49 +117,41 @@ export function HermesRuntimePanel() {
     if (!status?.ready || typeof WebSocket === 'undefined') return;
     let disposed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-    const endpoint = new URL(appUrl('/api/hermes/ws'), window.location.href);
-    endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
-    const token = getAdminToken();
-    const protocols = [PROTOCOL];
-    if (token && /^[A-Za-z0-9._~-]{1,4096}$/.test(token)) protocols.push(`nerva-admin.${token}`);
-    let ws: WebSocket;
-    try { ws = new WebSocket(endpoint.toString(), protocols); }
-    catch {
-      setStreamState('connection failed');
-      return;
-    }
-    setSocket(ws);
+    const again = () => { reconnectTimer = setTimeout(() => setStreamRetry((value) => value + 1), 3000); };
     setStreamState('connecting');
-    ws.onopen = () => setStreamState('live');
-    ws.onmessage = (message) => {
-      try {
-        const frame: unknown = JSON.parse(String(message.data));
-        if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return;
-        const typed = frame as Frame;
-        setEvents((previous) => [...previous, typed].slice(-MAX_LOG));
-        if ('method' in typed && (typeof typed.id === 'string' || typeof typed.id === 'number')) {
-          setRequests((previous) => {
-            const repeated = previous.some((item) => item.id === typed.id
-              && item.generation === typed.generation);
-            return repeated ? previous : [...previous, typed as ServerRequest].slice(-MAX_LOG);
-          });
-        }
-      } catch { /* malformed event is not presented as a real Hermes event */ }
-    };
-    ws.onerror = () => {
-      setStreamState('connection failed');
-      ws.close();
-    };
-    ws.onclose = () => {
-      setSocket(null);
-      setStreamState('disconnected');
-      if (!disposed) reconnectTimer = setTimeout(() => setStreamRetry((value) => value + 1), 3000);
-    };
+    const close = openOwnerSocket('/api/hermes/ws', '/api/hermes/ws/ticket', '', PROTOCOL, (ws) => {
+      setSocket(ws);
+      ws.onopen = () => setStreamState('live');
+      ws.onmessage = (message) => {
+        try {
+          const frame: unknown = JSON.parse(String(message.data));
+          if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return;
+          const typed = frame as Frame;
+          setEvents((previous) => [...previous, typed].slice(-MAX_LOG));
+          if ('method' in typed && (typeof typed.id === 'string' || typeof typed.id === 'number')) {
+            setRequests((previous) => {
+              const repeated = previous.some((item) => item.id === typed.id
+                && item.generation === typed.generation);
+              return repeated ? previous : [...previous, typed as ServerRequest].slice(-MAX_LOG);
+            });
+          }
+        } catch { /* malformed event is not presented as a real Hermes event */ }
+      };
+      ws.onerror = () => {
+        setStreamState('connection failed');
+        ws.close();
+      };
+      ws.onclose = () => {
+        if (disposed) return;
+        setSocket(null);
+        setStreamState('disconnected');
+        again();
+      };
+    }, () => { setStreamState('connection failed'); again(); });
     return () => {
       disposed = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
-      ws.onclose = null;
-      ws.close();
+      close();
       setSocket(null);
     };
   }, [status?.ready, streamRetry]);

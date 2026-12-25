@@ -8,8 +8,8 @@ import concurrent.futures
 from pathlib import Path
 from typing import Any
 
-from agents.core.env_config import resolve_spellings
-from agents.core.paths import data_path
+from agents.core.env_alias import normalized
+from agents.core.paths import data_root
 from agents.core.skills.importer import (
     CODEX_MIGRATION_MAPPING,
     MIGRATION_SOURCES,
@@ -19,7 +19,11 @@ from agents.core.skills.importer import (
     rescan_imported,
 )
 
-_SECTIONS = ("skills", "persona", "memory", "tokens")
+_SECTIONS = ("skills", "persona", "memory", "tokens", "mcp", "schedules")
+_DEFAULT_ONLY = "skills,persona,memory"          # the others are brought over only when --only names them
+_ONLY_HELP = (f"comma list: {','.join(_SECTIONS)} (default {_DEFAULT_ONLY}: tokens, MCP servers and schedules are "
+              "brought over only when named; the last two switched off and with the hub stopped, schedules only from "
+              "Hermes)")
 
 
 def _load_import_module():
@@ -30,18 +34,15 @@ def _load_import_module():
 
 
 def _data_root_for(ctx) -> Path:
-    env = getattr(ctx, "environ", None) or {}
-    value, _ = resolve_spellings(env, "JARVIS_HOME")
-    val = str(value or "").strip()
-    if val:
-        return Path(val).expanduser()
-    return data_path()
+    """The selected profile's own folder, as the command's environment names it."""
+    return data_root(normalized(ctx.environ))
 
 
 def register_parser(verbs):
     imp = verbs.add_parser(
         "import",
-        help="migrate skills, persona, memory and tokens from Hermes, OpenClaw, Claude Code or Codex (offline)",
+        help="migrate skills, persona, memory and, when named, tokens, MCP servers and schedules from Hermes, "
+             "OpenClaw, Claude Code or Codex (offline)",
     )
     ops = imp.add_subparsers(dest="operation", required=True)
 
@@ -73,14 +74,15 @@ def register_parser(verbs):
     plan_p = ops.add_parser("plan", help="dry-run migration plan (writes nothing)")
     plan_p.add_argument("--from", dest="source", default="all", choices=(*MIGRATION_SOURCES, "all"))
     plan_p.add_argument("--home", default=None, help="home directory holding the installs (default ~)")
-    plan_p.add_argument("--only", default=",".join(_SECTIONS), help="comma list: skills,persona,memory,tokens")
+    plan_p.add_argument("--only", default=_DEFAULT_ONLY, help=_ONLY_HELP)
     plan_p.add_argument("--skills-dir", default=None)
+    plan_p.add_argument("--overwrite-tokens", action="store_true", help="plan an apply with the same option")
     plan_p.add_argument("--json", action="store_true")
 
     apply_p = ops.add_parser("apply", help="apply governed migration (quarantined skills, queued memory)")
     apply_p.add_argument("--from", dest="source", default="all", choices=(*MIGRATION_SOURCES, "all"))
     apply_p.add_argument("--home", default=None, help="home directory holding the installs (default ~)")
-    apply_p.add_argument("--only", default=",".join(_SECTIONS), help="comma list: skills,persona,memory,tokens")
+    apply_p.add_argument("--only", default=_DEFAULT_ONLY, help=_ONLY_HELP)
     apply_p.add_argument("--skills-dir", default=None)
     apply_p.add_argument("--overwrite-tokens", action="store_true")
     apply_p.add_argument("--update", action="store_true", help="re-import changed skills into quarantine")
@@ -110,10 +112,22 @@ async def _run_migration(ns: argparse.Namespace, ctx, *, apply: bool) -> int:
     if unknown:
         ctx.err.write(f"unknown sections: {', '.join(sorted(unknown))}\n")
         return 2
+    if getattr(ns, "overwrite_tokens", False) and (refused := ni.overwrite_needs_tokens(sections)):
+        ctx.err.write(refused + "\n")
+        return 2
 
+    data_root = _data_root_for(ctx)
+    try:
+        with ni.import_inactive.exclusive(data_root, sections if apply else ()):
+            return await _migrate(ns, ctx, ni, sections, data_root, apply=apply)
+    except ni.import_inactive.Refused as exc:
+        ctx.err.write(f"import refused: {exc}\n")
+        return 1
+
+
+async def _migrate(ns: argparse.Namespace, ctx, ni, sections: tuple[str, ...], data_root: Path, *, apply: bool) -> int:
     home = Path(ns.home) if ns.home else None
     detected = detect_sources(home, None if ns.source == "all" else ns.source)
-    data_root = _data_root_for(ctx)
     skills_dir = Path(ns.skills_dir) if ns.skills_dir else (data_root / "skills")
     if "skills" in sections:
         in_scope = MIGRATION_SOURCES if ns.source == "all" else (ns.source,)
@@ -128,14 +142,16 @@ async def _run_migration(ns: argparse.Namespace, ctx, *, apply: bool) -> int:
     secret_store = None
     pending_store = None
     revoker = None
-    if apply:
-        pending_store = ni.PendingMemoryStore(data_root / "imports" / "imports.db")
-        if "tokens" in sections:
-            from agents.core.secrets import SecretStore
+    if "memory" in sections:
+        pending_store = (ni.PendingMemoryStore if apply else ni.ImportedMemoryView)(data_root / "imports" / "imports.db")
+    if "tokens" in sections:
+        from agents.core.secrets import SecretStore
 
-            secret_store = SecretStore(path=data_root / "secrets.enc")
-        if getattr(ns, "update", False) and "skills" in sections:
-            revoker = ni._approval_revoker()
+        stored = data_root / "security" / "secrets.enc"     # the one the hub reads
+        if apply or stored.exists():                        # a store that is opened is also made, and a plan makes nothing
+            secret_store = SecretStore(path=stored)
+    if apply and getattr(ns, "update", False) and "skills" in sections:
+        revoker = ni._approval_revoker()
 
     reports: list[dict[str, Any]] = []
     for src in detected:
@@ -151,20 +167,27 @@ async def _run_migration(ns: argparse.Namespace, ctx, *, apply: bool) -> int:
             update_skills=bool(getattr(ns, "update", False)),
             skill_backup_dir=(data_root / "imports" / "skill_backups") if apply else None,
             approval_revoker=revoker,
+            data_root=data_root,
         )
         reports.append(await (runner.apply() if apply else runner.plan()))
 
+    code = 1 if ni.import_inactive.failed(reports) else 0
     if getattr(ns, "json", False):
         ctx.dump(reports)
-        return 0
+        return code
     for report in reports:
         mode = "APPLIED" if apply else "DRY RUN"
         ctx.say(f"→ {report['source']['source']} at {report['source']['root']} [{mode}]")
+        ctx.say(f"  into {report['destination']}")
         for section in sections:
             ctx.say(ni._summary_line(section, report["sections"].get(section)))
+    for line in (*ni.memory_lines(reports), *ni.import_inactive.report_lines(reports)):
+        ctx.say(line)
+    for line in filter(None, (ni.tokens_left_line(reports), ni.import_inactive.left_line(reports))):
+        ctx.say(line)
     if not apply:
         ctx.say("  (nothing written — run `nerva import apply` to execute)")
-    return 0
+    return code
 
 
 def run(ns: argparse.Namespace, ctx) -> int:
@@ -347,6 +370,8 @@ def run(ns: argparse.Namespace, ctx) -> int:
             if rep.get("archive_dir"):
                 ctx.say(f"  archived backup: {rep['archive_dir']}")
         if dry:
+            if line := ni.cleanup_token_line(reports):
+                ctx.say(line)
             ctx.say("  (dry-run only — re-run with `--apply --confirm` to archive & remove)")
         return 0 if all(rep["ok"] for rep in reports) else 1
 

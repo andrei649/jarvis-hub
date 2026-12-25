@@ -13,11 +13,18 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..log_safe import log_safe
-from .base import LLMBackend, ThinkingStreamFilter, _emit, cloud_cap
+from .base import CONTENT_REFUSED_REPLY, LLMBackend, ThinkingStreamFilter, _emit, cloud_cap
 from .data_handling import DataHandlingRefused
 from .direct_transport import require_direct_async_transport
 from .egress import llm_async_client
-from .provider_errors import note_provider_failure
+from .provider_errors import (
+    ProviderSaidNo,
+    declined,
+    note_provider_failure,
+    raise_for_stream_end,
+    raise_if_reported,
+    read_error_head,
+)
 from .provider_request import (
     apply_profile_request,
     compatible_parameters,
@@ -43,6 +50,7 @@ from .request_context import (
 )
 from .tool_dialects import compatible_usage
 from .tool_protocol import ToolSpec, ToolTurn, parse_openai_tool_calls
+from .tool_stream import ChatTurn, LiveText, read_turn
 from .usage_context import report_text_usage
 from .vision_deepinfra import DEEPINFRA_VISION_BASE
 from .vision_openrouter import _validated_base
@@ -73,9 +81,11 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
     """One physical DeepInfra identity; no OpenRouter routing object or key."""
 
     supports_tools = True
+    streams_tool_turns = True
 
     def __init__(self, api_key: str, base_url: str = DEEPINFRA_VISION_BASE,
-                 client=None, *, profile=None, model=None, reasoning_effort="", effort_declarations=None) -> None:
+                 client=None, *, profile=None, model=None, reasoning_effort="", effort_declarations=None,
+                 auth_pool=None) -> None:
         from .providers.selected_runtime import current_construction
         selected = current_construction()
         base = str(base_url).rstrip('/') if selected is not None else validated_main_base(base_url)
@@ -92,7 +102,10 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
                 raise ValueError("profile destination differs from DeepInfra adapter")
             if client is not None:
                 raise ValueError("admitted DeepInfra client injection is unavailable")
+        if auth_pool is not None and isinstance(self.profile, AdmittedProviderProfile):
+            raise ValueError("a key pool is for a built-in provider only")
         self.api_key = api_key
+        self.auth_pool = auth_pool          # H372: a key DeepInfra refuses is followed by the next
         self.base_url = base
         self.reasoning_effort = reasoning_effort
         self.client = (native_admitted_client(self.profile, api_key,
@@ -137,6 +150,15 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
             raise DataHandlingRefused("DeepInfra physical request changed")
 
 
+    def _pooled(self, expected: dict):
+        """The pool's keys for one request; the physical check expects each send's own key."""
+        if self.auth_pool is None:
+            return None
+        from .key_pools import PoolAuth
+
+        return PoolAuth(self.auth_pool, "deepinfra", affinity=current_session(),
+                        on_key=lambda header: expected.update(authorization=header))
+
     def _shape(self, payload: dict, *, profile=None) -> dict:
         profile = profile or self.profile
         payload["messages"] = prepare_profile_messages(profile, payload["messages"])
@@ -163,7 +185,7 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
             reasoning_config=config, session_id=current_session() or None,
         )
 
-    async def _send(self, payload: dict) -> dict:
+    async def _send(self, payload: dict, live: LiveText | None = None) -> dict:
         url = (self.base_url if isinstance(self.profile, AdmittedProviderProfile)
                else validated_main_base(self.base_url)) + "/chat/completions"
         if not isinstance(self.profile, AdmittedProviderProfile):
@@ -176,21 +198,27 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
         shaped = self._shape(payload, profile=profile)
         expected = {"url": url, "authorization": f"Bearer {self.api_key}",
                     "body": json.loads(json.dumps(shaped))}
+        headers = profile_headers(profile, {"Content-Type": "application/json",
+                                            "Authorization": expected["authorization"]})
         token = _expected_request.set(expected)
         try:
-            response = await native_post(self.profile, profile, self.client,
-                "/chat/completions", json=shaped,
-
-                headers=profile_headers(profile, {"Content-Type": "application/json",
-                                                      "Authorization": expected["authorization"]}),
-
-            )
+            if live is not None:
+                async with native_stream(self.profile, profile, self.client, "POST", "/chat/completions",
+                                         json=shaped, headers=headers, auth=self._pooled(expected)) as response:
+                    data = await read_turn(response, ChatTurn(), live.feed)
+                size = len(json.dumps(data, ensure_ascii=False).encode("utf-8", "replace"))
+            else:
+                response = await native_post(self.profile, profile, self.client, "/chat/completions",
+                                             json=shaped, headers=headers, auth=self._pooled(expected))
+                response.raise_for_status()
+                data, size = None, len(response.content)
         finally:
             _expected_request.reset(token)
-        response.raise_for_status()
-        if len(response.content) > 512_000:
+        if size > 512_000:
             raise ValueError("DeepInfra response too large")
-        data = response.json()
+        if data is None:
+            data = response.json()
+        raise_if_reported(data)
         if type(data) is not dict or type(data.get("choices")) is not list or not data["choices"]:
             raise ValueError("invalid DeepInfra response")
         return data
@@ -212,7 +240,9 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
                 raise ValueError("invalid DeepInfra answer")
             report_text_usage(compatible_usage(data))
             # H393: a reply cut at the output cap that is a repetition loop is dropped.
-            return self._finalize_cloud(content, choice.get("finish_reason"), model)
+            return self._or_refused(
+                self._finalize_cloud(content, choice.get("finish_reason"), model), choice.get("finish_reason"),
+                "deepinfra", model, refused=choice["message"].get("refusal"))
         except Exception as exc:
             logger.warning("DeepInfra main request failed: %s", log_safe(exc, 200))
             note_provider_failure("deepinfra", model, exc)
@@ -255,12 +285,13 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
             try:
                 async with asyncio.timeout(120):
                     async with native_stream(self.profile, profile, self.client,
-                        "POST", "/chat/completions", json=shaped,
+                        "POST", "/chat/completions", json=shaped, auth=self._pooled(expected),
 
                         headers=profile_headers(profile, {"Content-Type": "application/json",
                                                               "Authorization": expected["authorization"]}),
 
                     ) as response:
+                        await read_error_head(response)
                         response.raise_for_status()
                         if "text/event-stream" not in response.headers.get("content-type", ""):
                             raise ValueError("invalid DeepInfra stream type")
@@ -287,6 +318,7 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
                                     completed = True
                                     break
                                 frame = json.loads(content)
+                                raise_if_reported(frame)
                                 if not isinstance(frame, dict) or frame.get("error") or frame.get("refusal"):
                                     raise ValueError("invalid DeepInfra stream event")
                                 if "usage" in frame:
@@ -300,8 +332,10 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
                                 if choice.get("finish_reason"):
                                     finish = choice["finish_reason"]
                                 delta = choice.get("delta") or {}
-                                if not isinstance(delta, dict) or delta.get("refusal"):
+                                if not isinstance(delta, dict):
                                     raise ValueError("invalid DeepInfra stream delta")
+                                if delta.get("refusal"):
+                                    raise ProviderSaidNo(kind="content_policy")
                                 part = delta.get("content") or ""
                                 if not isinstance(part, str):
                                     raise ValueError("invalid DeepInfra stream content")
@@ -312,6 +346,7 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
                                         await _emit(on_token, rg.feed(safe))
                             if completed:
                                 break
+                        raise_for_stream_end(completed, finish)
                         if not completed or finish not in {"stop", "length"}:
                             raise ValueError("incomplete DeepInfra stream")
             finally:
@@ -325,35 +360,44 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
                 report_text_usage(usage)
             answer = self._finalize_cloud(emitted, finish, model)
             if on_token is not None:   # H393: withheld text reaches the bubble iff kept
-                await _emit(on_token, rg.release(answer))
+                await _emit(on_token, rg.release(self._shown(answer)))
             return answer
         except Exception as exc:
             logger.warning("DeepInfra stream failed: %s", log_safe(exc, 200))
             note_provider_failure("deepinfra", model, exc)
-            return _FAILURE
+            return CONTENT_REFUSED_REPLY if declined(exc) and not emitted else _FAILURE
 
     async def generate_tool_turn(
         self, model: str, messages: list[dict[str, Any]], tools: list[ToolSpec],
         max_tokens: int = 1024, temperature: float = 0.7,
+        on_token: Callable[[str], None] | None = None,
     ) -> ToolTurn:
+        live = LiveText(on_token) if on_token is not None else None
         payload: dict[str, Any] = {
             "model": model, "messages": messages,
             "max_tokens": cloud_cap(max_tokens), "temperature": temperature,
-            "stream": False,
+            "stream": live is not None,
         }
+        if live is not None:
+            payload["stream_options"] = {"include_usage": True}
         if tools:
             payload["tools"] = [tool.as_openai() for tool in tools]
             payload["tool_choice"] = "auto"
         try:
-            data = await self._send(payload)
+            data = await self._send(payload, live)
             choice = data["choices"][0]
             message = choice.get("message") or {}
             content = message.get("content", "") or ""
             if not isinstance(content, str):
                 raise ValueError("invalid DeepInfra answer")
+            calls = parse_openai_tool_calls(message.get("tool_calls") or [])
+            content = self._finalize_cloud(content, choice.get("finish_reason"), model, calls=bool(calls))
+            if live is not None:
+                await live.settle(content)
             return ToolTurn(
-                content=self._finalize_cloud(content, choice.get("finish_reason"), model),
-                tool_calls=parse_openai_tool_calls(message.get("tool_calls") or []),
+                content=content if calls else self._or_refused(
+                    content, choice.get("finish_reason"), "deepinfra", model, refused=message.get("refusal")),
+                tool_calls=calls,
                 finish_reason=choice.get("finish_reason"),
                 usage=compatible_usage(data),
             )

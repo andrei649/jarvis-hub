@@ -36,7 +36,9 @@
       is stated as STATIC text about the route — never as a field of the response, which
       carries only {name, version, author, description}.
 
-   4. install-zip answers a bare {"ok": true}. No name, no version, no path, no count.
+   4. install-zip answers {"ok": true} and, when the package scan (H332) found anything,
+      `scan` with its findings; `quarantined` when the package waits for the owner's review.
+      A 403 with reason scan_dangerous carries the same `scan`. No name, no version, no path, no count.
       The destination folder is derived INSIDE the zip (first "# " heading of SKILL.md,
       marketplace.py:673-692) and is not reported, so this panel never prints a
       destination and never says "installed <skill>". The only honest evidence of what
@@ -93,14 +95,22 @@
       before posting (gap.tsx:2007 idiom) because b64decode(validate=False) would corrupt
       it into a 500 rather than reject it. No size limit is claimed: the backend has none.
 
+   10. H647 — a chosen file is read by the hub before it can be installed (zip-preview, which
+      places nothing): its name, the files that would change and what it may do or needs. The
+      button waits for that answer; a preview that fails is said and leaves the button to the
+      install route's own refusals.
+
    All three writes are admin tier (actA → X-Admin-Token); /skills is read at user tier. */
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useApi, mono, note, asLive, Card, State, Row, Tag, Btn, actA, inpS, Json } from '../panel-kit';
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { LABEL, IDENT } from '../theme/type';
+import { PackageScan, PackageScanHistory, scanBlocks } from './package-scan';
+import { SkillAsks } from './skill-asks';
 
 const PUBLISH_PATH = '/api/skills/marketplace/publish';
 const INSTALL_ZIP_PATH = '/api/skills/marketplace/install-zip';
+const ZIP_PREVIEW_PATH = '/api/skills/marketplace/zip-preview';
 const UNINSTALL_PATH = '/api/skills/marketplace/uninstall';
 
 /* The refusal string, straight off the wire. `error` covers the three handlers,
@@ -151,6 +161,8 @@ export function MarketplaceAdminPanel() {
   const [fileName, setFileName] = useState('');
   const [bytes, setBytes] = useState(0);
   const [zipBusy, setZipBusy] = useState(false);
+  const [look, setLook] = useState(null);        // the preview, {error}, or null while it is read
+  const chosen = useRef(0);
   const [zip, setZip] = useState(null);          // {ok, raw} | {ok:false, msg, status}
   const [before, setBefore] = useState(null);    // Set<string> captured just before the POST
 
@@ -172,7 +184,8 @@ export function MarketplaceAdminPanel() {
   /* ── install-zip ─────────────────────────────────────────────────────── */
   const onFile = (ev) => {
     const f = ev && ev.target && ev.target.files && ev.target.files[0];
-    setZip(null); setBefore(null);
+    const mine = ++chosen.current;
+    setZip(null); setBefore(null); setLook(null);
     if (!f) { setB64(''); setFileName(''); setBytes(0); return; }
     const reader = new FileReader();
     reader.onload = () => {
@@ -180,9 +193,13 @@ export function MarketplaceAdminPanel() {
       /* Strip "data:application/zip;base64," — b64decode(validate=False) silently
          discards the alphabet-foreign characters and then dies on the padding, so an
          unstripped prefix reads as a 500, not as a clean rejection. */
-      setB64(res.slice(res.indexOf(',') + 1));
+      const data = res.slice(res.indexOf(',') + 1);
+      setB64(data);
       setFileName(f.name || 'package.zip');
       setBytes(Number(f.size) || 0);
+      actA(ZIP_PREVIEW_PATH, { zip_base64: data },
+        (r) => { if (mine === chosen.current) setLook(r || { error: 'no answer' }); },
+        (err) => { if (mine === chosen.current) setLook({ error: why(err) }); });
     };
     reader.readAsDataURL(f);
   };
@@ -192,7 +209,7 @@ export function MarketplaceAdminPanel() {
     setBefore(new Set(names));
     actA(INSTALL_ZIP_PATH, { zip_base64: b64 },
       (r) => { setZip({ ok: !!(r && (r as any).ok === true), raw: r }); setZipBusy(false); reload(); },
-      (err) => { setZip({ ok: false, msg: why(err), status: err && err.status }); setZipBusy(false); });
+      (err) => { setZip({ ok: false, msg: why(err), status: err && err.status, scan: err && err.body && err.body.scan }); setZipBusy(false); });
   };
   const appeared = (zip && (zip as any).ok && before) ? names.filter((n) => !(before as any).has(n)) : [];
 
@@ -269,13 +286,22 @@ export function MarketplaceAdminPanel() {
       <H>INSTALL PACKAGE (.zip) · <span style={IDENT}>POST {INSTALL_ZIP_PATH}</span></H>
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
         <input type="file" accept=".zip,application/zip" aria-label="skill package zip" onChange={onFile} style={{ ...note, fontSize: 'var(--n-fs-meta)' }} />
-        <button className="tool-btn" disabled={zipBusy || !b64} onClick={install}>
+        <button className="tool-btn" disabled={zipBusy || !b64 || !look || scanBlocks((look as any).scan)} onClick={install}>
           {zipBusy ? 'installing…' : 'install package'}
         </button>
       </div>
       <Note>{b64 ? `loaded · ${fileName} · ${bytes} B` : 'pick a .zip skill package'} — the whole file is sent
         base64-encoded in one JSON body; neither this panel nor the backend enforces a size limit.</Note>
+      {b64 && !look && <Amber>reading the package…</Amber>}
+      {look && (look as any).error && <Amber>this package could not be read before installing: {(look as any).error}</Amber>}
+      {look && !(look as any).error && !zip && <div aria-label="what this package would install">
+        <Note><b>{(look as any).name}</b> · {(look as any).installed ? 'replaces the installed files' : 'not installed yet'} · {['added', 'changed', 'removed']
+          .map((kind) => `${kind}: ${((look as any)[kind] || []).join(', ') || '—'}`).join(' · ')}</Note>
+        <PackageScan scan={(look as any).scan} />
+        <SkillAsks asks={(look as any).privileges} added={(look as any).added_privileges} changedCode={(look as any).changed_code || []} update={!!(look as any).installed} />
+      </div>}
       {zip && (zip as any).ok === false && (zip as any).msg && <Fail msg={(zip as any).msg} status={(zip as any).status} />}
+      {zip && <PackageScan scan={(zip as any).ok ? (zip as any).raw?.scan : (zip as any).scan} installed={!!(zip as any).ok} />}
       {zip && (zip as any).ok === true && <>
         <Good>backend returned {'{"ok": true}'} — the response carries no skill name, version or path</Good>
         {loading ? <Amber>re-reading /skills to see what appeared…</Amber>
@@ -297,6 +323,9 @@ export function MarketplaceAdminPanel() {
         SKILL.md, an unsafe derived folder and a signature-gate refusal all answer the SAME 400 string, so which one
         fired is not knowable from the response and is not guessed.
       </Note>
+
+      <H>PACKAGE CHECKS · <span style={IDENT}>GET /api/skills/install-scans</span></H>
+      <PackageScanHistory />
 
       {/* ── 3 · UNINSTALL ─────────────────────────────────────────────── */}
       <H>INSTALLED TREE · UNINSTALL · <span style={IDENT}>POST {UNINSTALL_PATH}</span></H>

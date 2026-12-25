@@ -1,0 +1,4 @@
+# The separate MCP server of tests/test_h554_independent_mcp.py and
+# tests/test_h555_independent_catalog.py. It is installed into an interpreter of its own and
+# is never a dependency of Nerva. The version is fixed: the tests check it.
+mcp==1.22.0

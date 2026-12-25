@@ -12,8 +12,21 @@ back-patching. Read the version notes below before a minor bump.
 
 ## How to upgrade
 
-**Windows (no terminal):** double-click **`UPDATE.bat`** — pulls the latest, installs deps,
-runs the tests.
+**Windows (no terminal):** close Nerva and double-click **`UPDATE.bat`**. It repairs what an
+earlier update left damaged, backs up the data, moves to the newest commit of the branch you
+follow, installs the pinned packages, and starts the new version once on a temporary data folder.
+If that fails, the version before it comes back. Then start Nerva with `START.bat`: that start
+checks the new version on your data and goes back by itself if it does not come up.
+
+- Changes of yours to the code stop the update, and it names the files. `UPDATE.bat stash` sets
+  them aside in git first and prints the command that brings them back. Files git does not track
+  stay where they are.
+- `UPDATE.bat check` only says what is damaged, `UPDATE.bat repair` only repairs, and
+  `UPDATE.bat test` runs the test suite after the update.
+- With no signing key pinned (below), it takes the newest commit without checking a signature, as
+  `git pull` does, and says so. With one pinned, an unsigned commit is refused.
+
+**macOS and Linux:** the same program is `python3 scripts/update_repair.py --update`.
 
 **Any OS (manual):**
 ```bash
@@ -57,7 +70,9 @@ nerva update rollback                                     # queues a card that r
   what still runs is the installed code itself, including any `.pth` file a wheel ships), and
   Nerva restarts. HEAD and the tree are re-read right before the fast-forward: a checkout that
   moved while the backup ran is not updated. Schema migrations run as each store opens.
-  The log is shown in Console → Restart / Update and kept in the receipt.
+  The log is shown live in Console → Restart / Update and on the Projects page, above the
+  sessions, installer output included. It goes on after the restart until the update is verified
+  or rolled back; the receipt keeps it, with the last 20 lines of each install.
 - **Check after restart.** The restarted hub polls its own `/readyz` and checks it booted from the
   target commit and reports the target's version (`JARVIS_UPDATE_VERIFY_SECONDS`, default 180).
   The probe goes straight to loopback, never through `HTTP_PROXY`.
@@ -85,12 +100,54 @@ nerva update rollback                                     # queues a card that r
   `requirements-beta.lock`, and restore the pre-update backup if a migration ran.
   `nerva update status` shows this as `auto_rollback_limits`.
 - **Dirty tree.** Uncommitted changes refuse the update; `nerva update apply --stash` stashes them
-  first (never discards them) and the receipt names the stash.
+  first (never discards them), and the receipt names the stash and the command that brings them back.
 - **Requirements.** The hub must be able to restart itself (started by `serve.py`, a service with
   the restart marker) so the new code can be checked; containers update by image.
 - **Not done by the updater:** rebuilding the HUD when `frontend/` changed (the plan says so),
-  channel `/update` commands, release bundles (below), and binding targets to a branch or tag
+  release bundles (below), and binding targets to a branch or tag
   pattern the owner pins (any trusted commit that fast-forwards HEAD is accepted).
+
+### When an update was cut off (H624, H695)
+
+The computer went off, the window was closed, or Nerva was killed while an update ran. **Start
+Nerva again.** The start sees the update that did not finish, and before it loads anything else it
+goes back to the version you had:
+
+- the files git had half written go back to that version. Only what git itself wrote is replaced;
+  a file you changed after the cut is kept and named in the log;
+- your changes that the update had set aside come back into the files. If you changed other files
+  since, they stay in `git stash list` and the receipt names them;
+- the packages of the previous lock are installed again, the ones pip was cut off in included;
+- your data stays as it is. The new version had not run on it, so there is nothing to restore.
+
+The receipt then says `cut off while …` with the step: backing up, setting your changes aside,
+writing the new files, installing packages, getting ready to restart, or going back to the previous
+version. `nerva update status` and Console → Restart / Update show it. The update can be asked for
+again.
+
+If Nerva does not start at all, stop it and run the repair by hand. It works when Nerva's own
+modules, its packages, pip or the whole `.venv` are damaged:
+
+```bash
+python3 scripts/update_repair.py --check     # name each damaged part, change nothing
+python3 scripts/update_repair.py             # put it right     (Windows: UPDATE.bat repair)
+nerva update repair                          # the same, while the command line still works
+```
+
+| Part | What the repair does |
+| --- | --- |
+| git | uses another git of this computer when the one on the PATH does not start; when there is none, says where to get one |
+| environment | makes a new `.venv` when its Python does not start, and keeps the old one as `.venv.damaged-<time>`; puts a missing pip back |
+| update | goes back from an update that was cut off, as above |
+| files | puts back code files that are empty or cut short; `--files` also puts back missing ones |
+| packages | installs what differs from the pinned lock, and again what has lost files |
+
+It refuses while a hub runs, for this profile or another one. Three things stay with you: a
+checkout you moved yourself after the cut is left as it is, a git lock file the update did not make
+is named and not removed, and packages that have to be downloaded need the network. Behind a proxy
+that only Nerva was told of (`NERVA_PROXY`, or its `.env` file), the repair may stop and give you the install command to run yourself
+([PROXY.md](PROXY.md), "While Nerva is being repaired"). While the
+emergency stop is on, the start does not go back by itself; the repair by hand does.
 
 ## Database migrations — automatic
 
@@ -100,8 +157,8 @@ is **no manual migration step**. Migrations are forward-only.
 
 ## Back up before upgrading (recommended)
 
-Take a snapshot first so you can roll back: `POST /api/admin/backup` (optionally encrypted
-to `.tar.gz.enc`). Because migrations are forward-only, a backup is your rollback path if a
+Take a snapshot first so you can roll back: `POST /api/admin/backup` (encrypted
+to `.tar.gz.enc`; keep a copy of the key its answer names). Because migrations are forward-only, a backup is your rollback path if a
 new minor doesn't suit you.
 
 ## Restart
@@ -109,6 +166,30 @@ new minor doesn't suit you.
 Stop the running server and start the new one. Shutdown is **graceful** (H23.11): `SIGTERM`
 / `systemctl stop` / closing the `START.bat` window drains in-flight requests and flushes
 checkpoints before exiting, bounded by `JARVIS_SHUTDOWN_TIMEOUT`.
+
+### Restart from the HUD: the control gate and the live log (H160)
+
+Console → Restart / Update → **restart…** restarts a hub that `serve.py` started. The request
+is the owner's (admin, same origin, confirmed) and still crosses the control gate as a
+`host.control` action, whether or not `JARVIS_ACTION_KERNEL` is on:
+
+- approval mode *auto*: the restart is allowed, recorded in the intent log, and starts at once;
+- approval mode *ask* or *off*: nothing restarts yet. The restart is an approval card
+  ("Restart Nerva"); accept it and the hub restarts once, at the next pass over accepted tasks
+  (every minute by default; the night shift, when you turned it on, holds it until its window
+  ends). Asking again shows the same card;
+- a denial, or a gate that cannot decide, refuses the restart and says why. Restart Nerva the
+  way it was started, or change what the reason names. With `JARVIS_ACTION_KERNEL` off, a hub
+  whose approval policy did not load relies on your confirmation and the stops alone.
+
+The log is live in the same panel and on the Projects page, above the sessions
+(`GET /api/admin/ops/actions/stream`, admin only). The connection ends when the hub stops; the
+page keeps the lines, connects again, and the hub that starts goes on with the same log. The
+restart is finished when `/readyz` answers ready. If that takes longer than 3 minutes, or the
+start comes more than 10 minutes after the stop, the log ends with "did not succeed" and the
+reason. If Nerva itself was stopped in the middle of an update, the log of the next start says
+at which step, and that nothing is running. The last log is kept for 15 minutes, and only the
+last 200 lines of a long one.
 
 ### Restart from the HUD while a stop is engaged (H084)
 
@@ -136,6 +217,41 @@ holds it: the hub keeps running, and the action's log
    Trust › Emergency stop. Work that the stop was holding runs again once it is lifted.
 
 Each refusal is written to the audit log (`ops_restart_refused`).
+
+### Updates, rollbacks and skill reloads while a stop is engaged (H084)
+
+The same two stops, read the same way, hold the rest of the hub's maintenance:
+
+- **A new request** (`/update` or `/restart` in chat, `nerva update apply`, `nerva update
+  rollback`, the buttons in Console → Restart / Update) queues no approval card. The answer
+  names the stop.
+- **An approved card** waits while the stop is on. If the stop is engaged as the card runs,
+  the update or rollback refuses before its first change. An update reads the stops again
+  before each later step; caught there, it returns the checkout to the commit the hub is
+  running and does not restart. A rollback reads them before its first change and before the
+  restart, not in between: once the checkout has moved back it still reinstalls the previous
+  packages and stages the data restore, so old code is never left on new packages, and then
+  it does not restart. The automatic rollback below does the same.
+- **The automatic rollback** after a failed update moves nothing: no checkout, no packages, no
+  data restore, no restart. The update stays in progress, and `nerva update status`,
+  `/update status` and the panel say that its rollback is held. Nerva keeps checking. If it
+  becomes ready, the update is verified. If it still fails once the stop is lifted, it rolls
+  back then. The same holds for the rollback at the start of a hub that does not come up: the
+  first start after the stop is lifted does it. That start reads the stops from their files,
+  without loading the new release, so a release that cannot be imported is still rolled back
+  when no stop is engaged.
+- **`/reload_skills` and `/reload_mcp`** leave the live skills and servers as they are, and
+  the answer names the stop. A stop engaged while `/reload_mcp confirm` is already changing
+  servers ends the reload there; the answer says that some servers may have changed.
+- **An approved backup restore** may be staged, but the hub does not restart itself to apply it.
+
+A stop that cannot be read counts as engaged. If the kill switch's own file is damaged, engage
+the kill switch and resume it once in Trust, Emergency stop: that writes the file again.
+
+`/pause off`, `/resume` and `/update status` always work. If the new code does not start and a
+stop is engaged, no hub is there to lift it: stop the service and run `nerva update rollback
+--offline --yes`. A person at the machine runs that command, so a stop does not hold it. It
+restarts nothing and leaves the stop engaged. Then start Nerva again.
 
 ## Rollback
 

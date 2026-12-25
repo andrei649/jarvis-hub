@@ -32,6 +32,9 @@ export function statusLine(s: any): string {
     `${s.model_state || 'unknown'}${s.loaded_model ? ` (${s.loaded_model})` : ''}`,
     `context budget ${s.context_tokens ? s.context_tokens : '75% of the model window'}`,
     `tool loop ${s.tool_loop ? 'on' : 'off'}`];
+  // H076: what a choice in chat or for this channel makes the next message run with.
+  if (s.runtime?.problem) parts.push('the chosen model cannot answer');
+  else if (s.runtime?.chosen) parts.push(`chosen ${s.runtime.chosen} (${s.runtime.source}) via ${s.runtime.route}`);
   if (s.safe_mode) parts.push('SAFE MODE');
   return parts.join(' · ');
 }
@@ -84,7 +87,7 @@ export function InspectorPanel() {
         : <State e={e} loading={loading && !p} n={p ? 1 : undefined} />}
       {p?.status ? <div style={{ ...note, fontSize: 'var(--n-fs-meta)', margin: '6px 0' }}>{statusLine(p.status)}</div> : null}
       {tools ? (
-        <Section title="Tools" sub={`${(tools.offered || []).length} offered of ${tools.registry || 0}`}>
+        <Section title="Tools" sub={`${(tools.offered || []).length} offered of ${tools.registry || 0}${tools.offer_tokens ? `, about ${tools.offer_tokens} tokens` : ''}`}>
           {!tools.wired ? <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>the tool runtime is not wired</div>
             : tools.error ? <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>the offer could not be resolved, so nothing is offered</div>
             : !tools.loop_enabled ? <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>the tool loop is off: none of these reach the model until llm.tool_loop_enabled is on</div>
@@ -94,7 +97,7 @@ export function InspectorPanel() {
               <span style={{ ...mono, minWidth: 130 }}>{t.name}</span>
               {t.gated ? <Tag c="var(--amber)">gated</Tag> : null}
               {t.untrusted_output ? <Tag c="var(--red)">untrusted output</Tag> : null}
-              <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{t.description}</span>
+              <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{t.description}{t.tokens ? ` (${t.tokens} tokens)` : ''}</span>
             </Row>
           ))}
           {(tools.withheld || []).length ? (

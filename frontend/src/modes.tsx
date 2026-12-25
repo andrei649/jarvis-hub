@@ -2,10 +2,14 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { V2 } from './ui';
 import { Glyph, statusClass } from './ui';
 import { getAgentSoul, getAgentHistory, memorySearch } from './api/actions';
+import { MemoryFacts } from './panels/memory-facts';
 import { MemoryNeighborhood } from './panels/memory-neighborhood';
 import { SavedFacts } from './panels/saved-facts';
 import { SoulEditor } from './soul-edit';
 import { AgentProfileControls, NewAgentDialog, RetiredAgents } from './agent-roster';
+import { AgentCard, AgentPicture } from './agent-card';
+import { AgentConfig } from './agent-config';
+import { AgentReadinessLine, mayAnswer, readinessDot } from './agent-readiness';
 import { LABEL } from './theme/type';
 import { PageSection } from './pages/PageSection';
 import { fmt } from './frame/strings';
@@ -30,7 +34,7 @@ function AgentsMode({ agents, onOpen, t, onChanged = undefined }) {
     let count = 0;
     for (let i = 0; i < agents.length; i++) {
       const a = agents[i];
-      if (a.status !== 'idle') count++;
+      if (a.status !== 'idle' && mayAnswer(a.readiness)) count++;
       let list = map.get(a.tier);
       if (!list) {
         list = [];
@@ -78,8 +82,9 @@ function AgentsMode({ agents, onOpen, t, onChanged = undefined }) {
                     <div className="ah">
                       <span className="gx"><Glyph id={a.id} size={22}/></span>
                       <div><div className="nm">{a.name}<span className="tier">{a.tier}</span></div><div className="ar">{a.role}</div></div>
-                      <span className={'sdot '+statusClass(a.status)} style={{marginLeft:'auto'}}></span>
+                      <span className={'sdot '+readinessDot(a.readiness, statusClass(a.status))} style={{marginLeft:'auto'}}></span>
                     </div>
+                    <AgentReadinessLine readiness={a.readiness}/>
                     <div className="ameta">
                       <span className={'am '+(a.policy==='local'?'local':a.policy==='auto'?'':'cloud')}>{a.model}</span>
                       <span className={'am '+(a.policy==='local'?'local':a.policy==='cloud'||a.policy==='claude'?'cloud':'')}>{a.policy}</span>
@@ -117,11 +122,13 @@ function Dossier({ id, onClose, onOpen, agents = undefined, onChanged = undefine
   const [editing,setEditing]=useState(false);        // H156: the persona editor is open
   const [runs,setRuns]=useState(null);   // real run history ([] = none, null = unloaded)
   const [renamed,setRenamed]=useState('');           // H202: the name a rename just saved
+  const [picture,setPicture]=useState(undefined);    // H244: the picture a change here just saved
   useEffect(() => {
     if(!id) return;
     let alive = true;
     setEditing(false);
     setRenamed('');
+    setPicture(undefined);
     getAgentSoul(id).then((r) => { if(alive && r && r.soul) { setSoul(r.soul); setDescription(r.description || ''); } }).catch(() => {});
     getAgentHistory(id).then((r) => { if(alive && r && Array.isArray(r.runs)) setRuns(r.runs); }).catch(() => {});
     return () => { alive = false; };
@@ -135,7 +142,7 @@ function Dossier({ id, onClose, onOpen, agents = undefined, onChanged = undefine
       <div className="dossier-scrim" onClick={onClose}></div>
       <div className="dossier">
         <div className="dossier-head">
-          <span className="big-glyph"><Glyph id={id} size={46}/></span>
+          <span className="big-glyph"><AgentPicture id={id} digest={picture === undefined ? a.picture : picture} size={46}><Glyph id={id} size={46}/></AgentPicture></span>
           <div><div className="nm">{renamed || a.name}</div><div className="ar">{d.archetype || a.role} · {a.tier}</div></div>
           {onWriteTo && <button type="button" className="tool-btn" data-dossier="write-to" style={{ marginLeft: 'auto' }}
             onClick={() => { onWriteTo(id); onClose(); }}>{fmt(talkStrings(lang).writeTo, { agent: renamed || a.name })}</button>}
@@ -147,7 +154,11 @@ function Dossier({ id, onClose, onOpen, agents = undefined, onChanged = undefine
             <AgentProfileControls id={id} name={renamed || a.name}
               onRenamed={(n)=>{ setRenamed(n); onChanged?.(); }}
               onRetired={()=>{ onChanged?.(); onClose(); }}/>
+            {/* H244: its picture, the folder of its persona and how many skills it can use. */}
+            <AgentCard agent={{ ...a, id, picture: picture === undefined ? a.picture : picture }} onPicture={(p)=>{ setPicture(p); onChanged?.(); }}/>
           </div>
+          {/* H260: its own model and on/off switch, and what each surface inherits. */}
+          <div className="dsec"><div className="dl">Settings</div><AgentConfig id={id} onChanged={onChanged}/></div>
           {description && <div className="dsec"><div className="dl">Description</div><div className="dtx">{description}</div></div>}
           <div className="dsec"><div className="dl">Soul{soul!=null?' · SOUL.md':''}
             {soul!=null && !editing && <button className="tool-btn" style={{marginLeft:8}} onClick={()=>setEditing(true)}>Edit persona</button>}</div>
@@ -158,7 +169,7 @@ function Dossier({ id, onClose, onOpen, agents = undefined, onChanged = undefine
           {d.personality && <div className="dsec"><div className="dl">Personality</div><div className="dtx">{d.personality}</div></div>}
           <div className="dsec"><div className="dl">Runtime</div>
             <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'10px 16px'}}>
-              {[['Model',d.model||a.model],['Channel',d.channel],['Heartbeat',d.heartbeat],['Policy',d.policy||a.policy],['Skills',d.skills],['Memory facts',d.memory_facts]].map(([k,v])=>(
+              {[['Model',d.model||a.model],['Channel',d.channel],['Heartbeat',d.heartbeat],['Policy',d.policy||a.policy],['Skills',a.skill_count ?? d.skills],['Memory facts',d.memory_facts]].map(([k,v])=>(
                 <div key={k} style={{fontFamily:'var(--font-mono)',fontSize:'var(--n-fs-label)'}}>
                   <span style={{...LABEL, color:'var(--ink-2)',fontSize:'var(--n-fs-meta)',display:'block'}}>{k}</span>
                   <span style={{color:'var(--accent-light)'}}>{v != null && v !== '' ? v : '—'}</span>
@@ -285,7 +296,7 @@ function MemoryMode({ t, demo = false }) {
             </div>
             <div style={{fontSize:'var(--n-fs-meta)',color:'var(--ink-2)',marginTop:8,textAlign:'center'}}>bitemporal · drag to travel through what Nerva knew</div>
           </div>);
-          })() : <MemoryNeighborhood />}
+          })() : <><MemoryNeighborhood /><MemoryFacts /></>}
         </div>
       </>
     </PageSection>

@@ -3,6 +3,8 @@ web.py — Jarvis Web UI with streaming (SSE), dashboard, and gateway integratio
 """
 
 import asyncio
+import contextlib
+import functools
 import json
 import logging
 import os
@@ -15,8 +17,8 @@ from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from typing import Annotated, Literal, NotRequired, Optional, TypedDict
 
-from agents.core.env_config import env_flag, env_int, env_list
-from agents.core.cors_policy import normalize_cors_origins
+from agents.core.env_config import env_flag, env_int, env_list, env_plain, env_str
+from agents.core.cors_policy import CORS_HEADERS, CORS_METHODS, normalize_cors_origins
 from agents.core.host_policy import connection_host_accepted
 from agents.core.proxy_trust import (
     announce_trusted_proxies,
@@ -36,6 +38,7 @@ from agents.core.channels.voice import VoiceChannel
 from agents.core.channels.web import WebChannel
 from agents.core.config import JarvisConfig
 from agents.core.errors import E_INTERNAL_UNEXPECTED, E_SECURITY_BLOCKED, JarvisError
+from agents.core.llm.model_config import agent_model
 from agents.core.log import log_error, setup_logging
 from agents.core.log_safe import log_safe
 from agents.core.orchestrator import (
@@ -46,6 +49,7 @@ from agents.core.orchestrator import (
 )
 from agents.core.orchestrator_bindings import bind_external_orchestrator_attribute
 from agents.core.security.guardrails import SecurityBlockError
+from agents.core.turn_runtime import TurnStopped, not_answered, refusal_reply, speaking
 from agents.core.turn_approvals import open_turn_approvals, reset_turn_approvals
 # Pure response/format helpers live in core.web_helpers (CLN-3 shared kernel) so
 # the extracted routers can import them without reaching back into this module.
@@ -55,10 +59,13 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
-from agents.core import profile_endpoint
+from agents.core import process_start_fix, profile_endpoint, reply_attachments
 from agents.core.kanban.chat_sources import BoardReference, BoardSource
 
 logger = logging.getLogger("jarvis.web")
+
+# A hub that is told to stop while it starts a program must not hang there (Python 3.12, CPython gh-103847).
+process_start_fix.apply()
 
 DEV_MODE = env_flag("DEV_MODE")
 
@@ -76,14 +83,22 @@ DEV_MODE = env_flag("DEV_MODE")
 #     one from the machine itself, in the store this hub reads (it loads the hub's .env
 #     first) — no HTTP. A packaged build ships no Python to run it: remove
 #     security/tokens.db under the data home instead (review-H273g m2).
-ADMIN_TOKEN = os.environ.get("JARVIS_ADMIN_TOKEN", "").strip()
+ADMIN_TOKEN = env_plain("JARVIS_ADMIN_TOKEN").strip()
 _LOCALHOSTS = {"127.0.0.1", "::1", "localhost"}
 
 # token_store is a leaf module (imports only agents.core.paths), so there is no
 # import edge back into web.
 from agents.core.security.token_store import get_token_store
-from agents.core.security.auth_audit import submit_auth_event
+from agents.core.security.auth_audit import (
+    AUDIT_SURFACE_KEY,
+    claim_failure_row,
+    claim_refusal_row,
+    share_failure_claim,
+    submit_auth_event,
+)
+from agents.core.routers._deps import route_tier
 from agents.core.security import browser_session as _browser_session
+from agents.core.security import oidc_sign_in as _oidc_sign_in
 
 
 def _admin_env_token() -> str:
@@ -91,18 +106,37 @@ def _admin_env_token() -> str:
     this module (PluginManager.build). The module global — the import-time value
     and the test suite's monkeypatch channel — wins when set; otherwise the
     environment is re-read at call time so a `.env`-only token still activates."""
-    return ADMIN_TOKEN or os.environ.get("JARVIS_ADMIN_TOKEN", "").strip()
+    return ADMIN_TOKEN or env_str("JARVIS_ADMIN_TOKEN").strip()
 
 
 def _user_env_token() -> str:
     """ENV-039: same late-`.env` resolution as `_admin_env_token`."""
-    return USER_TOKEN or os.environ.get("JARVIS_USER_TOKEN", "").strip()
+    return USER_TOKEN or env_str("JARVIS_USER_TOKEN").strip()
 
 
 def _env_admin_active() -> bool:
     """True when the static admin env token is set AND not yet superseded by a
     rotation (AUD-6). Once rotated, the env token is dead even if still exported."""
     return bool(_admin_env_token()) and not get_token_store().env_revoked("admin")
+
+
+def _same_secret(supplied: str, expected: str) -> bool:
+    """Constant-time equality for any text. ``compare_digest`` raises on a non-ASCII string,
+    so a wrong secret with such a letter would end as a 500 instead of a refusal; half a
+    surrogate pair (a JSON escape can send one) must not raise here either."""
+    return secrets.compare_digest(supplied.encode("utf-8", "surrogatepass"),
+                                  expected.encode("utf-8", "surrogatepass"))
+
+
+def _live_credential(scope: str) -> tuple[bool, bool]:
+    """Whether a *scope* credential that works now exists, and whether one can be sent as a
+    header by a page (``fetch`` refuses a value outside Latin-1). Unlike ``_ever_configured``,
+    which keeps a hub locked, this is false once every credential expired or was revoked."""
+    if get_token_store().has_scope(scope):
+        return True, True
+    env, active = ((_admin_env_token(), _env_admin_active()) if scope == "admin"
+                   else (_user_env_token(), _env_user_active()))
+    return active, active and all(ord(char) < 256 for char in env)
 
 
 def _ever_configured(scope: str) -> bool:
@@ -210,6 +244,10 @@ class _ForwardedProtoMiddleware:
     place, as uvicorn's layer does: the router writes ``scope["route"]`` into the
     same dict, and the outer golden-signals middleware reads its route label from
     it — a copy would leave every forwarded request counted as ``<unmatched>``.
+
+    It runs outside the rate limiter, which reads the owner's browser session to decide
+    who is exempt: that session counts over HTTPS only, so under the socket's own scheme
+    a signed-in owner behind a TLS proxy was limited as a stranger (H162).
     """
 
     def __init__(self, app):
@@ -240,7 +278,7 @@ def _admin_credential_ok(supplied: str) -> bool:
         return False
     if get_token_store().verify(supplied) == "admin":
         return True
-    return _env_admin_active() and secrets.compare_digest(supplied, _admin_env_token())
+    return _env_admin_active() and _same_secret(supplied, _admin_env_token())
 
 
 def _owner_credential_hash_valid(cred_hash: str) -> bool:
@@ -253,12 +291,16 @@ def _owner_credential_hash_valid(cred_hash: str) -> bool:
     if get_token_store().scope_of_hash(cred_hash) == "admin":
         return True
     env = _admin_env_token()
-    return bool(env) and _env_admin_active() and secrets.compare_digest(
-        _browser_session.token_hash(env), cred_hash)
+    if env and _env_admin_active() and secrets.compare_digest(_browser_session.token_hash(env), cred_hash):
+        return True
+    # H159: opened by the owner's account at an identity provider, which stands beside an owner
+    # credential and never in place of one (``sign_in_refusal`` says the same).
+    return _live_credential("admin")[0] and _oidc_sign_in.credential_valid(cred_hash)
 
 
 def _owner_session(request) -> str:
-    """The request's owner browser session (H509): ``"ok"``, ``"csrf_failed"`` or ``"none"``.
+    """The request's owner browser session (H509): ``"ok"``, ``"csrf_failed"``, or an outcome
+    that refuses it (``"none"``, and for the audit ``"unproven"``, ``"ended"``, ``"insecure"``).
 
     Consulted only where no header credential authenticated the request, so a header
     token route never becomes cookie-driven. Positive same-origin evidence is required,
@@ -270,9 +312,10 @@ def _owner_session(request) -> str:
         return _browser_session.NONE
     if not _browser_session.transport_ok(
             request, loopback=_real_client_host(request) in _LOCALHOSTS):
-        return _browser_session.NONE
+        return _browser_session.INSECURE
     try:
-        state, _session = _browser_session.session_state(request, _owner_credential_hash_valid)
+        state, _session = _browser_session.session_state(
+            request, _owner_credential_hash_valid, audit_client=_client_ip(request))
     except Exception:
         logger.warning("owner browser session could not be read; treated as absent", exc_info=True)
         return _browser_session.NONE
@@ -291,25 +334,72 @@ def _owner_session_ok(request) -> bool:
     return _owner_session(request) == _browser_session.OK
 
 
-def _csrf_refusal(tier: str, client: str) -> HTTPException:
-    submit_auth_event("auth_failure", tier=tier, reason="csrf", client=client)
+def _audit_origin(request) -> dict:
+    """Where an authentication row says the request came from: the client address a listed
+    proxy vouches for, else the socket peer, and ``surface`` for a WebSocket upgrade."""
+    scope = getattr(request, "scope", None)
+    surface = scope.get(AUDIT_SURFACE_KEY) if isinstance(scope, dict) else None
+    return {"client": _client_ip(request), **({"surface": surface} if surface else {})}
+
+
+def _refuse_row(request, tier: str, reason: str, came_from: dict) -> None:
+    """A guard's refusal: a row, unless it is for the wrong secret this request already has one for."""
+    if claim_refusal_row(request, tier, reason):
+        submit_auth_event("auth_failure", tier=tier, reason=reason, **came_from)
+
+
+def _note_wrong_secret(request, tier: str, *, merge: bool = False) -> None:
+    """A row for a header secret that was compared and found wrong on a request nobody
+    refused for it: once per request, whoever compares it again."""
+    if claim_failure_row(request, tier, "invalid"):
+        submit_auth_event("auth_failure", tier=tier, reason="invalid", merge=merge,
+                          **_audit_origin(request))
+
+
+def _wrong_header(request, *, refused: bool = False) -> str:
+    """The tier whose header secret on the request is wrong: ``"admin"``, ``"user"`` or ``""``.
+
+    A request can carry both, and one that is right lets it in whatever the other is. A
+    header for which this hub never had a credential is not a guess at anything. *refused*:
+    the caller found neither right, so nothing is compared again."""
+    admin = request.headers.get("x-admin-token", "")
+    if admin and _admin_configured() and (refused or not _admin_credential_ok(admin)):
+        return "admin"
+    user = request.headers.get("x-user-token", "")
+    if user and _user_credential_required() and (refused or not _guest_credential_ok(user)):
+        return "user"
+    return ""
+
+
+def _note_wrong_header(request) -> None:
+    """Record the wrong one of two header secrets on a request the other one let in, or on a
+    direct-localhost one that needs none (H512). A wrong owner secret is a guess at the owner
+    and a row each time. A stale guest token beside the right owner secret gains nothing: its
+    rows are merged and counted."""
+    wrong = _wrong_header(request)
+    if wrong:
+        _note_wrong_secret(request, wrong, merge=wrong == "user")
+
+
+def _csrf_refusal(request, tier: str, came_from: dict) -> HTTPException:
+    _refuse_row(request, tier, "csrf", came_from)
     return HTTPException(status_code=403, detail="csrf token missing or wrong")
 
 
 async def _admin_guard(request: Request):
     """Authorize an /api/admin/* request or raise 401/403."""
     supplied = request.headers.get("x-admin-token", "")
-    client = request.client.host if request.client else ""
+    came_from = _audit_origin(request)
     if _admin_credential_ok(supplied):
-        submit_auth_event("auth_success", tier="admin", reason="credential", client=client)
+        submit_auth_event("auth_success", tier="admin", reason="credential", **came_from)
         return
     # H509: the owner's browser session (cookie + same origin + CSRF on writes).
     session = await _owner_session_async(request) if not supplied else _browser_session.NONE
     if session == _browser_session.OK:
-        submit_auth_event("auth_success", tier="admin", reason="session", client=client)
+        submit_auth_event("auth_success", tier="admin", reason="session", **came_from)
         return
     if session == _browser_session.CSRF_FAILED:
-        raise _csrf_refusal("admin", client)
+        raise _csrf_refusal(request, "admin", came_from)
     # No admin credential configured at all → dev posture: trust a direct-localhost
     # origin (so a fresh box can mint its first token), reject the network. Behind
     # an untrusted reverse proxy _real_client_host returns "" → fails closed
@@ -317,16 +407,17 @@ async def _admin_guard(request: Request):
     # through X-Forwarded-For (the legacy JARVIS_TRUSTED_PROXY=1 means loopback only).
     if not _admin_configured():
         if _real_client_host(request) in _LOCALHOSTS:
-            submit_auth_event("auth_success", tier="admin", reason="local_bypass", client=client)
+            submit_auth_event("auth_success", tier="admin", reason="local_bypass", **came_from)
             return
-        submit_auth_event("auth_failure", tier="admin", reason="network_disabled", client=client)
+        submit_auth_event("auth_failure", tier="admin", reason="network_disabled", **came_from)
         raise HTTPException(
             status_code=403,
             detail="admin disabled from network — set JARVIS_ADMIN_TOKEN to enable remote access",
         )
     # A credential is configured but none/invalid was supplied. Recovery if every
     # token is lost: the offline `token_store` CLI on the box.
-    submit_auth_event("auth_failure", tier="admin", reason="invalid" if supplied else "missing", client=client)
+    reason = "invalid" if supplied else _browser_session.AUDIT_REASONS.get(session, "missing")
+    _refuse_row(request, "admin", reason, came_from)
     raise HTTPException(status_code=401, detail="admin token required")
 
 
@@ -340,7 +431,7 @@ async def _admin_guard(request: Request):
 #     dev keeps working out of the box, but a networked deployment is locked
 #     down until a token is set. Forwarding headers mean we're behind a proxy
 #     and request.client.host can't be trusted, so we fail closed there (HF-7).
-USER_TOKEN = os.environ.get("JARVIS_USER_TOKEN", "").strip()
+USER_TOKEN = env_plain("JARVIS_USER_TOKEN").strip()
 
 
 def _env_user_active() -> bool:
@@ -365,6 +456,16 @@ def _user_credential_required() -> bool:
     return bool(_user_env_token()) or _ever_configured("user")
 
 
+def _guest_credential_ok(supplied: str) -> bool:
+    """True if *supplied* is a valid user credential itself: a managed user token, or the
+    active static env token."""
+    if not supplied:
+        return False
+    if get_token_store().verify(supplied) == "user":
+        return True
+    return _env_user_active() and _same_secret(supplied, _user_env_token())
+
+
 def _user_credential_ok(user_supplied: str = "", admin_supplied: str = "") -> bool:
     """Validate a presented user credential the SAME way ``_user_guard`` does.
 
@@ -380,28 +481,49 @@ def _user_credential_ok(user_supplied: str = "", admin_supplied: str = "") -> bo
     the bootstrap, revoked once rotated. Only meaningful when
     ``_user_credential_required()`` is True; with no token configured the localhost
     posture applies and no credential is needed."""
-    if user_supplied and get_token_store().verify(user_supplied) == "user":
-        return True
-    if _env_user_active() and user_supplied and secrets.compare_digest(user_supplied, _user_env_token()):
-        return True
     # An admin credential is a superset of user access — accept it too.
-    if _admin_credential_ok(admin_supplied):
-        return True
-    return False
+    return _guest_credential_ok(user_supplied) or _admin_credential_ok(admin_supplied)
+
+
+def _separated_guest(request: Request) -> bool:
+    """H435: whether this request comes from someone the owner's conversations are kept from:
+    signed in with the user token on a hub that also has an owner credential. Where only one
+    of the two is configured nobody can be told apart, and the household shares as before."""
+    if not (_admin_configured() and _user_credential_required()) or _web_principal(request).admin:
+        return False
+    from agents.core.session_access import isolation_on
+
+    return isolation_on(orch)
 
 
 async def _user_guard(request: Request):
-    """Authorize a user-facing request or raise 401/403. See USER_TOKEN above."""
+    """Authorize a user-facing request or raise 401/403. See USER_TOKEN above.
+
+    H435: a guest's request then runs on the guests' own conversation, never on the one the
+    owner's HUD has open."""
+    await _authorize_user(request)
+    from agents.core import session_access
+
+    apart = _admin_configured() and _user_credential_required()
+    session_access.bind_person(session_access.OWNER if _web_principal(request).admin
+                               else session_access.HOUSE_GUEST if apart else session_access.UNKNOWN)
+    if isinstance(orch, Orchestrator) and _separated_guest(request):
+        await session_access.bind_guest(orch)
+
+
+async def _authorize_user(request: Request):
     user_supplied = request.headers.get("x-user-token", "")
     admin_supplied = request.headers.get("x-admin-token", "")
-    client = request.client.host if request.client else ""
+    came_from = _audit_origin(request)
     if _user_credential_required():
         if _user_credential_ok(
             user_supplied=user_supplied,
             admin_supplied=admin_supplied,
         ):
             reason = "admin_credential" if admin_supplied and not user_supplied else "credential"
-            submit_auth_event("auth_success", tier="user", reason=reason, client=client)
+            submit_auth_event("auth_success", tier="user", reason=reason, **came_from)
+            if user_supplied and admin_supplied:
+                _note_wrong_header(request)
             return
         # H509: the owner's browser session admits user routes too (owner ⊇ user), but
         # only where an admin header would (a user credential is configured: HF-1), and
@@ -409,23 +531,26 @@ async def _user_guard(request: Request):
         session = (await _owner_session_async(request) if not (user_supplied or admin_supplied)
                    else _browser_session.NONE)
         if session == _browser_session.OK:
-            submit_auth_event("auth_success", tier="user", reason="session", client=client)
+            submit_auth_event("auth_success", tier="user", reason="session", **came_from)
             return
         if session == _browser_session.CSRF_FAILED:
-            raise _csrf_refusal("user", client)
-        reason = "invalid" if (user_supplied or admin_supplied) else "missing"
-        submit_auth_event("auth_failure", tier="user", reason=reason, client=client)
+            raise _csrf_refusal(request, "user", came_from)
+        reason = ("invalid" if (user_supplied or admin_supplied)
+                  else _browser_session.AUDIT_REASONS.get(session, "missing"))
+        _refuse_row(request, "user", reason, came_from)
         raise HTTPException(status_code=401, detail="user token required")
     # No token configured → only localhost may reach user routes. Fails closed
     # behind an untrusted reverse proxy (HF-7); only a peer listed in
     # JARVIS_TRUSTED_PROXIES may vouch for the client through X-Forwarded-For.
     if _real_client_host(request) not in _LOCALHOSTS:
-        submit_auth_event("auth_failure", tier="user", reason="network_disabled", client=client)
+        submit_auth_event("auth_failure", tier="user", reason="network_disabled", **came_from)
         raise HTTPException(
             status_code=403,
             detail="user routes disabled from network — set JARVIS_USER_TOKEN to enable remote access",
         )
-    submit_auth_event("auth_success", tier="user", reason="local_bypass", client=client)
+    submit_auth_event("auth_success", tier="user", reason="local_bypass", **came_from)
+    if admin_supplied:   # a wrong owner secret here still makes the caller a guest
+        _note_wrong_header(request)
 
 
 # ── Rate limiting (HF-2) ──────────────────────────────────────────
@@ -433,9 +558,13 @@ async def _user_guard(request: Request):
 # limiter and the HF-1 auth guard: it dampens DoS and brute-force (e.g. guessing
 # a user/admin token) from unauthenticated network clients. Localhost and
 # *validly* authenticated requests are exempt, so the single-user HUD is never
-# throttled — but a wrong-token attempt is NOT exempt, so token guessing is
-# rate-limited. Fixed 60s window; JARVIS_RATE_LIMIT=0 disables it.
-RATE_LIMIT_PER_MIN = env_int("JARVIS_RATE_LIMIT", 120)
+# throttled — but a wrong-token attempt is NOT exempt, nor is a wrong owner token
+# beside a valid guest one: past the limit each is answered 429. It is no cap on
+# guessing: every token is still compared, because an address that floods the hub
+# must not shut out the owner who shares it, so a right one passes after any number of
+# wrong ones, and only a long token keeps guessing hopeless. WebSocket upgrades are not
+# limited. Fixed 60s window; JARVIS_RATE_LIMIT=0 disables it.
+RATE_LIMIT_PER_MIN = env_int("JARVIS_RATE_LIMIT", 120, minimum=0)  # H274: -5 is not "off"
 _RATE_WINDOW = 60.0
 _RATE_MAX_IPS = 4096
 _rate_hits: dict[str, list[float]] = {}
@@ -468,6 +597,10 @@ def _client_ip(request: Request) -> str:
     return peer
 
 
+#: Scope key: what the limiter's look at the owner cookie found (audit only).
+_SESSION_SEEN_KEY = "nerva.owner_session_seen"
+
+
 def _request_is_authed(request: Request) -> bool:
     """True only if the request carries a *valid* user or admin token, or a live owner
     browser session (H509)."""
@@ -475,7 +608,13 @@ def _request_is_authed(request: Request) -> bool:
     admin_supplied = request.headers.get("x-admin-token", "")
     if _user_credential_ok(user_supplied=user_supplied, admin_supplied=admin_supplied):
         return True
-    return not (user_supplied or admin_supplied) and _owner_session_ok(request)
+    if user_supplied or admin_supplied:
+        return False
+    session = _owner_session(request)
+    scope = getattr(request, "scope", None)
+    if isinstance(scope, dict):
+        scope[_SESSION_SEEN_KEY] = session   # for the limiter's row, not for a decision
+    return session == _browser_session.OK
 
 
 def _rate_limited(ip: str, now: float) -> bool:
@@ -511,7 +650,8 @@ async def _turn_lease(orchestrator, session_id=None, *, side_question=False):
 
 def _telegram_command_menus(orch):
     """H057: (everyone's Telegram menu, (owner chat, owner's menu) | None) from the
-    registry: user-tier commands for everyone, every command in the owner's chat."""
+    registry: user-tier commands for everyone, and in the owner's chat every command, then
+    the owner's quick commands, bundles and skills, in the order the chat looks a name up."""
     from agents.core.channels.outbound import _owner_chat_id
     from agents.core.commands import ADMIN, Principal, telegram_menu
 
@@ -527,9 +667,11 @@ def _telegram_command_menus(orch):
     # owner's commands to everyone in it.
     owner = (int(raw), telegram_menu(commands)) if raw.isdigit() and int(raw) > 0 else None
     if owner is not None and getattr(orch, "skills", None) is not None:
-        from agents.core.channels.skill_menu import project_skill_menu
+        from agents.core.channels.skill_menu import project_shortcut_menu, project_skill_menu
 
         menu = owner[1]
+        menu.extend({"command": entry.name, "description": entry.description} for entry in
+                    project_shortcut_menu(registry, slots=100 - len(menu), taken=orch._command_name_taken))
         projected = project_skill_menu(
             orch.skills, platform="telegram", slots=100 - len(menu),
             taken=orch._command_name_taken, reserved=(row["command"] for row in menu),
@@ -566,6 +708,73 @@ def _telegram_allowed_user_ids() -> list[int]:
     return ids
 
 
+def _channel_open_timeout(orch) -> float:
+    from agents.core.channels.connect_deadline import (
+        CONNECT_TIMEOUT_SETTING,
+        DEFAULT_CONNECT_TIMEOUT,
+        channel_connect_timeout,
+    )
+    return channel_connect_timeout(orch.get_setting(CONNECT_TIMEOUT_SETTING, DEFAULT_CONNECT_TIMEOUT))
+
+
+def _build_web_channel(gateway) -> WebChannel:
+    gateway.register_channel("web")
+    channel = WebChannel(handler=gateway.route)
+    channel.pre_turn_interrupt = gateway.pre_lane_interrupt
+    return channel
+
+
+def _build_voice_channel(gateway) -> VoiceChannel:
+    """The voice channel with the wake words set now (H118)."""
+    from agents.core.settings_db import get_value
+
+    gateway.register_channel("voice")
+    channel = VoiceChannel(handler=gateway.route, wake_words=get_value("general", "wake_words", ["jarvis", "hub"]))
+    channel.pre_turn_interrupt = gateway.pre_lane_interrupt
+    return channel
+
+
+def _build_telegram_channel(orch, gateway, token: str) -> TelegramChannel:
+    """The Telegram channel as this hub runs it, with the settings in effect now."""
+    # SEC-B3 (adversarial audit 2026-07-25): this was constructed with no
+    # allowed_user_ids, so `self.allowed_users == []` and BOTH `if self.allowed_users
+    # and ...` guards inside the channel were unreachable no-ops. The security-wave
+    # plan specified TELEGRAM_ALLOWED_USER_IDS parsing; it was never implemented, so
+    # the code read as guarded and was not.
+    channel = TelegramChannel(
+        token=token, handler=gateway.route,
+        connect_timeout_seconds=_channel_open_timeout(orch),
+        pending_reply_handler=gateway.route_pending,
+        pending_callback_handler=gateway.route_pending_callback,
+        pre_turn_interrupt=gateway.pre_lane_interrupt,
+        pre_turn_refused=gateway.pre_lane_refused,
+        allowed_user_ids=_telegram_allowed_user_ids(),
+        group_policy=GroupPolicy.from_env(os.environ),
+        # The one SenderPairing this process holds: the object the gateway gates
+        # on and the pairing router mints/revokes deeplinks from. A channel that
+        # opened its own store over the same file would resurrect spent links —
+        # a `/start <token>` redeemed here came back on the owner's next save.
+        pairing=gateway.pairing,
+    )
+    # G16 (H070): a MEDIA: attachment crosses the Action Kernel when it is on.
+    from agents.core.kernel.binding import make_action_kernel
+    channel.media_kernel = make_action_kernel(orch)
+    # H107: a file the kernel leaves to the owner waits as an approval of its own.
+    channel.media_request = lambda chat, item, **place: orch.channel_replies.request_file(
+        "telegram", chat, item, **place)
+    channel.is_owner_chat = lambda chat: orch._channel_principal("telegram", str(chat), chat).admin
+    channel.command_menu = lambda: _telegram_command_menus(orch)
+    return channel
+
+
+def _refresh_telegram_channel(orch, channel: TelegramChannel) -> None:
+    """H017: give a channel that is about to be reopened the settings it was built with, as
+    they are now. Its token and its proxy are read when it opens."""
+    channel.adopt_settings(allowed_user_ids=_telegram_allowed_user_ids(),
+                           group_policy=GroupPolicy.from_env(os.environ),
+                           connect_timeout_seconds=_channel_open_timeout(orch))
+
+
 def _log_known_compromised_releases() -> None:
     """H500: log each unacknowledged known-compromised release installed in this interpreter,
     at every start (each restart) until the owner acknowledges it. Offline and read-only. A
@@ -578,6 +787,18 @@ def _log_known_compromised_releases() -> None:
     except Exception as exc:
         logging.getLogger("jarvis.security.advisories").warning(
             "security advisory: the known-compromised release check could not run (%s)", type(exc).__name__)
+
+
+async def _start_activation_clock() -> None:
+    """GAP-0: an install the bootstrap did not make (a container, a packaged app, an older
+    one) counts from this start, marked as inferred. An existing clock is kept. A measure
+    never stops the hub."""
+    from agents.core import first_action
+
+    try:
+        await asyncio.to_thread(first_action.infer_install_at_boot)
+    except Exception as exc:
+        logger.warning("the activation clock could not be started (%s)", type(exc).__name__)
 
 
 @asynccontextmanager
@@ -599,6 +820,11 @@ async def lifespan(application: FastAPI):
     # likewise only where .env left a name unset, before the channels are wired below.
     from agents.core.channel_config import apply_stored as _apply_channel_config
     _apply_channel_config()
+    # H254: provider and bot keys the owner bound to a password manager or vault. Filled
+    # before the front-door check and the router, so both see the key in effect; a bound
+    # name with no value at its source reads as unset, never as an older copy.
+    from agents.core.security.secret_sources import hub as secret_hub
+    await secret_hub.open_leases()
     # O26-P0.6 (F6): the fail-closed boot guards (unauthenticated external
     # bind, hardened-profile preconditions) used to run only in serve.py — a
     # raw `python -m uvicorn agents.web:app` start silently skipped them.
@@ -609,6 +835,8 @@ async def lifespan(application: FastAPI):
     # here, named with its repair — not as an unnamed FileNotFoundError on a model call.
     from agents.core.tls_trust import enforce_ca_environment
     enforce_ca_environment()
+    from agents.core import outbound
+    outbound.say_at_start()     # H281: which way out, or why nothing gets out
     # H689: one hub per data root whatever the entry (serve.py has already taken it; a bare
     # `uvicorn agents.web:app` from docker-compose or CI takes it here).
     from agents.core import install_identity
@@ -642,6 +870,7 @@ async def lifespan(application: FastAPI):
         )
     if scaffolded_home is not None:
         logger.info("User data home: %s", scaffolded_home)
+    await _start_activation_clock()
     # SEC-4 / audit F-08: warn when private runtime state lives inside the git
     # checkout (accidental commit/zip/share risk). Set JARVIS_HOME to relocate it.
     from core.paths import data_root, is_inside_repo
@@ -667,10 +896,9 @@ async def lifespan(application: FastAPI):
         command_source_adapter=lambda: (getattr(orch, "channels", None) or {}).get("telegram"),
     )
     gateway.set_rate_limit(int(safe_mode.get_value("channels", "rate_limit", 10)))  # /admin → channels.rate_limit (H490)
-    web_enabled = bool(get_value("channels", "web_enabled", True))        # /admin → channels.web_enabled
-    if web_enabled:
-        gateway.register_channel("web")
-    gateway.register_channel("voice")
+    # /admin → channels.<id>_enabled: a channel the owner turned off is not wired (H151)
+    web_enabled, voice_enabled, telegram_enabled = (
+        bool(get_value("channels", f"{name}_enabled", True)) for name in ("web", "voice", "telegram"))
     gateway.register_channel("telegram")
 
     await orch.load_agents()
@@ -696,49 +924,31 @@ async def lifespan(application: FastAPI):
         metadata={"source": "web", "agents": len(orch.agents)},
     )
 
+    build_web = functools.partial(_build_web_channel, gateway)
+    build_voice = functools.partial(_build_voice_channel, gateway)
     if web_enabled:
-        web_ch = WebChannel(handler=gateway.route)
-        await orch.register_channel(web_ch)
+        await orch.register_channel(build_web())
     else:
         logger.warning("Web chat channel disabled (/admin → channels.web_enabled)")
+    if voice_enabled:
+        await orch.register_channel(build_voice())
+    else:
+        logger.warning("Voice channel disabled (/admin → channels.voice_enabled)")
 
-    voice_ch = VoiceChannel(handler=gateway.route, wake_words=orch.get_setting("general.wake_words", ["jarvis", "hub"]))
-    await orch.register_channel(voice_ch)
+    # H017, H118: the owner can also start each channel later, without a restart
+    # (POST /api/admin/channels/{channel_id}/activate): the same functions build them.
+    build_telegram = functools.partial(_build_telegram_channel, orch, gateway)
+    application.state.channel_wiring = {
+        "telegram": (build_telegram, functools.partial(_refresh_telegram_channel, orch), asyncio.Lock()),
+        "web": (build_web, None, asyncio.Lock()), "voice": (build_voice, None, asyncio.Lock())}
 
-    from agents.core.channels.connect_deadline import (
-        CONNECT_TIMEOUT_SETTING,
-        DEFAULT_CONNECT_TIMEOUT,
-        channel_connect_timeout,
-    )
-    channel_open_timeout = channel_connect_timeout(
-        orch.get_setting(CONNECT_TIMEOUT_SETTING, DEFAULT_CONNECT_TIMEOUT))
-
-    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-    if tg_token:
-        # SEC-B3 (adversarial audit 2026-07-25): this was constructed with no
-        # allowed_user_ids, so `self.allowed_users == []` and BOTH `if self.allowed_users
-        # and ...` guards inside the channel were unreachable no-ops. The security-wave
-        # plan specified TELEGRAM_ALLOWED_USER_IDS parsing; it was never implemented, so
-        # the code read as guarded and was not.
-        telegram_ch = TelegramChannel(
-            token=tg_token, handler=gateway.route,
-            connect_timeout_seconds=channel_open_timeout,
-            pending_reply_handler=gateway.route_pending,
-            pending_callback_handler=gateway.route_pending_callback,
-            pre_turn_interrupt=gateway.pre_lane_interrupt,
-            pre_turn_refused=gateway.pre_lane_refused,
-            allowed_user_ids=_telegram_allowed_user_ids(),
-            group_policy=GroupPolicy.from_env(os.environ),
-            # The one SenderPairing this process holds: the object the gateway gates
-            # on and the pairing router mints/revokes deeplinks from. A channel that
-            # opened its own store over the same file would resurrect spent links —
-            # a `/start <token>` redeemed here came back on the owner's next save.
-            pairing=gateway.pairing,
-        )
-        # G16 (H070): a MEDIA: attachment crosses the Action Kernel when it is on.
-        from agents.core.kernel.binding import make_action_kernel
-        telegram_ch.media_kernel = make_action_kernel(orch)
-        telegram_ch.command_menu = lambda: _telegram_command_menus(orch)
+    # H254: bound to an external source that has no value now, the channel is wired all the
+    # same: it stays closed, says why, and opens when the source answers.
+    tg_token = env_str("TELEGRAM_BOT_TOKEN")
+    if not telegram_enabled:
+        logger.warning("Telegram channel disabled (/admin → channels.telegram_enabled)")
+    elif tg_token or secret_hub.supplied_elsewhere("TELEGRAM_BOT_TOKEN"):
+        telegram_ch = build_telegram(tg_token)
         await orch.register_channel(telegram_ch)
         logger.info("Telegram channel wired with bot token")
     else:
@@ -766,6 +976,12 @@ async def lifespan(application: FastAPI):
     # the update back when it does not (a background check; a no-op with no update in flight).
     from agents.core import hub_update_apply
     hub_update_apply.on_boot()
+    # H302: a background program that an unclean end of the last hub left running is ended now.
+    if getattr(orch, "processes", None) is not None:
+        try:
+            await asyncio.to_thread(orch.processes.recover)
+        except Exception:  # what an earlier hub left must not keep this one from starting
+            logger.exception("Background programs of an earlier hub could not be settled")
     # Nerva Workspace: say now, not at the first sign-in, when this hub's audit key is not
     # the trail's (it then refuses every write with 503; reads the database read-only).
     from agents.core.workspace import audit as workspace_audit
@@ -780,17 +996,36 @@ async def lifespan(application: FastAPI):
     from agents.core.memory import vault_sync
     vault_stop = asyncio.Event()
     vault_worker = asyncio.create_task(vault_sync.watch(vault_stop), name="vault-live-index")
+    from agents.core.kernel import dogfood
+    kernel_evidence = asyncio.create_task(dogfood.watch(), name="kernel-evidence")
+    secret_watch = secret_hub.follow(lambda: orch)
+    room_copies = (asyncio.create_task(orch.room_follow.watch(), name="room-copies")          # H245
+                   if getattr(orch, "room_follow", None) is not None else None)
+    peer_answers = (asyncio.create_task(orch.a2a_outbound.watch(orch.a2a_tasks), name="peer-answers")      # H246
+                    if getattr(orch, "a2a_outbound", None) is not None else None)
+    from agents.core import hub_idle
+    until_idle = asyncio.create_task(hub_idle.watch(orch), name="until-idle") if hub_idle.wanted() else None
     # H283: systemd's READY/STOPPING are not sent from here — uvicorn binds the port
     # only after this startup returns; serve.py's NotifyingServer sends them.
-    with profile_endpoint.publish(application.state, os.environ, env_int("JARVIS_PORT", 8080),
-                                  installation=install_identity.install_id()):
-        yield
-        # Record clean shutdown before even the endpoint file cleanup can block.
-        resource_pressure.monitor().stop()
+    # H563: A2A's own port (JARVIS_A2A_PORT), beside the hub's; nothing opens without it.
+    from agents.core import a2a_listener
+    from agents.core.routers import a2a as a2a_routes
+    async with a2a_listener.beside(application, lambda: a2a_routes._get_a2a_registry()):
+        with profile_endpoint.publish(application.state, os.environ, env_int("JARVIS_PORT", 8080),
+                                      installation=install_identity.install_id()):
+            yield
+            # Record clean shutdown before even the endpoint file cleanup can block.
+            resource_pressure.monitor().stop()
+    for ends in (until_idle, room_copies, peer_answers):
+        if ends is not None:
+            ends.cancel()
+            await asyncio.wait({ends})
     from agents.core import chat_reconnect
     await chat_reconnect.cancel()
     vault_stop.set()
     await vault_worker
+    secret_watch.cancel()
+    await asyncio.wait({secret_watch})
     # Before the orchestrator closes: in-flight workspace report runs use its model router.
     try:
         await workspace_scheduler.stop_background()
@@ -812,25 +1047,30 @@ async def lifespan(application: FastAPI):
     # context (e.g. a TestClient context manager in tests) does not leak a live
     # orchestrator into the next caller. Guarded because multiple app contexts
     # share these module globals and a prior teardown may have cleared them.
+    application.state.channel_wiring = {}      # H017: nothing is connected to a hub that is closing
     if orch is not None:
         await orch.stop_channels()
         # BUG-7 / NEW-1: release pooled httpx clients (LLM backends), MCP
         # sessions and the autonomy sqlite queue so a closed app context
         # (e.g. a TestClient context manager) does not leak them.
         await orch.aclose()
+    secret_hub.leases.stop()
     orch = None
     gateway = None
+    kernel_evidence.cancel()               # last: closing the orchestrator can still decide something
+    with contextlib.suppress(asyncio.CancelledError):
+        await kernel_evidence
     install_identity.release_hub_lock()   # H689: the root is free once this hub has stopped
 
 
 from agents import __version__ as _APP_VERSION  # CDX-4: single-source the version
+from agents.core import storage_failure
 from core.web_base_path import configured_root_path, render_ui_html, RootPathRoutingMiddleware
 
 app = FastAPI(root_path=configured_root_path(), title="Nerva", version=_APP_VERSION, lifespan=lifespan)
 app.add_middleware(RootPathRoutingMiddleware)
-# H691: the scheme a listed proxy states — just outside the root-path adapter, so
-# every route sees it; nothing between here and the router reads the scheme.
-app.add_middleware(_ForwardedProtoMiddleware)
+app.add_middleware(storage_failure.StorageFailureMiddleware)   # H210: a failed write names a full disk
+# H691: the scheme a listed proxy states is added further down, just outside _rate_limit.
 
 # CORS (HF-2): same-origin only by default — with no header the browser blocks
 # cross-origin reads, which is what we want. Set
@@ -858,8 +1098,8 @@ if _cors_origins:
         WorkspaceExemptCORSMiddleware,
         allow_origins=_cors_origins,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=list(CORS_METHODS),
+        allow_headers=list(CORS_HEADERS),
     )
 
 
@@ -897,6 +1137,13 @@ async def managed_refused_handler(request: Request, exc: ManagedRefused):
 @app.exception_handler(Exception)
 async def generic_error_handler(request: Request, exc: Exception):
     log_error(logger, E_INTERNAL_UNEXPECTED, component="web", detail=str(exc), exc=exc)
+    if await storage_failure.caused(request.method, exc):   # H210: the owner can act on this one
+        answer = _workspace_errors.error_response(_workspace_errors.WorkspaceError(
+            "storage_full", storage_failure.MESSAGE, storage_failure.STATUS)
+        ) if _workspace_errors.is_workspace_path(request) else _nocache_json(
+            storage_failure.payload(), status_code=storage_failure.STATUS)
+        answer.headers[storage_failure.HEADER] = "1"
+        return answer
     if _workspace_errors.is_workspace_path(request):
         # The workspace UI reads every failure as {"error", "message"} (spec §7).
         return _workspace_errors.error_response(
@@ -967,6 +1214,8 @@ async def _no_store_for_polling(request: Request, call_next):
             if (current and _real_client_host(request) in _LOCALHOSTS
                     and not getattr(request.state, "untrusted_host", True)):
                 response.headers[profile_endpoint.HEADER] = current
+                response.headers[profile_endpoint.KEY_HEADER] = (
+                    "owner" if _admin_configured() else "user" if _user_credential_required() else "none")
             response.headers["Cache-Control"] = "no-store"
             return response
         # H510: under a Host this box does not answer to, no run ID matches. A match
@@ -1007,9 +1256,59 @@ def _is_workspace_path(path: str) -> bool:
     return any(path == prefix or path.startswith(prefix + "/") for prefix in _WORKSPACE_PREFIXES)
 
 
+#: Open routes that judge a secret of their own: the tier and surface of the row for a request
+#: the limiter refuses before they see it, as the route itself would write them.
+_OWN_DOORS = (
+    ("/api/auth/", "admin", ""), ("/api/mcp/server/rpc", "user", "mcp"), ("/v1/", "user", ""),
+    ("/api/channels/pairing/request", "user", "pairing"),
+    ("/api/webhooks/", "service", "webhook"), ("/api/a2a/task", "service", "a2a"),
+    ("/api/room-peers/peer/", "service", "room_peer"), ("/api/widget/", "service", "widget"),
+    ("/api/oauth/", "service", "oauth"),
+    ("/api/security/capabilities/check", "service", "capability"),
+    ("/api/backup/", "service", "backup"),
+)
+
+
+def _over_limit_row(request: Request, wrong: str, authed: bool) -> None:
+    """The row of a request the limiter answers with 429 (H512): merged and counted, so a
+    flood is one row a minute for each address and reason, and no guess goes uncounted.
+
+    ``invalid`` when a header secret was compared and is wrong; what the owner cookie's
+    guard would say when one was sent; else ``throttled``. The tier is the one the route's
+    guard writes (``user`` on a page anyone may open); a wrong owner secret beside a valid
+    guest token is a guess at the owner."""
+    guard = route_tier(app, request)
+    door, surface = next(((tier, surface) for prefix, tier, surface in _OWN_DOORS
+                          if not guard and request.url.path.startswith(prefix)), ("", ""))
+    if wrong:
+        surface = "mcp" if surface == "mcp" else ""   # the other doors do not read these headers
+        tier = "user" if not authed and (guard == "user" or surface) else wrong
+        reason = "invalid"
+    else:
+        cookie = _browser_session.AUDIT_REASONS.get(request.scope.get(_SESSION_SEEN_KEY, ""))
+        tier, reason = guard or door or ("admin" if cookie else "user"), cookie or "throttled"
+    if surface:
+        request.scope[AUDIT_SURFACE_KEY] = surface
+    submit_auth_event("auth_failure", tier=tier, reason=reason, merge=True,
+                      **_audit_origin(request))
+
+
+def _carries_a_waiting_ticket(request: Request) -> bool:
+    """H162: a browser saves a backup with a one-use ticket in the body and no header to show,
+    so the limiter cannot tell it from a stranger. Past the limit the route still judges the
+    ticket, but only while the owner has one waiting (at most a minute)."""
+    return (request.method == "POST" and request.url.path == "/api/backup/download"
+            and DOWNLOAD_TICKETS.waiting())
+
+
 @app.middleware("http")
 async def _rate_limit(request: Request, call_next):
-    """HF-2: throttle unauthenticated network clients (DoS / token brute-force)."""
+    """HF-2: throttle unauthenticated network clients (DoS / token brute-force).
+
+    It compares the header secrets and the owner cookie to decide who is exempt, so each
+    wrong one leaves a row here when no guard writes it (H512): on a 429, and on a route
+    without a guard. A wrong owner secret counts against the address although a valid guest
+    token came with it."""
     if (RATE_LIMIT_PER_MIN > 0 and request.url.path not in _PROBE_PATHS
             and not _is_workspace_path(request.url.path)):
         ip = _client_ip(request)
@@ -1017,16 +1316,38 @@ async def _rate_limit(request: Request, call_next):
         # an unlisted same-box proxy connects from 127.0.0.1 for every client it
         # forwards, and a listed one whose chain vouches for nothing keys on its own
         # address — neither is a local client, so neither is waved through.
-        if _real_client_host(request) not in _LOCALHOSTS and not _request_is_authed(request):
-            if _rate_limited(ip, time.time()):
+        if _real_client_host(request) not in _LOCALHOSTS:
+            authed = _request_is_authed(request)
+            # One right header is nothing to look at twice; two may hide a wrong one.
+            both = "x-user-token" in request.headers and "x-admin-token" in request.headers
+            wrong = _wrong_header(request, refused=not authed) if both or not authed else ""
+            if ((not authed or wrong == "admin") and _rate_limited(ip, time.time())
+                    and (wrong or not _carries_a_waiting_ticket(request))):
                 logger.warning("Rate limit exceeded for %s on %s",
                                log_safe(ip), log_safe(request.url.path))
+                _over_limit_row(request, wrong, authed)
                 return JSONResponse(
                     {"error": "rate limit exceeded", "code": 429},
                     status_code=429,
                     headers={"Retry-After": str(int(_RATE_WINDOW))},
                 )
+            dead_cookie = request.scope.get(_SESSION_SEEN_KEY) == _browser_session.ENDED
+            if wrong or dead_cookie:
+                share_failure_claim(request)
+                try:
+                    return await call_next(request)
+                finally:
+                    if wrong:
+                        _note_wrong_secret(request, wrong, merge=authed and wrong == "user")
+                    elif claim_failure_row(request):
+                        submit_auth_event("auth_failure", tier="admin", reason="session_invalid",
+                                          **_audit_origin(request))
     return await call_next(request)
+
+
+# H691: registered after _rate_limit so that it runs before it. What is added further down
+# runs earlier still and must not read the scheme.
+app.add_middleware(_ForwardedProtoMiddleware)
 
 
 # Hermes absorption 5b — the Host-header guard (agents/core/host_policy.py). A page
@@ -1098,7 +1419,8 @@ _DEFAULT_CSP = (
     "connect-src 'self' ws: wss:; "
     "object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
 )
-_CSP_POLICY = os.environ.get("JARVIS_CSP", _DEFAULT_CSP)
+# Blank means unset (H274): an empty header would be no policy at all.
+_CSP_POLICY = (os.environ.get("JARVIS_CSP") or "").strip() or _DEFAULT_CSP
 _CSP_ENABLED = not env_flag("JARVIS_DISABLE_CSP")
 
 
@@ -1211,19 +1533,19 @@ def _sys_info() -> dict:
     return base
 
 
-_AGENT_SETTINGS = {}  # mutable per-agent overrides: { id: { field: value } }
+_AGENT_SETTINGS = {}  # this process's own additions, over the saved settings; nothing here writes it
 
 
 def _get_agent_settings() -> dict:
-    """Accessor for the mutable per-agent override store (CLN-3 unblock).
+    """Each loaded agent's settings as the web chat has them: ``{id: {field: value}}``.
 
-    `_AGENT_SETTINGS` is read here by `_enrich_agents` (the agents surface) AND
-    mutated by the admin router's `PUT /api/admin/agents/{id}`, so it is a
-    multi-domain global and stays in web.py. The extracted admin router reaches
-    it at request time via `sys.modules.get("agents.web")._get_agent_settings()`
-    so the single shared dict is read/mutated, not a per-module copy.
-    """
-    return _AGENT_SETTINGS
+    H260: what the owner saves (``PUT /api/admin/agents/{id}``) is the setting
+    ``llm.agent_overrides``, so it survives a restart. The agents, skills and chat routes
+    read it here at request time."""
+    from agents.core import agent_overrides
+
+    saved = agent_overrides.display(orch, "web")
+    return {aid: {**saved.get(aid, {}), **_AGENT_SETTINGS.get(aid, {})} for aid in {*saved, *_AGENT_SETTINGS}}
 
 
 _AGENT_META = {
@@ -1273,13 +1595,14 @@ def _enrich_agents() -> list[dict]:
     if not orch:
         return []
     result = []
+    settings = _get_agent_settings()
     for aid, agent in orch.agents.items():
         soul_meta = _soul_meta_for(agent)
         meta = _AGENT_META.get(aid) or {
             "tier": soul_meta["tier"] or "FND",
             "role": soul_meta["role"],
         }
-        overrides = _AGENT_SETTINGS.get(aid, {})
+        overrides = settings.get(aid, {})
         status = overrides.get("status") or "ready" if agent.has_heartbeat else "idle"
         cfg = agent.config or {}
         result.append({
@@ -1290,7 +1613,7 @@ def _enrich_agents() -> list[dict]:
             "status": status,
             "enabled": overrides.get("enabled", True),
             "has_heartbeat": agent.has_heartbeat,
-            "model": overrides.get("model") or cfg.get("model", "google/gemma-4-31b-a4b"),
+            "model": overrides.get("model") or agent_model(cfg),
         })
     return result
 
@@ -1328,6 +1651,7 @@ class HistoryReference(BaseModel):
 
 
 from agents.core import chat_cloud_history
+from agents.core.routers._deps import same_profile as _same_profile
 
 
 class WorkshopChatSource(BaseModel):
@@ -1345,6 +1669,9 @@ class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=4096)
     agent: str = "jarvis"
     reasoning: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] | None = None
+    # H364: the model and provider for this message alone (owner only; nothing is saved).
+    model: str | None = Field(default=None, pattern=chat_cloud_history.MODEL_PATTERN)
+    provider: str | None = Field(default=None, pattern=chat_cloud_history.PROVIDER_PATTERN)
     session_id: str | None = None
     expected_session_instance: str | None = Field(default=None, min_length=1, max_length=128,
                                                   pattern=r"^[A-Za-z0-9_-]+$")
@@ -1367,6 +1694,22 @@ class ChatRequest(BaseModel):
     preload_skills: list[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]] | None = Field(
         default=None, min_length=1, max_length=5,
     )
+    # H060: send this waiting message (GET /chat/held), once. `message` and `agent` are the
+    # ones the person was shown; the hub refuses when it holds something else.
+    held_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+
+    @property
+    def plain(self) -> bool:
+        """Text alone: what can wait in a paused chat."""
+        return not (self.attachments or self.history_reference or self.board_references
+                    or self.workshop_source or self.cloud_history)
+
+    @model_validator(mode="after")
+    def _held_message_is_sent_as_it_is(self):
+        if self.held_id is not None and (not self.plain or self.preload_skills or self.reasoning
+                                         or self.model or self.provider):
+            raise ValueError("a held message is sent as it was written; nothing can be added to it")
+        return self
 
     @model_validator(mode="after")
     def _validate_preload(self):
@@ -1452,12 +1795,29 @@ class TurnRecall(TypedDict):
     untrusted: int
 
 
+class TurnFailure(TypedDict):
+    # H394: why the turn gave no whole answer (``failure_surface.error_surface``). Every word is
+    # the hub's own; what the provider answered is never in it. A client reads the code, and
+    # shows title and action for one it does not know. The provider, model, status and billing
+    # page are the owner's to read: null for a guest.
+    code: str
+    source: Literal['provider', 'local', 'gateway']
+    title: str
+    action: str
+    provider: str | None
+    model: str | None
+    status: int | None
+    retryable: bool
+    retry_after: int | None
+    billing_url: str | None
+
+
 class TurnUsageDetail(TypedDict):
     input_tokens: int | None
     output_tokens: int | None
     estimated_cost_usd: float | None
     usage_basis: Literal['provider_complete', 'measured_zero', 'unknown']
-    cost_basis: Literal['price_table', 'local_zero', 'measured_zero', 'unknown']
+    cost_basis: Literal['price_table', 'owner_price', 'local_zero', 'measured_zero', 'unknown']
 
 
 class TurnOutcome(TypedDict):
@@ -1480,12 +1840,20 @@ class TurnOutcome(TypedDict):
     output: NotRequired[TurnOutputFlow]
     file_mutations: NotRequired[list[TurnFileMutation]]
     file_mutation_attribution: NotRequired[Literal['unknown']]
+    failure: NotRequired[TurnFailure]
     recall: NotRequired[list[TurnRecall]]   # one per provider that prefetched, in display order
 
 
 class ModelCall(TypedDict):
     provider: str
     model: str
+
+
+class ReplyAttachment(TypedDict):
+    id: str
+    name: str
+    mime: str
+    size: int
 
 
 class ChatResponse(BaseModel):
@@ -1519,6 +1887,11 @@ class ChatResponse(BaseModel):
     # was still being written), one per kind: {"code", "text"}.
     notices: list[TurnNotice] = []
     outcome: TurnOutcome | None = None
+    # H580: files the reply handed to the owner, each kept at /api/chat/attachments/{id}. What was
+    # refused is a notice ("attachment_refused").
+    attachments: list[ReplyAttachment] = Field(default=[], exclude_if=lambda value: not value)
+    # H060: the message was not run (it waits, or was sent before): its receipt.
+    held: dict | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 # ── mount static files ────────────────────────────────────────────
@@ -1637,14 +2010,19 @@ def _web_principal(request: Request):
     configured at all (the fresh-box posture). Anything else is a user.
     """
     from agents.core.commands import Principal
+    from agents.core.routers._deps import profile_was_shown
 
     supplied = request.headers.get("x-admin-token", "")
     admin = _admin_credential_ok(supplied)
     if not admin and not supplied and not request.headers.get("x-user-token", ""):
         admin = _owner_session_ok(request)   # H509: the owner's browser session
+    if supplied and not admin and _admin_configured():
+        # The guard let a guest token (or this machine) in; the owner secret sent beside it
+        # is still a guess, and this door compares it (H512).
+        _note_wrong_secret(request, "admin")
     if not admin and not _admin_configured():
         admin = _real_client_host(request) in _LOCALHOSTS
-    return Principal(channel="web", sender=None, admin=admin)
+    return Principal(channel="web", sender=None, admin=admin, profile_shown=profile_was_shown(request))
 
 
 def _selected_turn_outcome(orchestrator, measured: dict | None, *, usage: dict | None = None,
@@ -1653,7 +2031,7 @@ def _selected_turn_outcome(orchestrator, measured: dict | None, *, usage: dict |
     if measured is None:
         return None
     result = {name: measured[name] for name in (
-        'completion', 'tools', 'output', 'file_mutations', 'file_mutation_attribution', 'recall')
+        'completion', 'tools', 'output', 'file_mutations', 'file_mutation_attribution', 'recall', 'failure')
               if name in measured}
     try:
         from agents.core.settings_db import selected_status_fields
@@ -1675,7 +2053,8 @@ def _selected_turn_outcome(orchestrator, measured: dict | None, *, usage: dict |
             if (('context_detail' in fields or 'context_pct' in fields)
                     and type(usage) is dict
                     and usage.get('usage_basis') in ('provider_complete', 'measured_zero', 'unknown')
-                    and usage.get('cost_basis') in ('price_table', 'local_zero', 'measured_zero', 'unknown')):
+                    and usage.get('cost_basis') in ('price_table', 'owner_price', 'local_zero',
+                                                    'measured_zero', 'unknown')):
                 complete = usage['usage_basis'] in ('provider_complete', 'measured_zero')
                 counts = [usage.get(key) for key in ('input_tokens', 'output_tokens')]
                 counts_ok = complete and all(type(value) is int and 0 <= value <= 1_000_000_000_000
@@ -1683,7 +2062,7 @@ def _selected_turn_outcome(orchestrator, measured: dict | None, *, usage: dict |
                 cost = usage.get('estimated_cost_usd')
                 cost_ok = (counts_ok and usage['cost_basis'] != 'unknown'
                            and type(cost) in (int, float) and 0 <= cost <= 1_000_000_000
-                           and (usage['cost_basis'] == 'price_table' or cost == 0))
+                           and (usage['cost_basis'] in ('price_table', 'owner_price') or cost == 0))
                 result['usage_detail'] = {
                     'input_tokens': counts[0] if counts_ok else None,
                     'output_tokens': counts[1] if counts_ok else None,
@@ -1727,7 +2106,7 @@ async def _bind_status_scope(collector, orchestrator, session_id: str | None) ->
         logger.warning('status cache scope unavailable', exc_info=True)
 
 
-@app.post("/chat", response_model=ChatResponse, dependencies=[Depends(_user_guard)])
+@app.post("/chat", response_model=ChatResponse, dependencies=[Depends(_user_guard), Depends(_same_profile)])
 async def chat(req: ChatRequest, request: Request):
     _validate_strict_attachment_request(req)
     if not orch:
@@ -1737,15 +2116,95 @@ async def chat(req: ChatRequest, request: Request):
             raise HTTPException(status_code=503, detail="board_reference_unavailable")
         return ChatResponse(reply="Jarvis not initialized.")
     req = _pin_sourced_destination(req, request)
+    req = _held_request(req, request)
     if req.expected_session_instance is not None:
         state = await _guard_chat_request(req, request)
         if state != "current":
             return _instance_refusal(state)
     from agents.core.turn_usage import turn_usage_scope
     from agents.core.turn_stops import turn_stops_scope
-    disclosure = await chat_cloud_history.prepare(orch, req, owner=_web_principal(request).admin)
-    with chat_cloud_history.web_turn(disclosure), turn_usage_scope() as collector, turn_stops_scope() as stops:
-        return await _chat_with_usage(req, request, collector, stops)
+    from agents.core.session_runtime import message_model_scope
+    model, refused = await _message_model(req, request)
+    if refused is not None:
+        return refused
+    with message_model_scope(model):
+        disclosure = await chat_cloud_history.prepare(orch, req, owner=_web_principal(request).admin)
+        with chat_cloud_history.web_turn(disclosure), turn_usage_scope() as collector, turn_stops_scope() as stops:
+            return await _chat_with_usage(req, request, collector, stops)
+
+
+def _reads_in_terminal(request: Request) -> bool:
+    """Whether the terminal's own chat asks (``nerva chat``), which shows a reply's text as it stands."""
+    return request.headers.get("x-nerva-terminal") == "1"
+
+
+def _reply_may_carry_files(orch, message: str) -> bool:
+    """H580: whether what comes back is a model's reply. A command prints its text as it is."""
+    from agents.core.runtime_commands import asks_a_model
+    try:
+        return bool(asks_a_model(orch, message))
+    except Exception:
+        return True
+
+
+async def _message_model(req: ChatRequest, request: Request):
+    """H364 — ``(choice, refusal)`` for the model this message names, before anything of it is
+    kept or sent. The choice is the owner's: a guest's message runs on the hub's own."""
+    if req.model is None and req.provider is None:
+        return None, None
+    if not _web_principal(request).admin:
+        raise HTTPException(status_code=403, detail="message_model_owner_required")
+    from agents.core.runtime_commands import asks_a_model, choose_for_message
+    from agents.core.session_runtime import RuntimeChoiceError, stays_local
+    if not asks_a_model(orch, req.message):
+        return None, None
+    try:
+        choice = await choose_for_message(orch, req.model, req.provider, req.agent)
+        # chat_cloud_history.cloud_prompt refuses these to a cloud model, inside the turn.
+        if not stays_local(**choice) and (req.preload_skills or req.message.lstrip().startswith("/")):
+            raise RuntimeChoiceError("A message that starts with / or carries a skill is answered only by a local model "
+                                     f"in this chat, not by {choice['provider']}:{choice['model']}. Nothing was sent.")
+        return choice, None
+    except RuntimeChoiceError as exc:
+        return None, JSONResponse({"error": "message_model_unavailable", "detail": str(exc)}, status_code=409)
+
+
+def _held_request(req: ChatRequest, request: Request) -> ChatRequest:
+    """H060 — the request a held message is sent with: a ``held_id``, or the owner typing
+    ``/queue send N``, becomes a request for that message as it was written. Only a look: the
+    turn claims it under the conversation's lease (``held_input.take``)."""
+    from agents.core import held_input
+    from agents.core.routers.chat_pending import http_actor
+
+    scope = held_input.scope_for(_web_principal(request), http_actor(request))
+    session = req.session_id or getattr(orch, "session_id", None)
+    words = held_input.queue_words(req.message)
+    number = held_input.number_in(words[1]) if words and words[0] == "send" and scope == held_input.OWNER else None
+    if req.held_id is None and number is None:
+        return req
+    found = held_input.find(orch, session, scope, **({"ident": req.held_id} if req.held_id else {"number": number}))
+    if found is None or found["state"] != "held":
+        return req                          # the turn answers with what became of it
+    if req.held_id is not None and (found["text"][:4096] != req.message
+                                    or (found["agent"] or "jarvis") != req.agent):
+        raise HTTPException(status_code=409, detail="held_message_changed")
+    return req.model_copy(update={"message": found["text"], "agent": found["agent"] or "jarvis",
+                                  "held_id": found["id"], "model": None, "provider": None, **found["options"]})
+
+
+def _held_entry(req: ChatRequest, request: Request):
+    """This request as ``held_input`` sees it, at either chat door."""
+    from agents.core import held_input
+    from agents.core.routers.chat_pending import http_actor
+    from agents.core.turn_interrupts import TURN_ID_HEADER, turn_id_from
+
+    options = {key: value for key, value in (("reasoning", req.reasoning), ("preload_skills", req.preload_skills),
+                                         ("model", req.model), ("provider", req.provider))
+               if value}
+    return held_input.Entry(
+        orch, held_input.scope_for(_web_principal(request), http_actor(request)), req.message, surface="web",
+        agent=req.agent, options=options, plain=req.plain, ident=req.held_id,
+        request_id=turn_id_from(request.headers.get(TURN_ID_HEADER)))
 
 
 async def _busy_command_refusal(request: Request, session_id, message) -> str | None:
@@ -1775,7 +2234,7 @@ async def _guard_chat_request(req: ChatRequest, request: Request):
         return state
     if (req.history_reference is not None or req.board_references or req.workshop_source) and origin.tainted:
         raise HTTPException(status_code=409, detail="history_destination_untrusted")
-    if (_AGENT_SETTINGS.get(req.agent, {}).get("enabled") is False
+    if (_get_agent_settings().get(req.agent, {}).get("enabled") is False
             or (req.agent != "jarvis" and req.agent not in orch.agents)):
         raise HTTPException(status_code=409, detail="chat_agent_unavailable")
     return "current"
@@ -1790,11 +2249,10 @@ def _session_instance(session_id):
 def _instance_state(session_id, expected_instance) -> str:
     if expected_instance is None:
         return "current"
+    from agents.core.persistence.shared_file import reading
     from agents.core.session_continuation import identity
 
-    checkpoints = orch.checkpoints
-    with checkpoints._lock:
-        conn = checkpoints._conn
+    with reading(orch.checkpoints) as conn:
         if conn is None:
             return "replaced"
         if conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is None:
@@ -1818,14 +2276,15 @@ def _pin_sourced_destination(req: ChatRequest, request: Request) -> ChatRequest:
         raise HTTPException(status_code=403, detail="board_reference_owner_required")
     if (req.history_reference is None and not req.board_references and not req.workshop_source) or req.session_id is not None:
         return req
+    from agents.core.persistence.shared_file import reading
     from agents.core.session_continuation import identity
     from agents.core.validation import is_valid_session_id
     sid = getattr(orch, "session_id", None)
     cp = getattr(orch, "checkpoints", None)
     if not is_valid_session_id(sid) or cp is None or cp._conn is None:
         raise HTTPException(status_code=409, detail="history_destination_unavailable")
-    with cp._lock:
-        if identity(cp._conn, sid) is None:
+    with reading(cp) as conn:
+        if identity(conn, sid) is None:
             raise HTTPException(status_code=409, detail="history_destination_unavailable")
     return req.model_copy(update={"session_id": sid})
 
@@ -1934,7 +2393,7 @@ def _validate_strict_attachment_request(req: ChatRequest):
 
         if (not req.require_full_attachments or len(req.attachments or []) != 1
                 or req.history_reference or req.board_references or req.cloud_history
-                or "@file:" in req.message or "@diff" in req.message
+                or any(mark in req.message for mark in ("@file:", "@diff", "@url:"))
                 or preappend_command_name(req.message) or side_question_command_name(req.message)):
             raise HTTPException(status_code=422, detail="invalid_workshop_source")
         if req.agent not in LOCAL_ONLY_AGENTS and not req.allow_workshop_cloud:
@@ -1964,6 +2423,17 @@ def _verify_workshop_passage(source: WorkshopChatSource, passage: ChatAttachment
     raise HTTPException(status_code=409, detail="workshop_source_changed")
 
 
+async def _expand_references(req: ChatRequest, request: Request):
+    """What the message names with ``@file:``, ``@diff`` and ``@url:``. The message of a guest, on
+    a hub that can tell one from the owner, names nothing here: the files are the owner's, also
+    where the two share a conversation (H435)."""
+    from agents.core import context_refs
+
+    if _admin_configured() and _user_credential_required() and not _web_principal(request).admin:
+        return context_refs.refuse_all(req.message)
+    return await asyncio.to_thread(context_refs.expand, req.message)
+
+
 async def _attach_editor_attachments(req: ChatRequest, expansion):
     if expansion is None or not req.attachments:
         return expansion
@@ -1986,6 +2456,8 @@ async def _attach_editor_attachments(req: ChatRequest, expansion):
 
 
 async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops):
+    from agents.core.session_runtime import terminal_scope
+
     state = await _guard_chat_request(req, request)
     if state != "current":
         return _instance_refusal(state)
@@ -1997,6 +2469,9 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
     # answering "Internal error." with an empty list would hide them.
     queued_approvals: list[int] = []
     turn_notices: list[dict] = []
+    attachments: list[dict] = []
+    carries_files = False
+    transition_sink = None
     try:
         if req.session_id is not None:
             from agents.core.session_continuation import ContinuationRefused, prepare_session
@@ -2010,19 +2485,31 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
             return ChatResponse(reply=refused, history_source_used=False if verified_history else None,
                                 board_sources=[] if verified_boards else None,
                                 usage=collector.snapshot(), runtime_stops=stops.snapshot())
+        entry = _held_entry(req, request)                     # H060
+
+        def held_answer(receipt, session):
+            return ChatResponse(reply=receipt.text, held=receipt.public(), session_id=session,
+                                session_instance=_session_instance(session),
+                                history_source_used=False if verified_history else None,
+                                board_sources=[] if verified_boards else None,
+                                usage=collector.snapshot(), runtime_stops=stops.snapshot())
+
+        waiting = entry.early(req.session_id or getattr(orch, "session_id", None))
+        if waiting is not None:
+            return held_answer(waiting, req.session_id or getattr(orch, "session_id", None))
         from agents.core import code_interruptions
         from agents.core.commands import side_question_command_name
         side_question = side_question_command_name(req.message) is not None
         # H579: @file:path references in the owner's own message are attached for this turn:
         # the model reads them after the message, which itself goes on as typed.
         from agents.core import context_refs
-        from agents.core.commands import preappend_command_name
+        from agents.core.commands import command_text, preappend_command_name
 
         # A checkpoint command or a /btw side question (H414) is answered before the
         # turn is appended: it is not a message for the model, so nothing is attached
         # or prefixed to it.
         checkpoint_command = preappend_command_name(req.message) is not None
-        expansion = None if checkpoint_command else await asyncio.to_thread(context_refs.expand, req.message)
+        expansion = None if checkpoint_command else await _expand_references(req, request)
         expansion = await _attach_editor_attachments(req, expansion)
         if expansion is not None:
             expansion = _attach_history_source(req, expansion, verified_history)
@@ -2030,7 +2517,7 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
         # H10.21: inject the active session's notes as persistent context.
         message = req.message
         notes = getattr(orch, "notes", None)
-        if notes is not None and not checkpoint_command:
+        if notes is not None and not checkpoint_command and not command_text(req.message):
             prefix = notes.context_for(req.session_id or getattr(orch, "session_id", "web"))
             if prefix:
                 message = prefix + message
@@ -2067,10 +2554,10 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                 request.headers.get(turn_interrupts.TURN_ID_HEADER))
             if not side_question:   # H414: a side question must not interrupt the running work
                 code_interruptions.interrupt(str(req.session_id or getattr(orch, "session_id", None) or ""))
-            with reasoning_scope(req.reasoning), local_project_view(direct_local_owner(request)):
+            with reasoning_scope(req.reasoning), local_project_view(direct_local_owner(request)), speaking(orch, message):
                 async with _turn_lease(orch, req.session_id, side_question=side_question) as acquired:
                     if not acquired:
-                        return ChatResponse(reply=TURN_BUSY_REPLY, history_source_used=False if verified_history else None,
+                        return ChatResponse(reply=refusal_reply(TURN_BUSY_REPLY), history_source_used=False if verified_history else None,
                                             board_sources=[] if verified_boards else None,
                                             usage=collector.snapshot(),
                                             runtime_stops=stops.snapshot())
@@ -2082,6 +2569,11 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                         return JSONResponse({"error": "session_replaced"}, status_code=409)
                     bound_session = req.session_id or getattr(orch, "session_id", None)
                     bound_instance = _session_instance(bound_session)
+                    waiting = entry.admit(bound_session)
+                    if waiting is not None:
+                        return held_answer(waiting, bound_session)
+                    if live is not None:
+                        live.session_id, live.began = str(bound_session or ""), True
                     from agents.core.routers.chat_pending import http_chat_binding
                     async with http_chat_binding(orch, request, req.session_id or getattr(orch, "session_id", None)):
                         await _bind_status_scope(collector, orch, req.session_id or getattr(orch, "session_id", None))
@@ -2101,16 +2593,20 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                                          owner=_web_principal(request).admin is True,
                                      ))
                         try:
-                            with steer_ctx:
+                            with steer_ctx, entry.running():
                                 try:
                                     if not _instance_matches(req.session_id, req.expected_session_instance):
                                         return JSONResponse({"error": "session_replaced"}, status_code=409)
-                                    reply = await orch.handle_input(
-                                        message, channel="web",
-                                        agent_override=req.agent if req.preload_skills or req.agent != "jarvis" else None,
-                                        **({"preload_skills": tuple(req.preload_skills)} if req.preload_skills else {}),
-                                        **({"session_id": req.session_id} if req.session_id is not None else {}),
-                                    )
+                                    await entry.note_sent(bound_session)
+                                    carries_files = _reply_may_carry_files(orch, req.message)
+                                    with (reply_attachments.offered(carries_files and _web_principal(request).admin),
+                                          terminal_scope(_reads_in_terminal(request))):
+                                        reply = await orch.handle_input(
+                                            message, channel="web",
+                                            agent_override=req.agent if req.preload_skills or req.agent != "jarvis" else None,
+                                            **({"preload_skills": tuple(req.preload_skills)} if req.preload_skills else {}),
+                                            **({"session_id": req.session_id} if req.session_id is not None else {}),
+                                        )
                                 except asyncio.CancelledError:
                                     if not turn_interrupts.absorb(live):
                                         raise
@@ -2118,10 +2614,18 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                                     turn_notices_mod.record_turn_notice(turn_interrupts.NOTICE_CODE, turn_interrupts.NOTICE_TEXT)
                                 # A command may have changed sessions.
                                 reply_session = getattr(orch, "session_id", reply_session)
+                                if carries_files:
+                                    kept = await reply_attachments.collect(
+                                        reply, source=reply_attachments.session_source(reply_session),
+                                        owner=_web_principal(request).admin)
+                                    reply, attachments = kept.text, kept.files
+                                    reply_attachments.note_problems(kept.problems)
                         finally:
                             code_interruptions.reset_conversation(conversation_token)
         except turn_interrupts.TurnIdInUse:
             return JSONResponse({"error": "turn_id_in_use"}, status_code=409)
+        except TurnStopped as exc:            # H061: the hub ended a turn that had stalled
+            reply = str(exc)
         except asyncio.CancelledError:
             if not turn_interrupts.absorb(live):
                 raise
@@ -2129,6 +2633,7 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
             turn_notices_mod.record_turn_notice(turn_interrupts.NOTICE_CODE, turn_interrupts.NOTICE_TEXT)
         finally:
             turn_interrupts.unregister(live)
+            entry.give_back()
             measured_outcome = outcome_sink.close(usage=collector.snapshot(), status=collector.status_snapshot())
             reset_turn_outcome(outcome_token)
             reset_session_transition(transition_token)
@@ -2147,6 +2652,7 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                             model_calls=collector.reply_model_calls(reply_session),
                             reply_usage=collector.reply_usage(reply_session),
                             pending_approvals=queued_approvals, warming=warming, notices=turn_notices,
+                            attachments=attachments,
                             outcome=_selected_turn_outcome(orch, measured_outcome, usage=collector.snapshot(),
                                                            session_id=reply_session), usage=collector.snapshot(),
                             runtime_stops=stops.snapshot())
@@ -2156,7 +2662,10 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
         # Constant reply — exception text in the client body is an
         # information-exposure pattern; the log line above keeps the specifics.
         logger.exception("chat error")
+        # H064: a /retry moved the conversation before its turn failed; the client follows it.
         return ChatResponse(reply="Internal error.", pending_approvals=queued_approvals,
+                            session_id=transition_sink and transition_sink.session_id,
+                            session_instance=transition_sink and transition_sink.instance_id,
                             board_sources=_consumed_board_sources(verified_boards, expansion),
                             history_source_used=(expansion is not None and expansion.history_source is None)
                                 if verified_history else None,
@@ -2171,7 +2680,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                              attached=None, own_words=None, pending_actor=None, pending_current=None, refused=None,
                              tool_events=False, turn_id=None, pending_poll=False, pending_owner=None, board_sources=None,
                              disclosure=None, local_projects=False, still_bound=None, expected_session_instance=None,
-                             save_partial=False, save_tool_outcomes=False):
+                             save_partial="off", save_tool_outcomes=False, entry=None, message_model=None, in_terminal=False):
     """SSE producer for /chat/stream — cancellation-safe (AUD-7 / F8).
 
     The model turn runs in a background ``runner`` task feeding a queue; this
@@ -2209,15 +2718,21 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
     turn_notices: list[dict] = []
     sourced = attached is not None and attached.history_source is not None
     live_usage = None
+    from agents.core.channels.media_delivery import DirectiveFilter
     from agents.core.channels.outbound_stream import OutboundStream, final_text, safe_notices, safe_prompt
+    from agents.core.session_runtime import terminal_scope
 
     outbound = OutboundStream()
+    # H580: a MEDIA: line of a model's reply is never written out; the end names the file instead.
+    carries_files = _reply_may_carry_files(orch, message if own_words is None else own_words)
+    directives = DirectiveFilter() if carries_files else None
+    attachments: list[dict] = []
     draft = None
 
     async def on_token(token: str):
         from agents.core.turn_outcome import current_turn_outcome, record_visible_output
 
-        visible = outbound.push(token)
+        visible = outbound.push(directives.feed(token) if directives is not None else token)
         if visible:
             if draft is not None:
                 await draft.push(visible)
@@ -2255,19 +2770,24 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             except RuntimeError:
                 loop.call_soon_threadsafe(enqueue_progress, event)
 
-        def tool_progress(row):
-            # G11 (H544): already cut to tool/call id/status by the trail itself.
+        def row_progress(kind, row):
             try:
                 if asyncio.get_running_loop() is loop:
-                    enqueue_progress(("tool", row))
+                    enqueue_progress((kind, row))
                     return
             except RuntimeError:
                 pass
-            loop.call_soon_threadsafe(enqueue_progress, ("tool", row))
+            loop.call_soon_threadsafe(enqueue_progress, (kind, row))
 
+        def tool_progress(row):
+            # G11 (H544): already cut to tool/call id/status by the trail itself.
+            row_progress("tool", row)
+
+        from agents.core import turn_status
         from agents.core.observability.tool_events import turn_listener
         listening = turn_listener(tool_progress) if tool_events else nullcontext()
-        with chat_cloud_history.web_turn(disclosure), turn_usage_scope() as collector, turn_stops_scope() as stops, listening:
+        with (chat_cloud_history.web_turn(disclosure), turn_usage_scope() as collector, turn_stops_scope() as stops,
+              listening, turn_status.listening(lambda row: row_progress("status", row))):      # H412
             collector.observe_progress(usage_progress)
             live_usage = collector
             await run_in_scope(collector, stops, usage_progress)
@@ -2280,6 +2800,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
         from agents.core import context_refs, session_titles
         from agents.core.llm.request_context import reasoning_scope
         from agents.core.memory.second_brain import local_project_view
+        from agents.core.session_runtime import message_model_scope
         from agents.core.session_transition import open_session_transition, reset_session_transition
 
         transition_sink, transition_token = open_session_transition()
@@ -2298,13 +2819,16 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
         # A queued stop or refusal can finish before the handler binds the requested chat.
         session = session_id or getattr(orch, "session_id", None)
         bound_session = bound_instance = None
-        steer_entry = None
+        steer_entry = waiting = None
 
         async def end(text: str, *, queued_stop: bool = False) -> None:
             from agents.core.turn_outcome import record_visible_output
 
             # A queued stop never started output. Running streams keep the CLI token contract.
+            held = directives.finish() if directives is not None and not queued_stop else ""
+            held = outbound.push(held) if held else ""
             tail, text = ("", final_text(text)) if queued_stop else outbound.finish(text)
+            tail = held + tail
             if tail:
                 record_visible_output(tail)
                 await queue.put(("token", tail))
@@ -2320,7 +2844,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                                             session_id=session), collector.snapshot(),
                                      stops.snapshot(), transition_sink.finish(session),
                                      collector.reply_model_calls(session), collector.reply_usage(session),
-                                     steer_entry.receipt() if steer_entry is not None else None)))
+                                     steer_entry.receipt() if steer_entry is not None else None,
+                                     waiting.public() if waiting is not None else None)))
 
         from agents.core import turn_interrupts
         from agents.core import turn_notices as turn_notices_mod
@@ -2331,16 +2856,22 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                 # audited it); it ends here, without waiting for the running turn's lease.
                 await end(refused)
                 return
+            waiting = entry.early(session) if entry is not None else None      # H060
+            if waiting is not None:
+                bound_session, bound_instance = session, _session_instance(session)
+                await end(waiting.text)
+                return
             live = turn_interrupts.register(pending_actor, session, turn_id)
             from agents.core import code_interruptions
             from agents.core.commands import side_question_command_name
             side_question = side_question_command_name(own_words or message) is not None
             if not side_question:
                 code_interruptions.interrupt(str(session_id or getattr(orch, "session_id", None) or ""))
-            with reasoning_scope(reasoning), local_project_view(local_projects):
+            with (reasoning_scope(reasoning), message_model_scope(message_model), local_project_view(local_projects),
+                  speaking(orch, message)):
                 async with _turn_lease(orch, session_id, side_question=side_question) as acquired:
                     if not acquired:
-                        await end(TURN_BUSY_REPLY)
+                        await end(refusal_reply(TURN_BUSY_REPLY))
                         return
                     if not _instance_matches(session_id, expected_session_instance):
                         await queue.put(("session_replaced", None))
@@ -2353,8 +2884,16 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                         return
                     if still_bound is not None and not still_bound():
                         raise RuntimeError("chat binding changed before dispatch")
+                    if still_bound is not None:
+                        still_bound.begin()
                     bound_session = session_id or getattr(orch, "session_id", None)
                     bound_instance = _session_instance(bound_session)
+                    waiting = entry.admit(bound_session) if entry is not None else None
+                    if waiting is not None:
+                        await end(waiting.text)
+                        return
+                    if live is not None:
+                        live.session_id, live.began = str(bound_session or ""), True
                     pending_service = getattr(orch, "_pending_input_service", None)
                     runtime = (pending_service() if pending_actor is not None and callable(pending_service) else None)
                     bound_session = session_id or getattr(orch, "session_id", None)
@@ -2382,21 +2921,26 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                         try:
                             # H223/H224: POST /chat/interrupt stops this streamed turn too,
                             # for the credential that started it and the turn it names.
-                            if save_partial and bound_instance:
+                            if save_partial != "off" and bound_instance:
                                 from agents.core.memory.interrupted import Capture
                                 draft = Capture(orch.checkpoints, bound_session, bound_instance,
-                                                tools=save_tool_outcomes)
-                            with steer_ctx as steer_entry, draft or nullcontext():
+                                                tools=save_tool_outcomes, asked=save_partial == "asked")
+                            with (steer_ctx as steer_entry, draft or nullcontext(),
+                                  entry.running() if entry is not None else nullcontext()):
                                 try:
                                     if not _instance_matches(session_id, expected_session_instance):
                                         await queue.put(("session_replaced", None))
                                         return
-                                    full = await orch.handle_input_stream(
-                                        message, channel="web", on_token=on_token, agent_override=agent_override,
-                                        **({"preload_skills": disclosure.preload_skills}
-                                           if disclosure and disclosure.preload_skills else {}),
-                                        **({"session_id": session_id} if session_id is not None else {}),
-                                    )
+                                    if entry is not None:
+                                        await entry.note_sent(bound_session)
+                                    with (reply_attachments.offered(carries_files and bool(principal and principal.admin)),
+                                          terminal_scope(in_terminal)):
+                                        full = await orch.handle_input_stream(
+                                            message, channel="web", on_token=on_token, agent_override=agent_override,
+                                            **({"preload_skills": disclosure.preload_skills}
+                                               if disclosure and disclosure.preload_skills else {}),
+                                            **({"session_id": session_id} if session_id is not None else {}),
+                                        )
                                 except asyncio.CancelledError:
                                     if not turn_interrupts.absorb(live):
                                         raise
@@ -2408,7 +2952,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                             "tool_effects_review",
                                             "An action may still finish. Reopen this chat and check its tool "
                                             "outcomes and activity before repeating anything.")
-                                    if save_partial and (draft is None or not draft.size):
+                                    if save_partial == "asked" and (draft is None or not draft.size):
                                         turn_notices_mod.record_turn_notice(
                                             "reply_fragment_not_confirmed",
                                             "No saved text was confirmed before Stop. Some replies stay hidden "
@@ -2418,16 +2962,25 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             actual = getattr(orch, "session_id", session)
             if still_bound is None:
                 session = actual
-            elif (actual and transition_sink.command == "new"
-                  and actual == transition_sink.session_id):
-                # Only this turn's confirmed /new can move a reconnecting reader.
+            elif actual and actual == transition_sink.session_id:
+                # Only a change this turn made and confirmed can move a reconnecting reader.
                 if not still_bound.pin_transition(actual, transition_sink.instance(actual)):
                     await queue.put(("session_replaced", None))
                     return
                 session = actual
+            if carries_files:
+                kept = await reply_attachments.collect(full, source=reply_attachments.session_source(session),
+                                                       owner=bool(principal and principal.admin))
+                full, attachments[:] = kept.text, kept.files
+                reply_attachments.note_problems(kept.problems)
             await end(full)
         except turn_interrupts.TurnIdInUse:
             await end("Turn ID already in use.")
+        except TurnStopped as exc:            # H061: the hub ended a turn that had stalled
+            await end(str(exc))
+        except HTTPException:
+            # H435: the owner wrote here while this guest's message waited (see turn_lease).
+            await end("This conversation is the owner's now. Start a new chat and send your message again.")
         except asyncio.CancelledError:
             if not turn_interrupts.absorb(live):
                 raise  # client disconnected → propagate so the turn actually stops
@@ -2441,9 +2994,18 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             # queued before it raised is still sitting on the approval queue.
             queued_approvals[:] = sink
             turn_notices[:] = notices
-            await queue.put(("error", (collector.snapshot(), stops.snapshot())))
+            # H064: a /retry moved the conversation before its turn failed; the client
+            # follows it, a reconnecting reader too once its reply is bound to both ends.
+            moved = transition_sink
+            if still_bound is not None and moved.session_id and not still_bound.pin_transition(
+                    moved.session_id, moved.instance_id):
+                moved = None
+            await queue.put(("error", (collector.snapshot(), stops.snapshot(),
+                                       moved and moved.session_id, moved and moved.instance_id)))
         finally:
             turn_interrupts.unregister(live)
+            if entry is not None:
+                entry.give_back()
             reset_session_transition(transition_token)
             outcome_sink.close()
             reset_turn_outcome(outcome_token)
@@ -2474,17 +3036,23 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                 yield f"data: {json.dumps({'type': 'outcome_progress', 'outcome': data})}\n\n"
             elif kind == "tool":
                 yield f"data: {json.dumps({'type': 'tool', 'event': data})}\n\n"
+            elif kind == "status":
+                yield f"data: {json.dumps({'type': 'status', 'status': data})}\n\n"
             elif kind == "clarify":
                 prompt, acknowledged = data
                 yield f"data: {json.dumps(safe_prompt(prompt))}\n\n"
                 if not acknowledged.done():
                     acknowledged.set_result(True)
             elif kind == "end":
-                full, actual_session, session_instance, outcome, usage, stops, transition, model_calls, reply_usage, steering = data
+                full, actual_session, session_instance, outcome, usage, stops, transition, model_calls, reply_usage, steering, held = data
                 turn_notices[:] = safe_notices(turn_notices)
                 extra = {"session_transition": transition} if transition is not None else {}
                 if steering is not None:
                     extra["steering"] = steering
+                if held is not None:
+                    extra["held"] = held
+                if attachments:
+                    extra["attachments"] = attachments
                 if model_calls:
                     extra["model_calls"] = model_calls
                     if reply_usage is not None:
@@ -2502,12 +3070,12 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                 # Same shape on the error end event — a client that always reads the
                 # field should never have to special-case the failure branch, and a
                 # turn that queued something before failing still has to name it.
-                usage, stops = data
+                usage, stops, moved_to, moved_instance = data
                 turn_notices[:] = safe_notices(turn_notices)
                 extra = {"history_source_used": attached.history_source is None} if sourced else {}
                 if board_sources is not None:
                     extra["board_sources"] = _consumed_board_sources(board_sources, attached)
-                yield f"data: {json.dumps({'type': 'end', 'agent': agent, 'text': 'Eroare internă.', 'session_id': None, 'pending_approvals': queued_approvals, 'warming': warming, 'notices': turn_notices, 'outcome': None, 'usage': usage, 'runtime_stops': stops, **extra})}\n\n"
+                yield f"data: {json.dumps({'type': 'end', 'agent': agent, 'text': 'Eroare internă.', 'session_id': moved_to, 'session_instance': moved_instance, 'pending_approvals': queued_approvals, 'warming': warming, 'notices': turn_notices, 'outcome': None, 'usage': usage, 'runtime_stops': stops, **extra})}\n\n"
                 break
     finally:
         # Runs on normal completion AND on client disconnect (GeneratorExit). Awaiting
@@ -2523,27 +3091,35 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             logger.exception("chat stream runner cleanup failed")
 
 
-@app.post("/chat/stream", dependencies=[Depends(_user_guard)])
+@app.post("/chat/stream", dependencies=[Depends(_user_guard), Depends(_same_profile)])
 async def chat_stream(req: ChatRequest, request: Request):
     _validate_strict_attachment_request(req)
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     req = _pin_sourced_destination(req, request)
+    req = _held_request(req, request)
     reconnect = "x-nerva-reconnect" in request.headers
     binding = None
+    if reconnect:
+        # Without a conversation or a credential to check a later page against, the reply is
+        # an ordinary stream: the missing response header tells the page it cannot resume.
+        from agents.core.routers.chat_pending import http_actor
+        reconnect = bool((req.session_id or getattr(orch, "session_id", None)) and http_actor(request))
     if reconnect and req.session_id is None:
         # A queued or detached turn must never follow a later choice in another tab.
-        sid = getattr(orch, "session_id", None)
-        if not sid:
-            raise HTTPException(status_code=409, detail="stream_unavailable")
-        req = req.model_copy(update={"session_id": sid})
+        req = req.model_copy(update={"session_id": orch.session_id})
     if reconnect:
         from agents.core import chat_reconnect
-        binding = chat_reconnect.Binding(orch, req.session_id, request)
+        binding = chat_reconnect.Binding(orch, req.session_id, request, question=req.message, agent=req.agent)
     state = await _guard_chat_request(req, request)
     if state != "current":
         return _instance_refusal(state)
-    disclosure = await chat_cloud_history.prepare(orch, req, owner=_web_principal(request).admin)
+    from agents.core.session_runtime import message_model_scope
+    model, no_model = await _message_model(req, request)
+    if no_model is not None:
+        return no_model
+    with message_model_scope(model):
+        disclosure = await chat_cloud_history.prepare(orch, req, owner=_web_principal(request).admin)
     verified_history = await _history_source(req, request)
     verified_boards = await _verified_board_sources(req)
 
@@ -2557,11 +3133,11 @@ async def chat_stream(req: ChatRequest, request: Request):
     agent_override = req.agent if req.preload_skills or req.agent != "jarvis" else None
     # H579: @file:path references are attached for the turn here too, as on /chat.
     from agents.core import context_refs
-    from agents.core.commands import preappend_command_name
+    from agents.core.commands import command_text, preappend_command_name
 
     checkpoint_command = preappend_command_name(req.message) is not None   # see /chat
     expansion = (None if checkpoint_command or refused is not None
-                 else await asyncio.to_thread(context_refs.expand, req.message))
+                 else await _expand_references(req, request))
     expansion = await _attach_editor_attachments(req, expansion)
     if expansion is not None:
         expansion = _attach_history_source(req, expansion, verified_history)
@@ -2571,7 +3147,7 @@ async def chat_stream(req: ChatRequest, request: Request):
     # applying the moment the cockpit switched to streaming.
     message = req.message
     notes = getattr(orch, "notes", None)
-    if notes is not None and not checkpoint_command:
+    if notes is not None and not checkpoint_command and not command_text(req.message):
         prefix = notes.context_for(req.session_id or getattr(orch, "session_id", "web"))
         if prefix:
             message = prefix + message
@@ -2582,6 +3158,14 @@ async def chat_stream(req: ChatRequest, request: Request):
     # H223: `nerva chat -i` asks for the POST /chat question path (GET /chat/pending, which
     # also carries the owner's secret prompts) instead of in-stream clarify events.
     pending_poll = request.headers.get("x-nerva-pending", "").strip().lower() == "poll"
+    if reconnect and not (binding.bound() and chat_reconnect.make_room()):
+        reconnect, binding = False, None
+    from agents.core.memory.interrupted import copy_mode
+    keeps = copy_mode(orch, request.headers.get("x-nerva-save-partial"), _web_principal(request).admin)     # H678
+    if keeps == "asked" and not (expansion is not None and not expansion.block and not req.message.lstrip().startswith("/")
+                                 and not (req.attachments or req.history_reference or req.board_references
+                                          or req.workshop_source or req.cloud_history)):
+        keeps = copy_mode(orch, None, _web_principal(request).admin)    # asked by name: ordinary typed text only
     stream = _chat_event_stream(orch, message, req.agent, agent_override, principal=_web_principal(request), reasoning=req.reasoning, session_id=req.session_id,
                            disclosure=disclosure,
                            attached=expansion, own_words=req.message, pending_actor=actor, board_sources=verified_boards,
@@ -2591,12 +3175,10 @@ async def chat_stream(req: ChatRequest, request: Request):
                            pending_poll=pending_poll, pending_owner=lambda: http_owner(request),
                             local_projects=direct_local_owner(request), still_bound=binding,
                             expected_session_instance=req.expected_session_instance,
-                            save_tool_outcomes=request.headers.get("x-nerva-save-tool-outcomes") == "1",
-                            save_partial=(request.headers.get("x-nerva-save-partial") == "1"
-                                          and expansion is not None and not expansion.block
-                                          and not req.message.lstrip().startswith("/")
-                                          and not (req.attachments or req.history_reference or req.board_references
-                                                   or req.workshop_source or req.cloud_history)))
+                            entry=_held_entry(req, request),
+                            save_tool_outcomes=(keeps == "auto"
+                                                or request.headers.get("x-nerva-save-tool-outcomes") == "1"),
+                            save_partial=keeps, message_model=model, in_terminal=_reads_in_terminal(request))
     if reconnect:
         return chat_reconnect.start(request, stream, binding)
     return StreamingResponse(
@@ -2714,7 +3296,9 @@ from agents.core.routers.preferences import router as _preferences_router  # noq
 
 app.include_router(_preferences_router)
 from agents.core.routers.chat_pending import router as _chat_pending_router  # noqa: E402
+from agents.core.routers.chat_wire import router as _chat_wire_router  # noqa: E402
 app.include_router(_chat_pending_router)
+app.include_router(_chat_wire_router)   # H177: POST /chat/wire/ticket + the /chat/wire socket
 # H165 — the owner's docs, read-only from an allowlist; user-guarded on the router.
 from agents.core.routers.help_docs import router as _help_docs_router  # noqa: E402
 
@@ -2726,9 +3310,13 @@ app.include_router(_feedback_router)
 from agents.core.routers.jobs import router as _jobs_router  # noqa: E402
 
 app.include_router(_jobs_router)
+from agents.core.routers.chat_attachments import router as _chat_attachments_router  # noqa: E402
+
+app.include_router(_chat_attachments_router)
 # These preserve each route's original per-route deps (gating lives on the routes
 # themselves, not the include), so behavior is unchanged.
 from agents.core.routers.a2a import router as _a2a_router  # noqa: E402
+from agents.core.routers.outside_agents import router as _outside_agents_router  # noqa: E402
 from agents.core.routers.actions import router as _actions_router  # noqa: E402
 from agents.core.routers.admin import router as _admin_router  # noqa: E402
 from agents.core.routers.analytics import router as _analytics_router  # noqa: E402
@@ -2743,7 +3331,7 @@ from agents.core.routers.media_director import router as _media_director_router 
 from agents.core.routers.acquisition import router as _acquisition_router  # noqa: E402
 from agents.core.routers.ambient import router as _ambient_router  # noqa: E402
 from agents.core.routers.self_improvement import router as _self_improvement_router  # noqa: E402
-from agents.core.routers.backup import router as _backup_router  # noqa: E402
+from agents.core.routers.backup import DOWNLOAD_TICKETS, router as _backup_router  # noqa: E402
 from agents.core.routers.company import router as _company_router  # noqa: E402
 from agents.core.routers.operator_bench import router as _operator_bench_router  # noqa: E402
 from agents.core.routers.host_probe import router as _host_probe_router  # noqa: E402
@@ -2774,6 +3362,9 @@ from agents.core.routers.models_llm import router as _models_llm_router  # noqa:
 from agents.core.routers.provider_credentials import router as _provider_credentials_router  # noqa: E402
 from agents.core.routers.provider_selection import router as _provider_selection_router  # noqa: E402
 from agents.core.routers.integrations_setup import router as _integrations_setup_router  # noqa: E402
+from agents.core.routers.secret_sources import router as _secret_sources_router  # noqa: E402
+from agents.core.routers.stored_secrets import router as _stored_secrets_router  # noqa: E402
+from agents.core.routers.owner_config import router as _owner_config_router  # noqa: E402
 from agents.core.routers.custom_endpoints import router as _custom_endpoints_router  # noqa: E402
 from agents.core.routers.multimodal import router as _multimodal_router  # noqa: E402
 from agents.core.routers.notes import router as _notes_router  # noqa: E402
@@ -2785,6 +3376,7 @@ from agents.core.routers.market_watchlist import router as _market_watchlist_rou
 from agents.core.routers.creative import router as _creative_router  # noqa: E402
 from agents.core.routers.security_skills import router as _security_skills_router  # noqa: E402
 from agents.core.routers.coach import router as _coach_router  # noqa: E402
+from agents.core.routers.profile_scope import router as _profile_scope_router  # noqa: E402
 from agents.core.routers.system_profiles import router as _system_profiles_router  # noqa: E402
 from agents.core.routers.support import router as _support_router  # noqa: E402
 from agents.core.routers.codeintel import router as _codeintel_router  # noqa: E402
@@ -2815,6 +3407,9 @@ from agents.core.routers.skills import router as _skills_router  # noqa: E402
 from agents.core.routers.skill_curator import router as _skill_curator_router  # noqa: E402
 from agents.core.routers.skill_setup import router as _skill_setup_router  # noqa: E402  (G20, H342)
 from agents.core.routers.skill_taps import router as _skill_taps_router  # noqa: E402  (G20, H025)
+from agents.core.routers.skill_publish import router as _skill_publish_router  # noqa: E402  (H352)
+from agents.core.routers.skill_projects import router as _skill_projects_router  # noqa: E402  (H343)
+from agents.core.routers.skill_documents import router as _skill_documents_router  # noqa: E402  (H619)
 from agents.core.routers.status import router as _status_router  # noqa: E402
 from agents.core.routers.status import status  # noqa: E402  (re-export: MCP route-tool + drift guard resolve web.status)
 from agents.core.routers.swarm import router as _swarm_router  # noqa: E402
@@ -2828,6 +3423,7 @@ from agents.core.routers.pets import router as _pets_router  # noqa: E402  (H214
 
 app.include_router(_webhooks_router)
 app.include_router(_a2a_router)
+app.include_router(_outside_agents_router)
 app.include_router(_pairing_router)
 app.include_router(_browser_auth_router)   # H509 owner browser sign-in
 app.include_router(_quickbar_router)
@@ -2846,6 +3442,7 @@ app.include_router(_creative_router)
 app.include_router(_security_skills_router)
 app.include_router(_coach_router)
 app.include_router(_system_profiles_router)
+app.include_router(_profile_scope_router)
 app.include_router(_support_router)
 app.include_router(_codeintel_router)
 app.include_router(_actions_router)
@@ -2858,6 +3455,9 @@ app.include_router(_skills_router)
 app.include_router(_skill_curator_router)
 app.include_router(_skill_setup_router)   # G20: a skill's declared variables (H342)
 app.include_router(_skill_taps_router)   # G20: skill taps, the trusted sources (H025)
+app.include_router(_skill_publish_router)   # H352: publishing a skill to a GitHub repository
+app.include_router(_skill_projects_router)   # H343: the skills of a trusted project
+app.include_router(_skill_documents_router)   # H619: a skill made from a document
 app.include_router(_status_router)
 app.include_router(_data_spaces_router)
 app.include_router(_design_manifest_router)
@@ -2873,6 +3473,9 @@ app.include_router(_models_llm_router)
 app.include_router(_provider_credentials_router)
 app.include_router(_provider_selection_router)
 app.include_router(_integrations_setup_router)   # HUD Integrations panel (keys, test, consented choice)
+app.include_router(_secret_sources_router)   # H494: where each key comes from, and what else holds it
+app.include_router(_stored_secrets_router)   # H187: where the key to the stored secrets is
+app.include_router(_owner_config_router)   # H268/H632: one edit path by name, the source map
 app.include_router(_custom_endpoints_router)
 app.include_router(_moa_router)
 app.include_router(_browser_broker_router)
@@ -2932,6 +3535,9 @@ app.include_router(_hooks_router)
 # G21 (H151/H160): view and edit channel settings from the HUD. Admin-only; secrets only
 # through the integration-key store and never echoed; .env and managed pins win.
 app.include_router(_channel_config_router)
+# H175: the owner's other hubs — saved, tested, made primary and used from the desktop.
+from agents.core.routers.gateways import router as _gateways_router  # noqa: E402
+app.include_router(_gateways_router)
 
 from agents.core.routers.workshop_studio import router as _workshop_studio_router  # noqa: E402
 app.include_router(_workshop_studio_router)
@@ -2945,6 +3551,12 @@ from agents.core.routers.code_review import router as _code_review_router  # noq
 app.include_router(_code_review_router)
 from agents.core.routers.research_reports import router as _research_reports_router  # noqa: E402
 app.include_router(_research_reports_router)
+from agents.core.routers.profile_bundles import router as _profile_bundles_router  # noqa: E402
+app.include_router(_profile_bundles_router)
+from agents.core.routers.processes import router as _processes_router  # noqa: E402
+app.include_router(_processes_router)
+from agents.core.routers.migration import router as _migration_router  # noqa: E402
+app.include_router(_migration_router)
 
 # Nerva Workspace — the B2B pilot app (docs/business/WORKSPACE_PILOT_SPEC.md). Every
 # /api/workspace route answers 404 workspace_disabled while NERVA_WORKSPACE is off and
@@ -3015,9 +3627,8 @@ async def admin_page():
 # llm/test, and /api/admin/stats (admin charts) — live in the admin router
 # (CLN-3). EXCEPTIONS that stay out of it: `/api/admin/mcp*` (still inline below)
 # and `/api/admin/widgets*` (the secrets router). The admin-only helpers `_svs`
-# and `_SECRET_HINTS` moved into that router; `_AGENT_SETTINGS` stays here (it's
-# also read by `_enrich_agents`) and the router mutates it via
-# `web._get_agent_settings()`.
+# and `_SECRET_HINTS` moved into that router. The per-agent settings it writes are the
+# setting `llm.agent_overrides` (H260), read here by `_get_agent_settings()`.
 
 
 # ── Local model management (browse / switch) — H12.9 ─────────────
@@ -3061,7 +3672,7 @@ def _save_mcp_config():
     # in the saved list exactly as it was, so switching it back on finds it again.
     live = {row.get("name") for row in config}
     config += [dict(row) for row in _MCP_HELD if row.get("name") not in live]
-    put_category("mcp", {"servers": config})  # return value intentionally unused
+    return put_category("mcp", {"servers": config})  # H549: an install that was not written is undone
 
 
 #: H285 — saved MCP servers the owner's load set switched off at boot: not registered,
@@ -3077,8 +3688,9 @@ def _load_mcp_config():
     """Load MCP servers configuration from settings DB."""
     from copy import deepcopy
 
-    from agents.core.settings_db import get_category
+    from agents.core.settings_db import get_category, put_category
     from agents.core import load_set, safe_mode
+    from agents.core.mcp import declared_env
 
     manager = orch.mcp
     lists = load_set.declared("mcp")
@@ -3109,7 +3721,13 @@ def _load_mcp_config():
                     safe_mode.note("mcp_servers")
                     logger.warning("Safe mode: %d saved MCP servers not loaded", len(item["value"]))
                 return
-            rows = [row for row in (item["value"] or []) if isinstance(row, dict)]
+            # H502: a variable an entry declares in the clear is moved to the encrypted store
+            # before any server is loaded, or its server says why it was not started.
+            settled, undelivered = declared_env.settle(
+                item["value"] if isinstance(item["value"], list) else [],
+                save=lambda done: put_category("mcp", {"servers": done}),
+                audit=getattr(orch, "intent_log", None))
+            rows = [row for row in settled if isinstance(row, dict)]
             load_set.begin("mcp")
             kept = [row for row in rows if load_set.permits("mcp", str(row.get("name") or ""), lists=lists)]
             _MCP_HELD[:] = [row for row in rows if row not in kept]
@@ -3117,6 +3735,9 @@ def _load_mcp_config():
                 load_set.note_skipped("mcp", str(row.get("name") or ""))
             load_set.finish("mcp", {str(row.get("name") or "") for row in rows}, lists=lists)
             orch.mcp.load_from_config(kept)
+            for name, why in undelivered.items():
+                if name in orch.mcp.servers:
+                    orch.mcp.servers[name].declared_why = why
             logger.info(f"Loaded {len(kept)} MCP servers from settings ({len(_MCP_HELD)} switched off)")
             return
     logger.info("No MCP servers configured in settings")
@@ -3247,18 +3868,30 @@ def _mcp_agent_request_guard(
 
 def _build_mcp_server():
     """Build a JarvisMCPServer over the live orchestrator's agents."""
+    from agents.core import agent_overrides
     from agents.core.mcp.server import JarvisMCPServer
     from agents.core.mcp.write_quota import shared_quota
 
     agents = {
         aid: f"{a.config.get('name', aid)} — {a.config.get('tier', '')} tier agent"
-        for aid, a in orch.agents.items()
+        for aid, a in orch.agents.items() if agent_overrides.is_on(orch, aid, "mcp")   # H260
     }
 
     async def _runner(agent_id: str, text: str) -> str:
-        return await orch.handle_input(text, channel="mcp", agent_override=agent_id)
+        from agents.core.mcp.inbox_tools import transport_guest
 
-    allowed = orch.get_setting("mcp.exposed_agents", None)
+        caller = transport_guest()
+        if caller is not None:
+            # H435: a client that is not the owner has a conversation of its own.
+            from agents.core.session_access import outside_turn
+            reply = await outside_turn(orch, text, channel="mcp", who=caller, agent_override=agent_id)
+        else:
+            reply = await orch.handle_input(text, channel="mcp", agent_override=agent_id)
+        if not_answered(reply):
+            raise RuntimeError(reply)          # the client reads a tool error, not an answer
+        return reply
+
+    allowed = _mcp_exposed_agents(agents)
     route_tools = _build_mcp_route_tools()
     mutating_route_tools = _build_mcp_mutating_route_tools()
     return JarvisMCPServer(
@@ -3274,6 +3907,18 @@ def _build_mcp_server():
         write_quota=shared_quota("write"),
         ask_quota=shared_quota("ask"),
     )
+
+
+def _mcp_exposed_agents(agents) -> list[str]:
+    """H651 — the agents another program may ask. Unset: all but the strictly local ones,
+    whose answers would otherwise go to a program that may hand them to a cloud model; the
+    owner can name them. Anything but a list of ids offers nobody."""
+    from agents.core.llm.hybrid_router import LOCAL_ONLY_AGENTS
+
+    chosen = orch.get_setting("mcp.exposed_agents", None)
+    if chosen is None:
+        return [aid for aid in agents if aid not in LOCAL_ONLY_AGENTS]
+    return [aid for aid in chosen if isinstance(aid, str)] if isinstance(chosen, list) else []
 
 
 def _build_mcp_inbox_tools():
@@ -3381,14 +4026,18 @@ def _mcp_identity_check(token: Optional[str]) -> bool:
 
 
 def _mcp_agent_identity_check(identity: object | None) -> bool:
-    """Accept a user/admin credential or a transport-verified OAuth identity.
+    """Accept the owner, by credential or by a transport-verified OAuth identity.
 
     OAuth proof is represented by a non-string marker created only after the MCP
     resource server validates signature, audience, expiry and scope. Header text
-    can therefore never imitate that proof.
+    can therefore never imitate that proof. A caller the transport did not take for the
+    owner (H651: a program with a token of its own, the user token) is refused first.
     """
+    from agents.core.mcp.inbox_tools import transport_guest
     from agents.core.mcp.server import VerifiedMCPIdentity
 
+    if transport_guest() is not None:
+        return False
     if isinstance(identity, VerifiedMCPIdentity):
         return bool(identity.subject.strip())
     return _mcp_identity_check(identity if isinstance(identity, str) else None)
@@ -3402,12 +4051,12 @@ _mcp_rs = None
 
 
 def _get_mcp_rs():
-    """Process-stable MCP resource server (HMAC secret from settings or generated)."""
+    """Process-stable MCP resource server (HMAC key from settings, else the hub's kept one)."""
     global _mcp_rs
     if _mcp_rs is None:
-        from agents.core.mcp.oauth import MCPResourceServer
-        secret = orch.get_setting("mcp.oauth_secret", "") if orch else ""
-        _mcp_rs = MCPResourceServer(secret=secret or None)
+        from agents.core.mcp.oauth import MCPResourceServer, issued_tokens, kept_signing_key
+        secret = (orch.get_setting("mcp.oauth_secret", "") if orch else "") or kept_signing_key()
+        _mcp_rs = MCPResourceServer(secret=secret or None, record=issued_tokens())
     return _mcp_rs
 
 

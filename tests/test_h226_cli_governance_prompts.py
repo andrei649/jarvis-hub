@@ -335,6 +335,8 @@ async def test_non_owner_turn_is_never_asked_for_a_secret(tmp_path, monkeypatch)
     store = TokenStore(str(tmp_path / "tokens.db"))
     user = store.issue("user")
     store.issue("admin")  # the box has an owner credential, and this terminal does not hold it
+    # A real hub puts this request on a conversation of the guests' own (H435); this stand-in has one.
+    monkeypatch.setattr("agents.core.session_access.guest_may_read", lambda *_a, **_k: True)
     orch, cap, stream = await _host(tmp_path, monkeypatch, store=store)
     orch.secret_broker = SecretBroker()
     _declare_skill_keys(orch)
@@ -713,6 +715,16 @@ def test_a_key_shaped_clarify_answer_is_never_sent():
     sent = [b for _m, _p, b in hub.calls]
     assert sent == [{"answer": "blue"}]
     assert "looks like a key or token" in err.getvalue()
+
+
+def test_a_typed_passphrase_is_not_sent_as_an_answer_and_a_file_path_is():
+    from agents.cli.chat_prompts import _answer_clarify
+
+    path = "/home/ana/Documents/Facturi/2026-12/factura-raiffeisen.pdf"
+    hub = _FakeHub({"POST /chat/pending/" + "a" * 32 + "/answer": {"ok": True}})
+    ctx = SimpleNamespace(err=io.StringIO(), inp=_Tty(f"my code is Vessel-Captain-Anthem4-Meadow-Dove\n{path}\n"))
+    assert _answer_clarify(ctx, hub, {"id": "a" * 32, "question": "Which file?"}) == "answered"
+    assert [body for _m, _p, body in hub.calls] == [{"answer": path}]
 
 
 def test_cards_and_the_approvals_list_strip_bidi_and_zero_width():

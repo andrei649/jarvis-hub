@@ -119,6 +119,7 @@ def test_mcp_router_wires_spend_options_and_consent_grant_revoke_routes(monkeypa
             "require_tool_consent": True,
             "max_chat_spend_usd": 2.5,
             "tool_costs": {"run_sql": 0.25},
+            "unchecked": True,
         },
     )
     assert added.status_code == 200, added.text
@@ -223,11 +224,11 @@ def test_kanban_board_export_import_roundtrip_and_scope_confinement(tmp_path):
 
     board_view = client.get("/api/kanban/board?board=restored-board").json()
     cols = {c["name"]: c["tasks"] for c in board_view["columns"]}
-    assert any(t["title"] == "Portable task" for t in cols["ready"] + cols["todo"])
-    assert cols["running"] == []
+    assert any(t["title"] == "Portable task" for t in cols["blocked"])      # H685: it waits for the owner's word
+    assert cols["running"] == [] and cols["ready"] == []
     assert any(t["title"] == "In-flight worker" and t.get("block_kind") == "needs_input" for t in cols["blocked"])
     parked_events = client.get(f"/api/kanban/tasks/{running_id}?board=restored-board").json()["events"]
-    assert any("imported" in str(ev.get("payload") or "") for ev in parked_events)
+    assert any("came with a board from another place" in str(ev.get("payload") or "") for ev in parked_events)
     restored_atts = client.get(f"/api/kanban/tasks/{created['id']}/attachments?board=restored-board").json()["attachments"]
     assert len(restored_atts) == 1
     dl = client.get(f"/api/kanban/attachments/{restored_atts[0]['id']}?board=restored-board")

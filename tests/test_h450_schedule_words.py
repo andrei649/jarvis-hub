@@ -334,6 +334,7 @@ def test_a_one_shot_runs_once_and_is_then_complete(tmp_path, monkeypatch):
         return "delivered"
 
     monkeypatch.setattr(JobRunner, "_deliver", deliver, raising=False)
+    monkeypatch.setattr(JobRunner, "_preflight", lambda *_a, **_k: None)       # the delivery above needs no channel
     try:
         job = runner.arm(name="once", schedule_text="in 1h", action=REMIND)[0]
         first = asyncio.run(runner.fire(job.id))

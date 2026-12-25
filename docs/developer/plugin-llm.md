@@ -1,4 +1,4 @@
-# The plugin LLM facade
+# The plugin LLM facade, and the answers a plugin hears
 
 How a built-in plugin (the ones under `agents/core/plugins/`, built by
 `agents/core/plugin_manager.py::PluginManager`) makes its own model call. This is the
@@ -61,11 +61,51 @@ failure text `AuxiliaryBackendFailure`.
 ## Stream callbacks
 
 The callback is not awaited inside the token loop. It runs on its own worker behind a
-bounded queue (`agents/core/plugin_manager.py::_StreamObserver`, 64 pieces): a slow or
-stalled callback cannot slow generation, and when it falls behind the oldest queued
+bounded queue (`agents/core/plugin_manager.py::_StreamObserver`, 64 pieces): generation does
+not wait for a callback that awaits (one that blocks the event loop holds the hub), and when it falls behind the oldest queued
 pieces are dropped and counted in `PluginLLM.dropped_tokens`. A callback that raises
 is logged and skipped. The value returned by `stream()` is always the whole answer.
 
-This is a per-call callback on the plugin's own model call. It is **not** an observer
-hook on the main chat stream (`on_stream_start` / `on_stream_delta` / `on_stream_end`
-for the owner's conversation); Nerva has no such hook.
+This is a per-call callback on the plugin's own model call. It hears nothing of the owner's
+conversation; for that, see the next section.
+
+## Hear the answers in the chats
+
+A plugin that should know when an answer begins, goes on and ends declares it and has one
+method (`agents/core/stream_observers.py`, H414):
+
+```python
+PluginManifest(id="lamp", …, network_access=NetworkAccess.NONE, data_scope=DataScope.LOCAL_ONLY,
+               stream_access="counts")
+
+class LampPlugin:
+    async def on_stream(self, event):        # event.kind: "start", "delta" or "end"
+        if event.kind == "start":
+            await self.glow()
+```
+
+| `event.` | |
+|---|---|
+| `turn_id`, `session_id`, `surface`, `agent`, `model`, `at` | which answer this is; at the end `model` is the one that finished it |
+| `waited_ms` | from the question to the first words (start and end) |
+| `missed` | at the start: whole answers this plugin was too slow for since the last one it heard |
+| `index`, `chars` | which delta it is, and how many characters it has; at the end `chars` is the whole answer |
+| `text` | the words of a delta, only with `stream_access="text"` |
+| `ms`, `status`, `dropped` | at the end: how long the words took, `done`, `failed` or `stopped`, and the deltas of this answer the plugin was too slow for |
+
+- The words of a quarter of a second are one delta; an answer has at most 400.
+- `text` needs a manifest without a network and with `LOCAL_ONLY` data, and stays empty while a
+  strictly local agent speaks. Every other plugin hears counts.
+- `on_stream` must be `async def`; the hub's log names a plugin where it is not, and that one hears
+  nothing. It runs on the hub's event loop, so work that blocks belongs in `asyncio.to_thread`.
+- No turn awaits a plugin: each has a queue of 128 events. One that falls behind loses deltas first.
+  If only starts and ends are left in its queue, it misses whole answers: a full queue never costs it
+  the end of an answer whose start it heard.
+- One that takes longer than five seconds, or fails, five times in a row hears nothing more until the
+  hub starts again, not even the end of an answer under way. What `on_stream` returns is not read.
+- A command's answer is no stream, and neither is a reply that is not shown while it is written, or
+  one that failed before its first words.
+- A plugin that is switched off hears nothing from the next message on.
+
+`agents/core/plugins/reply_pace.py` is the shipped example: it keeps how long each model took to
+begin and how fast it wrote, and the MODELS · USAGE cards of the HUD show it.

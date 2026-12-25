@@ -29,8 +29,12 @@ export interface KanbanTask {
   worker_pid?: null | number
   last_heartbeat_at?: null | number
   current_run_id?: null | number
+  /** `swarm:<root>` on the cards of one swarm. */
+  workflow_template_id?: null | string
   /** Present only when the native hub can check this exact run for recovery. */
   recoverable_run_id?: null | number
+  /** When a parked card goes on by itself, in seconds; null when it waits for you. */
+  wake_at?: null | number
 }
 
 export interface KanbanColumn {
@@ -39,6 +43,8 @@ export interface KanbanColumn {
 }
 
 export interface KanbanBoard {
+  /** The owner paused this board: nothing on it is proposed or started. */
+  dispatch_paused?: boolean
   columns: KanbanColumn[]
   tenants: string[]
   assignees: string[]
@@ -46,12 +52,36 @@ export interface KanbanBoard {
   now: number
 }
 
-/** A structured recovery action attached to a diagnostic. */
+/** The tab of a card that a button opens. */
+export type DiagnosticTab = 'comments' | 'activity' | 'runs'
+
+/** A structured recovery action attached to a diagnostic. From `id` on, the server's word about
+ *  the card as it is now (diagnostic_actions.py). */
 export interface DiagnosticAction {
   kind: string
   label: string
   payload?: Record<string, unknown>
   suggested?: boolean
+  id?: string
+  /** `run`: the hub does it; `open`: the page shows `tab`; `copy`: a command for a terminal. */
+  does?: 'run' | 'open' | 'copy'
+  tab?: DiagnosticTab
+  /** What the owner gives with the press: an agent of `choices`, or a text that starts as `current`. */
+  needs?: 'profile' | 'text'
+  choices?: string[]
+  current?: string
+  enabled?: boolean
+  disabled_reason?: string | null
+}
+
+/** POST /tasks/:id/diagnostic-action — one button, and the card as the page showed it. */
+export interface DiagnosticPress {
+  diagnostic: string
+  action: string
+  state: string
+  profile?: string
+  text?: string
+  reason?: string
 }
 
 /** One active distress signal on a task (kanban_diagnostics.Diagnostic). */
@@ -64,6 +94,8 @@ export interface Diagnostic {
   count: number
   last_seen_at: number
   data: Record<string, unknown>
+  /** The card as it was read; a press sends it back. */
+  state?: string
 }
 
 export interface KanbanRun {
@@ -91,6 +123,8 @@ export interface KanbanEvent {
   kind: string
   payload: unknown
   created_at: number
+  /** The attempt it belongs to, when it belongs to one. */
+  run_id?: null | number
 }
 
 export interface KanbanAttachment {
@@ -113,6 +147,9 @@ export interface KanbanLinkTask {
  *  `started_at`/`worker_pid`/`last_heartbeat_at` are inherited — they live on
  *  KanbanTask now that the board's liveness arc reads them. */
 export interface KanbanTaskFull extends KanbanTask {
+  /** A judge has to agree before this card is done. */
+  goal_mode?: boolean
+  goal_verdict?: null | { passed: boolean; judged: boolean; reason?: null | string; at: number }
   created_by?: null | string
   /** Per-task worker overrides. Null/absent = the assigned profile's own
    *  model, provider, and reasoning effort decide. */
@@ -151,7 +188,9 @@ export interface BoardMeta {
   name?: null | string
   description?: null | string
   is_current?: boolean
-  total?: number
+  /** null for a board that cannot be read. */
+  total?: null | number
+  dispatch_paused?: null | boolean
   /** Board-level project directory new tasks inherit (empty = none). */
   default_workdir?: null | string
   /** Recommended workspace kind derived from default_workdir by the backend
@@ -177,7 +216,9 @@ export interface BoardImportResult {
   renamed: boolean
   requested_board: string
   counts: Record<string, number>
-  /** Human-readable notes (parked tasks, dropped attachments). */
+  /** Cards that could start and wait, blocked, for the owner instead. */
+  held: number
+  /** Human-readable notes (cards that wait, a missing folder or project, dropped attachments). */
   warnings: string[]
 }
 
@@ -215,11 +256,64 @@ export interface WorkerLog {
 
 /** GET /orchestration — dispatcher knobs from config.yaml + resolved values. */
 export interface OrchestrationSettings {
-  orchestrator_profile: string
-  default_assignee: string
+  orchestrator_profile: null | string
+  default_assignee: null | string
   auto_decompose: boolean
-  resolved_orchestrator_profile: string
-  resolved_default_assignee: string
+  /** False: a card made by Decompose is blocked until the owner unblocks it. */
+  auto_promote_children?: boolean
+  /** What the local model may be asked for the board; `used` is null when it cannot be counted. */
+  planning?: { used: number | null; daily: number; per_pass: number }
+  /** The same, as long as the hub still has that agent. */
+  resolved_orchestrator_profile: null | string
+  resolved_default_assignee: null | string
+}
+
+/** POST /tasks/:id/review — hand a card in for review, or decide about one that waits there. */
+export interface ReviewStep {
+  action: 'request_review' | 'request_changes' | 'reopen' | 'accept'
+  reason?: string
+  summary?: string
+  reviewer?: string
+  /** The hand-in that was read; the hub refuses a decision about an older one. */
+  reviewed_event?: number
+  /** Take the card from the worker that is on it; needs a reason. */
+  force?: boolean
+  expected_run_id?: number
+}
+
+export interface ReviewAnswer {
+  ok: boolean
+  task: KanbanTask
+  ended_run_id?: number
+  workspace_kept?: string
+}
+
+/** POST /tasks/:id/decompose. Without `children` the card itself was written out as one clear task. */
+export interface DecomposeAnswer {
+  ok: boolean
+  children: string[]
+  /** What was made waits until the owner has read it. */
+  held: boolean
+}
+
+export interface SwarmPlan {
+  goal: string
+  workers: Array<{ profile: string; title: string }>
+  verifier: string
+  synthesizer: string
+  /** The same plan sent again with this key is not made twice. */
+  idempotency_key: string
+}
+
+/** A swarm as its cards stand now (GET /swarm/:root). */
+export interface SwarmView {
+  root: string
+  goal: string
+  state: 'open' | 'blocked' | 'done' | 'stopped'
+  waits_for_you: string[]
+  cards: Array<{ id: string; step: 'worker' | 'verifier' | 'synthesizer'; title: null | string; status: string; assignee: null | string }>
+  blackboard: Record<string, { value: unknown; by: string }>
+  answer: null | string
 }
 
 /** GET /profiles — the roster the decomposer routes across. */
@@ -326,12 +420,21 @@ export interface HomeChannel {
   platform: string
   label?: string
   configured?: boolean
+  /** Why nothing can be sent there now. */
+  reason?: string
   subscribed?: boolean
+}
+
+/** How the last message of one subscription ended. */
+export interface BoardUpdate {
+  to: string
+  state?: null | 'sending' | 'sent' | 'waiting' | 'unknown'
 }
 
 export interface HomeChannelsResponse {
   channels?: HomeChannel[]
   subscribed?: string[]
+  updates?: BoardUpdate[]
 }
 
 /** Column presentation — codicon + tone only. Labels + help live in i18n

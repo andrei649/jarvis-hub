@@ -3,6 +3,8 @@ guardrails.py — Security-aware LLM call wrapper with scan/redact/block.
 """
 
 import dataclasses
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
 import inspect
@@ -21,6 +23,18 @@ logger = logging.getLogger("jarvis.security")
 
 class SecurityBlockError(Exception):
     pass
+
+
+#: The policy of the guarded call in flight, for a backend that asks several models (``llm/moa``):
+#: what one of them wrote becomes another one's input, which only the backend sees.
+_IN_FORCE: ContextVar["GuardrailsEngine | None"] = ContextVar("guardrails_in_force", default=None)
+
+
+def guard_member_input(text: str) -> str:
+    """*text* as the guarded call in flight would send it: unchanged, redacted, or refused with
+    :class:`SecurityBlockError`. Outside a guarded call, unchanged."""
+    engine = _IN_FORCE.get()
+    return engine._guard_input(text) if engine is not None and engine._scan_input and text else text
 
 
 class GuardrailBindingError(RuntimeError):
@@ -130,6 +144,14 @@ class GuardrailsEngine:
             },
         }
 
+    @contextmanager
+    def _in_force(self):
+        token = _IN_FORCE.set(self)
+        try:
+            yield
+        finally:
+            _IN_FORCE.reset(token)
+
     def _bound_backend(self) -> LLMBackend:
         if self._backend is None:
             raise GuardrailBindingError("guardrails policy is not bound to a backend")
@@ -138,6 +160,15 @@ class GuardrailsEngine:
     @property
     def supports_tools(self) -> bool:
         return self._bound_backend().supports_tools
+
+    @property
+    def streams_tool_turns(self) -> bool:
+        return getattr(self._bound_backend(), "streams_tool_turns", False) is True
+
+    @property
+    def supports_provider_replay(self) -> bool:
+        """The tool loop opens a replay scope for the adapter it asks, not for this wrapper."""
+        return getattr(self._bound_backend(), "supports_provider_replay", False) is True
 
     def _scan_text(self, text: str) -> ScanResult:
         merged = ScanResult()
@@ -255,8 +286,12 @@ class GuardrailsEngine:
         tools: list[ToolSpec],
         max_tokens: int = 1024,
         temperature: float = 0.7,
+        on_token: Callable[[str], None] | None = None,
     ) -> ToolTurn:
         backend = self._bound_backend()
+        # A reply that is redacted or blocked is judged whole, so its words wait for that.
+        judged_whole = self._scan_output and self._mode in {RedactionMode.REDACT, RedactionMode.BLOCK}
+        live = {} if on_token is None or judged_whole else {"on_token": on_token}
         guarded_messages = [dict(message) for message in messages]
         if self._scan_input:
             for message in guarded_messages:
@@ -264,19 +299,25 @@ class GuardrailsEngine:
                 if isinstance(content, str):
                     message["content"] = self._guard_input(content)
 
-        turn = await backend.generate_tool_turn(
-            model=model,
-            messages=guarded_messages,
-            tools=tools,
-            max_tokens=max_tokens,
-            temperature=temperature,
-        )
+        with self._in_force():
+            turn = await backend.generate_tool_turn(
+                model=model,
+                messages=guarded_messages,
+                tools=tools,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                **live,
+            )
 
         if not self._scan_output:
             return turn
 
         content = self._guard_output(turn.content) if turn.content else turn.content
         tool_calls = tuple(self._guard_tool_call(call) for call in turn.tool_calls)
+        if on_token is not None and judged_whole and content:
+            emitted = on_token(content)
+            if inspect.isawaitable(emitted):
+                await emitted
         return dataclasses.replace(turn, content=content, tool_calls=tool_calls)
 
     async def generate(self, model: str, prompt: str, system: str = "",
@@ -288,10 +329,11 @@ class GuardrailsEngine:
         if self._scan_input and system:
             system = self._guard_input(system)
 
-        response = await backend.generate(
-            model=model, prompt=prompt, system=system,
-            max_tokens=max_tokens, temperature=temperature,
-        )
+        with self._in_force():
+            response = await backend.generate(
+                model=model, prompt=prompt, system=system,
+                max_tokens=max_tokens, temperature=temperature,
+            )
 
         if self._scan_output and response:
             response = self._guard_output(response)
@@ -314,14 +356,15 @@ class GuardrailsEngine:
             RedactionMode.REDACT,
             RedactionMode.BLOCK,
         }:
-            response = await backend.generate_stream(
-                model=model,
-                prompt=prompt,
-                system=system,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                on_token=None,
-            )
+            with self._in_force():
+                response = await backend.generate_stream(
+                    model=model,
+                    prompt=prompt,
+                    system=system,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    on_token=None,
+                )
             safe = self._guard_output(response)
             if on_token is not None and safe:
                 emitted = on_token(safe)
@@ -329,11 +372,12 @@ class GuardrailsEngine:
                     await emitted
             return safe
 
-        response = await backend.generate_stream(
-            model=model, prompt=prompt, system=system,
-            max_tokens=max_tokens, temperature=temperature,
-            on_token=on_token,
-        )
+        with self._in_force():
+            response = await backend.generate_stream(
+                model=model, prompt=prompt, system=system,
+                max_tokens=max_tokens, temperature=temperature,
+                on_token=on_token,
+            )
 
         if self._scan_output and response:
             response = self._guard_output(response)

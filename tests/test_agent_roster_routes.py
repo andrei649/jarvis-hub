@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 from pathlib import Path
 
@@ -51,13 +52,16 @@ def env(tmp_path, monkeypatch):
         self._claude_available = False
         self._ollama_available = False
 
+    before = dict(os.environ)
     monkeypatch.setattr(HybridRouter, "detect", detect_without_backend)
     monkeypatch.setenv("JARVIS_LLM_WARMUP", "0")
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("JARVIS_USER_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("JARVIS_SAFE_MODE", raising=False)
     monkeypatch.delenv("JARVIS_ACTION_KERNEL", raising=False)
-    return tmp_path
+    yield tmp_path
+    os.environ.clear()                       # a boot loads the layered .env (a deep model, ...)
+    os.environ.update(before)
 
 
 @pytest.fixture
@@ -206,11 +210,11 @@ def test_a_failed_persona_write_leaves_no_half_made_agent(http, hub, env, monkey
 # ── rename ───────────────────────────────────────────────────────────────────
 
 
-def test_rename_persists_where_the_in_memory_override_did_not(http, hub, env, boot):
-    # The old path: an in-memory display override, gone at the next boot.
-    assert http.put("/api/admin/agents/pepper", json={"updates": {"name": "Pep"}}, headers=HDR).status_code == 200
-    assert _listed(http)["pepper"]["name"] == "Pep"
-    assert boot().agents["pepper"].name == "Pepper"
+def test_rename_persists_and_the_settings_route_points_to_it(http, hub, env, boot):
+    # The settings route (H260) takes no name: a name changed there used to be gone at the next boot.
+    refused = http.put("/api/admin/agents/pepper", json={"updates": {"name": "Pep"}}, headers=HDR)
+    assert refused.status_code == 422 and "rename" in refused.json()["detail"]
+    assert _listed(http)["pepper"]["name"] == "Pepper"
 
     got = http.post("/api/admin/agents/pepper/rename", json={"name": "Penny"}, headers=HDR)
     assert got.status_code == 200, got.text
@@ -218,7 +222,7 @@ def test_rename_persists_where_the_in_memory_override_did_not(http, hub, env, bo
     assert body["changed"] is True and body["previous"] == "Pepper" and body["revision"] == 1
     assert hub.agents["pepper"].name == "Penny"
     assert "Respond as Penny." in hub.agents["pepper"].build_prompt("hi", {})
-    assert _listed(http)["pepper"]["name"] == "Penny"                # the stale override no longer hides it
+    assert _listed(http)["pepper"]["name"] == "Penny"
     assert hub.audit.actions() == ["agent_rename"]
     assert boot().agents["pepper"].name == "Penny"                 # persisted
 
@@ -611,3 +615,24 @@ def test_a_room_never_labels_a_reply_as_a_retired_agents(http, hub, env, monkeyp
         assert got["agent"] == "jarvis" and not got["reply"].startswith("friday"), got
     history = [m for m in hub.rooms.history(room_id) if m.get("role") == "assistant"]
     assert [m.get("agent") for m in history] == ["friday", "jarvis", "jarvis"]
+
+
+# ── D12: a failed turn reaches the agent's card ──────────────────────────────
+
+def test_a_turn_the_model_server_drops_shows_on_that_agents_card_with_the_page_that_fixes_it(http, hub):
+    from agents.core.llm.base import LMStudioBackend
+
+    router = hub.llm_router
+    router._backend, router._backend_name = LMStudioBackend(base_url="http://127.0.0.1:9"), "lm-studio"
+    router._local_available, router._local_model = True, "m"
+    # The deep model too: the layered .env pins one, and frigga answers with it.
+    router._served_models, router._served_models_known = {"m", router._configured_deep_model()}, True
+    router._mark_probed()
+    assert _listed(http)["ultron"]["readiness"]["state"] == "ready"
+
+    asyncio.run(hub.handle_input("ultron, look over my firewall rules", channel="internal"))
+    rows = _listed(http)
+    got = rows["ultron"]["readiness"]
+    assert (got["state"], got["reason"]) == ("last_turn_failed", "server_unreachable")
+    assert got["fix"] == {"path": "/v2/console/integrations", "label": "Integrations"}
+    assert rows["frigga"]["readiness"]["state"] == "ready"                # only the agent that failed

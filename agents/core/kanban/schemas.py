@@ -329,6 +329,8 @@ KANBAN_COMMENT_SCHEMA = _schema(
     ["task_id", "body"],
 )
 
+_SHEET_ROWS = {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}
+
 KANBAN_ATTACH_SCHEMA = _schema(
     "kanban_attach",
     (
@@ -353,14 +355,29 @@ KANBAN_ATTACH_SCHEMA = _schema(
         },
         "office": {
             "type": "object",
-            "description": "Generate locally: {format:'docx',text:'...'} or {format:'xlsx',rows:[['...']]}. No paths or URLs.",
+            "description": (
+                "Generate locally: {format:'docx',text:'...'}, {format:'xlsx',rows:[['...']]} or "
+                "{format:'xlsx',sheets:[{name:'...',rows:[['...']]}]}. No paths or URLs. Cells are text or "
+                "numbers; with allow_safe_formulas:true a cell such as =B2*(1+$C$1), =Income!B5 or "
+                "=RANK(D2,D$2:D$9) is a formula. Allowed: + - * / ^ ( ), cells and ranges of this workbook's "
+                "own sheets, SUM AVERAGE MEDIAN MIN MAX COUNT COUNTA ROUND ABS RANK LARGE SMALL QUARTILE IRR. "
+                "Anything else stays text and is listed in formulas_kept_as_text. Write amounts as 1200.50 and "
+                "rates as 0.1: 1,200, 10% or $5 is text, which SUM skips."
+            ),
             "oneOf": [
                 {"properties": {"format": {"type": "string", "enum": ["docx"]},
                                 "text": {"type": "string"}},
                  "required": ["format", "text"], "additionalProperties": False},
                 {"properties": {"format": {"type": "string", "enum": ["xlsx"]},
-                                "rows": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}},
+                                "rows": _SHEET_ROWS, "allow_safe_formulas": {"type": "boolean"}},
                  "required": ["format", "rows"], "additionalProperties": False},
+                {"properties": {"format": {"type": "string", "enum": ["xlsx"]},
+                                "sheets": {"type": "array", "minItems": 1, "maxItems": 16, "items": {
+                                    "type": "object",
+                                    "properties": {"name": {"type": "string"}, "rows": _SHEET_ROWS},
+                                    "required": ["name", "rows"], "additionalProperties": False}},
+                                "allow_safe_formulas": {"type": "boolean"}},
+                 "required": ["format", "sheets"], "additionalProperties": False},
             ],
         },
         "content_type": _prop("string", "Optional MIME type (e.g. 'application/pdf')."),
@@ -507,8 +524,8 @@ KANBAN_CREATE_SCHEMA = _schema(
         },
         "goal_mode": _prop("boolean", (
                 "Run the dispatched worker in a goal loop. When true, "
-                "after each turn an auxiliary judge checks the worker's "
-                "response against this card's title/body; if the work "
+                "an auxiliary judge checks the worker's hand-off "
+                "against this card's title/body; if the work "
                 "isn't done and budget remains, the worker keeps going "
                 "in the same session until the judge agrees it's "
                 "complete (or the goal-turn budget is exhausted, which "
@@ -521,10 +538,10 @@ KANBAN_CREATE_SCHEMA = _schema(
             "PR tasks cannot complete until repository-required exact-head CI passes. On publication pass metadata.published_pr."
         )),
         "goal_max_turns": _prop("integer", (
-                "Turn budget for goal_mode workers. Caps how many "
-                "continuation turns the worker may take before the task "
-                "is blocked for review. Ignored unless goal_mode is "
-                "true. Defaults to the goal-engine default (20)."
+                "Turn budget for goal_mode workers, 1 to 50. Caps how many "
+                "turns the worker may take, and how many hand-offs the "
+                "judge may refuse, before the task is blocked for review. "
+                "Ignored unless goal_mode is true. Defaults to 20."
         )),
         "model": _prop("string", (
                 "Pin the dispatched worker to this model instead of "

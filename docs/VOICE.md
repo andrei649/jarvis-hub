@@ -41,13 +41,33 @@ mic (getUserMedia)
 
 Push-to-talk mode runs one pass of the same flow per mic tap.
 
+The briefing wall's **hold to talk** button (`m`, then `b`) is a real hold: it records while the button
+(or space) is down, through pauses, for up to a minute. Letting go closes the microphone and sends what
+was said once; the spoken reply plays to its end unless you press again. Letting go without having spoken
+sends nothing. Muting, losing the trust status or leaving the wall before the words have been asked throws
+the recording away. When Nerva is still working on another message, the wall says that your words were not
+sent instead of dropping them silently.
+
+What a press does during a reply:
+
+- **The answer is complete, only the reading is left:** the reading stops and Nerva listens to you.
+- **Nerva reads aloud but is still writing the answer:** the button says "press to silence". The press stops
+  the reading and does not record; the text still arrives in the chat, and the button listens again once the
+  answer is complete.
+- **Nerva has read a sentence and is silent before the next one** (it may be looking something up): the wall
+  says "thinking", and the button still says "press to silence". A press means the rest of this answer is not
+  read aloud; the text still arrives in the chat.
+- **Nerva is working and has not started to read:** the button says "one moment…" and a press does nothing.
+- **The microphone is muted or the trust status is missing:** once a reply has started to be read aloud, the button
+  says "press to silence" until its end, and only stops the reading.
+
 ### Backend endpoints (`agents/web.py`)
 
 | Endpoint | Purpose | Honest degradation |
 |----------|---------|--------------------|
-| `POST /api/voice/stt?lang=ro` | Raw audio body (browser `MediaRecorder` blob) → local Whisper transcript `{text, lang}`. Engine cached via `_stt_engine()`. | `503 {stt:false, error:"…pip install faster-whisper"}` when Whisper absent — **never a fabricated transcript**. |
-| `GET /api/voice/capabilities` | What this host can actually do: `{stt, tts, tts_local, providers}`. Drives the HUD's honest state. | Always returns real booleans; browser knows it always has a local `speechSynthesis` fallback. |
-| `POST /tts` | Text → audio (cloned voice). `TTSEngine.speak` fallback chain. | `503` when `edge-tts` absent (and no other provider). |
+| `POST /api/voice/stt?lang=ro` | Raw audio body (browser `MediaRecorder` blob) → local Whisper transcript `{text, lang}`. Engine cached via `_stt_engine()`. | `503 {stt:false, error:"…pip install faster-whisper"}` when Whisper absent, `503 {stt:false, stt_error:"… did not load (<the error's name>)…"}` when it is installed and its model did not load — **never a fabricated transcript**. |
+| `GET /api/voice/capabilities` | What this host can actually do: `{stt, stt_error, tts, tts_local, providers}`; `providers.kokoro_status` says why an installed Kokoro cannot speak. Drives the HUD's honest state. | Always returns real booleans; browser knows it always has a local `speechSynthesis` fallback. |
+| `POST /tts` | Text → audio (cloned voice). `TTSEngine.speak` fallback chain. | `503` when `edge-tts` absent (and no other provider), and when the only engine here does not speak the reply's language (`reason: "language_not_supported"`). |
 | `POST /tts/stream` | **Sentence-level streaming (H5.16, opt-in).** Splits the reply into sentences (`core/voice/sentence_stream.py:split_sentences`) and streams each sentence's audio as soon as it's synthesized, so playback can start after sentence #1 instead of the whole reply. | `409 {enabled:false}` when the `voice.sentence_streaming` setting is off (**default**); `503` when `edge-tts` absent. |
 
 > **Sentence-level streaming wire framing.** `/tts/stream` returns a single
@@ -68,17 +88,23 @@ Push-to-talk mode runs one pass of the same flow per mic tap.
 ### Frontend hook (`frontend/src/voice.ts`)
 
 `useVoice({ lang, mode, ttsSource, micMuted, barge, wakeWord, onTurn })` →
-`{ supported, wakeSupported, caps, status, error, transcript, level, active, start, stop, toggle, speak, cancelSpeak }`.
+`{ supported, wakeSupported, caps, status, error, transcript, level, active, micLive, busy, sounding, reading, start, stop, finish, discard, refuse, toggle, speak, cancelSpeak }`.
 
 - **Capture + VAD:** `getUserMedia({audio:{echoCancellation,noiseSuppression,autoGainControl}})`,
   an `AnalyserNode` computes mic RMS. `recordUtterance()` stops on trailing silence
   (`SILENCE_MS`), a hard cap (`MAX_UTTER_MS`), or no-speech timeout (`WAIT_SPEECH_MS`).
+- **Three ways to end:** `stop()` throws the recording away and cuts the reply; `finish()` closes the
+  microphone, sends the recording and ends the loop after its answer; `discard()` drops a finished
+  recording that has not reached `onTurn` yet. (`refuse(why)` is how `onTurn` says it did not take the words.) `start({ hold: true })` records until `finish()` or
+  `HOLD_MAX_MS`, and drops a recording whose level never reached `HOLD_SILENT_RMS`.
 - **STT call:** `transcribe()` POSTs the blob; treats `[silence]`/`[STT unavailable]` and 503 as
   "nothing said" / honest error, never text.
 - **Turn loop:** `loop()` = listen → `onTurn(text)` (the app's `runTurn`, which streams the chat
   reply and resolves the final text) → `speak(reply)` → repeat while `active`.
 - **TTS:** `speak()` honors `ttsSource`: `'server'` (cloned voice via `/tts`, falls back to local),
-  `'browser'` (fully-local `speechSynthesis`), `'off'` (silent). Cancellable (`cancelSpeak`).
+  `'browser'` (fully-local `speechSynthesis`), `'off'` (silent). `cancelSpeak()` cuts it at once,
+  also while the answer is still streaming. `sounding` is true only while a clip or the browser voice
+  plays; `reading` lasts from the first sound of a reply to its end or cut, silences included.
 - **Barge-in (opt-in, experimental):** when `barge` is on, a mic monitor runs during playback;
   sustained over-talk above `BARGE_RMS` for `BARGE_MS` cancels the reply so the loop captures the
   user. Default **off** — it depends on the mic's echo cancellation and needs on-device tuning.
@@ -96,7 +122,7 @@ Edited via the ⚙ popover next to the mic (`cockpit.tsx: InputBar`):
 | `wake` | `off` \| `on` | `off` | Opt-in browser `SpeechRecognition` standby for `"hey jarvis"` / `"hey nerva"`. |
 
 The mic respects `JARVIS_MIC_MUTED` (surfaced via `/api/trust/status` → `trust.mic`): when the
-physical/soft mute is on, the loop won't start.
+physical/soft mute is on, the loop won't start. Muting while it runs closes the microphone at once: what is being recorded is thrown away, a question already asked keeps its answer, and hands-free does not listen again.
 
 ### The voice orb (what the loop *looks* like)
 
@@ -130,8 +156,8 @@ so a headless deploy is unaffected.
 |------|---------|--------------|
 | `agents/core/voice/pipeline.py` (`VoicePipeline`) | wake → record → STT → orchestrator → TTS → play (`pygame`) | `pyaudio`, `pygame` |
 | `agents/core/voice/wake_word.py` (`WakeWordDetector`) | always-on "jarvis"/"hub" detection | `openwakeword`, `pyaudio` |
-| `agents/core/voice/stt.py` (`STTEngine`) | faster-whisper (CUDA/CPU), RO default | `faster-whisper`, `torch` |
-| `agents/core/voice/tts.py` (`TTSEngine.speak`) | fallback chain **XTTS → ElevenLabs → Fish Audio → edge-tts → Kokoro** | `edge-tts` (+ XTTS server / `ELEVENLABS_API_KEY` / `FISH_AUDIO_API_KEY` for cloning) |
+| `agents/core/voice/stt.py` (`STTEngine`) | faster-whisper (CUDA/CPU), RO default | `faster-whisper` (`torch` only to use an NVIDIA card) |
+| `agents/core/voice/tts.py` (`TTSEngine.speak`) | fallback chain **XTTS → ElevenLabs → Fish Audio → edge-tts → Kokoro → Piper**; an engine that fails leaves the reply to the next one | `edge-tts`, `kokoro-onnx`, `piper-tts` (+ XTTS server / `ELEVENLABS_API_KEY` / `FISH_AUDIO_API_KEY` for cloning) |
 | `agents/core/channels/voice.py` (`VoiceChannel`) | wraps the pipeline as an orchestrator channel | — |
 | `agents/core/voice/wyoming.py` (`WyomingServer`) | Wyoming protocol (Home Assistant satellites); **not auto-started**, gated by setting `voice.wyoming_enabled` (port 10700) | — |
 
@@ -173,6 +199,7 @@ behavior must be confirmed on a real device.
 ```bash
 pip install faster-whisper          # local STT (required for Path B mic input)
 pip install edge-tts                # online TTS (optional; or run an XTTS server for the clone)
+pip install kokoro-onnx             # offline English TTS (optional; needs two files, see below)
 # launch the hub, then open the HUD:
 #   /v2  →  click the 🎤  →  speak.
 #   ⚙ (next to the mic): MODE / SPEAK / LANG / BARGE-IN
@@ -180,6 +207,51 @@ pip install edge-tts                # online TTS (optional; or run an XTTS serve
 
 If `faster-whisper` isn't installed, the HUD says so (amber note in the ⚙ popover) instead of
 pretending to listen.
+
+### Speech to text: `faster-whisper`
+
+`pip install faster-whisper` is enough. The first recording downloads the model (`voice.stt_model_size`)
+from Hugging Face, so that one needs the network and is slow; later ones run on this machine.
+
+- **Processor or graphics card.** Nerva uses the card only when `torch` is installed and sees CUDA.
+  Without torch it uses the processor, also on a machine with an NVIDIA card: the CUDA maths library that
+  Whisper needs usually comes with torch. When the card turns out to be unusable (at the load or at the first
+  recording), Nerva switches to the processor until the next restart and logs
+  `Whisper cannot use the graphics card`. A compute type that only a card has (`float16`, `int8_float16`)
+  is ignored on the processor.
+- **When the model does not load** (no network at the first download, too little memory, a damaged file), the
+  first recording gets the reason, and from then on the HUD, `GET /api/voice/capabilities` (`stt_error`) and
+  the `voice` row of `python scripts/doctor.py` name it instead of `ready`. Before the first recording nobody
+  has tried, so the row says `stt faster-whisper`. Read the hub log, fix the cause and restart the hub.
+- **PyAV.** faster-whisper 1.2.1 cannot open a recording with the PyAV that pip installs beside it
+  (19.1.0, December 2026). Nerva then decodes the recording itself; nothing to pin.
+
+### An English voice offline: `kokoro-onnx`
+
+1. `pip install kokoro-onnx`. The packages `kokoro` and `kokoro-tts` are others; Nerva does not use them.
+2. Put two files in `<data>/voice/kokoro`, where `<data>` is `JARVIS_HOME`, or `memory_logs` in the checkout.
+   They are on the package's
+   [release page](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0):
+   - `voices-v1.0.bin`;
+   - one model: `kokoro-v1.0.onnx` (the best), `kokoro-v1.0.fp16.onnx` or `kokoro-v1.0.int8.onnx` (the
+     smallest). With more than one, the first in this order is used.
+3. Restart the hub after installing the package. The files alone need no restart.
+
+Kokoro then speaks when `edge-tts` is not installed or fails, for example offline. To hear it first, choose
+a voice such as `kokoro:bm_george` in the settings (`voice.tts_voice`). With `voice.local_only` on and no such
+choice, Piper is tried first. A voice name Kokoro does not have,
+such as an edge voice, becomes `bm_george`, or `am_michael` for an `en-US` voice.
+
+**Kokoro speaks English only.** Romanian text goes to Piper, or to edge-tts (a Microsoft service) when that is
+installed and either comes first or Piper cannot answer; `voice.local_only` rules edge-tts out. Without either
+the hub does not speak the reply, `/tts` says why, and the HUD uses the browser's voice. The words of the reply decide the
+language; when they do not tell, the language of the request does. The check is a list of common words, so a very
+short Romanian sentence without its diacritics can still be read by the English voice when the page is in
+English: set **LANG** to **RO** to prevent that.
+
+A long reply is slow on a weak processor: after 120 seconds (or `NERVA_VOICE_COMMAND_TIMEOUT_S`) it is given up
+and the next engine answers. A fifth reply that arrives while four wait goes to the next engine at once. If a file is missing or the model does not load, `providers.kokoro_status` in the capabilities, the voice card
+in the HUD and the doctor's `voice` row say which.
 
 **Dictation cleanup (0.24, opt-in).** Setting `voice.dictation_cleanup` (default off) runs
 `core/voice/dictation.py:clean_dictation` on every `/api/voice/stt` transcript — strips

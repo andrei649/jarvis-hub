@@ -37,7 +37,7 @@ async def test_video_handler_refuses_noncanonical_task_even_if_context_is_truste
 
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
-    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("JARVIS_FILE_ROOTS", str(tmp_path))
     monkeypatch.setenv("JARVIS_VIDEO_ANALYSIS", "1")
     monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")

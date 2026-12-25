@@ -10,6 +10,8 @@ import logging
 from typing import Callable, Optional
 
 from .base import ChannelAdapter
+from .catalog import SHIPPED
+from .send_result import SendResult
 from ..voice import mic
 from ..voice.pipeline import VoicePipeline
 
@@ -17,6 +19,8 @@ logger = logging.getLogger("jarvis.channels.voice")
 
 
 class VoiceChannel(ChannelAdapter):
+    descriptor = SHIPPED["voice"]
+
     def __init__(self, handler: Optional[Callable] = None,
                  wake_words: Optional[list[str]] = None):
         super().__init__("voice", handler)
@@ -25,6 +29,8 @@ class VoiceChannel(ChannelAdapter):
 
     #: The hub's own pipeline, as a microphone lease (H247).
     SURFACE = "host:hub"
+    #: How long a start waits for the pipeline to fail. One that listens never returns.
+    SETTLE_SECONDS = 1.0
 
     async def start(self):
         # H247: the hub's always-on listener opens the microphone only with a lease — the
@@ -43,7 +49,19 @@ class VoiceChannel(ChannelAdapter):
 
     async def _run_pipeline(self):
         self.pipeline = VoicePipeline(on_transcription=self.handle_transcription)
-        await self.pipeline.start()
+        await self.set_wake_words(self.wake_words)
+        # H118: the pipeline's start ends when it stops listening, so it runs beside the
+        # channel's own start. What fails at once (no microphone) still fails the start.
+        self._listening = asyncio.create_task(self.pipeline.start())
+        self._listening.add_done_callback(self._listening_ended)
+        done, _ = await asyncio.wait({self._listening}, timeout=self.SETTLE_SECONDS)
+        if done:
+            self._listening.result()
+
+    @staticmethod
+    def _listening_ended(task: asyncio.Task) -> None:
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("Voice pipeline ended: %s", type(task.exception()).__name__)
 
     def _on_lease(self, state: str) -> None:
         if state == "paused":
@@ -61,23 +79,38 @@ class VoiceChannel(ChannelAdapter):
             self.pipeline.stop()
             self.pipeline = None
         mic.ARBITER.stop(self.SURFACE)
+        await self.close_lanes()
         logger.info("Voice channel stopped")
 
-    async def send(self, message: str, **kwargs) -> bool:
+    def delivery_state(self):
+        if not self.pipeline or not self.pipeline.tts:
+            return False, "Speech output is not running on this hub."
+        return super().delivery_state()
+
+    async def send(self, message: str, **kwargs) -> SendResult:
         if not self.pipeline or not self.pipeline.tts:
             logger.warning("TTS not available")
-            return False
+            return SendResult.refused("no_speech_output")
         try:
             audio_path = await self.pipeline.tts.speak(
                 message, lang=kwargs.get("lang", "ro")
             )
-            if audio_path:
-                await self.pipeline._play_audio(audio_path)
-                return True
-            return False
         except Exception as e:
             logger.error(f"Voice send error: {e}")
-            return False
+            return SendResult.failed("unknown", "speech_failed")
+        if not audio_path:
+            return SendResult.failed("unknown", "speech_failed")
+        try:
+            await self.pipeline._play_audio(audio_path)
+        except Exception as e:
+            # A part of it may have been heard, so it is never spoken again by itself.
+            logger.error(f"Voice send error: {e}")
+            return SendResult.unconfirmed("playback_failed")
+        return SendResult.sent()
+
+    def session_key(self, options: dict):
+        # One microphone, one conversation.
+        return "default"
 
     async def handle_transcription(self, text: str) -> Optional[str]:
         # DEBUG, not INFO: the transcript is spoken user content. Keeping it below
@@ -88,6 +121,7 @@ class VoiceChannel(ChannelAdapter):
 
     async def set_wake_words(self, words: list[str]):
         self.wake_words = words
-        if self.pipeline and self.pipeline.detector:
-            self.pipeline.detector.WAKE_WORDS = words
+        detector = getattr(self.pipeline, "detector", None)
+        if detector:
+            detector.WAKE_WORDS = words
             logger.info(f"Wake words updated: {words}")

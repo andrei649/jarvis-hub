@@ -17,17 +17,21 @@ The last two are privacy and correctness controls rather than tuning: a product
 that measures its %-local should not, the one time it does route to the cloud, land
 the prompt on a provider that trains on it. ``data_collection`` is therefore seeded
 ``deny`` in the ``llm`` settings (``openrouter_*`` rows beside ``compatible_provider``)
-and an owner opts in to ``allow``. The object goes to OpenRouter only — an arbitrary
-OpenAI-compatible server does not know it — and falsy knobs are omitted so
-OpenRouter's own defaults apply to them.
+and an owner opts in to ``allow``. The object goes to OpenRouter only, which the address
+decides as much as the profile (:func:`at_openrouter`) — an arbitrary OpenAI-compatible
+server does not know it — and falsy knobs are omitted so OpenRouter's own defaults
+apply to them. The Nous Portal decides the upstream provider itself and answers a
+caller's routing object with HTTP 400 (Hermes ``plugins/model-providers/nous`` at
+59b2aeef6c7a), so neither of its wires is ever sent one.
 
-Pure module (no I/O, no httpx): ``settings_db`` imports the slug check from here to
-refuse a bad write with a 422, and ``OpenRouterBackend`` rebuilds the object from
-the settings rows before every request (and once at construction, to refuse a bad
-stored value up front), so an owner's change governs the next request. An invalid
-value raises :class:`ProviderRoutingInvalid` instead of being dropped, because
-dropping an ``only`` or ``ignore`` entry would *widen* the set of providers the
-owner allowed; the backend then sends nothing.
+``settings_db`` imports the slug check from here to refuse a bad write with a 422, and
+``OpenRouterBackend`` rebuilds the object from the settings rows before every request
+(and once at construction, to refuse a bad stored value up front), so an owner's change
+governs the next request. An invalid value raises :class:`ProviderRoutingInvalid`
+instead of being dropped, because dropping an ``only`` or ``ignore`` entry would *widen*
+the set of providers the owner allowed; the backend then sends nothing. The same holds
+for a stored row that is empty in the wrong way (``null``, ``""`` where a list belongs)
+and for a settings store that cannot be read: neither reads as "no constraint".
 """
 
 from __future__ import annotations
@@ -56,8 +60,46 @@ SETTINGS_KEYS = {
 }
 
 
+SETTINGS_PREFIX = "openrouter_"
+# What OpenRouter's Image API takes in ``provider`` (its /images schema has no
+# ``require_parameters``); chat completions take all six.
+IMAGE_API_KNOBS = frozenset(SETTINGS_KEYS) - {"require_parameters"}
+
+
 class ProviderRoutingInvalid(ValueError):
-    """A provider-routing knob holds a value OpenRouter would not understand."""
+    """A provider-routing knob holds a value OpenRouter would not understand.
+
+    ``row`` is the settings row to correct (``""``: the rows could not be read), ``why``
+    what a person is told, without the value, and ``public_reply`` the same as an answer.
+    The message, with the value, is for the log.
+    """
+
+    def __init__(self, message: str, *, row: str = "", way_out: str = "") -> None:
+        super().__init__(message)
+        self.row = row
+        self.way_out = way_out
+
+    @property
+    def why(self) -> str:
+        if not self.row:
+            return ("the OpenRouter routing settings (llm.openrouter_…) cannot be read, so it is not "
+                    "known which providers may serve")
+        return self.way_out or (f"the OpenRouter routing setting {self.row} holds a value that cannot "
+                                f"be used; correct it in Admin → Settings → {self.row}")
+
+    @property
+    def public_reply(self) -> str:
+        from .base import NOTHING_SENT_PREFIX
+
+        return f"{NOTHING_SENT_PREFIX} {self.why}."
+
+
+def at_openrouter(url: object) -> bool:
+    """Whether *url* is OpenRouter's own API, whatever the provider profile is called."""
+    from .host_protocol import hostname_of  # settings_db imports this module: no httpx yet
+
+    host = hostname_of(url)
+    return host == "openrouter.ai" or host.endswith(".openrouter.ai")
 
 
 def _as_list(value: Any) -> list:
@@ -143,14 +185,84 @@ def build_provider_block(
     return block or None
 
 
+def unsupported_setting_problem(key: str) -> str:
+    """``""`` unless *key* is an ``llm.openrouter_*`` name Nerva has no knob for.
+
+    OpenRouter has more constraints than these six (``allow_fallbacks``, ``zdr``,
+    ``max_price``, …). A write of one is refused by name: accepting it without applying
+    it would leave the owner believing in a limit that no request carries.
+    """
+    if not key.startswith(SETTINGS_PREFIX) or key in SETTINGS_KEYS.values():
+        return ""
+    hint = (f"; to allow no other provider, list the allowed ones in {SETTINGS_KEYS['only']}"
+            if key == "openrouter_allow_fallbacks" else "")
+    return (f"{key[:80]}: not a routing constraint Nerva can apply; it knows "
+            f"{', '.join(SETTINGS_KEYS.values())}{hint}")
+
+
+def stored_row(key: str, default: Any) -> Any:
+    """One ``llm.openrouter_*`` row exactly as stored, *default* only when it is absent.
+
+    Unlike ``settings_db.get_value`` this raises when the store cannot be read: a
+    constraint that cannot be read is not a constraint that is not there.
+    """
+    from .. import settings_db
+
+    try:
+        found, value = settings_db.read_setting("llm", key)
+        if not isinstance(found, bool):
+            raise ValueError("invalid setting presence")
+    except Exception as exc:
+        raise ProviderRoutingInvalid(
+            f"the llm.openrouter_* settings cannot be read ({type(exc).__name__})") from exc
+    return value if found else default
+
+
+def _no_value(name: str, value: Any) -> bool:
+    """A stored value that would read as "unset" although nobody left the row unset."""
+    if value is None:
+        return True
+    if name in SLUG_LISTS:
+        return isinstance(value, str) and not _as_list(value)
+    return name == "data_collection" and value == ""
+
+
 def provider_routing_from_settings(read: Callable[[str, Any], Any]) -> dict[str, Any]:
-    """The six knobs from the ``llm`` settings rows, via ``read(key, default)``."""
-    return {
-        "sort": read(SETTINGS_KEYS["sort"], "") or "",
-        "only": read(SETTINGS_KEYS["only"], []) or [],
-        "ignore": read(SETTINGS_KEYS["ignore"], []) or [],
-        "order": read(SETTINGS_KEYS["order"], []) or [],
-        "require_parameters": read(SETTINGS_KEYS["require_parameters"], False) or False,
-        "data_collection": read(SETTINGS_KEYS["data_collection"], DEFAULT_DATA_COLLECTION)
-        or DEFAULT_DATA_COLLECTION,
-    }
+    """The six knobs from the ``llm`` settings rows, via ``read(key, default)``.
+
+    Raises :class:`ProviderRoutingInvalid`, naming the row, for the first one that is
+    not usable as it is stored.
+    """
+    defaults = {"sort": "", "only": [], "ignore": [], "order": [], "require_parameters": False,
+                "data_collection": DEFAULT_DATA_COLLECTION}
+    knobs = {name: read(SETTINGS_KEYS[name], default) for name, default in defaults.items()}
+    for name, value in knobs.items():
+        row = f"llm.{SETTINGS_KEYS[name]}"
+        if _no_value(name, value):
+            raise ProviderRoutingInvalid(f"{row}: {value!r} is not a value", row=row)
+        try:
+            build_provider_block(**{name: value})
+        except ProviderRoutingInvalid as exc:
+            raise ProviderRoutingInvalid(f"{row}: {exc}", row=row) from exc
+    return knobs
+
+
+def stored_provider_routing() -> dict[str, Any]:
+    """The owner's six knobs as they are stored now."""
+    return provider_routing_from_settings(stored_row)
+
+
+def image_provider_block(surface: str) -> dict[str, Any]:
+    """The ``provider`` object for an OpenRouter image request on *surface*.
+
+    The Image API has no ``require_parameters``. With that setting on, the request is
+    refused rather than sent without the promise the owner asked for.
+    """
+    knobs = stored_provider_routing()
+    if surface != "chat" and knobs["require_parameters"]:
+        row = f"llm.{SETTINGS_KEYS['require_parameters']}"
+        raise ProviderRoutingInvalid(
+            f"{row}: OpenRouter's Image API cannot apply it", row=row,
+            way_out=(f"OpenRouter's Image API cannot apply {row}; choose an image model that OpenRouter "
+                     f"serves through chat, or turn {row} off in Admin → Settings"))
+    return build_provider_block(**knobs) or {}

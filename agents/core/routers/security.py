@@ -14,16 +14,19 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, model_validator
 from typing import Annotated
 
-from agents.core.routers._deps import admin_guard, user_guard
+from agents.core.routers._deps import admin_guard, audit_capability, presented_capability, user_guard
+from agents.core.routers import guest_credentials
 from agents.core.routers._component import component_unavailable, require_component
 
-from agents.core.web_helpers import nocache_json
+from agents.core.session_access import INTENT_WORDS, without_words
+from agents.core.web_helpers import nocache_json, shown_json
 from agents.core.app_state import get_orch
 
 logger = logging.getLogger("jarvis.web")
 
 
 router = APIRouter(tags=["security"])
+router.include_router(guest_credentials.router)     # H496: a guest's own keys
 
 
 class DependencyAuditComponent(BaseModel):
@@ -142,6 +145,41 @@ async def data_handling_ack(body: DataHandlingAck):
         return nocache_json({"error": str(exc)}, status_code=422)
     except ConsentUnavailable:
         return nocache_json({"error": "consent audit or settings unavailable; no change granted"}, status_code=503)
+
+
+class AdvisoryAck(BaseModel):
+    """H500: one row of the posture's ``advisories.hits``, as it was shown."""
+    model_config = ConfigDict(extra="forbid")
+    id: StrictStr = Field(min_length=1, max_length=80)
+    package: StrictStr = Field(min_length=1, max_length=128)
+    version: StrictStr = Field(min_length=1, max_length=64)
+    surface: Literal["installed", "mcp", "extension"]
+    origin: StrictStr = Field(default="", max_length=120)
+
+
+@router.post("/api/security/advisories/ack", dependencies=[Depends(admin_guard)])
+async def advisory_ack(body: AdvisoryAck):
+    """H500: stop the start-up warning for one known-compromised release, in one place. The
+    posture keeps listing it while it is there."""
+    try:
+        from agents.core.security import dep_audit
+
+        outcome = await asyncio.to_thread(dep_audit.acknowledge, body.id, only=(
+            body.package, body.version, body.surface, body.origin))
+    except Exception:
+        logger.warning("known-compromised release acknowledgement not recorded", exc_info=True)
+        return nocache_json({"error": "The acknowledgement could not be saved; the warning stays on."},
+                            status_code=503)
+    status = outcome["status"]
+    if status == "acknowledged":
+        return nocache_json({"status": status, "id": outcome["id"], "releases": outcome["releases"]})
+    if status == "unknown_advisory":
+        return nocache_json({"error": "No such advisory in this Nerva version."}, status_code=404)
+    if status == "not_installed":
+        return nocache_json({"error": "That release is no longer there; reload the posture."}, status_code=409)
+    return nocache_json({"error": f"{outcome.get('path') or 'The acknowledgement file'} cannot be read, so nothing "
+                                  "was changed and the warning stays on. Move that file away, then try again."},
+                        status_code=503)
 
 
 class CredentialShare(BaseModel):
@@ -271,7 +309,7 @@ async def capabilities_issue(req: Request):
     denied = _admin_kernel_denial(
         orch, "admin.capability_issue", "admin:capability_issue",
         {"caps": sorted(str(c) for c in caps)},
-        req.headers.get("x-capability-token", ""))
+        presented_capability(req))
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
     try:
@@ -284,7 +322,7 @@ async def capabilities_issue(req: Request):
 
 
 @router.get("/api/security/capabilities/check")
-async def capabilities_check(token: str, capability: str):
+async def capabilities_check(token: str, capability: str, request: Request):
     """Check whether a token currently grants a capability (read-only)."""
     orch = get_orch()
     broker = getattr(orch, "capabilities", None) if orch else None
@@ -295,6 +333,7 @@ async def capabilities_check(token: str, capability: str):
         # comes from the shared factory so the shape stays in one place.
         return component_unavailable("capability broker not available")
     from agents.core.security.capability import authorize
+    audit_capability(request, broker, token)   # H512: this open route would tell a guesser unseen
     return nocache_json(authorize(broker, kill, token, capability))
 
 
@@ -313,7 +352,7 @@ async def kill_switch_details():
     _, kill, err = require_component("kill_switch", "kill-switch not available")
     if err is not None:
         return err
-    return nocache_json(kill.status())
+    return shown_json(kill.status())
 
 
 @router.post("/api/security/kill-switch", dependencies=[Depends(admin_guard)])
@@ -335,7 +374,7 @@ async def kill_switch_set(req: Request):
         denied = _admin_kernel_denial(
             orch, "admin.kill_switch", "admin:kill_switch",
             {"scope": scope, "engage": True},
-            req.headers.get("x-capability-token", ""))
+            presented_capability(req))
         if denied is not None:
             return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
         return nocache_json({"ok": True, "engaged": kill.engage(scope, body.get("reason", ""))})
@@ -394,7 +433,9 @@ async def audit_intent(limit: int = Query(100, ge=1, le=1000)):
     _, log, err = require_component("intent_log", "intent log not available")
     if err is not None:
         return err
-    return nocache_json({"verify": log.verify(), "entries": log.list(limit)})
+    # H495: an entry from before the scrub is signed as it is; it is masked where it is shown.
+    return shown_json({"verify": log.verify(), "entries": without_words(
+        log.list(limit), *INTENT_WORDS, "metadata")})       # H435: metadata repeats the call's own fields
 
 
 @router.post("/api/security/audit/anchor", dependencies=[Depends(admin_guard)])
@@ -526,7 +567,8 @@ async def security_posture():
         "safe_mode": _safe_mode_status(),
         # H501: the host's own posture (root, sshd passwords, container storage), read now.
         "host": await asyncio.to_thread(_host_posture),
-        # H500: known-compromised releases installed in this interpreter, acknowledged or not.
+        # H500: known-compromised releases installed in this interpreter or pinned by an MCP
+        # server or an extension, acknowledged or not.
         "advisories": await asyncio.to_thread(_advisory_posture),
     })
 

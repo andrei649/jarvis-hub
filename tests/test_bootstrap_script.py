@@ -315,7 +315,7 @@ def test_bootstrap_happy_path_ends_inside_the_command_center(root, capsys):
     report = bootstrap.bootstrap(root, python="/usr/bin/python3", run=runner,
                                  opener=_refusing_opener, version_info=(3, 12, 4, "final", 0))
     assert report["ok"] is True
-    assert [s["step"] for s in report["steps"]] == ["python", "venv", "deps", "runtimes", "smoke"]
+    assert [s["step"] for s in report["steps"]] == ["python", "venv", "deps", "clock", "runtimes", "smoke"]
     assert report["venv_created"] is True
     assert report["lock"] == "requirements-beta.lock"
     assert report["smoke"]["agents"] == 17

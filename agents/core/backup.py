@@ -33,6 +33,11 @@ backup needs:
   files it overwrites against the free-space clamp. A restored DB's stale ``-wal`` /
   ``-shm`` / ``-journal`` sidecars are removed before anything opens it, so an old WAL
   can never replay over the snapshot.
+* **An archive does not give up the credentials in it (H253).** Every archive is encrypted
+  unless the owner asks for a plain one, the key file made for backups is never archived, and
+  the download route refuses a plain archive. ``create``'s ``key_note`` names the key the
+  owner must keep. A key the owner sets in a ``.env`` inside the data root (a profile's) is
+  archived with that file, so a plain archive gives it away.
 * **A quick snapshot for rollback (H010).** ``create_backup(quick=True)`` archives only
   the state SQLite DBs (``jarvis-backup-quick-*``; ``*.db`` and SQLite ``*.sqlite`` /
   ``*.sqlite3``, see :func:`is_state_db`) — Hermes' ``backup --quick``: small and fast.
@@ -62,8 +67,9 @@ CLI: ``nerva backup create|list|verify|restore`` and, for the module itself,
 ``nerva-run`` (PILOT_GUIDE §2) runs the venv's ``python`` as the service's user with the
 service's ``EnvironmentFile`` and ``UMask``, so the data root, ``JARVIS_KEY_DIR`` and
 ``JARVIS_BACKUP_KEY`` are the hub's own — never from a bare shell, whose defaults would
-back up (or look for archives of) another data root with another key. Restore refuses
-to overwrite a non-empty target unless ``--force``.
+back up (or look for archives of) another data root with another key. Both load the hub's
+``.env`` files first (:func:`load_hub_keys`), so a key kept there needs no ``nerva-run``.
+Restore refuses to overwrite a non-empty target unless ``--force``.
 """
 
 from __future__ import annotations
@@ -79,9 +85,11 @@ import secrets
 import shutil
 import sqlite3
 import stat
+import sys
 import tarfile
 import tempfile
 import time
+import unicodedata
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -92,6 +100,7 @@ from agents.core.archive_safe import ArchiveLimits
 from agents.core.env_config import env_float, env_int, env_str
 from agents.core.estop import SENTINEL_NAME as ESTOP_SENTINEL
 from agents.core.estop import SPAWN_PAUSE_SENTINEL
+from agents.core.lifecycle_ledger import DIR_NAME as LIFECYCLE_DIR
 from agents.core.paths import data_root
 from agents.core.profile_endpoint import FILE as PROFILE_ENDPOINT_FILE
 from agents.core.secrets import SecretStore, SecretStoreError, _looks_like_fernet_key
@@ -122,6 +131,18 @@ _PROCESS_MARKS = frozenset({_RUNTIME_PID, "hub.lock", PROFILE_ENDPOINT_FILE})
 # every respawned coordinator refused to boot (PR #1321). They are never archived and a
 # restore drops any an older archive carries; the next acquire recreates them 0600.
 _SELECTION_LEASE_SUFFIX = ".selection.lock"
+# H451: the job store's lock files and the record of which process owns its scheduler. The
+# owner keeps its lock for as long as it runs and a job run keeps its gate, and on Windows
+# the locked byte cannot be read, so archiving one would end the whole backup. They say what
+# runs now, so they are never archived and a restore drops any an archive carries.
+_JOB_LOCK = re.compile(r"jobs\.db\.(scheduler-owner(\.json)?|(delivery-)?gate-\d{1,2})")
+
+
+def is_job_lock(parts: tuple[str, ...]) -> bool:
+    """Whether *parts* (relative to the data root) name one of the job store's lock files."""
+    return len(parts) == 2 and parts[0] == "autonomy" and bool(_JOB_LOCK.fullmatch(parts[1]))
+
+
 # Live state an in-place restore never replaces (H624 review): ``update/`` holds the update
 # trust the owner pinned (trust.json, allowed_signers, gnupg/), the update receipts and the
 # cards in flight. Restoring an older archive (the pre-update backup an update rollback
@@ -130,12 +151,18 @@ _SELECTION_LEASE_SUFFIX = ".selection.lock"
 # its absence) is put back after the extract; trust changes only through its own
 # ``hub.update_trust`` card. A restore into a new, empty directory keeps the archive's copy.
 _LIVE_STATE_DIRS = ("update",)
-#: H162 review M2: never written by any restore or drill (the archives and the restore trace).
-_NEVER_RESTORED = ("backups",)
+#: H162 review M2: never written by any restore or drill (the archives and the restore trace),
+#: nor archived. So are the profiles of ``nerva browser attach`` (H246): they hold the sign-ins of
+#: the owner's browser, which may be open, and are the browser's to write.
+_NEVER_RESTORED = ("backups", "browser_profiles")
 #: H162 review M1: the credential store (security/: tokens, the secret store, the
 #: credential-shares ledger) and the owner's hooks stay live on an in-place restore unless
 #: the owner asked on the restore card to replace them (``replace_credentials``).
 _CREDENTIAL_DIRS = ("security", "hooks")
+#: An exact restore never takes these away either: a halt the owner engaged since the backup
+#: stays engaged, and so do the keys of a ``.env`` (with the credentials above).
+_HALTS_FILE = "kill_switch.json"
+_ENV_FILE = ".env"
 
 
 def _is_selection_lease(name: str) -> bool:
@@ -149,6 +176,8 @@ _DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 _SQLITE_MAGIC = b"SQLite format 3\x00"
 # Root-only disposable search state; nested files with the same names are owner data.
 _SESSION_INDEX = "session_index.db"
+_CHANNEL_LEDGER = "channel_reliability.db"
+_FACTS_DB = "memory.db"          # the facts store, which holds its own word index beside the facts
 _SESSION_INDEX_PENDING = "session_index.forget"
 _SESSION_INDEX_CLAIM = re.compile(r"session_index\.forget\.[0-9]+\.[0-9]+\Z")
 QUICK_KEEP_DEFAULT = 5   # automatic quick rollback points kept (JARVIS_BACKUP_QUICK_KEEP)
@@ -194,13 +223,15 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-# ── archive encryption (AUD-1 / F2) ───────────────────────────────
-# A backup archives settings.db, tokens/ and secrets.enc — so it must not sit on
-# disk as plaintext. When a backup key is configured the whole archive is
-# encrypted with the key-managed cipher in agents.core.secrets. The key lives
-# OUTSIDE the data root (so a stolen archive never ships its own key): an explicit
-# arg / $JARVIS_BACKUP_KEY, else $JARVIS_SECRET_KEY (SecretStore's own fallback), else a
-# persisted keyfile under $JARVIS_KEY_DIR — generated by create, never by verify / restore.
+# ── archive encryption (AUD-1 / F2, H253) ─────────────────────────
+# A backup archives settings.db, tokens/ and secrets.enc — and, when no JARVIS_SECRET_KEY
+# is set, the generated key that opens secrets.enc — so it must not sit on disk as
+# plaintext. Every archive is encrypted with the key-managed cipher in agents.core.secrets
+# unless the owner asked for a plain one (``encrypt=False``, ``--plain``). The key is an
+# explicit arg / $JARVIS_BACKUP_KEY, else $JARVIS_SECRET_KEY (SecretStore's own fallback),
+# else a persisted keyfile under $JARVIS_KEY_DIR — generated by create, never by verify /
+# restore. The key file and its salt are never archived, also when the key directory is
+# inside the data root (a container whose home is the data volume).
 
 def _key_dir() -> Path:
     return Path(os.environ.get("JARVIS_KEY_DIR") or (Path.home() / ".config" / "jarvis"))
@@ -213,15 +244,61 @@ def _backup_cipher(key: Optional[str]) -> SecretStore:
     keyfile) and its Fernet-or-fallback cipher; the keyfile, if generated, lands
     in $JARVIS_KEY_DIR — outside the archived data root.
     """
+    secret = key or env_str("JARVIS_BACKUP_KEY") or env_str("JARVIS_SECRET_KEY")
+    if secret and _looks_like_fernet_key(secret):
+        return _raw_key_cipher(secret)
     kd = _key_dir()
     kd.mkdir(parents=True, exist_ok=True)
-    return SecretStore(path=kd / "backup.cipher",
-                       key=key or os.environ.get("JARVIS_BACKUP_KEY") or None)
+    return SecretStore(path=kd / "backup.cipher", key=secret or "")   # "" selects the key file
+
+
+def _raw_key_cipher(secret: str) -> SecretStore:
+    """The cipher of a raw key. It keeps no file, so the key directory (which may be read-only
+    or missing) is not touched; the path only satisfies ``SecretStore``."""
+    return SecretStore(path=Path(tempfile.gettempdir()) / "backup.cipher", key=secret)
 
 
 _KEY_FILE = "backup.cipher.key"     # SecretStore(<key dir>/backup.cipher) → .key / .salt
 _SALT_FILE = "backup.cipher.salt"
-_SERVICE_ENV = "run with the service's environment: nerva-run, PILOT_GUIDE §2"
+_SERVICE_ENV = ("put the key the archive was made with in the hub's .env, which `nerva config env-path` "
+                "names, or run with the service's environment: nerva-run, PILOT_GUIDE §2")
+
+
+def load_hub_keys() -> list[str]:
+    """Load the hub's ``.env`` files, for a command that runs without the hub (H253).
+
+    The hub's key may live only there: without it a command makes archives with another key,
+    names that key, and cannot open the hub's own archives when the hub is down. Returns what
+    is wrong with the files, for the operator to read. A broken file does not stop a drill or
+    a restore, because an archive may open without it.
+    """
+    from agents.core import env_provenance
+
+    try:
+        env_provenance.load_hub_env(refuse=False)
+    except (OSError, ValueError) as exc:        # ValueError: not UTF-8
+        reason = exc.strerror if isinstance(exc, OSError) else "it is not UTF-8 text"
+        return [f"the hub's .env could not be read ({reason}), so a key set there is not used"]
+    except ImportError as exc:                  # H695: an install that has lost packages
+        return [f"the hub's .env could not be read ({exc.name or 'a package'} is missing), so a key set there is not used"]
+    return [str(row["message"]) for row in env_provenance.problems()]
+
+
+def _key_file() -> tuple[bool, Optional[str]]:
+    """``(usable, problem)`` of the generated key file; ``(False, None)`` when there is none.
+
+    A crash between creating and writing it leaves it empty. A damaged one is never replaced
+    here: the owner's copy of it is what opens the archives made before."""
+    path = _key_dir() / _KEY_FILE
+    try:
+        held = path.read_bytes().strip()
+    except (FileNotFoundError, NotADirectoryError):
+        return False, None
+    except OSError as exc:
+        return False, f"the key file {path} cannot be read ({exc.strerror or exc})"
+    if _looks_like_fernet_key(held.decode("ascii", "replace")):
+        return True, None
+    return False, f"the key file {path} is empty or damaged"
 
 
 class BackupKeyMissing(SecretStoreError):
@@ -257,7 +334,10 @@ def _backup_key_source(key: Optional[str]) -> tuple[str, Optional[str]]:
         name, secret = f"JARVIS_SECRET_KEY in this environment ({unset})", secret_key
     else:
         keyfile = kd / _KEY_FILE
-        if keyfile.exists():
+        usable, problem = _key_file()
+        if problem:
+            return "", f"JARVIS_BACKUP_KEY is not set ({_SERVICE_ENV}) and {problem}"
+        if usable:
             return f"the key file {keyfile} ({unset})", None
         return "", (f"JARVIS_BACKUP_KEY is not set ({_SERVICE_ENV}) and there is no key "
                     f"file {keyfile}")
@@ -270,15 +350,196 @@ def _backup_key_source(key: Optional[str]) -> tuple[str, Optional[str]]:
                 f"is kept off-site, PILOT_GUIDE §14)")
 
 
-def _should_encrypt(encrypt: Optional[bool], key: Optional[str]) -> bool:
-    """Resolve whether to encrypt: explicit flag wins, else 'a key is configured'."""
-    if encrypt is not None:
-        return encrypt
-    return bool(key or os.environ.get("JARVIS_BACKUP_KEY"))
+class BackupKeyUnwritable(OSError):
+    """No key is configured and none can be read or made: nothing is backed up, never a plain
+    copy. ``strerror`` is the operator's line."""
+
+
+def _writing_cipher(key: Optional[str]) -> SecretStore:
+    set_key = key or env_str("JARVIS_BACKUP_KEY") or env_str("JARVIS_SECRET_KEY")
+    problem = None if set_key else _key_file()[1]
+    if problem:
+        raise BackupKeyUnwritable(
+            errno.EINVAL, f"{problem}: make it readable or put your copy of it back, or set "
+            "JARVIS_BACKUP_KEY, or move the file away so that a new one is made (backups made before "
+            "open only with the old one); no backup was made")
+    try:
+        return _backup_cipher(key)
+    except OSError as exc:
+        raise BackupKeyUnwritable(
+            exc.errno, f"the backup key cannot be kept in {_key_dir()} ({exc.strerror or exc}): "
+            "make JARVIS_KEY_DIR writable or set JARVIS_BACKUP_KEY; no backup was made") from exc
+
+
+def _reading_ciphers(key: Optional[str]) -> list[SecretStore]:
+    """Every key this box can open an archive with, the one a new archive uses first.
+
+    An archive made before JARVIS_BACKUP_KEY was set (or changed) was encrypted with
+    JARVIS_SECRET_KEY or the key file, so those are tried too. A key given explicitly is
+    the only one tried. Nothing is minted: a passphrase without its salt is left out.
+    """
+    kd = _key_dir()
+    given = [key] if key else [env_str("JARVIS_BACKUP_KEY"), env_str("JARVIS_SECRET_KEY")]
+    ciphers = []
+    for secret in dict.fromkeys(filter(None, given)):
+        if _looks_like_fernet_key(secret):
+            ciphers.append(_raw_key_cipher(secret))
+        elif (kd / _SALT_FILE).exists():
+            ciphers.append(SecretStore(path=kd / "backup.cipher", key=secret))
+    if not key and _key_file()[0]:
+        ciphers.append(SecretStore(path=kd / "backup.cipher", key=""))   # "" selects the key file
+    return ciphers
+
+
+def _key_names(key: Optional[str] = None) -> list[str]:
+    """The keys on this box, the one a new archive uses first (names and paths, never a key)."""
+    kd = _key_dir()
+    given = ([("the key you gave", key)] if key else
+             [(name, env_str(name)) for name in ("JARVIS_BACKUP_KEY", "JARVIS_SECRET_KEY")])
+    names = [name if _looks_like_fernet_key(secret) else f"{name} with the salt file {kd / _SALT_FILE}"
+             for name, secret in given if secret]
+    if not key and _key_file()[0]:
+        names.append(f"the key file {kd / _KEY_FILE}")
+    return names
+
+
+_KEEP_KEY = "Keep a copy away from this machine: without it the archive cannot be opened."
+
+
+def backup_key_note(key: Optional[str] = None) -> str:
+    """What the owner must keep to open the archive this process has just made."""
+    return f"Encrypted with {_key_names(key)[0]}. {_KEEP_KEY}"
+
+
+def listing_key_note(rows: list[dict]) -> Optional[str]:
+    """The keys to keep for a listing, or None when nothing in it is encrypted: an owner whose
+    backups were all made by the nightly run never saw the answer of ``create``.
+
+    An archive does not say which key it was made with, so the note says what a new one uses
+    and names every other key on the box that an earlier one may need."""
+    if not any(row.get("encrypted") for row in rows):
+        return None
+    names = _key_names()
+    if not names:
+        why = _key_file()[1] or f"there is no key file {_key_dir() / _KEY_FILE}"
+        return (f"This machine has no backup key: JARVIS_BACKUP_KEY and JARVIS_SECRET_KEY are not set and {why}. "
+                "The archives listed here open only with the key they were made with.")
+    earlier = f" Earlier ones may need {' or '.join(names[1:])}." if names[1:] else ""
+    return (f"New backups are encrypted with {names[0]}.{earlier} Keep a copy of "
+            f"{'each key' if earlier else 'it'} away from this machine: an archive opens only with the "
+            "key it was made with.")
+
+
+def plain_note(root: Path) -> str:
+    """What a plain archive of *root* gives to whoever holds the file."""
+    also = (" The .env in the data folder is in it too, so a backup key set there opens your other backups."
+            if (Path(root) / ".env").is_file() else "")
+    return ("Not encrypted: whoever holds this file can read every stored credential." + also
+            + " The hub does not serve it for download.")
+
+
+def _is_backup_key_file(path: Path) -> bool:
+    return path.name in (_KEY_FILE, _SALT_FILE)
+
+
+def is_the_backup_key(path: Path) -> bool:
+    """*path* is the generated key or salt in the key directory in use, not a file that is only called so."""
+    return _is_backup_key_file(path) and not path.is_symlink() and path.parent.resolve() == _key_dir().resolve()
+
+
+# An archive up to one chunk is a single cipher token, the format every release reads. A
+# larger one is sealed chunk by chunk, so a backup of a large data root holds one chunk in
+# memory, not the archive. Every chunk token carries the archive's random id, its index and
+# whether it is the last, so chunks cannot be dropped, reordered or taken from elsewhere.
+_CHUNK_BYTES = 32 * 1024 ** 2
+_CHUNKED_MAGIC = b"NERVA-BACKUP-CHUNKS-1\n"
+_CHUNK_HEAD = 16 + 8 + 1
+_CHUNKS_DAMAGED = "cannot decrypt (the archive is incomplete or damaged)"
+
+
+class _SealingWriter:
+    """The write-only file an encrypted archive's tar is written into: ciphertext lands in
+    *fh* as it goes and the plain tar is never on disk. ``close`` seals the last chunk."""
+
+    def __init__(self, fh, cipher: SecretStore):
+        self._fh, self._cipher = fh, cipher
+        self._buffer = bytearray()
+        self._id, self._index = secrets.token_bytes(16), 0
+
+    def write(self, data) -> int:
+        self._buffer += data
+        while len(self._buffer) > _CHUNK_BYTES:
+            chunk = bytes(self._buffer[:_CHUNK_BYTES])
+            del self._buffer[:_CHUNK_BYTES]
+            self._seal(chunk, last=False)
+        return len(data)
+
+    def flush(self) -> None:
+        """Nothing to push out: a chunk is written when it is full or on ``close``."""
+
+    def _seal(self, chunk: bytes, *, last: bool) -> None:
+        if self._index == 0:
+            self._fh.write(_CHUNKED_MAGIC)
+        token = self._cipher.encrypt_bytes(
+            self._id + self._index.to_bytes(8, "big") + bytes([last]) + chunk)
+        self._fh.write(len(token).to_bytes(8, "big") + token)
+        self._index += 1
+
+    def close(self) -> None:
+        if self._index == 0:
+            self._fh.write(self._cipher.encrypt_bytes(bytes(self._buffer)))
+        else:
+            self._seal(bytes(self._buffer), last=True)
+        self._buffer = bytearray()
+
+
+def _unseal(cipher: SecretStore, arc: Path, out) -> None:
+    """Decrypt *arc* into *out*. Raises SecretStoreError on a wrong key or any damage."""
+    with open(arc, "rb") as fh:
+        head = fh.read(len(_CHUNKED_MAGIC))
+        if head != _CHUNKED_MAGIC:
+            out.write(cipher.decrypt_bytes(head + fh.read()))
+            return
+        size, archive_id, index, last = arc.stat().st_size, None, 0, False
+        while not last:
+            length = int.from_bytes(fh.read(8), "big")
+            if not _CHUNK_HEAD < length <= size:
+                raise SecretStoreError(_CHUNKS_DAMAGED)
+            plain = cipher.decrypt_bytes(fh.read(length))
+            archive_id = plain[:16] if archive_id is None else archive_id
+            if (len(plain) < _CHUNK_HEAD or plain[:16] != archive_id
+                    or int.from_bytes(plain[16:24], "big") != index or plain[24] not in (0, 1)):
+                raise SecretStoreError(_CHUNKS_DAMAGED)
+            out.write(memoryview(plain)[_CHUNK_HEAD:])
+            index, last = index + 1, bool(plain[24])
+        if fh.read(1):
+            raise SecretStoreError(_CHUNKS_DAMAGED)
+
+
+def _open_with_any(ciphers: list[SecretStore], arc: Path, plain: Path) -> None:
+    """Decrypt *arc* into *plain* with the first of *ciphers* that opens it."""
+    refused: Optional[SecretStoreError] = None
+    for cipher in ciphers:
+        try:
+            with open(plain, "wb") as out:
+                _unseal(cipher, arc, out)
+            return
+        except SecretStoreError as exc:
+            refused = refused or exc
+    raise refused or SecretStoreError("there is no backup key")
 
 
 def _is_encrypted(name: str) -> bool:
     return name.endswith(_ENC_SUFFIX)
+
+
+def is_encrypted_archive(path: Path) -> bool:
+    """An archive named as encrypted that does not start as a gzip file (H253: a plain
+    archive renamed to ``.enc`` is still plain)."""
+    if not _is_encrypted(path.name):
+        return False
+    with open(path, "rb") as fh:
+        return fh.read(2) != _GZIP_MAGIC
 
 
 @contextmanager
@@ -289,13 +550,12 @@ def _readable_archive(arc: Path, key: Optional[str]) -> Iterator[Path]:
     salt the key needs does not exist (no key material is minted on a read).
     """
     if _is_encrypted(arc.name):
-        _source, missing = _backup_key_source(key)
-        if missing is not None:
-            raise BackupKeyMissing(missing)
-        store = _backup_cipher(key)
+        ciphers = _reading_ciphers(key)
+        if not ciphers:
+            raise BackupKeyMissing(_backup_key_source(key)[1] or "there is no backup key")
         with tempfile.TemporaryDirectory() as td:
             plain = Path(td) / "archive.tar.gz"
-            plain.write_bytes(store.decrypt_bytes(arc.read_bytes()))
+            _open_with_any(ciphers, arc, plain)
             yield plain
     else:
         yield arc
@@ -315,6 +575,12 @@ def _sqlite_consistent_copy(src: Path, dst: Path) -> None:
     try:
         with dest:
             source.backup(dest)
+            if src.name == _CHANNEL_LEDGER and dest.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='outbox'").fetchone():
+                # H081: a reply that waited when this copy was made was sent since then; restored
+                # with it, it would be sent once more. Its receipt stays.
+                dest.execute("PRAGMA secure_delete=ON")
+                dest.execute("DELETE FROM outbox")
     finally:
         dest.close()
         source.close()
@@ -519,13 +785,14 @@ _STALE_AFTER_SECONDS = 2 * 86_400.0
 _RUN_DIR = re.compile(r"nerva-sandbox-[a-z0-9_]{8}")
 
 
-def _owner_sandbox_root(root: Path) -> tuple[str, ...] | None:
+def _owner_sandbox_root(root: Path, setting=None) -> tuple[str, ...] | None:
     """The sandbox root the owner chose, as parts relative to the data root, when it is
-    inside it (else None)."""
+    inside it (else None). *setting* reads the settings of *root* when that is not the
+    data root this process runs on."""
     try:
         from .exec_cache import resolve_root
 
-        chosen, managed = resolve_root()
+        chosen, managed = resolve_root(get_value=setting)
         if managed:
             return None
         return Path(os.path.realpath(chosen)).relative_to(os.path.realpath(root)).parts
@@ -552,14 +819,16 @@ def _in_exec_cache(path: Path, root: Path, owner_root: tuple[str, ...] | None = 
 
 
 def _is_process_mark(path: Path, root: Path) -> bool:
-    """A process mark at the top of the data root, or a
-    provider-selection lease file at any depth."""
+    """A process mark at the top of the data root, a lock file of the job store, the run
+    records, or a provider-selection lease file at any depth."""
     try:
         parts = Path(path).relative_to(root).parts
     except ValueError:
         return False
-    if parts and _is_selection_lease(parts[-1]):
+    if is_job_lock(parts) or (parts and _is_selection_lease(parts[-1])):
         return True
+    if parts and parts[0] == LIFECYCLE_DIR:
+        return True   # H082: why each run of *this* process ended says nothing on another root
     return len(parts) == 1 and parts[0] in _PROCESS_MARKS
 
 
@@ -594,7 +863,7 @@ def _discard_session_index(root: Path) -> None:
 def create_backup(source_root: Optional[str] = None, out_dir: Optional[str] = None,
                   label: str = "", encrypt: Optional[bool] = None,
                   key: Optional[str] = None, quick: bool = False,
-                  rollback: bool = False) -> dict:
+                  rollback: bool = False, setting=None) -> dict:
     """Snapshot the data root into a single ``.tar.gz``; return a manifest dict.
 
     DBs are copied through the SQLite backup API (consistent); everything else is
@@ -604,14 +873,21 @@ def create_backup(source_root: Optional[str] = None, out_dir: Optional[str] = No
     audio, media and the rest of the root are left out — as a small, fast rollback
     point; restoring it overwrites those DBs and nothing else.
 
-    When a backup key is configured (``key`` arg / ``$JARVIS_BACKUP_KEY``) or
-    ``encrypt=True``, the archive is encrypted at rest (``.tar.gz.enc``) so it
-    carries no plaintext secrets (AUD-1). Default behavior (no key) is unchanged.
+    The archive is encrypted at rest (``.tar.gz.enc``) unless ``encrypt=False``: it holds
+    the stored credentials and, without ``$JARVIS_SECRET_KEY``, the key that opens them
+    (AUD-1, H253). The key is the ``key`` arg / ``$JARVIS_BACKUP_KEY`` /
+    ``$JARVIS_SECRET_KEY``, else a key file made under ``$JARVIS_KEY_DIR``; the result's
+    ``key_note`` says which one the owner must keep. When no key can be read or made,
+    :class:`BackupKeyUnwritable` is raised and nothing is written.
 
     ``rollback=True`` names the archive as an automatic rollback point
     (``jarvis-backup-[quick-]prerestore-*``): only those are ever pruned by a restore,
     never a backup the owner made. Process marks (lock, endpoint and PID) are
     never archived.
+
+    ``setting`` (``(category, key, default) -> value``) reads another profile's settings
+    when *source_root* is not this process's own data root, so that archiving one
+    profile never opens the store of another.
     """
     src = Path(source_root) if source_root else data_root()
     if not src.exists():
@@ -619,7 +895,8 @@ def create_backup(source_root: Optional[str] = None, out_dir: Optional[str] = No
     out = Path(out_dir) if out_dir else default_backup_dir(src)
     out.mkdir(parents=True, exist_ok=True)
 
-    do_encrypt = _should_encrypt(encrypt, key)
+    do_encrypt = encrypt is not False
+    cipher = _writing_cipher(key) if do_encrypt else None
 
     # The archive filename is built ONLY from a server-generated timestamp +
     # random suffix — the caller's label never reaches the path (it is recorded in
@@ -638,16 +915,38 @@ def create_backup(source_root: Optional[str] = None, out_dir: Optional[str] = No
     _sweep_abandoned_temps(out)
 
     # Materialise the file list BEFORE opening the archive so the growing archive
-    # (written into out/) is never itself swept in. Symlinks are skipped, not archived
-    # and not followed (H503): a link planted in the data root must not pull an
-    # arbitrary file into an archive that may leave the machine.
-    files, manifest["skipped_links"] = archive_safe.collect_regular_files(src)
+    # (written into out/) is never itself swept in.
+    files, manifest["skipped_links"] = _archivable_files(src, setting)
+    # Only an output folder inside the root holds backups to leave out. One above it (an
+    # export to a parent folder) contains the whole root, which must not be skipped.
+    if _is_within(out, src):
+        files = [f for f in files if not _is_within(f, out)]
+    # The root's own backups/ stays out wherever this archive goes: no restore writes one.
+    kept_out = [src / name for name in _NEVER_RESTORED]
+    files = [f for f in files if not any(top in f.parents for top in kept_out)]
+    if quick:
+        files = [f for f in files if is_state_db(f)]
+    _write_archive(archive, src, files, manifest, cipher)
+    return {"archive": str(archive), "bytes": archive.stat().st_size, **manifest,
+            "key_note": backup_key_note(key) if do_encrypt else None}
+
+
+def _archivable_files(src: Path, setting=None) -> tuple[list[Path], int]:
+    """The files of a data root that belong in an archive, and how many links were skipped.
+
+    Symlinks are skipped, not archived and not followed (H503): a link planted in the data
+    root must not pull an arbitrary file into an archive that may leave the machine.
+    *setting* is :func:`create_backup`'s."""
+    files, skipped = archive_safe.collect_regular_files(src)
     # The sandbox's run directories are a disposable cache, not the owner's data: model-
     # written scripts and tool-call mailboxes stay out of an archive (review-H667 m3).
-    owner_root = _owner_sandbox_root(src)
+    owner_root = _owner_sandbox_root(src, setting)
     files = [f for f in files
              if not _in_exec_cache(f, src, owner_root) and not _is_process_mark(f, src)
              and not _is_session_index_cache(f, src) and not _in_session_index_rebuild(f, src)]
+    # H253: the key directory can be inside the data root. The generated key file opens this
+    # archive and the others, so it stays out of every one, a plain one included.
+    files = [f for f in files if not _is_backup_key_file(f)]
     # H694: the ESTOP sentinel is the live kill switch shared by every profile of the
     # install, not owner data. Archiving it would let a later restore reinstate a stale
     # pause for every hub; leaving it out means a restore never touches the live switch
@@ -655,27 +954,21 @@ def create_backup(source_root: Optional[str] = None, out_dir: Optional[str] = No
     files = [f for f in files if f != src / ESTOP_SENTINEL]
     # H400: the sub-agent spawn pause is a live switch too (subagents.PAUSE_SENTINEL): a
     # restore neither reinstates a pause the owner has lifted nor lifts one in force.
-    files = [f for f in files if f != src / "subagents" / SPAWN_PAUSE_SENTINEL]
-    if quick:
-        files = [f for f in files if is_state_db(f)]
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp = Path(tmp)
-        if do_encrypt:
-            # Stage the tar inside the temp dir (never plaintext in out/), then write
-            # the ciphertext all-or-nothing.
-            staged = tmp / "archive.tar.gz"
-            with open(staged, "wb") as fh:
-                _write_tar(fh, src, out, files, tmp, manifest)
-            ciphertext = _backup_cipher(key).encrypt_bytes(staged.read_bytes())
-            with archive_safe.atomic_write(archive) as fh:
-                fh.write(ciphertext)
-        else:
-            # tarfile.open(archive, "w") would truncate the final name the instant it
-            # opened; stream into a sibling temp and os.replace it into place instead.
-            with archive_safe.atomic_write(archive) as fh:
-                _write_tar(fh, src, out, files, tmp, manifest)
+    return [f for f in files if f != src / "subagents" / SPAWN_PAUSE_SENTINEL], skipped
 
-    return {"archive": str(archive), "bytes": archive.stat().st_size, **manifest}
+
+def _write_archive(archive: Path, src: Path, files: list[Path], manifest: dict,
+                   cipher: Optional[SecretStore]) -> None:
+    """Write *files* (under *src*) and *manifest* to *archive*, sealed with *cipher* if given."""
+    # tarfile.open(archive, "w") would truncate the final name the instant it
+    # opened; stream into a sibling temp and os.replace it into place instead.
+    with tempfile.TemporaryDirectory() as tmp, archive_safe.atomic_write(archive) as fh:
+        if cipher is None:
+            _write_tar(fh, src, files, Path(tmp), manifest)
+        else:
+            sealed = _SealingWriter(fh, cipher)     # the plain tar is never on disk
+            _write_tar(sealed, src, files, Path(tmp), manifest)
+            sealed.close()
 
 
 def _still_regular(path: Path) -> bool:
@@ -716,8 +1009,7 @@ def _add_regular(tar: tarfile.TarFile, path: Path, arcname: str) -> bool:
     return True
 
 
-def _write_tar(fileobj, src: Path, out: Path, files: list[Path], tmp: Path,
-               manifest: dict) -> None:
+def _write_tar(fileobj, src: Path, files: list[Path], tmp: Path, manifest: dict) -> None:
     """Write the gzip'd tar of *files* (+ the manifest) into *fileobj*.
 
     GNU format rather than the PAX default, as Hermes does, so macOS Archive Utility
@@ -728,8 +1020,6 @@ def _write_tar(fileobj, src: Path, out: Path, files: list[Path], tmp: Path,
     """
     with tarfile.open(fileobj=fileobj, mode="w:gz", format=tarfile.GNU_FORMAT) as tar:
         for path in files:
-            if _is_within(path, out):
-                continue  # never back up the backups dir
             if path.name.endswith(_SQLITE_SIDECARS):
                 continue  # WAL/shm/journal — folded into the DB snapshot
             rel = path.relative_to(src)
@@ -744,7 +1034,16 @@ def _write_tar(fileobj, src: Path, out: Path, files: list[Path], tmp: Path,
                 added = _still_regular(path)
                 if added:
                     snap = tmp / "snap" / rel
-                    _sqlite_consistent_copy(path, snap)
+                    try:
+                        _sqlite_consistent_copy(path, snap)
+                        if rel.name == _FACTS_DB:
+                            from agents.core.memory import store  # only here: it loads numpy
+
+                            if store.leave_out_broken_index(snap):
+                                logger.warning("%s: its damaged word index is left out of the backup; the "
+                                               "facts are in it, and the index is made from them", arcname)
+                    except sqlite3.Error as exc:       # say which store
+                        raise type(exc)(f"{arcname}: {exc}") from exc
                     added = _add_regular(tar, snap, arcname)
                 if added:
                     manifest["dbs"].append(arcname)
@@ -759,7 +1058,8 @@ def _write_tar(fileobj, src: Path, out: Path, files: list[Path], tmp: Path,
         _add_regular(tar, mpath, _MANIFEST_NAME)
 
 
-def _sweep_abandoned_temps(out: Path, *, now: Optional[float] = None) -> list[str]:
+def _sweep_abandoned_temps(out: Path, *, now: Optional[float] = None,
+                           prefix: str = _ARCHIVE_PREFIX) -> list[str]:
     """Remove atomic-write temps a killed backup left behind; never a live one.
 
     Writing into a sibling temp means a SIGKILL mid-backup leaves debris in ``out``
@@ -770,7 +1070,7 @@ def _sweep_abandoned_temps(out: Path, *, now: Optional[float] = None) -> list[st
     moment = time.time() if now is None else float(now)
     removed: list[str] = []
     for p in out.iterdir():
-        if not archive_safe.is_temp_name(p.name, _ARCHIVE_PREFIX):
+        if not archive_safe.is_temp_name(p.name, prefix):
             continue
         try:
             if (p.is_file() and not p.is_symlink()
@@ -876,9 +1176,10 @@ def resolve_backup_arg(arg: str, out_dir: Optional[str] = None) -> Optional[Path
 # H162 review M1: an archive from elsewhere is accepted only ENCRYPTED with this box's
 # backup key. Fernet is authenticated, so an archive that opens with the key was made by
 # someone holding it — the owner — and not crafted by whoever can reach the upload route.
-# Decrypting a Fernet token needs the whole token in memory (the local drill does the
-# same), so the cap is far below the archive limits: larger archives are restored with
-# `nerva backup restore` from the backups directory.
+# An archive in chunks opens 32 MiB at a time, but one that an older version made is a single
+# token and is read whole. An upload can be either, so the cap is far below the archive
+# limits: larger archives are restored from the backups directory (the list, or
+# `nerva backup restore`).
 UPLOAD_MAX_BYTES = 512 * 1024 ** 2
 UPLOAD_FREE_FLOOR_BYTES = 1024 ** 3   # stop an upload when the disk gets this close to full
 _UPLOAD_TAG = "upload-"             # an uploaded archive is "jarvis-backup-upload-<stamp>.tar.gz.enc"
@@ -950,9 +1251,8 @@ class BackupUpload:
                  declared: Optional[int] = None, key: Optional[str] = None):
         self.max_bytes = int(UPLOAD_MAX_BYTES if max_bytes is None else max_bytes)
         self.key = key
-        _source, missing = _backup_key_source(key)
-        if missing is not None:
-            raise BackupUploadError("key_missing", {"problem": missing})
+        if not _reading_ciphers(key):
+            raise BackupUploadError("key_missing", {"problem": _backup_key_source(key)[1]})
         self.out = Path(out_dir) if out_dir else default_backup_dir()
         self.out.mkdir(parents=True, exist_ok=True)
         free = _free_bytes(self.out)
@@ -1040,12 +1340,13 @@ class BackupUpload:
 
 
 # ── verify (the restore drill) ────────────────────────────────────
-def verify_backup(archive: str, key: Optional[str] = None) -> dict:
+def verify_backup(archive: str, key: Optional[str] = None, *, names: Optional[set] = None) -> dict:
     """Restore-drill: extract into a temp dir and integrity-check every DB.
 
     Proves the archive is restorable without touching live data (decrypting first
     if it is an encrypted ``.enc`` archive). Returns
-    ``{ok, dbs:{rel: 'ok'|problem}, file_count, manifest}``.
+    ``{ok, dbs:{rel: 'ok'|problem}, file_count, manifest}``. *names*, when given, takes the
+    path of every file the archive holds.
     """
     arc = Path(archive)
     if not arc.exists():
@@ -1061,12 +1362,15 @@ def verify_backup(archive: str, key: Optional[str] = None) -> dict:
                                                 superseded=stale, exclude_top=_NEVER_RESTORED,
                                                 excluded=excluded)
         report["file_count"] = len(written)
+        if names is not None:
+            names.update(written)
         report["manifest"] = _read_manifest(tmpp, written)
         report["problem"] = _manifest_problem(report["manifest"], written, stale=len(stale))
         if excluded:
             # H162 review M2: no archive Nerva makes holds backups/ (create_backup leaves its
             # own output out); one that does would rewrite the restore trace and the archives.
-            report["problem"] = (f"the archive holds {len(excluded)} file(s) under backups/, "
+            where = " and ".join(sorted({f"{parts[0]}/" for parts in excluded}))
+            report["problem"] = (f"the archive holds {len(excluded)} file(s) under {where}, "
                                  "which no Nerva backup contains; it is not restorable")
         if report["problem"]:
             report["ok"] = False
@@ -1114,7 +1418,8 @@ def _manifest_problem(manifest: Optional[dict], written: list[tuple[str, ...]],
 
 # ── restore ───────────────────────────────────────────────────────
 def restore_backup(archive: str, target_root: str, force: bool = False,
-                   key: Optional[str] = None, replace_credentials: bool = False) -> dict:
+                   key: Optional[str] = None, replace_credentials: bool = False, *,
+                   names: Optional[set] = None) -> dict:
     """Extract a backup into ``target_root``. Refuses a non-empty target unless force.
 
     Deliberately requires an *explicit* target (never silently overwrites the live
@@ -1127,7 +1432,8 @@ def restore_backup(archive: str, target_root: str, force: bool = False,
     H162 review: nothing is ever written under ``backups/`` (the archives and the restore
     trace), and into a non-empty root the credential store and the owner's hooks
     (:data:`_CREDENTIAL_DIRS`) stay live unless ``replace_credentials`` — the owner's
-    explicit choice on the restore card.
+    explicit choice on the restore card. *names*, when given, takes the path of every file
+    the archive holds, those left out included.
     """
     arc = Path(archive)
     if not arc.exists():
@@ -1145,13 +1451,28 @@ def restore_backup(archive: str, target_root: str, force: bool = False,
     keep = _keep_live_state(target) if in_place else None
     untouched = _NEVER_RESTORED + (_CREDENTIAL_DIRS if in_place and not replace_credentials else ())
     try:
-        result = _restore_into(arc, target, key, exclude=untouched)
+        result = _restore_into(arc, target, key, exclude=untouched, names=names)
     finally:
         if keep is not None:
             _put_back_live_state(target, *keep)
     if keep is not None:
         result["kept_live"] = list(_LIVE_STATE_DIRS) + [d for d in untouched if d not in _NEVER_RESTORED]
     return result
+
+
+def unpack_new_root(archive: str, target_root: str, key: Optional[str] = None) -> dict:
+    """Unpack an archive as a data root that does not exist yet (``nerva profile import``).
+
+    Unlike :func:`restore_backup` it cannot overwrite anything: it makes *target_root*
+    itself, private to this account, and refuses one that is already there. There is no
+    force. On any failure the caller removes the directory it asked for.
+    """
+    arc = Path(archive)
+    if not arc.is_file():
+        raise FileNotFoundError(f"backup not found: {arc}")
+    target = Path(target_root)
+    target.mkdir(mode=0o700)          # FileExistsError: never into an existing root
+    return _restore_into(arc, target, key)
 
 
 def _keep_live_state(target: Path) -> tuple[Path, dict[str, bool]]:
@@ -1181,10 +1502,20 @@ def _put_back_live_state(target: Path, aside: Path, present: dict[str, bool]) ->
         shutil.rmtree(aside, ignore_errors=True)
 
 
+def _put_back_key_file(path: Path, before: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with archive_safe.atomic_write(path) as fh:
+        fh.write(before)
+
+
 def _restore_into(arc: Path, target: Path, key: Optional[str],
-                  exclude: tuple[str, ...] = _NEVER_RESTORED) -> dict:
+                  exclude: tuple[str, ...] = _NEVER_RESTORED, names: Optional[set] = None) -> dict:
     stale: list[tuple[str, ...]] = []
     excluded: list[tuple[str, ...]] = []
+    # An archive made before the backup key was left out may carry an old one: the live key
+    # stays, or the rollback point just made with it could not be opened.
+    live_keys = {path: path.read_bytes() for path in (_key_dir() / _KEY_FILE, _key_dir() / _SALT_FILE)
+                 if path.is_file() and _is_within(path, target)}
     # An archive made before process marks were left out may carry one: the live root's
     # own mark (or its absence) is put back after the extract, never the archive's pid.
     live_marks: dict[str, Optional[bytes]] = {}
@@ -1205,6 +1536,8 @@ def _restore_into(arc: Path, target: Path, key: Optional[str],
                 discard_index = bool(exc.partial)
                 raise
             discard_index = True
+        if names is not None:
+            names.update(written, excluded)
         for mark, before in live_marks.items():
             if (mark,) not in written:
                 continue
@@ -1214,8 +1547,9 @@ def _restore_into(arc: Path, target: Path, key: Optional[str],
                 (target / mark).write_bytes(before)
         # An older archive may carry a selection lease file with its archived mode; the gate
         # refuses it. It holds no data, so it is dropped and recreated 0600 on first use.
+        # The job store's lock files likewise say nothing about this root (H451).
         for parts in written:
-            if parts and _is_selection_lease(parts[-1]):
+            if is_job_lock(parts) or (parts and _is_selection_lease(parts[-1])):
                 target.joinpath(*parts).unlink(missing_ok=True)
         # A restored DB is a consistent snapshot; a -wal/-shm/-journal left beside it by the
         # state it replaced would be replayed over it on the next open (the drill below
@@ -1239,8 +1573,106 @@ def _restore_into(arc: Path, target: Path, key: Optional[str],
                 "problem": problem,
                 "ok": problem is None and all(v == "ok" for v in dbs.values())}
     finally:
+        for path, before in live_keys.items():
+            if not path.is_file() or path.read_bytes() != before:
+                _put_back_key_file(path, before)
         if discard_index:
             _discard_session_index(target)
+
+
+# ── what was made since the backup (SW-02) ────────────────────────
+# An extract only adds and overwrites, so a file made after the backup stays: a skill, or the
+# database of a store that the backup's profile did not have yet. ``exact`` takes those away too.
+# Only a file that the rollback point, checked after it was made, holds under the same name is
+# removed, so none is the last copy.
+
+class ExactNeedsFull(ValueError):
+    """An exact restore was asked of a quick snapshot."""
+
+
+EXACT_NEEDS_FULL = ("a quick snapshot holds only the databases, so it does not say which other files "
+                    "were made since; an exact restore needs a full backup")
+
+
+def _made_since(names, held: set, replace_credentials: bool) -> list[tuple[str, ...]]:
+    """Which of *names* an exact restore removes: those the archive (*held*) does not hold,
+    but never one that every restore leaves live. A name that differs only in case or in how
+    its accents are coded may be the same file on this disk, so it counts as held."""
+    def same(parts: tuple[str, ...]) -> str:
+        return unicodedata.normalize("NFC", "/".join(parts)).casefold()
+
+    kept = {*_NEVER_RESTORED, *_LIVE_STATE_DIRS, _HALTS_FILE, _MANIFEST_NAME,
+            *(() if replace_credentials else (*_CREDENTIAL_DIRS, _ENV_FILE))}
+    there = {same(parts) for parts in held}
+    return sorted(parts for parts in names if parts and parts[0].casefold() not in kept and same(parts) not in there)
+
+
+def _not_in_archive(root: Path, held: set, replace_credentials: bool) -> list[str]:
+    """What stands in *root* now that a full backup would hold and this archive does not."""
+    names = [path.relative_to(root).parts for path in _archivable_files(root)[0]
+             if not path.name.endswith(_SQLITE_SIDECARS)]
+    return ["/".join(parts) for parts in _made_since(names, held, replace_credentials)]
+
+
+def _remove_made_since(root: Path, rollback: Path, held: set, key: Optional[str],
+                       replace_credentials: bool) -> tuple[int, Optional[str]]:
+    """Remove what was made since: how many files, and why some of it is still there or None."""
+    saved: set = set()
+    try:
+        report = verify_backup(str(rollback), key=key, names=saved)
+        problem = None if report["ok"] else str(report["problem"] or "a database in it is damaged")
+    except (OSError, ValueError, SecretStoreError) as exc:
+        problem = str(exc)
+    if problem is not None:
+        return 0, (f"nothing made since the backup was removed, because the rollback point {rollback.name} "
+                   f"did not pass its check: {problem}")
+    removed, failed = 0, []
+    for parts in _made_since(saved, held, replace_credentials):
+        path = root.joinpath(*parts)
+        try:
+            sidecars = _SQLITE_SIDECARS if is_state_db(path) else ()
+            path.unlink()
+            removed += 1
+            for sidecar in sidecars:
+                path.with_name(path.name + sidecar).unlink(missing_ok=True)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            failed.append("/".join(parts))
+            continue
+        for folder in list(path.parents)[:len(parts) - 1]:
+            try:
+                folder.rmdir()
+            except OSError:         # something is still in it
+                break
+    # Printed at the hub's start with no regard for the encoding of its log.
+    names = _some(failed).encode("ascii", "backslashreplace").decode()
+    return removed, f"could not remove {names}" if failed else None
+
+
+def _shown(name: str) -> str:
+    """A file name as a card, a log and a console can carry it: a name may hold line ends, terminal
+    codes or bytes that are not text, and an imported skill's files were named by somebody else."""
+    text = "".join(c if c.isprintable() else c.encode("unicode_escape", "surrogatepass").decode() for c in name)
+    return text if len(text) <= 120 else f"{text[:60]}...{text[-57:]}"
+
+
+def _some(names: list[str]) -> str:
+    return ", ".join(map(_shown, names[:3])) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+
+
+def made_since_note(result: dict, out) -> str:
+    """One sentence on the files that were made after the restored backup, or "". It is for the
+    stream *out*: a character that its encoding does not have is written as its number."""
+    said = []
+    if removed := result.get("removed"):
+        said.append(f"{removed} file(s) made since the backup were removed; the rollback point holds them")
+    if stayed := result.get("stayed"):
+        said.append(f"{stayed} file(s) that the backup does not hold are still there: {result.get('stayed_such_as')}"
+                    + ("" if result.get("exact") else
+                       ". To remove what was made since as well, run the restore with --exact"))
+    encoding = getattr(out, "encoding", None) or "utf-8"
+    return "; ".join(said).encode(encoding, "backslashreplace").decode(encoding)
 
 
 # ── staged in-place restore (H010) ────────────────────────────────
@@ -1350,6 +1782,11 @@ def clear_runtime_mark(source_root=None) -> None:
     path = _root_of(source_root) / _RUNTIME_PID
     if _pid_in(path) == os.getpid():
         path.unlink(missing_ok=True)
+
+
+def holds_runtime_mark(source_root=None) -> bool:
+    """Whether this process is the headless coordinator (it marked the root)."""
+    return _pid_in(_root_of(source_root) / _RUNTIME_PID) == os.getpid()
 
 
 def runtime_running_elsewhere(source_root=None) -> bool:
@@ -1654,7 +2091,7 @@ def prune_quick_backups(keep: Optional[int] = None, out_dir: Optional[str] = Non
 def stage_restore(name: str, source_root=None, key: Optional[str] = None,
                   requested_by: str = "", task_id: Optional[int] = None,
                   restart: Optional[str] = None, replace_credentials: bool = False,
-                  expected_sha256: Optional[str] = None) -> dict:
+                  expected_sha256: Optional[str] = None, exact: bool = False) -> dict:
     """Drill backup *name* and, when it verifies, stage it for an in-place restore.
 
     ``restart`` (``"self"`` / ``"manual"``, an approved task's apply only) is written on
@@ -1664,6 +2101,8 @@ def stage_restore(name: str, source_root=None, key: Optional[str] = None,
     a failed drill is ``{ok: False, problem}`` and stages nothing. The stage carries an
     ``expires_at`` (``JARVIS_RESTORE_STAGE_TTL_HOURS``, default 24): past it the restore
     is discarded, never applied, so one accept cannot roll back data written days later.
+    ``exact`` also removes what was made since the backup (:func:`_remove_made_since`); a quick
+    snapshot is refused for it.
     """
     root = _root_of(source_root)
     out = default_backup_dir(root)
@@ -1695,6 +2134,8 @@ def stage_restore(name: str, source_root=None, key: Optional[str] = None,
         return {"ok": False, "name": path.name,
                 "problem": report["problem"] or f"integrity check failed: {bad}"}
     mode = (report.get("manifest") or {}).get("mode")
+    if exact and mode == "quick":
+        return {"ok": False, "name": path.name, "reason": "exact_needs_full", "problem": EXACT_NEEDS_FULL}
     now = datetime.now(timezone.utc)
     staged = {"name": path.name, "bytes": snapshot_size, "mtime": st.st_mtime,
               "sha256": snapshot_hash,
@@ -1706,7 +2147,7 @@ def stage_restore(name: str, source_root=None, key: Optional[str] = None,
               "file_count": report["file_count"],
               # H162 review: whether the credential store and hooks are replaced too (the
               # owner's choice on the card), and whether the archive came from elsewhere.
-              "replace_credentials": replace_credentials is True,
+              "replace_credentials": replace_credentials is True, "exact": exact is True,
               "origin": "upload" if is_uploaded(path) else "local"}
     if restart in ("self", "manual"):
         staged["restart"] = restart
@@ -1931,19 +2372,27 @@ def _apply_locked(root: Path, out: Path, key: Optional[str], runtime_wait: float
                     logger.warning("could not prune old quick rollback points")
                 _write_json(journal_path, {**base, "phase": "restoring", "pid": os.getpid(),
                                            "rollback": result["rollback"]})
+                replace, held = staged.get("replace_credentials") is True, set()
                 try:
-                    restored = restore_backup(
-                        str(snapshot.path), str(root), force=True, key=key,
-                        replace_credentials=staged.get("replace_credentials") is True)
+                    restored = restore_backup(str(snapshot.path), str(root), force=True, key=key,
+                                              replace_credentials=replace, names=held)
                 except archive_safe.ArchiveRejected as exc:
                     result.update(status="failed", reason="archive_rejected", ok=False,
                                   partial=bool(exc.partial), detail=str(exc))
-                except (OSError, ValueError) as exc:
+                except (OSError, ValueError, SecretStoreError) as exc:
                     result.update(status="failed", reason="restore_error", ok=False,
                                   detail=str(exc))
                 else:
                     result.update(status="restored", ok=restored["ok"], problem=restored["problem"],
                                   file_count=restored["file_count"], dbs=restored["dbs"])
+                    result["exact"] = staged.get("exact") is True
+                    if result["exact"] and result["ok"]:
+                        result["removed"], problem = _remove_made_since(
+                            root, Path(rollback["archive"]), held, key, replace)
+                        result.update(ok=problem is None, problem=problem)
+                    if staged.get("mode") != "quick":
+                        still = _not_in_archive(root, held, replace)
+                        result.update(stayed=len(still), stayed_such_as=_some(still))
         except archive_safe.ArchiveRejected as exc:
             if snapshot_acquired:
                 result.update(status="failed", reason="archive_rejected", ok=False,
@@ -1973,24 +2422,46 @@ def _expired(out: Path, staged: dict) -> dict:
 APPROVAL_KIND = "backup.restore"
 
 
-def restore_request(name: str, replace_credentials: bool = False) -> dict:
+#: The databases a restore card names, and the longest name on it: a signed card bounds both.
+_CARD_DBS, _CARD_DB_NAME = 100, 128
+
+
+def _card_dbs(dbs: dict) -> dict:
+    """The drill's verdict per database as the card carries it: the first ones, those with a
+    problem before the others, then how many more were checked."""
+    from agents.core.autonomy.irreversible import card_title
+
+    rows = sorted(dbs.items(), key=lambda row: (row[1] == "ok", row[0]))
+    shown = {card_title(name, _CARD_DB_NAME): verdict for name, verdict in rows[:_CARD_DBS]}
+    if len(rows) > _CARD_DBS:
+        shown["…"] = f"{len(rows) - _CARD_DBS} more databases were checked"
+    return shown
+
+
+def restore_request(name: str, replace_credentials: bool = False, exact: bool = False) -> dict:
     """The card for restoring *name* over the live root: the archive's identity (an
     accept is refused if it changed since) and the drill's verdict as the preview.
 
     H162 review: the card says whether the archive was uploaded (it came from elsewhere)
     and whether the credential store and the hooks are replaced too; that choice is in the
-    payload, so an accept applies exactly what the card said."""
+    payload, so an accept applies exactly what the card said. The same goes for *exact*:
+    ValueError for a quick snapshot."""
     path = resolve_backup(name)
     if path is None:
         raise FileNotFoundError(f"no such backup: {name}")
     with archive_safe.snapshot_archive(path, max_bytes=_archive_snapshot_max_bytes()) as snapshot:
-        report = verify_backup(str(snapshot.path))
+        held: set = set()
+        report = verify_backup(str(snapshot.path), names=held)
         st = path.stat()
     manifest = report.get("manifest") or {}
     mode = manifest.get("mode", "full")
+    if exact and mode == "quick":
+        raise ExactNeedsFull(EXACT_NEEDS_FULL)
     uploaded = is_uploaded(path)
     replace = replace_credentials is True
     kept_dirs = "update/" if replace else "update/, security/ (tokens, secrets, credential shares) and hooks/"
+    lacking = _HALTS_FILE if replace else f"{_HALTS_FILE} and {_ENV_FILE}"
+    exact_kept = f" (and {lacking}, where the archive has none)" if exact else ""
     if uploaded:
         origin_note = ("uploaded archive: it came from outside this box and replaces the approvals "
                        "and installed code (skills, plugins, settings) with the archive's copies"
@@ -2000,24 +2471,29 @@ def restore_request(name: str, replace_credentials: bool = False) -> dict:
         origin_note = ("made on this box" + ("; the credentials (security/) and hooks (hooks/) are "
                                              "replaced with the archive's copies" if replace else ""))
     title = (f"Restore {'UPLOADED ' if uploaded else ''}backup {path.name} over the live data root"
-             + (" including credentials and hooks" if replace else "") + " (the hub restarts)")
+             + (" including credentials and hooks" if replace else "")
+             + (" and remove every file made since" if exact else "") + " (the hub restarts)")
+    made_since = _not_in_archive(data_root(), held, replace) if exact else []
     return {
         "title": title,
         "payload": {"name": path.name, "bytes": snapshot.size, "mtime": st.st_mtime,
                     "sha256": snapshot.sha256,
-                    "replace_credentials": replace, "origin": "upload" if uploaded else "local"},
+                    "replace_credentials": replace, "origin": "upload" if uploaded else "local",
+                    **({"exact": True} if exact else {})},
         "preview": {
             "origin": "upload" if uploaded else "local",
             "origin_note": origin_note,
             "replace_credentials": replace,
             "verify": {"ok": report["ok"], "problem": report["problem"],
-                       "file_count": report["file_count"], "dbs": report["dbs"]},
+                       "file_count": report["file_count"], "dbs": _card_dbs(report["dbs"])},
             "created_at": manifest.get("created_at"), "mode": mode,
-            "effect": "overwrites the live state with the archive's (files the archive does "
-                      "not hold are kept); a "
+            "effect": "overwrites the live state with the archive's ("
+                      + (f"files the archive does not hold are REMOVED, {len(made_since)} now"
+                         + (f": {_some(made_since)}" if made_since else "") + ", and stay only in the rollback snapshot"
+                         if exact else "files the archive does not hold are kept") + "); a "
                       + ("quick" if mode == "quick" else "full")
                       + " rollback snapshot of the current state is taken first",
-            "kept": f"{kept_dirs} stay as they are now, and backups/ is never written; "
+            "kept": f"{kept_dirs}{exact_kept} stay as they are now, and backups/ is never written; "
                     "update trust changes only through its own card",
         },
     }
@@ -2075,7 +2551,7 @@ def last_refused_restore(source_root=None) -> Optional[dict]:
 async def apply_approved(task, orch) -> dict:
     """Stage a ``backup.restore`` task a human accepted (``irreversible.execute`` checked
     who decided) and ask the hub to restart, which applies it before any store opens."""
-    from agents.core import hub_restart
+    from agents.core import hub_restart, hub_update
 
     held = restore_held_here(task)
     if held is not None:
@@ -2108,9 +2584,13 @@ async def apply_approved(task, orch) -> dict:
                                          task_id=task_id if isinstance(task_id, int) else None,
                                          restart=planned,
                                          replace_credentials=payload.get("replace_credentials") is True,
+                                         exact=payload.get("exact") is True,
                                          expected_sha256=expected_sha256)
     except FileNotFoundError:
         return await _refuse(task, "backup_missing")
+    except SecretStoreError:
+        # The key was taken away or changed between the request's drill and the accept.
+        return await _refuse(task, "backup_key_missing")
     except (OSError, ValueError):
         # The archive can disappear or become unreadable after the earlier stat.
         # Preserve the explicit refusal; cancellation still propagates normally.
@@ -2119,7 +2599,11 @@ async def apply_approved(task, orch) -> dict:
         if staged.get("reason") == "backup_changed":
             return await _refuse(task, "backup_changed")
         return await _refuse(task, "backup_failed_verify", problem=staged["problem"])
-    restart = "requested" if planned == "self" and hub_restart.request(APPROVAL_KIND) else "manual"
+    # H084: a stop holds the hub's own restart; the staged restore then waits for the owner's.
+    stopped = (await asyncio.to_thread(hub_update.restart_halt, getattr(orch, "kill_switch", None))
+               if planned == "self" else None)
+    restart = ("requested" if planned == "self" and stopped is None and hub_restart.request(APPROVAL_KIND)
+               else "manual")
     result = {"status": "ok", "kind": APPROVAL_KIND, "staged": name, "restart": restart,
               "expires_at": staged.get("expires_at")}
     if restart == "manual":
@@ -2143,14 +2627,17 @@ def _no_such_backup(arg: str) -> int:
     return 2
 
 
-def _decrypt_failed(name: str, outcome: str, error: SecretStoreError) -> int:
+def undecryptable_note(name: str, error: SecretStoreError) -> str:
     """One line naming the key's actual source (REV-POLISH-04), not always JARVIS_BACKUP_KEY."""
     if isinstance(error, BackupKeyMissing):
-        print(f"cannot decrypt {name}: {error.reason} — no key was made; {outcome}")
-        return 1
+        return f"cannot decrypt {name}: {error.reason} — no key was made"
     source, _missing = _backup_key_source(None)
-    print(f"cannot decrypt {name}: {source} is not the key the archive was made with, or the "
-          f"archive is damaged; {outcome}")
+    return (f"cannot decrypt {name}: {source or 'no key on this box'} is not the key the archive was "
+            f"made with, or the archive is damaged")
+
+
+def _decrypt_failed(name: str, outcome: str, error: SecretStoreError) -> int:
+    print(f"{undecryptable_note(name, error)}; {outcome}")
     return 1
 
 
@@ -2164,11 +2651,14 @@ def _main(argv=None) -> int:
         prog=PROG,
         description="Local backup / restore of the hub's data root. Run it with the service's "
                     "environment (PILOT_GUIDE §2: nerva-run), never from a bare shell — that "
-                    "would use another data root and another backup key.")
+                    "would use another data root. The keys in the hub's .env are read either way.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     pc = sub.add_parser("create", help="snapshot the data root to a .tar.gz")
-    pc.add_argument("--encrypt", action="store_true",
-                    help="encrypt the archive at rest (uses $JARVIS_BACKUP_KEY, else $JARVIS_SECRET_KEY, else a key file generated in $JARVIS_KEY_DIR)")
+    how = pc.add_mutually_exclusive_group()
+    how.add_argument("--encrypt", action="store_true",
+                     help="encrypt the archive at rest, the default (uses $JARVIS_BACKUP_KEY, else $JARVIS_SECRET_KEY, else a key file generated in $JARVIS_KEY_DIR)")
+    how.add_argument("--plain", action="store_true",
+                     help="write a readable .tar.gz: whoever holds the file can read every stored credential")
     pc.add_argument("--quick", action="store_true", help="only the state DBs: a small, fast rollback point")
     sub.add_parser("list", help="list existing backups")
     pv = sub.add_parser("verify", help="restore-drill a backup (integrity-check its DBs)")
@@ -2178,10 +2668,15 @@ def _main(argv=None) -> int:
     pr.add_argument("target", help="destination directory")
     pr.add_argument("--force", action="store_true", help="overwrite a non-empty target")
     args = ap.parse_args(argv)
+    for problem in load_hub_keys():
+        print(problem, file=sys.stderr)
 
     if args.cmd == "create":
-        print(json.dumps(create_backup(encrypt=True if args.encrypt else None, quick=args.quick),
-                         indent=2))
+        try:
+            made = create_backup(encrypt=not args.plain, quick=args.quick)
+        except BackupKeyUnwritable as e:
+            print(e.strerror); return 1
+        print(json.dumps(made, indent=2))
     elif args.cmd == "list":
         print(json.dumps(list_backups(), indent=2))
     elif args.cmd == "verify":

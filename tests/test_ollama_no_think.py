@@ -10,6 +10,7 @@ import pytest
 from agents.core.agent import Agent
 from agents.core.llm.base import (
     NO_VISIBLE_ANSWER_REPLY,
+    OUTPUT_LIMIT_REPLY,
     THINKING_EXHAUSTED_REPLY,
     OllamaBackend,
     is_backend_failure_reply,
@@ -203,7 +204,7 @@ async def test_default_primary_unsupported_disable_keeps_single_exhausted_attemp
             on_token=emitted.append if stream else None,
         )
         assert result == THINKING_EXHAUSTED_REPLY
-        assert emitted == []
+        assert emitted == ([result] if stream else [])       # H392: a streaming reader is told as well
         assert [path for path, _ in seen] == ["/api/generate", "/api/show"]
         assert "think" not in seen[0][1]
     finally:
@@ -222,23 +223,23 @@ async def test_explicit_reasoning_does_not_trigger_default_retry():
         await backend.aclose()
 
 
-@pytest.mark.parametrize("response,expected", [
+@pytest.mark.parametrize("response,expected,calls", [
     ({"response": THINKING_EXHAUSTED_REPLY, "done": True, "done_reason": "stop"},
-     THINKING_EXHAUSTED_REPLY),
+     THINKING_EXHAUSTED_REPLY, 1),
+    # H392: a model that stopped without a word gets one nudge, with its thinking as it was.
     ({"response": "", "thinking": "private chain", "done": True, "done_reason": "stop"},
-     NO_VISIBLE_ANSWER_REPLY),
-    ({"response": "", "done": True, "done_reason": "length"}, ""),
+     NO_VISIBLE_ANSWER_REPLY, 2),
+    ({"response": "", "done": True, "done_reason": "length"}, OUTPUT_LIMIT_REPLY, 1),
 ], ids=["response0", "response1", "response2"])
-async def test_default_primary_does_not_retry_without_reasoning_exhaustion(response, expected):
+async def test_default_primary_does_not_retry_without_reasoning_exhaustion(response, expected, calls):
     backend, seen = _backend([False], response)
     try:
         result = await _agent().generate_response(backend, "model", "hello", "system", 64, 0.2)
         assert result == expected
-        assert is_degraded_reply(result) is bool(expected)
-        assert is_backend_failure_reply(result) is bool(expected)
+        assert is_degraded_reply(result) and is_backend_failure_reply(result)
         assert "private chain" not in result
-        assert [path for path, _ in seen] == ["/api/generate"]
-        assert "think" not in seen[0][1]
+        assert [path for path, _ in seen] == ["/api/generate"] * calls
+        assert not any("think" in body for _, body in seen)
     finally:
         await backend.aclose()
 
@@ -254,9 +255,9 @@ async def test_clean_stop_native_thinking_stays_private_in_stream():
         assert is_degraded_reply(result)
         assert is_backend_failure_reply(result)
         assert "private chain" not in result
-        assert emitted == []
-        assert [path for path, _ in seen] == ["/api/generate"]
-        assert "think" not in seen[0][1]
+        assert emitted == [NO_VISIBLE_ANSWER_REPLY]
+        assert [path for path, _ in seen] == ["/api/generate"] * 2      # H392: nudged once
+        assert not any("think" in body for _, body in seen)
     finally:
         await backend.aclose()
 
@@ -332,8 +333,9 @@ async def test_incomplete_native_stream_does_not_probe_or_retry():
     try:
         result = await _agent().generate_response(
             backend, "model", "hello", "system", 64, 0.2, on_token=emitted.append)
-        assert result == ""
-        assert emitted == []
+        # H415: the server was cut off while the model was still thinking.
+        assert "stopped answering before it finished" in result and "private chain" not in result
+        assert emitted == [result]
         assert [path for path, _ in seen] == ["/api/generate"]
     finally:
         await backend.aclose()

@@ -20,12 +20,16 @@ module the HTTP routes call (the e-stop sentinel), and they never reach the mode
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import inspect
 import logging
 import re
 import shlex
+import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import Any
 
 logger = logging.getLogger("jarvis.commands")
@@ -61,7 +65,8 @@ _TELEGRAM_NAME = re.compile(r"^[a-z0-9_]{1,32}$")
 _TELEGRAM_USERNAME = re.compile(r"[A-Za-z0-9_]{5,32}\Z")
 TELEGRAM_MENU_MAX = 100
 
-_NERVA_SPECIAL = frozenset({"new", "reset", "undo", "btw", "steer", "checkpoints", "rollback", "bundle"})
+_NERVA_SPECIAL = frozenset({"new", "reset", "undo", "btw", "steer", "approve", "deny", "checkpoints", "rollback",
+                            "bundle", "topic", "retry", "branch", "open", "compress"})
 
 
 def telegram_menu(commands) -> list[dict]:
@@ -96,16 +101,123 @@ def _raw_command_name(text: str) -> str | None:
     return match.group(1).lower() if match else None
 
 
+def command_text(text: str) -> bool:
+    """Whether the owner typed a slash command. Nothing may be put in front of one: a note
+    ahead of ``/undo`` would make it a message for the model."""
+    return _raw_command_name(text) is not None
+
+
+#: H065 — how the reply of the turn being answered has to be sent. The dict is shared with
+#: every task the turn starts, so the command that answers marks the one its channel reads.
+_REPLY_FORM: contextvars.ContextVar[dict | None] = contextvars.ContextVar("reply_form", default=None)
+
+
+@contextmanager
+def reply_form():
+    """Watch one inbound message's reply; ``["literal"]`` once a command that quotes a
+    request or a held fact (``SlashCommand.literal``) answered it, under whatever name it
+    was typed: a chat must show those words as they are, never render them as formatting."""
+    form = {"literal": False}
+    token = _REPLY_FORM.set(form)
+    try:
+        yield form
+    finally:
+        _REPLY_FORM.reset(token)
+
+
+def mark_reply_literal() -> None:
+    """The answer being composed repeats words exactly: send this one as it stands too."""
+    form = _REPLY_FORM.get()
+    if form is not None:
+        form["literal"] = True
+
+
+def reply_is_literal() -> bool:
+    return bool((_REPLY_FORM.get() or {}).get("literal"))
+
+
+#: H443: set by :func:`note_outside_words` while a command answers. A list, so a worker
+#: thread's copy of the context marks the same one.
+_OUTSIDE_WORDS: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar("outside_words", default=None)
+
+
+def note_outside_words() -> None:
+    """Say that the answer being composed quotes someone else: a held write, what a sub-agent
+    or a program wrote, another person's title, a file. Called where that text is put in, so a
+    command's fixed sentences and refusals are not counted. Outside a command: nothing."""
+    seen = _OUTSIDE_WORDS.get()
+    if seen is not None:
+        seen.append(True)
+
+
 def checkpoint_command_name(text: str) -> str | None:
     """Identify only raw checkpoint commands; recognition grants no authority."""
     name = _raw_command_name(text)
     return name if name in {"rollback", "checkpoints"} else None
 
 
+#: H072: what ``/bg`` reads or stops, as opposed to an instruction it starts. A phone
+#: keyboard capitalises the first letter, so case does not matter.
+BACKGROUND_CONTROLS = frozenset({"", "status", "cancel", "stop"})
+
+#: H072: when the message being answered arrived (``time.perf_counter``), before it waited for
+#: its chat's lane or for a turn lease. ``/bg cancel`` answers beside the running turn, so it
+#: can overtake a ``/bg`` instruction sent earlier; this tells the two apart.
+MESSAGE_ARRIVED: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "nerva_message_arrived", default=None)
+
+
 def side_question_command_name(text: str) -> str | None:
-    """Identify a raw ``/btw`` side question or ``/steer`` mid-turn guidance (H414/H395); recognition grants no authority."""
+    """Identify a command answered beside a running turn: a raw ``/btw`` side question,
+    ``/steer`` mid-turn guidance (H414/H395), a look at (or a stop of) background work (H072),
+    which would otherwise wait for the very turn it asks about, the owner's ``/approve`` and
+    ``/deny`` (H065), which the running turn may be waiting for, or (H060) a stop, its release and
+    a look at what waits, which must not queue behind that turn. Recognition grants no authority."""
     name = _raw_command_name(text)
-    return name if name in {"btw", "steer"} else None
+    parsed = CommandRegistry.parse(text) if name is not None else None
+    if parsed is not None and parsed[0] in BRAKES:
+        return parsed[0]
+    if parsed is not None and parsed[0] == "queue":
+        from .held_input import queue_words
+
+        return None if queue_words(text)[0] == "send" else "queue"     # sending one is a turn
+    if name == "bg":
+        words = (_COMMAND_RE.fullmatch(text.strip()).group(2) or "").strip().lower()
+        return name if words in BACKGROUND_CONTROLS else None
+    if name is None or name in {"btw", "steer", "agents", "processes", "approve", "deny"}:
+        return name
+    from .quick_commands import alias_target
+
+    # The owner's own name for one of the two (commands.quick_commands) is the same command.
+    target = alias_target(name)
+    return target if target in {"approve", "deny"} else None
+
+
+#: H060: the emergency stop, its release and ``/stop``'s own: also as ``/estop`` or ``/nerva stop``.
+BRAKES = frozenset({"pause", "stop", "resume"})
+
+#: H061: commands that only show or control what the hub does and make no model call. They
+#: take none of the hub's turn places, so a full hub can still be inspected and stopped.
+#: Leave a command out when its handler asks a model, builds something or changes sessions.
+CONTROL_COMMANDS = frozenset({
+    "help", "commands", "whoami", "status", "approvals", "sessions", "title", "recap", "steer", "usage",
+    "pause", "stop", "resume", "restart", "update", "jobs", "remind", "memory", "checkpoints", "rollback",
+    "goal", "loop", "proactive", "heartbeat", "bg", "delegations", "context", "platform", "egress", "version",
+    "agents", "processes", "approve", "deny", "queue",
+})
+
+
+def control_command_name(text: str) -> str | None:
+    """The :data:`CONTROL_COMMANDS` name *text* asks for, also under the owner's own name for
+    ``/approve`` or ``/deny`` (a turn may be waiting for that answer); recognition grants no
+    authority."""
+    parsed = CommandRegistry.parse(text) if isinstance(text, str) else None
+    if parsed is None:
+        return None
+    name = parsed[0] if parsed[0] in CONTROL_COMMANDS else side_question_command_name(text)
+    if name == "queue" and side_question_command_name(text) is None:
+        return None                        # ``/queue send N`` is that message's own turn
+    return name if name in CONTROL_COMMANDS else None
 
 
 def preappend_command_name(text: str) -> str | None:
@@ -130,6 +242,11 @@ class Principal:
     #: H058: ``dm`` or ``group`` — which list of ``commands.user_allowed_commands`` a
     #: non-owner's commands are judged against (a channel with no chat type is a DM).
     scope: str = "dm"
+    #: H062: the topic of *chat* the turn came from, when that chat has topics. Not part of
+    #: who the principal is, so it takes no part in comparisons.
+    thread: str | None = field(default=None, compare=False)
+    #: H203: the surface showed which profile this turn changes, and it is the running one.
+    profile_shown: bool = False
 
 
 @dataclass
@@ -144,6 +261,8 @@ class CommandContext:
     # Original command text, before argument normalization; /diff checks its
     # raw control characters before the shell-style path tokenizer runs.
     raw_text: str = ""
+    # The agent this message is addressed to ("" when the hub chooses): /commands lists its skills.
+    agent: str = ""
 
 
 Handler = Callable[[CommandContext], "str | Awaitable[str]"]
@@ -159,6 +278,9 @@ class SlashCommand:
     aliases: tuple[str, ...] = ()
     # Native pickers send a bare command. Metadata only; typed dispatch remains unchanged.
     requires_args: bool = False
+    #: Its reply quotes what someone else worded and the owner decides by: a channel sends
+    #: it whole and unformatted (:func:`reply_form`).
+    literal: bool = False
 
     @property
     def summary(self) -> str:
@@ -177,6 +299,39 @@ class CommandOutcome:
     #: ``continue`` only (H668 ``/plan``): what the turn goes on to send the model as the
     #: user's message — a ``plan_commands.TurnRewrite``. Every other outcome ends the turn.
     continuation: Any = None
+    #: H443: the reply is the hub's own words (:data:`OWN_WORDS`).
+    own_words: bool = False
+    #: H443: a hub command that is not on that list, and whose handler did not say it quotes
+    #: anyone (:func:`note_outside_words`).
+    unlisted: bool = False
+
+    @property
+    def taint(self) -> str | None:
+        """Why the stored reply takes the conversation off the clean list, or None when it does
+        not. A refusal, an unknown command and a request put in a queue are fixed sentences."""
+        from .learning.memory_proposals import COMMAND_REPLY, COMMAND_UNPROVEN
+
+        if self.own_words or self.status in ("refused", "unknown", "queued"):
+            return None
+        return COMMAND_UNPROVEN if self.unlisted else COMMAND_REPLY
+
+
+#: H443: the built-in commands whose reply never shows text from outside the conversation it
+#: is given in (a held write, another conversation, a sub-agent, a program, a file, a
+#: server): only what the hub says of itself, of its own commands and skills, or of this
+#: conversation, and what the owner just typed. After any command not listed the conversation
+#: is no longer known to be clean (``command_unproven``: what is saved from it waits); it is
+#: known unclean (``command_reply``) only when the answer quotes someone.
+OWN_WORDS = frozenset({
+    "help", "commands", "whoami", "status", "approvals", "title", "new", "reset", "topic", "undo", "retry",
+    "branch", "open", "save", "recap", "btw", "steer", "usage", "pause", "stop", "resume", "restart", "remind",
+    "voice", "personality", "model", "moa", "queue", "reasoning", "refine", "bundles", "bundle", "reload_skills", "debug",
+    "version", "profile", "plan", "learn", "loop", "proactive", "sethome", "context", "compress", "skin",
+    "verbose"})
+
+
+class HubWords(str):
+    """A reply of a command that can show outside text and, this time, shows none."""
 
 
 def _oversized(name: str, text: str) -> CommandOutcome | None:
@@ -189,6 +344,11 @@ def _oversized(name: str, text: str) -> CommandOutcome | None:
         return CommandOutcome(name, "refused", "Checkpoint command is too long; nothing changed.")
     if name == "kanban":
         return CommandOutcome(name, "refused", "Kanban command is too long; nothing changed.")
+    if name == "blueprint":
+        # H458: the end of a cut line is the instruction the owner did not see dropped.
+        return CommandOutcome(name, "refused", f"/{name} is longer than {_MAX_ARGS} characters; nothing was scheduled.")
+    if name == "learn":
+        return CommandOutcome(name, "refused", f"/{name} is longer than {_MAX_ARGS} characters; nothing was drafted.")
     if name in {"goal", "subgoal"}:
         # H462: a goal cut short is a different goal — a dropped "must not" line
         # would reach the approval card looking complete.
@@ -308,7 +468,7 @@ class CommandRegistry:
             name, args = sub.group(1).lower(), (sub.group(2) or "").strip()
         return ALIASES.get(name, name), args
 
-    async def dispatch(self, text: str, *, orch: Any, principal: Principal,
+    async def dispatch(self, text: str, *, orch: Any, principal: Principal, agent: str = "",
                        _quick_seen: frozenset[str] = frozenset()) -> CommandOutcome | None:
         """Answer a slash command, or return None when *text* is not one."""
         parsed = self.parse(text)
@@ -323,7 +483,7 @@ class CommandRegistry:
             from .quick_commands import dispatch_quick
 
             # A quick command is judged by the access gate inside dispatch_quick, first.
-            quick = await dispatch_quick(self, name, args, text=text,
+            quick = await dispatch_quick(self, name, args, text=text, agent=agent,
                                          orch=orch, principal=principal, seen=_quick_seen)
             if quick is not None:
                 return self._observed(quick)
@@ -356,26 +516,43 @@ class CommandRegistry:
             return self._observed(oversized)
         if name == "resume" and args:
             return self._observed(CommandOutcome(
-                name, "refused", "/resume and /unpause take no arguments. To continue a chat, use desktop /open <title or ID>. Emergency stop unchanged."))
+                name, "refused", "/resume and /unpause take no arguments. To continue a chat, use /open <title or ID>. Emergency stop unchanged."))
+        from . import command_scope
+
+        if command_scope.edits_a_setting(command.name, args):
+            told = await asyncio.to_thread(command_scope.told_first, principal, getattr(orch, "session_id", None))
+            if told is not None:
+                return self._observed(CommandOutcome(name, "refused", told))
         try:
             from .command_source import source_for_dispatch
 
             source = source_for_dispatch(text=text, principal=principal, orch=orch)
             self._started(command)
-            result = command.handler(CommandContext(orch=orch, principal=principal, name=name,
-                                                    args=args, source=source, raw_text=text))
-            if inspect.isawaitable(result):
-                result = await result
+            form = _REPLY_FORM.get()
+            if command.literal and form is not None:
+                form["literal"] = True
+            quoted: list[bool] = []
+            watch = _OUTSIDE_WORDS.set(quoted)
+            try:
+                result = command.handler(CommandContext(orch=orch, principal=principal, name=name, args=args,
+                                                        source=source, raw_text=text, agent=agent))
+                if inspect.isawaitable(result):
+                    result = await result
+            finally:
+                _OUTSIDE_WORDS.reset(watch)
             from .plan_commands import TurnRewrite
 
             if isinstance(result, TurnRewrite):
                 if not principal.admin:          # only an owner command may continue a turn
                     return self._observed(CommandOutcome(name, "refused", "Nothing changed."))
                 return self._observed(CommandOutcome(name, "continue", result.reply, continuation=result))
-            return self._observed(CommandOutcome(name, "answered", str(result)))
+            own = not quoted and (command.name in OWN_WORDS or isinstance(result, HubWords))
+            return self._observed(CommandOutcome(name, "answered", str(result), own_words=own,
+                                                 unlisted=not own and not quoted))
         except Exception:
             logger.warning("slash command /%s failed", name, exc_info=True)
-            return self._observed(CommandOutcome(name, "failed", f"/{name} failed — check the hub log."))
+            return self._observed(CommandOutcome(name, "failed", f"/{name} failed — check the hub log.",
+                                                 own_words=True))
 
     @staticmethod
     def _started(command: SlashCommand) -> None:
@@ -467,6 +644,21 @@ def _whoami(ctx: CommandContext) -> str:
     return whoami(registry, ctx.principal, orch=ctx.orch)
 
 
+async def _with_state(ctx: CommandContext, reply: str) -> str:
+    """H064: *reply*, then where this conversation stands. The owner's only: a title is the
+    opening words of a conversation (H413)."""
+    session = getattr(ctx.orch, "session_id", None)
+    if not session or ctx.principal.admin is not True:
+        return reply
+    from .session_commands import state_line
+
+    return f"{reply}\n{await state_line(ctx.orch, str(session))}"
+
+
+async def _session_status(ctx: CommandContext) -> str:
+    return await _with_state(ctx, _status(ctx))
+
+
 def _status(ctx: CommandContext) -> str:
     from agents import __version__
     from agents.core import estop
@@ -488,9 +680,21 @@ def _status(ctx: CommandContext) -> str:
         ),
     ]
     session = getattr(orch, "session_id", None)
-    if session:
-        lines.append(f"session: {session}")
+    if session and ctx.principal.admin is not True:
+        lines.append(f"session: {session}")      # the owner's reply ends with its state instead
     return "\n".join(lines)
+
+
+async def _list_sessions(ctx: CommandContext) -> str:
+    """``/sessions``, then where this chat is: its conversation may be older than the five.
+    H438: with a verb, what ``session_verbs`` does with it, for the owner."""
+    if ctx.args.strip():
+        if ctx.principal.admin is not True:
+            return "Only the owner can manage conversations. /sessions alone lists the recent ones."
+        from . import session_verbs
+
+        return await _with_state(ctx, await session_verbs.run(ctx.orch, ctx.args) or "")
+    return await _with_state(ctx, _sessions(ctx))
 
 
 def _sessions(ctx: CommandContext) -> str:
@@ -501,11 +705,22 @@ def _sessions(ctx: CommandContext) -> str:
     # Third review: as ``GET /sessions`` does, an imported or derived chat is the owner's
     # alone (left out before the limit), and a continued session that was used again is
     # listed — its later turns are in no continuation — and marked as an earlier part.
+    # H435: a paired guest or a visitor is told of the conversation they are in, never of the
+    # others; a guest at the HUD of the ones their list shows.
     owner = bool(ctx.principal.admin)
-    rows = (checkpoints.get_sessions(limit=5, archived=False, native_only=not owner, hide_continuations=True)
+    from .session_access import guest_turn
+
+    if not owner and ctx.principal.channel != "web":
+        sid = getattr(ctx.orch, "session_id", None)
+        shared = getattr(ctx.orch, "on_shared_session", None)
+        return f"This conversation: {sid}" if sid and callable(shared) and not shared() else "No sessions recorded."
+    apart = {"guest_only": True} if guest_turn() and not owner else {}
+    rows = (checkpoints.get_sessions(limit=5, archived=False, native_only=not owner, hide_continuations=True, **apart)
             if checkpoints is not None else [])
     if not rows:
         return "No sessions recorded."
+    from agents.core import own_messages
+    from agents.core.session_commands import imported
     from agents.core.session_titles import title_fields
 
     continued = getattr(checkpoints, "continued_sessions", None)
@@ -517,9 +732,13 @@ def _sessions(ctx: CommandContext) -> str:
         # H413: a title is the opening words of the owner's conversation, so only the
         # owner sees it; a widget visitor or a paired guest gets the id and time.
         title = title_fields(row.get("metadata"))["title"] if owner else ""
+        if title and (own_messages.others(checkpoints, sid) or imported(ctx.orch, sid)):
+            note_outside_words()       # H443: someone else's opening words
         note = "  (earlier part, still in use)" if sid in continued else ""
-        lines.append(f"{sid}  {started}  {title}".rstrip() + note)
-    return "Recent sessions:\n" + "\n".join(lines)
+        here = "  (this conversation)" if owner and sid == getattr(ctx.orch, "session_id", None) else ""
+        lines.append(f"{sid}  {started}  {title}".rstrip() + note + here)
+    how = " (/open <title or ID> switches to one)" if owner else ""
+    return f"Recent sessions{how}:\n" + "\n".join(lines)
 
 
 def _title(ctx: CommandContext) -> str:
@@ -550,14 +769,80 @@ def _title(ctx: CommandContext) -> str:
     return f"This conversation is now titled {title}"
 
 
-def _usage(ctx: CommandContext) -> str:
-    """H373 — what each cloud provider says is left, and any shared 429 hold."""
+async def _rename(ctx: CommandContext) -> str:
+    """``/title``, then the conversation it read or named (H064)."""
+    return await _with_state(ctx, _title(ctx))
+
+
+async def _usage(ctx: CommandContext) -> str:
+    """H373 — what each cloud provider says is left, and any shared 429 hold; H064 — what
+    this conversation used, from the hub's own ledger."""
     from agents.core.llm import quota
 
-    return quota.render(quota.usage())
+    from .session_commands import session_usage_line
+
+    session = getattr(ctx.orch, "session_id", None)
+    return await _with_state(ctx, f"{quota.render(quota.usage())}\n{session_usage_line(session)}")
 
 
-def _pause(ctx: CommandContext) -> str:
+async def _resume_hub(ctx: CommandContext) -> str:
+    session = str(getattr(ctx.orch, "session_id", None) or "")
+    return await _with_state(ctx, _resume(ctx) + await _held_input_back(ctx, session))
+
+
+async def _pause(ctx: CommandContext) -> str:
+    """``/pause`` is the emergency stop. ``/stop`` also ends the turn running in this
+    conversation and holds what is written after it (H060)."""
+    from agents.core import held_input
+
+    session = str(getattr(ctx.orch, "session_id", None) or "")
+    if ctx.name != "stop":
+        reply = _engage(ctx)
+        if not reply.startswith("Emergency stop lifted"):
+            return reply
+        return reply + await _held_input_back(ctx, session)
+    stopped, held = _stop_here(ctx, session)          # first: the brake must not wait for the sentinel
+    reply = _engage(ctx)
+    if stopped:
+        await held_input.record(ctx.orch, "chat.stop", session=session, surface=ctx.principal.channel,
+                                stopped=stopped, held=held)
+        reply = ("Emergency stop engaged: no new autonomous work starts, and work already in flight finishes; "
+                 "/resume lifts it. The reply being written in this chat was stopped; a step it had already "
+                 "started may still finish, so check what changed.")
+    if held:
+        reply += " New messages here wait unsent until /resume, or /queue resume to lift only that. /queue lists them."
+    return reply
+
+
+def _stop_here(ctx: CommandContext, session: str) -> tuple[int, bool]:
+    """Stop every turn of this conversation, whoever started it: ``/stop`` is the owner's."""
+    from . import code_interruptions, held_input, turn_interrupts
+
+    if not session:
+        return 0, False
+    scope, surface = held_input.scope_for(ctx.principal), ctx.principal.channel
+    held_input.stopped_now(session, MESSAGE_ARRIVED.get())
+    out = turn_interrupts.stop_and_hold(
+        turn_interrupts.in_conversations([session]),
+        lambda sid: held_input.pause(ctx.orch, sid, scope, surface=surface), named=False)
+    code_interruptions.interrupt(session)
+    return out
+
+
+async def _held_input_back(ctx: CommandContext, session: str) -> str:
+    """Lifting the stop also lets this conversation's new messages run again."""
+    from . import held_input
+
+    scope = held_input.scope_for(ctx.principal)
+    lifted = held_input.resume(ctx.orch, session, scope)
+    if lifted:
+        await held_input.record(ctx.orch, "chat.resume", session=session, surface=ctx.principal.channel)
+    waiting = len(held_input.listing(ctx.orch, session, scope)["items"])
+    return ((" New messages in this chat run again." if lifted else "")
+            + (f" {waiting} still {'waits' if waiting == 1 else 'wait'} unsent: /queue lists them." if waiting else ""))
+
+
+def _engage(ctx: CommandContext) -> str:
     from agents.core import estop
 
     # H084: the donor's in-band recovery spelling is scoped to /pause itself.
@@ -588,23 +873,96 @@ def _resume(ctx: CommandContext) -> str:
     return "Emergency stop lifted; autonomous work resumes on the next tick." if estop.disengage() else "The emergency stop was not engaged."
 
 
+#: What still works while the hub drains for a restart: the emergency stop and its release.
+#: The handlers as :func:`build_default_registry` registers them (``channel_handler`` compares
+#: identity, so a command of the owner's that took one of these names gets no such lane).
+RECOVERY_HANDLERS = (_pause, _resume_hub)
+
+
+_QUEUE_USAGE = ("Use /queue to list what waits, /queue send N or /queue drop N for one message, /queue hold <message> "
+                "to keep one unsent, and /queue resume to let new messages run again.")
+
+
+async def _queue(ctx: CommandContext) -> str:
+    """H060 — the messages that wait unsent in this conversation, and what to do with each.
+    ``/queue send N`` runs as that message's own turn; it gets here only when it cannot."""
+    from . import held_input
+
+    session, scope = str(getattr(ctx.orch, "session_id", None) or ""), held_input.scope_for(ctx.principal)
+    surface = ctx.principal.channel
+    verb, rest = held_input.queue_words(f"/queue {ctx.args}")
+    if verb == "resume":
+        lifted = held_input.resume(ctx.orch, session, scope)
+        if lifted:
+            await held_input.record(ctx.orch, "chat.resume", session=session, surface=surface)
+        waiting = len(held_input.listing(ctx.orch, session, scope)["items"])
+        return ("New messages in this chat run again." if lifted else "This chat was not paused.") + (
+            f" {waiting} still {'waits' if waiting == 1 else 'wait'} unsent: /queue lists them." if waiting else "")
+    if verb == "hold":
+        # The whole message as typed: ``args`` is cut to a command's length.
+        typed = re.fullmatch(r"/(?:nerva\s+)?\S+\s+hold\s+(.+)", ctx.raw_text.strip(), re.DOTALL | re.IGNORECASE)
+        if typed is None:
+            return _QUEUE_USAGE
+        if not held_input.waits(ctx.orch, typed.group(1)):
+            return "A command does not wait; send it on its own. Nothing was kept."
+        return held_input.hold(ctx.orch, session, scope, typed.group(1), agent=ctx.agent, surface=surface).text
+    if verb in {"send", "drop"}:
+        number = held_input.number_in(rest)
+        if number is None:
+            return _QUEUE_USAGE
+        found = held_input.find(ctx.orch, session, scope, number=number)
+        if found is None:
+            return f"No message #{number} waits in this chat. Nothing was sent or dropped. /queue lists them."
+        if verb == "send":
+            return f"Message #{number} was not sent from here; it still waits. Send /queue send {number} on its own in the chat."
+        receipt = held_input.drop(ctx.orch, session, scope, found["id"])
+        if receipt.state == "dropped":
+            await held_input.record(ctx.orch, "chat.held.drop", session=session, surface=surface, number=number)
+        return receipt.text
+    if verb:
+        return _QUEUE_USAGE
+    shown = held_input.listing(ctx.orch, session, scope)
+    head = ("This chat is paused since you stopped a reply: new messages wait. /queue resume lets them run again."
+            if shown["paused"] else "")
+    lines = [head] if head else []
+    for item in shown["items"]:
+        text = item["text"]
+        if held_input.private_to_hub(item["agent"], surface):
+            text = f"(for {item['agent']}; shown only in Nerva's own window or terminal)"
+        cut = " ".join(text.split())
+        cut = cut if len(cut) <= 300 else cut[:300] + "… (cut here; all of it is sent)"
+        mark = "" if item["state"] == "held" else " (was sent, its reply was cut off: check what it did; it is not sent again)"
+        lines.append(f"#{item['number']}{mark} {cut}")
+    if not shown["items"]:
+        lines.append("Nothing waits in this chat.")
+    else:
+        lines.append("/queue send N sends one, /queue drop N removes it.")
+    for other, count in held_input.elsewhere(ctx.orch, session, scope):
+        lines.append(f"{count} more in another conversation, {other}: open that one to send it.")
+    return "\n".join(lines)
+
+
 def _jobs(ctx: CommandContext) -> str:
     runner = getattr(ctx.orch, "jobs", None)
     if runner is None:
         return "Scheduled jobs are not available on this hub."
     jobs = runner.store.list()
     if not jobs:
-        return "No scheduled jobs. The owner can arm one with /remind <when> | <message>."
+        return ("No scheduled jobs. The owner can arm one with /remind <when> | <message>, "
+                "or pick a ready-made one with /suggestions or /blueprint.")
     lines = []
     for job in jobs:
         state = "paused" if job.paused_reason else ("on" if job.enabled else "off")
         last = f"last {job.last_status} {job.last_run_at}" if job.last_status else "never ran"
         lines.append(f"{job.id} · {state} · {job.schedule_text} · {job.name} ({last})")
     if runner.scheduler_alive():
-        from .scheduler_health import read_pulse
+        from .scheduler_health import read_owner, read_pulse
 
         pulse = read_pulse(runner._scheduler())
         lines.append(f"scheduler: {pulse['state']} · checked {pulse['observed_at']}")
+        owner = read_owner(runner._scheduler(), runner.store)
+        if owner["state"] == "other_process" and not owner["expected"]:
+            lines.append("warning: another process owns this profile's scheduler; see nerva jobs doctor")
     else:
         lines.append("scheduler: NOT RUNNING — nothing will fire")
     return "\n".join(lines)
@@ -619,16 +977,19 @@ def _remind(ctx: CommandContext) -> str:
     if not sep or not when or not message:
         return ("Usage: /remind <when> | <message> — e.g. /remind every weekday at 7 | stand-up in 15 minutes, "
                 "or once: /remind in 30m | stretch, /remind tomorrow at 9 | call the bank")
+    from .autonomy.jobs_routes import answer_here, answers_in
+
     try:
         job, _first_run, confirmation = runner.arm(
             name=message[:60],
             schedule_text=when,
             action={"type": "remind", "message": message},
             blueprint="reminder",
+            **answer_here(ctx.principal),
         )
     except ValueError as exc:
         return f"Could not arm that: {exc}"
-    return (f"Armed {job.id}: {confirmation} — {message}. "
+    return (f"Armed {job.id}: {confirmation} — {message}. {answers_in(runner, job)}"
             "/jobs lists it; the HUD or `nerva jobs` can pause or delete it.")
 
 
@@ -654,7 +1015,7 @@ def _voice(ctx: CommandContext) -> str:
         if speaker.is_available
         else "No text-to-speech engine is installed on this host yet, so replies stay text "
         "until one is (pip install edge-tts, or pip install piper-tts for a fully local voice "
-        "with its .onnx models in <data>/voice/piper)."
+        "with its .onnx models in <data>/voice/piper, or pip install kokoro-onnx for English; docs/VOICE.md)."
     )
     usage = "Usage: /voice off | voice | always."
     store = voice_mode.default_store()
@@ -670,6 +1031,31 @@ def _voice(ctx: CommandContext) -> str:
     if wanted == voice_mode.OFF:
         return "Voice mode here is now off — text only."
     return f"Voice mode here is now {wanted} — {voice_mode.DESCRIPTIONS[wanted]}. {engine}"
+
+
+def _verbose(ctx: CommandContext) -> str:
+    """Hermes ``/verbose``: what this chat is shown while a long turn runs (H068)."""
+    from .channels import reply_stream, turn_progress
+
+    who = ctx.principal
+    adapter = (getattr(ctx.orch, "channels", None) or {}).get(who.channel)
+    if not who.chat or not reply_stream.can_edit(adapter):
+        return ("What a long turn shows is set per chat, on a channel where a message can be edited, such as "
+                "Telegram. There is no such chat here; nothing changed.")
+    usage = "Usage: /verbose quiet | tools | log | default."
+    wanted = (ctx.args or "").strip().lower()
+    if wanted and wanted not in (*turn_progress.LEVELS, "default"):
+        return f"Unknown level {wanted[:24]!r}; nothing changed. {usage}"
+    store = turn_progress.levels()
+    if wanted:
+        store.set(who.channel, who.chat, None if wanted == "default" else wanted)
+    level = turn_progress.level_for(ctx.orch.get_setting, who.channel, who.chat, owner=True, group=who.scope != "dm")
+    own = store.get(who.channel, who.chat) is not None
+    whose = "set for this chat" if own else f"from {turn_progress.SETTING}"
+    where = (" Everyone in this group reads the names." if level == turn_progress.TOOLS and who.scope != "dm" else
+             f" The file is {turn_progress.TOOL_LOG.path().name} in the hub's data folder." if level == turn_progress.LOG
+             else "")
+    return f"Progress here: {level} ({whose}): {turn_progress.DESCRIPTIONS[level]}.{where} {usage}"
 
 
 _REFINE_REFUSALS = {
@@ -690,6 +1076,8 @@ _REFINE_REFUSALS = {
                         "learning.review_max_tokens, or try a narrower focus."),
     "empty_conversation": "There is no conversation here to review yet.",
     "not_owner": "Only the owner's own turns are reviewed; nothing was read or kept.",
+    "no_tools": ("The review may use no tool, so it did not run: learning.review_tools names none. "
+                 "Put memory or skill_propose in it (Console → Admin → Settings) to use /refine."),
     "no_scope": "The review could not place this turn, so it did not run; nothing was kept.",
     "foreign_history_not_promotable": ("This conversation was imported from another assistant; it is never "
                                        "reviewed into memory or skills."),
@@ -805,6 +1193,7 @@ async def _btw(ctx: CommandContext) -> str:
         return "There is no conversation here to ask about yet."
     from agents.core.turn_usage import detached_turn_usage, turn_usage_scope
 
+    started = time.time()
     try:
         # The fork's own collector, detached from any turn receipt: its usage is the
         # parent session's, charged below under ``btw``.
@@ -820,9 +1209,21 @@ async def _btw(ctx: CommandContext) -> str:
         return f"The side question could not be answered: {exc}"
     except Exception:
         logger.warning("/btw: the local model did not answer", exc_info=True)
-        return _BTW_NO_MODEL
+        return _BTW_NO_MODEL + _btw_asked(ctx.principal, started)
     answer = str(answer or "").strip()
     return answer or "The local model gave no answer to that."
+
+
+def _btw_asked(principal: Principal, since: float) -> str:
+    """H261: for the owner, which server was asked after *since* and what happened."""
+    from agents.core.llm.auxiliary_routes import last_failures
+
+    failed = last_failures("oneshot") if principal.admin is True else []
+    if not failed or failed[0]["at"] < since:
+        return ""
+    row = failed[0]
+    where = f" at {row['place']}" if row["place"] else ""
+    return f" Asked: {row['provider'] or 'local'}/{row['model']}{where} ({row['reason']})."
 
 
 def _charge_btw(session_id: str, usage: dict) -> None:
@@ -898,11 +1299,18 @@ async def _recap(ctx: CommandContext) -> str:
     return render_recap(turns, exchanges=exchanges)["text"]
 
 
+def _next_message(ctx: CommandContext, session):
+    """Bind the model the next message here would run on, for a report that names it."""
+    from . import session_runtime
+
+    return session_runtime.peek(ctx.orch, channel=ctx.principal.channel, chat=ctx.principal.chat,
+                                thread=ctx.principal.thread, session=session)
+
+
 async def _context_meter(ctx: CommandContext):
-    """H412 — what fills the window (``/context``), and what compaction does (``/compress``).
-    Both read the compaction loop's own policy object (``context_meter``); neither changes
-    the conversation."""
-    from .context_meter import MeterUnavailable, breakdown, compress_report, render
+    """H412 — what fills the window (``/context``), read from the compaction loop's own
+    policy object (``context_meter``); the conversation is not changed."""
+    from .context_meter import MeterUnavailable, breakdown, render
 
     orch = ctx.orch
     session = getattr(orch, "session_id", None)
@@ -911,12 +1319,60 @@ async def _context_meter(ctx: CommandContext):
     if not callable(getattr(orch, "_compaction_policy", None)):
         return "The context meter is not available on this hub."
     try:
-        meter = await breakdown(orch, str(session))
+        with _next_message(ctx, session):
+            meter = await breakdown(orch, str(session))
     except MeterUnavailable as exc:
         return f"The context meter could not run: {exc}."
-    if ctx.name == "compress":
-        return compress_report(meter)
-    return render(meter, expand=(ctx.args or "").strip().lower() in {"all", "full", "expand"})
+    return await _with_state(
+        ctx, render(meter, expand=(ctx.args or "").strip().lower() in {"all", "full", "expand"}))
+
+
+async def _compress(ctx: CommandContext) -> str:
+    """H064 — ``/compress`` moves the conversation to a new session that starts with a
+    summary of its older messages; ``--preview`` says what that would do, and what the next
+    request does by itself (H412), and changes nothing."""
+    from .context_meter import MeterUnavailable, breakdown, compress_report
+    from .session_commands import ChangeRefused, compress_options, compress_preview
+
+    try:
+        preview, keep = compress_options(ctx.args or "")
+    except ChangeRefused as exc:
+        return exc.reply
+    if not preview:
+        return await _session_change(ctx)
+    session = getattr(ctx.orch, "session_id", None)
+    if not session or getattr(ctx.orch, "memory", None) is None:
+        return "There is no conversation here to measure yet."
+    if not callable(getattr(ctx.orch, "_compaction_policy", None)):
+        return "The context meter is not available on this hub."
+    try:
+        with _next_message(ctx, session):
+            report = compress_report(await breakdown(ctx.orch, str(session)))
+    except MeterUnavailable as exc:
+        return f"The context meter could not run: {exc}."
+    return await _with_state(ctx, f"{report}\n{await compress_preview(ctx.orch, str(session), keep)}")
+
+
+async def _topic(ctx: CommandContext) -> str:
+    from .session_commands import topic_command
+
+    return await (_session_change(ctx) if ctx.args else topic_command(ctx))
+
+
+#: H443: the board verbs that print a card's text, comments and what its worker reported
+#: (``--json`` does so for ``list`` too). The others print titles and states.
+_KANBAN_READS = frozenset({"show", "context", "runs", "log", "tail", "watch"})
+
+
+def _kanban_prints_a_card(argv: list[str]) -> bool:
+    """Judged by the verb, never by a word of the owner's own text (a comment, a title)."""
+    words = iter(argv)
+    for word in words:
+        if word.startswith("--b") and "=" not in word:      # --board <slug>, or short for it
+            next(words, None)
+        elif not word.startswith("-"):
+            return word in _KANBAN_READS or any(rest.startswith("--j") for rest in words)
+    return False
 
 
 async def _kanban(ctx: CommandContext) -> str:
@@ -928,6 +1384,8 @@ async def _kanban(ctx: CommandContext) -> str:
         return "kanban: invalid quoted arguments"
     result = await execute_command(ctx.orch, argv, ctx.principal,
                                    session_id=getattr(ctx.orch, "session_id", None), owner_command=ctx)
+    if result["ok"] and _kanban_prints_a_card(argv):
+        note_outside_words()
     return result["output"]
 
 
@@ -949,17 +1407,22 @@ def _personality(ctx: CommandContext) -> str:
     ``/personality`` lists presets and what is in force; ``<name>`` sets this
     conversation's preset; ``none`` runs it on the plain SOUL; ``default`` forgets the
     choice (follow the hub-wide default); ``global <name|none>`` sets or clears that
-    default. Nothing here writes a SOUL file or a prompt version.
+    default. ``<name> --once`` (or ``none --once``) is for the next message only (H076).
+    Nothing here writes a SOUL file or a prompt version.
     """
     from . import safe_mode
     from .cognition import personality_presets as pp
 
     store = pp.default_store()
     session = getattr(ctx.orch, "session_id", None)
-    usage = "Usage: /personality [<name> | none | default | global <name|none>]."
+    usage = "Usage: /personality [<name> [--once] | none [--once] | default | global <name|none>]."
     untouched = "The SOUL and its version history are untouched."
     words = (ctx.args or "").split()
+    once = "--once" in words
+    words = [word for word in words if word != "--once"]
     wanted = words[0].lower() if words else ""
+    if once and wanted in ("", "list", "global", pp.DEFAULT, "reset"):
+        return f"--once goes with a preset name or none; nothing changed. {usage}"
     suspended = safe_mode.enabled()
     if not wanted or wanted == "list":
         rows = []
@@ -970,11 +1433,10 @@ def _personality(ctx: CommandContext) -> str:
         for name, why in pp.ignored_files().items():
             instead = "; the built-in is used" if name in builtins else ""
             rows.append(f"- {name}.md [owner file] (ignored: {why}{instead})")
-        own = store.get_session(session) if session else None
-        current = store.effective(session) if session else store.get_global()
+        now, after = _personality_here(ctx, session), _personality_here(ctx, session, once=False)
         lines = [
-            f"Personality here: {current or 'none (plain SOUL)'}"
-            + (" — this conversation's choice" if own else (" — the hub-wide default" if current else "")),
+            f"Personality here: {_personality_label(*now, ' — {}')}",
+            *([f"After it: {_personality_label(*after, ' — {}')}"] if now[1] == "once" else []),
             f"Hub-wide default: {store.get_global() or 'none'}",
             "Presets:", *rows,
             f"Add your own as {pp.presets_dir()}/<name>.md. {usage}",
@@ -998,25 +1460,76 @@ def _personality(ctx: CommandContext) -> str:
         if refusal:
             return refusal
         store.set_global(preset.name)
-        return (f"Hub-wide default personality is now {preset.name}; a conversation's own choice "
-                f"still wins. {untouched}")
+        return (f"Hub-wide default personality is now {preset.name}; a conversation's own choice, "
+                f"or its channel's, still wins. {untouched}")
     if not session:
         return "There is no conversation here to set a personality for."
+    if once:
+        return _personality_once(session, wanted, usage)
     if wanted in (pp.NONE, "off"):
         store.set_session(session, pp.NONE)
-        return f"This conversation now runs on the plain SOUL, with no personality overlay. {untouched}"
+        return (f"This conversation now runs on the plain SOUL, with no personality overlay. {untouched}"
+                + _personality_still_next(session))
     if wanted in (pp.DEFAULT, "reset"):
         store.set_session(session, None)
-        fallback = store.get_global()
-        return (f"This conversation's personality choice is cleared; it follows the hub-wide default "
-                f"({fallback or 'none'}). {untouched}")
+        follows = _personality_label(*_personality_here(ctx, session, once=False), " ({})")
+        return (f"This conversation's personality choice is cleared; it follows {follows}. {untouched}"
+                + _personality_still_next(session))
     preset = pp.resolve(wanted)
     refusal = _personality_refusal(preset, wanted, usage)
     if refusal:
         return refusal
     store.set_session(session, preset.name)
     return (f"Personality for this conversation is now {preset.name} ({preset.source}) — from the next "
-            f"reply. /personality none drops it. {untouched}")
+            f"reply. /personality none drops it. {untouched}" + _personality_still_next(session))
+
+
+_PERSONALITY_SOURCES = {"once": "for your next message only", "session": "this conversation's choice",
+                        "channel": "set for this channel", "global": "the hub-wide default"}
+
+
+def _personality_here(ctx: CommandContext, session, *, once: bool = True) -> tuple[str | None, str]:
+    """H076 — the preset the next message here runs with and who chose it, resolved as its
+    turn will. Without *once*: the message after that one."""
+    from . import session_runtime
+    from .cognition import personality_presets as pp
+
+    with session_runtime.peek(ctx.orch, channel=ctx.principal.channel, chat=ctx.principal.chat,
+                              thread=ctx.principal.thread, session=session, once=once):
+        return pp.in_force(session)
+
+
+def _personality_label(name: str | None, source: str, by: str) -> str:
+    from .cognition import personality_presets as pp
+
+    who, problem = _PERSONALITY_SOURCES.get(source, ""), pp.not_applied(name) if name else ""
+    return (name or "none (plain SOUL)") + (f" (not applied: {problem})" if problem else "") + (by.format(who) if who else "")
+
+
+def _personality_still_next(session) -> str:
+    from .session_runtime import default_store
+
+    once = default_store().get("once", session).get("personality")
+    return f" Your next message still runs with {once}, set with --once." if once else ""
+
+
+def _personality_once(session, wanted: str, usage: str) -> str:
+    """H076 — a preset for the owner's next message only; the conversation's own is kept."""
+    from .cognition import personality_presets as pp
+    from .session_runtime import RuntimeChoiceError, default_store
+
+    name = pp.NONE if wanted in (pp.NONE, "off") else wanted
+    if name != pp.NONE:
+        preset = pp.resolve(wanted)
+        refusal = _personality_refusal(preset, wanted, usage)
+        if refusal:
+            return refusal
+        name = preset.name
+    try:
+        default_store().update("once", session, personality=name)
+    except (OSError, RuntimeChoiceError) as exc:
+        return str(exc) if isinstance(exc, RuntimeChoiceError) else "The choice could not be saved; nothing changed."
+    return f"Your next message runs with personality {name}; after it this conversation is as it was."
 
 
 def _personality_refusal(preset, wanted: str, usage: str) -> str:
@@ -1031,8 +1544,9 @@ def _personality_refusal(preset, wanted: str, usage: str) -> str:
 def _bundles(ctx: CommandContext) -> str:
     """H026 — Hermes' ``/bundles``: the skill bundles, and how each is loaded into a turn."""
     from .skills import bundles
+    from .skills.project_skills import turn_view
 
-    loader = getattr(ctx.orch, "skills", None)
+    loader = turn_view(getattr(ctx.orch, "skills", None))
     try:
         return bundles.list_reply((getattr(loader, "skills", None) or {}).values())
     except OSError:
@@ -1091,6 +1605,10 @@ async def _approvals(ctx: CommandContext) -> str:
         return (f"{tasks} recalled by off {verb} waiting in your inbox"
                 + ("; they do not resume by themselves." if still else "."))
 
+    if words and words[0].lower() == "expire":
+        from .approval_commands import expire_command
+
+        return await expire_command(ctx, words[1:])
     if not words:
         lines = [f"Approval mode: {current} — {approval_mode.meaning(current)}."]
         overrides = approval_mode.agent_modes(ctx.orch)
@@ -1098,11 +1616,23 @@ async def _approvals(ctx: CommandContext) -> str:
             listed = ", ".join(f"{agent}: {mode}" for agent, mode in sorted(overrides.items()))
             lines.append(f"Per-agent overrides: {listed}."
                          + (" None applies while the global mode is off." if current == "off" else ""))
+        floor = approval_mode.floor_text(ctx.orch)
+        if floor:
+            lines.append(floor[0].upper() + floor[1:] + ".")
+        rooms = approval_mode.room_modes(ctx.orch)
+        if rooms:
+            lines.append("Rooms that ask more: " + ", ".join(f"{room}: {mode}" for room, mode in sorted(rooms.items())) + ".")
         looser = _looser_note(approval_mode, ctx.orch, still=False)
         if looser:
             lines.append(looser)
         if recalled(False):
             lines.append(recalled(False))
+        from .autonomy.approval_contract import expiry_minutes, span
+
+        limit = expiry_minutes(ctx.orch)
+        if limit:
+            lines.append(f"New requests expire unanswered after {span(limit * 60)} and then do not run "
+                         "(/approvals expire).")
         lines.append("No position turns approvals off: the kernel's owner-approval floor asks "
                      f"in every mode. {usage}")
         return "\n".join(lines)
@@ -1142,7 +1672,7 @@ async def _approvals(ctx: CommandContext) -> str:
     return "\n".join(lines)
 
 
-_MEMORY_USAGE = "Usage: /memory pending | approve <id|all> | reject <id|all> | approval [on|off]"
+_MEMORY_USAGE = "Usage: /memory pending | approve <id|all> | reject <id|all> [reason] | approval [on|off]"
 
 
 def _memory_age(seconds) -> str:
@@ -1155,7 +1685,25 @@ def _memory_age(seconds) -> str:
     return f"{int(seconds // 86400)} d"
 
 
+def _import_waits(proposal: dict) -> str:
+    """Why an approved imported fact is not in memory and is asked about again, or ""."""
+    if not proposal.get("imported"):
+        return ""
+    outcome = str(proposal["operations"][0].get("outcome") or "")
+    return {"memory_off": "memory is off", "refused": "the agent notes are full"}.get(outcome, "")
+
+
 async def _memory(ctx: CommandContext) -> str:
+    """``/memory``, and whether its answer shows words of a held write (H443)."""
+    shown: list[str] = []
+    reply = await _memory_reply(ctx, shown)
+    if shown:
+        note_outside_words()
+        return reply
+    return HubWords(reply)
+
+
+async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
     """H443 — Hermes' ``/memory pending | approve | reject | approval``: the memory writes the
     post-turn review (or a /refine) holds for the owner. Owner-only and DM-only: a group
     never reads or decides the owner's held facts, and a non-owner is refused here as well
@@ -1166,6 +1714,7 @@ async def _memory(ctx: CommandContext) -> str:
     import asyncio
 
     from .action_origin import OPERATOR_TURN_CHANNELS
+    from .learning import imported_memory
     from .learning import memory_proposals as mp
     from .learning.review_policy import STAGE_REASONS
 
@@ -1182,7 +1731,9 @@ async def _memory(ctx: CommandContext) -> str:
         if len(words) == 1:
             on = await asyncio.to_thread(mp.write_approval_required)
             return (f"Memory write approval is {'on' if on else 'off'}. It covers post-turn review, "
-                    "/refine, the model's memory tool and remember requests from the API or MCP. "
+                    "/refine, the nightly reflection, the model's memory tool, remember requests from the "
+                    "API or MCP, graph edits, consolidation, folder and Drive indexing, new message exports, "
+                    "notes saved into the vault, situation awareness and the names a turn mentions. "
                     "Untrusted background proposals still need review when this is off.")
         wanted = {"on": True, "off": False}.get(words[1].lower()) if len(words) == 2 else None
         if wanted is None:
@@ -1222,27 +1773,57 @@ async def _memory(ctx: CommandContext) -> str:
                              "Read the exact changes in Long-Term Memory before approving this ID.")
                 if local:
                     import json
+                    shown.append(rec["id"])
                     for op in mp.public(rec)["operations"]:
                         lines.append("    " + json.dumps(op, ensure_ascii=True))
                 continue
             why = STAGE_REASONS.get(str(rec.get("reason")), str(rec.get("reason") or "held"))
-            lines.append(f"- {rec['id']}: {len(ops)} fact(s), {why}"
+            lines.append(f"- {rec['id']}: {len(ops)} write(s), {why}"
                          + (" [approved, retrying]" if rec.get("status") == mp.STATUS_APPLYING else ""))
+            if rec.get("imported"):
+                if not local:
+                    lines.append("    Read it and the file it came from in Long-Term Memory before approving this ID.")
+                    continue
+                shown.append(rec["id"])
+                lines.append(f"    {mp.TARGET_LABELS['memory']}: \u201c{' '.join(op['text'] for op in ops)}\u201d")
+                lines += [f"    from {item['source']}: {item['file']}" for item in mp.public(rec)["imported"]]
+                continue
             if local or rec.get("session_id") == current:
+                shown.append(rec["id"])
                 for op in ops[:12]:
                     text = " ".join(str(op.get("text") or "").split())
                     lines.append(f"    {mp.TARGET_LABELS.get(op.get('target'), op.get('target'))}: "
                                  f"\u201c{text[:80]}{'\u2026' if len(text) > 80 else ''}\u201d")
+                if len(ops) > 12:
+                    lines.append(f"    \u2026 and {len(ops) - 12} more; read them all in Long-Term Memory.")
         if len(waiting) > 20:
             lines.append(f"\u2026 and {len(waiting) - 20} more (Long-Term Memory in the HUD lists them all).")
         if stats.get("dropped_at_cap"):
-            lines.append(f"{stats['dropped_at_cap']} held write(s) were not kept because "
-                         f"{stats.get('max_pending')} were already waiting.")
+            lines.append(f"{stats['dropped_at_cap']} held write(s) were not kept because the waiting "
+                         "list was full.")
+        if store.imports.get("error"):
+            lines.append("What `nerva import` queued could not be read now (imports/imports.db in this profile's "
+                         "data folder); none of it is in memory.")
+        elif store.imports.get("waiting"):
+            lines.append(f"{store.imports['waiting']} more imported fact(s) wait; they are listed as you decide these.")
         if waiting:
-            lines.append("Decide with /memory approve <id|all> or /memory reject <id|all>.")
-        return "\n".join(lines)
-    if sub in ("approve", "reject") and len(words) == 2:
+            lines.append("Decide with /memory approve <id|all> or /memory reject <id|all> [reason].")
+        if shown:
+            lines.append("This conversation now holds the text above, so what Nerva would save from it waits for "
+                         "you too. A new conversation (/new) does not.")
+        from .approval_commands import literal
+
+        return literal(ctx, "\n".join(lines))
+    if (sub == "approve" and len(words) == 2) or (sub == "reject" and len(words) >= 2):
+        from .approval_commands import responder_for
+        from .autonomy.decision_reasons import normalize_reason, responder_scope
+
         approved = sub == "approve"
+        try:
+            # H065: why, kept on the held write's card with who said it.
+            why_not = normalize_reason(" ".join(words[2:]) or None)
+        except ValueError as exc:
+            return f"Nothing changed: {exc}."
         target = words[1]
         chosen = [rec["id"] for rec in waiting if rec.get("status") == mp.STATUS_PENDING] if target == "all" \
             else [target]
@@ -1253,14 +1834,18 @@ async def _memory(ctx: CommandContext) -> str:
             return "Held memory writes cannot be decided on this hub; nothing changed."
         by = f"{ctx.principal.channel}:{ctx.principal.sender or 'owner'}"
         lines = []
-        individual = {rec["id"] for rec in waiting if rec.get("origin") in mp.DIRECT}
+        individual = {rec["id"]: "direct writes individually" for rec in waiting if rec.get("origin") in mp.DIRECT}
+        individual |= {rec["id"]: "imported facts one by one" for rec in waiting
+                       if rec.get("origin") == imported_memory.ORIGIN}
         for pid in chosen[:mp.MAX_PENDING]:
             if approved and target == "all" and pid in individual:
-                lines.append(f"- {pid}: still pending. Review and approve direct writes individually.")
+                lines.append(f"- {pid}: still pending. Review and approve {individual[pid]}.")
                 continue
             if not ctx.principal.admin:          # the owner, re-checked at the write
                 return "Only the owner can decide held memory writes."
-            result = await decide(pid, approved, by=by)
+            with responder_scope(responder_for(ctx.principal)):
+                result = await (decide(pid, approved, by=by, reason=why_not) if why_not
+                                else decide(pid, approved, by=by))
             reason = str(result.get("reason") or "")
             if reason == "unknown_proposal":
                 lines.append(f"- {pid}: no such held write")
@@ -1271,10 +1856,15 @@ async def _memory(ctx: CommandContext) -> str:
                 if proposal.get("origin") in mp.DIRECT:
                     outcome = proposal["operations"][0].get("outcome", "unknown")
                     lines.append(f"- {pid}: {outcome}. Check Long-Term Memory before trying again.")
+                elif why := _import_waits(proposal):
+                    lines.append(f"- {pid}: approved, nothing written ({why}); it still waits for you "
+                                 "under a new ID (/memory pending)")
                 else:
                     lines.append(f"- {pid}: approved, nothing written (memory is off, or every fact was refused)")
             elif not approved and result.get("status") == mp.STATUS_REJECTED:
                 lines.append(f"- {pid}: rejected, nothing written")
+            elif reason == "superseded":
+                lines.append(f"- {pid}: not decided, {result.get('error')}")
             elif reason == "apply_incomplete":
                 lines.append(f"- {pid}: approved, not written yet (a memory file was busy); it is retried")
             elif reason.startswith("not_pending:"):
@@ -1291,6 +1881,11 @@ async def _memory(ctx: CommandContext) -> str:
 
 
 def build_default_registry() -> CommandRegistry:
+    from agents.core.session_verbs import USAGE as session_verbs_usage
+
+    from .agent_commands import agents_command
+    from .blueprint_commands import blueprint_command, suggestions_command
+    from .channel_directory_commands import channels_command, sethome_command
     from .checkpoint_commands import checkpoint_command
     from .diagnostic_commands import debug_command
     from .diff_commands import diff_command
@@ -1298,13 +1893,19 @@ def build_default_registry() -> CommandRegistry:
     from .goal_commands import goal_command, subgoal_command
     from .heartbeat_commands import heartbeat_command
     from .identity_commands import profile_command, version_command
+    from .learn_command import LEARN_USAGE, learn_command
     from .maintenance_commands import reload_mcp, reload_skills
+    from .moa_commands import MOA_USAGE, moa_command
     from .plan_commands import plan_command
     from .platform_commands import platform_command
+    from .process_commands import processes_command
     from .restart_command import restart_command
     from .review_command import review_command
+    from .runtime_commands import MODEL_USAGE, REASONING_USAGE, model_command, reasoning_command
     from .session_background import command as background_command
+    from .session_commands import insights_command
     from .session_loops import loop_command
+    from .session_save import save_command
     from .update_commands import update_command
     from .verify.command import verify_command
     from .worktree_commands import delegations_command, worktree_command
@@ -1315,35 +1916,74 @@ def build_default_registry() -> CommandRegistry:
                                    usage="[page]"))
     registry.register(SlashCommand("whoami", "your platform, scope, sender id, tier and the commands you can run",
                                    _whoami))
-    registry.register(SlashCommand("status", "backend, agents, autonomy mode, e-stop", _status))
+    registry.register(SlashCommand("status", "backend, agents, autonomy mode, e-stop and this conversation", _session_status))
     registry.register(SlashCommand("approvals", "show or set how much runs without asking (the approval mode)",
-                                   _approvals, tier=ADMIN, usage="[auto|ask|off]"))
-    registry.register(SlashCommand("sessions", "the five most recent sessions", _sessions))
-    registry.register(SlashCommand("title", "show or rename this conversation", _title,
+                                   _approvals, tier=ADMIN, usage="[auto|ask|off] | expire [30m|off]", literal=True))
+    from .approval_commands import approve_command, deny_command
+
+    registry.register(SlashCommand("approve", "list requests waiting for you, or read and approve one exactly",
+                                   approve_command, tier=ADMIN, usage="[id] [code]", literal=True))
+    registry.register(SlashCommand("deny", "refuse waiting requests; the reason goes back to what asked",
+                                   deny_command, tier=ADMIN, usage="<id|all> [reason]", requires_args=True, literal=True))
+    registry.register(SlashCommand("sessions", "the five most recent sessions, and this one; find, pin and archive others",
+                                   _list_sessions, usage=session_verbs_usage))
+    registry.register(SlashCommand("title", "show or rename this conversation", _rename,
                                    tier=ADMIN, usage="[new name]"))
-    registry.register(SlashCommand("new", "start a fresh conversation and save this one", _session_change, tier=ADMIN))
-    registry.register(SlashCommand("reset", "same as /new", _session_change, tier=ADMIN))
-    registry.register(SlashCommand("undo", "remove the last exchange while preserving history", _session_change, tier=ADMIN))
+    registry.register(SlashCommand("new", "start a fresh conversation and save this one", _session_change,
+                                   tier=ADMIN, usage="[title]"))
+    registry.register(SlashCommand("reset", "same as /new", _session_change, tier=ADMIN, usage="[title]"))
+    registry.register(SlashCommand("topic", "this chat topic's own conversation; /topic new starts another here",
+                                   _topic, tier=ADMIN, usage="[new [title]]"))
+    registry.register(SlashCommand("undo", "remove the last exchanges while preserving history", _session_change,
+                                   tier=ADMIN, usage="[N]"))
+    registry.register(SlashCommand("retry", "send your last message again for a new reply", _session_change,
+                                   tier=ADMIN))
+    registry.register(SlashCommand("branch", "copy this conversation into a new one and switch to it", _session_change,
+                                   tier=ADMIN, usage="[--through N] [title]"))
+    registry.register(SlashCommand("open", "switch to a saved conversation", _session_change, tier=ADMIN,
+                                   usage="<title or ID>", requires_args=True))
+    registry.register(SlashCommand("save", "save this conversation as a file, attached here when the chat takes files",
+                                   save_command, tier=ADMIN))
+    registry.register(SlashCommand("insights", "recent conversations, messages, tokens and models in total",
+                                   insights_command, tier=ADMIN, usage="[days]"))
     registry.register(SlashCommand("recap", "this conversation's last exchanges, with no model call", _recap, usage="[exchanges]"))
     registry.register(SlashCommand("btw", "ask a side question about this conversation; nothing is added to it",
                                    _btw, usage="<question>"))
     registry.register(SlashCommand("steer", "send mid-turn guidance to a running turn in this conversation",
                                    _steer, tier=ADMIN, usage="<instruction>"))
-    registry.register(SlashCommand("usage", "cloud provider quota left, and any 429 hold", _usage, tier=ADMIN))
+    registry.register(SlashCommand("usage", "cloud provider quota left, any 429 hold, and what this conversation used", _usage, tier=ADMIN))
     registry.register(SlashCommand("pause", "engage the emergency stop", _pause, tier=ADMIN, usage="[reason|off]"))
-    registry.register(SlashCommand("stop", "engage the emergency stop; in-flight work still finishes", _pause,
+    registry.register(SlashCommand("stop", "engage the emergency stop and stop the reply being written in this chat", _pause,
                                    tier=ADMIN, usage="[reason]"))
-    registry.register(SlashCommand("resume", "lift the emergency stop", _resume, tier=ADMIN))
+    registry.register(SlashCommand("queue", "messages that wait unsent in this chat; send or drop one", _queue,
+                                   tier=ADMIN, usage="[send N|drop N|hold <message>|resume]", literal=True))
+    registry.register(SlashCommand("resume", "lift the emergency stop", _resume_hub, tier=ADMIN))
     registry.register(SlashCommand("restart", "request a human-approved hub restart", restart_command,
                                    tier=ADMIN))
     registry.register(SlashCommand("jobs", "your scheduled jobs and whether the scheduler is alive", _jobs))
     registry.register(SlashCommand("remind", "arm a reminder: /remind <when> | <message>", _remind, tier=ADMIN, usage="<when> | <message>"))
+    registry.register(SlashCommand("blueprint", "schedule a ready-made automation; a name alone asks for each value",
+                                   blueprint_command, tier=ADMIN, usage="[<name> [field=value …] | set <field> <value> | done | cancel]"))
+    registry.register(SlashCommand("suggestions", "automations Nerva suggests or an agent proposed; accept or dismiss each",
+                                   suggestions_command, tier=ADMIN, usage="[accept <name> | dismiss <name>]",
+                                   literal=True))
     registry.register(SlashCommand("voice", "spoken replies in this chat: off, voice-for-voice, or always", _voice, usage="[off|voice|always]"))
+    registry.register(SlashCommand("verbose", "what a long turn shows in this chat: quiet, tools, or log", _verbose,
+                                   tier=ADMIN, usage="[quiet|tools|log|default]"))
     registry.register(SlashCommand("personality", "switch this conversation's personality preset", _personality,
-                                   tier=ADMIN, usage="[<name>|none|default|global <name|none>]"))
+                                   tier=ADMIN, usage="[<name>|none [--once]|default|global <name|none>]"))
+    registry.register(SlashCommand("model", "show or choose the model that answers here", model_command,
+                                   tier=ADMIN, usage=MODEL_USAGE))
+    registry.register(SlashCommand("moa", "ask several models one question; one of them writes the answer",
+                                   moa_command, tier=ADMIN, usage=MOA_USAGE))
+    registry.register(SlashCommand("reasoning", "how hard the model thinks here, and whether you see it",
+                                   reasoning_command, tier=ADMIN, usage=REASONING_USAGE))
+    registry.register(SlashCommand("learn", "draft a skill from this conversation, for you to edit and approve",
+                                   learn_command, tier=ADMIN, usage=LEARN_USAGE, literal=True))
     registry.register(SlashCommand("refine", "review this conversation now for memories and skill changes", _refine, tier=ADMIN, usage="[focus]"))
     registry.register(SlashCommand("memory", "memory writes waiting for your approval: pending, approve, reject, approval",
-                                   _memory, tier=ADMIN, usage="pending | approve <id|all> | reject <id|all> | approval [on|off]"))
+                                   _memory, tier=ADMIN, usage="pending | approve <id|all> | reject <id|all> [reason] | approval [on|off]",
+                                   literal=True))
     registry.register(SlashCommand("bundles", "your skill bundles, and how to load one into a turn", _bundles,
                                    tier=ADMIN))
     registry.register(SlashCommand("bundle", "load every skill of a bundle into this turn (/<bundle> works too)",
@@ -1391,18 +2031,26 @@ def build_default_registry() -> CommandRegistry:
                                    usage="[interval] <prompt> [--times N] [--until <cond>] | status | pause | resume | stop"))
     registry.register(SlashCommand("proactive", "same as /loop", loop_command, tier=ADMIN,
                                    usage="[interval] <prompt> | status | pause | resume | stop"))
-    registry.register(SlashCommand("bg", "run a local turn in the background in desktop Chat",
+    registry.register(SlashCommand("bg", "run a local turn in the background and get its reply here",
                                    background_command, tier=ADMIN, usage="<instruction> | status | cancel"))
+    registry.register(SlashCommand("agents", "what is running now: background tasks, sub-agents, jobs, approved work",
+                                   agents_command, tier=ADMIN, usage="[stop <id>]"))
+    registry.register(SlashCommand("processes", "programs an approved command left running in the background: read, stop or restart one",
+                                   processes_command, tier=ADMIN, usage="[show|stop|restart <id>]"))
     registry.register(SlashCommand("heartbeat", "repeat a bounded prompt in this conversation",
                                    heartbeat_command, tier=ADMIN, aliases=("hb",),
                                    usage="every <interval> <prompt> [--times N] | status | pause | resume | clear"))
+    registry.register(SlashCommand("sethome", "make this chat the home for Nerva's own Telegram messages",
+                                   sethome_command, tier=ADMIN, usage="[off]"))
+    registry.register(SlashCommand("channels", "name this chat so sends and jobs can deliver to it, or list the names",
+                                   channels_command, tier=ADMIN, usage="[list] | name <name> | forget <name>"))
     registry.register(SlashCommand("context", "what fills the model's window in this conversation",
                                    _context_meter, tier=ADMIN, usage="[all]"))
-    registry.register(SlashCommand("compress", "what compaction does to this conversation now (it changes nothing)",
-                                   _context_meter, tier=ADMIN))
+    registry.register(SlashCommand("compress", "summarise the older messages and keep the last ones; the full conversation stays saved",
+                                   _compress, tier=ADMIN, usage="[--preview] [--keep N]"))
     registry.register(SlashCommand("verify", "detect, save and run a project's test/build recipe; its evidence",
                                    verify_command, tier=ADMIN,
-                                   usage="[status|detect|save|run [phases]|ledger] [path] | on-stop on|off | coding auto|on|off"))
+                                   usage="[status|detect|save|run [phases]|start|stop|ledger] [path] | on-stop on|off | coding auto|on|off"))
     # G18 — worktrees (H474), the read-only reviewer (H404), durable delegation results (H401).
     registry.register(SlashCommand("worktree", "work in a git worktree of your own; list or reclaim the project's trees",
                                    worktree_command, tier=ADMIN,
@@ -1552,8 +2200,11 @@ async def _skin_command(ctx: CommandContext) -> str:
 
 
 async def _session_change(ctx: CommandContext) -> str:
+    """A conversation change is made before the turn begins, by the door it came through;
+    this answers where that did not happen."""
     change = getattr(ctx.orch, "_direct_session_command", None)
     if change is None:
         return "Conversation change unavailable; nothing was applied."
-    result = await change(f"/{ctx.name}", ctx.principal.channel, None)
+    result = await change(f"/{ctx.name} {ctx.args}".strip(), ctx.principal.channel,
+                          getattr(ctx.orch, "session_id", None))
     return result or "Conversation change unavailable; nothing was applied."

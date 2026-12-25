@@ -6,14 +6,17 @@
    tier where images go first, the hard tier where older text is summarised), so the bar and
    the tier names here are the compressor's own, never a second estimate. Every figure is an
    estimate from the runtime's token estimator and the panel says so; when the provider
-   measured the last request (H673) that number is shown beside it.
+   measured the last request (H673) that number is shown beside it. `capacity` says where the
+   window itself comes from; a size the provider did not report carries the word "estimated".
 
    The categories (system, tools, skills, memory, history, attachments) add up to `used`;
-   `free` is the rest of the window. Read-only: nothing here compacts or changes the
-   conversation — /compress in the chat reports what the next turn's compaction will do. */
+   `free` is the rest of the window. `last_compaction` (H390) is the newest one the audit log has
+   for this conversation, with the hub's own words and whether its row is still as written. Read-only: nothing here compacts or changes the
+   conversation: /compress in the chat does, and /compress --preview says what the next turn does by itself. */
 import React, { useState } from 'react';
 import { useApi, arr, mono, note, asLive, Card, State, Row, Tag, inpS } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { showDateTime } from '../clock';
 
 /* Categories are told apart by hue (with a legend). `system` takes the info role: Classic
    resolves it to --accent-light as before, while a Nerva theme maps --accent-light to its
@@ -33,6 +36,14 @@ const TIER_TEXT: Record<string, string> = {
   images: 'above the soft tier — older images are dropped first',
   summarize: 'above the hard tier — older text is summarised (first and latest turns kept)',
 };
+
+function tierText(meter: any): string {
+  const engine = meter.engine;
+  if (meter.compaction_tier === 'summarize' && engine && engine.name !== 'summary') {
+    return `above the hard tier — older messages ${engine.does} (first and latest turns kept)`;
+  }
+  return TIER_TEXT[meter.compaction_tier] || '';
+}
 
 export function MeterBar({ meter }: { meter: any }) {
   const window = Number(meter?.window) || 0;
@@ -71,6 +82,12 @@ export function ContextMeterPanel() {
           <div style={{ ...note, margin: '6px 0' }}>
             {Number(meter.used).toLocaleString()} of {Number(meter.window).toLocaleString()} tokens ({meter.percent}%) · model {meter.model || 'default'}
           </div>
+          {meter.capacity ? (
+            <div style={{ fontSize: 'var(--n-fs-label)', margin: '0 0 6px' }} data-testid="capacity">
+              The model reads {Number(meter.capacity.tokens).toLocaleString()} tokens at once{' '}
+              {meter.capacity.estimated ? <Tag>estimated</Tag> : null} {String(meter.capacity.words || '').replace(/^estimated: /, '')}
+            </div>
+          ) : null}
           <MeterBar meter={meter} />
           {arr(meter, 'categories').map((c: any) => (
             <Row key={c.name}>
@@ -85,8 +102,21 @@ export function ContextMeterPanel() {
             <span style={{ ...mono, marginLeft: 'auto' }}>{Number(meter.free).toLocaleString()}</span>
           </Row>
           <div style={{ fontSize: 'var(--n-fs-label)', marginTop: 6 }} data-testid="tier">
-            Compaction tier <Tag>{meter.compaction_tier}</Tag> {TIER_TEXT[meter.compaction_tier] || ''}
+            Compaction tier <Tag>{meter.compaction_tier}</Tag> {tierText(meter)}
           </div>
+          {meter.engine ? (
+            <div style={{ fontSize: 'var(--n-fs-label)', marginTop: 4 }} data-testid="engine">
+              Context engine <Tag>{meter.engine.name}</Tag> {meter.engine.on
+                ? `older messages ${meter.engine.does}`
+                : 'waits: Compress long context is off in Settings, Memory'}
+            </div>
+          ) : null}
+          {meter.last_compaction ? (
+            <div style={{ fontSize: 'var(--n-fs-label)', marginTop: 4 }} data-testid="last-compaction">
+              Last compaction {showDateTime(Number(meter.last_compaction.at) * 1000)}: {meter.last_compaction.words}
+              {meter.last_compaction.verified ? null : <Tag c="var(--red)">not verified</Tag>}
+            </div>
+          ) : null}
           {meter.measured ? (
             <div style={{ fontSize: 'var(--n-fs-label)', color: 'var(--ink-2)' }}>The provider measured the last request at {Number(meter.measured).toLocaleString()} tokens.</div>
           ) : null}

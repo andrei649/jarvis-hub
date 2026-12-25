@@ -10,9 +10,14 @@
    than implying Nerva remembers the owner's cards. It is deliberately NOT a "paste your
    cards JSON" box: the request bodies are composed from real panel state the operator
    built card by card, and the two human inputs — what to learn, and how well he just
-   recalled a card — are irreducibly human. Nothing in this repo produces either.
+   recalled a card — are irreducibly human. A card made from a fact is the owner's own
+   sentence with its answer blanked, and a typed answer is graded by spelling alone, so the
+   0–5 buttons can always replace that grade. The deck moves to another browser as a file
+   the owner exports and imports; the file never goes through the hub.
 
-   Three POSTs, all user-tier (Depends(user_guard)), all via act(...) with an onErr:
+   Five POSTs, all user-tier (Depends(user_guard)), all via act(...) with an onErr:
+     /api/coach/card        — blank the answer in one supplied fact → question + answer
+     /api/coach/answer      — grade a typed answer 0–5 and apply it as a review
      /api/coach/session     — pick today's due + new cards out of the deck
      /api/coach/review      — grade one card; SM-2 → next interval / ease / due_day
      /api/coach/curriculum  — order topics by prereqs, split into sessions
@@ -36,13 +41,15 @@
        or an unschedulable prereq loop into a clean-looking plan.
      * The LIVE chip only appears once a POST has actually returned a payload that is
        still on screen. Locally computed deck state is not backend data. */
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { arr, mono, note, asLive, Card, Row, Tag, act, inpS, Json } from '../panel-kit';
 import { IDENT, LABEL } from '../theme/type';
 
 type CoachCard = {
   id: string;
   label?: string;
+  question?: string;
+  answer?: string;
   repetitions?: number;
   interval?: number;
   ease?: number;
@@ -71,8 +78,70 @@ const loadDeck = (): CoachCard[] => {
     return Array.isArray(v) ? v.filter((c) => c && typeof c.id === 'string' && c.id) : [];
   } catch { return []; }
 };
-const saveDeck = (d: CoachCard[]) => {
-  try { localStorage.setItem(DECK_KEY, JSON.stringify(d)); } catch { /* private mode / quota */ }
+const saveDeck = (d: CoachCard[]): boolean => {
+  try { localStorage.setItem(DECK_KEY, JSON.stringify(d)); return true; } catch { return false; /* private mode / quota */ }
+};
+
+/* `due_day` is a UTC day index; the date beside it is what the owner can compare. */
+const dayDate = (d: number): string => {
+  const at = new Date(d * DAY_MS);
+  return Number.isNaN(at.getTime()) ? '' : at.toISOString().slice(0, 10);
+};
+const dueText = (d: number) => [`due_day ${d}`, dayDate(d)].filter(Boolean).join(' · ');
+
+/* ── the deck file ── every field of every card, the schedule included: `due_day` is an
+   absolute day, so the next due date is the same in the browser that imports it. */
+const DECK_FORMAT = 'nerva-coach-deck';
+const DECK_CAP = 5000;                       // SessionBody.cards, max_length
+const deckFileText = (cards: CoachCard[]) =>
+  JSON.stringify({ format: DECK_FORMAT, version: 1, cards }, null, 2);
+
+const isCount = (v: any) => Number.isSafeInteger(v) && v >= 0;
+const cardFault = (c: any): string => {
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return 'is not a card';
+  if (typeof c.id !== 'string' || !c.id.trim()) return 'has no id';
+  for (const k of ['label', 'question', 'answer']) {
+    if (c[k] != null && typeof c[k] !== 'string') return `has a ${k} that is not text`;
+  }
+  for (const k of ['repetitions', 'interval', 'due_day']) {
+    if (c[k] != null && !isCount(c[k])) return `has a ${k} that is not a whole number`;
+  }
+  if (c.ease != null && !(Number.isFinite(c.ease) && c.ease > 0)) return 'has an ease that is not a number';
+  return '';
+};
+/** The cards of an exported deck file; throws with the reason, and then nothing is imported. */
+const readDeckFile = (text: string): CoachCard[] => {
+  let file: any;
+  try { file = JSON.parse(text); } catch { throw new Error('the file is not a deck: it is not valid JSON'); }
+  if (!file || file.format !== DECK_FORMAT || !Array.isArray(file.cards)) {
+    throw new Error('the file is not a deck exported from this panel');
+  }
+  if (file.version !== 1) throw new Error(`the deck file is version ${String(file.version)}; this panel reads version 1`);
+  const seen = new Set<string>();
+  file.cards.forEach((c: any, i: number) => {
+    const fault = cardFault(c) || (seen.has(c.id) ? `repeats the id "${c.id}"` : '');
+    if (fault) throw new Error(`card ${i + 1} ${fault}`);
+    seen.add(c.id);
+  });
+  return file.cards;
+};
+
+/* The day a card was last reviewed, -1 when it never was: due_day = that day + interval. */
+const reviewedOn = (c: CoachCard) => (c.due_day == null ? -1 : c.due_day - (c.interval || 0));
+/** The deck with the file's cards in it; of a card in both, the one reviewed later stays. */
+const mergeDecks = (here: CoachCard[], file: CoachCard[]) => {
+  const incoming = new Map(file.map((c) => [c.id, c]));
+  let replaced = 0;
+  let kept = 0;
+  const cards = here.map((c) => {
+    const other = incoming.get(c.id);
+    if (!other) return c;
+    incoming.delete(c.id);
+    if (reviewedOn(other) > reviewedOn(c)) { replaced += 1; return other; }
+    kept += 1;
+    return c;
+  });
+  return { cards: [...cards, ...incoming.values()], added: incoming.size, replaced, kept };
 };
 
 /* The backend's own words, never ours. apiPost's failMutation (api/client.ts) attaches
@@ -129,6 +198,9 @@ export function CoachPanel() {
   const [deck, setDeck] = useState<CoachCard[]>(() => loadDeck());
   useEffect(() => { saveDeck(deck); }, [deck]);
 
+  const deckNow = useRef(deck);
+  deckNow.current = deck;
+
   const [busy, setBusy] = useState<string>('');
 
   // ── 1 · deck editor (browser-local) ──────────────────────────────
@@ -136,6 +208,8 @@ export function CoachPanel() {
   const [newId, setNewId] = useState('');
   const [idTouched, setIdTouched] = useState(false);
   const [deckMsg, setDeckMsg] = useState<string>('');
+  const [fact, setFact] = useState('');
+  const [factAnswer, setFactAnswer] = useState('');
 
   // ── 2 · today's session ──────────────────────────────────────────
   const [newLimit, setNewLimit] = useState('20');
@@ -147,6 +221,11 @@ export function CoachPanel() {
   const [selId, setSelId] = useState('');
   const [reviewRes, setReviewRes] = useState<any>(null);
   const [reviewErr, setReviewErr] = useState<string>('');
+  const [typed, setTyped] = useState('');
+  /* The last typed answer, with the card as it was before: a grade given by hand replaces
+     that review instead of adding a second one. Another pick starts afresh. */
+  const [answered, setAnswered] = useState<{ before: CoachCard; res: any } | null>(null);
+  useEffect(() => { setTyped(''); setAnswered(null); }, [selId]);
 
   // ── 4 · curriculum ───────────────────────────────────────────────
   const [topics, setTopics] = useState<TopicRow[]>([]);
@@ -168,6 +247,7 @@ export function CoachPanel() {
   const gradable = Array.from(new Set(sessionRes ? sessionIds : deck.map((c) => c.id)))
     .filter((id) => deck.some((c) => c.id === id));
   const selected = deck.find((c) => c.id === selId) || null;
+  const checked = selected && answered && answered.before.id === selected.id ? answered : null;
 
   useEffect(() => {
     if (!sessionRes) return;
@@ -197,7 +277,7 @@ export function CoachPanel() {
         + 'the deck by id, and two cards sharing one id could not be told apart');
       return;
     }
-    if (deck.length >= 5000) {
+    if (deck.length >= DECK_CAP) {
       setDeckMsg('not added · the deck is at the route cap (SessionBody.cards, '
         + 'max_length=5000) — remove a card first');
       return;
@@ -209,7 +289,56 @@ export function CoachPanel() {
 
   const dropCard = (id: string) => {
     setDeck(deck.filter((c) => c.id !== id));
+    setAnswered(null);
     setDeckMsg(`removed · ${id}`);
+  };
+
+  // ── POST /api/coach/card ─────────────────────────────────────────
+  const makeCard = () => {
+    if (!fact.trim()) { setDeckMsg('not added · type a fact first'); return; }
+    if (deck.length >= DECK_CAP) { setDeckMsg(`not added · the deck holds ${DECK_CAP} cards — remove one first`); return; }
+    setBusy('card');
+    act('/api/coach/card', { fact, answer: factAnswer },
+      (r: any) => {
+        setBusy('');
+        const c = r?.card;
+        if (cardFault(c)) { setDeckMsg('not added · the hub returned no card'); return; }
+        if (deckNow.current.some((x) => x.id === c.id)) {
+          setDeckMsg(`not added · this card is already in the deck: ${c.question}`);
+          return;
+        }
+        setDeck((d) => [...d, c]);
+        setFact(''); setFactAnswer('');
+        setDeckMsg(`added · question: ${c.question} · answer: ${c.answer}`);
+      },
+      (err: any) => { setBusy(''); setDeckMsg(`not added · ${why(err)}`); });
+  };
+
+  // ── deck file, browser to browser ────────────────────────────────
+  const exportDeck = () => {
+    try {
+      const url = URL.createObjectURL(new Blob([deckFileText(deck)], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url; link.download = `coach-deck-${dayDate(today)}.json`; link.click();
+      const revoke = URL.revokeObjectURL.bind(URL);
+      setTimeout(() => revoke(url), 0);
+      setDeckMsg(`exported · ${deck.length} card${deck.length === 1 ? '' : 's'}, with answers and schedule`);
+    } catch { setDeckMsg('not exported · the browser refused the download'); }
+  };
+
+  const importDeck = async (file?: File) => {
+    if (!file) return;
+    try {
+      const incoming = readDeckFile(await file.text());
+      const { cards, added, replaced, kept } = mergeDecks(deckNow.current, incoming);
+      if (cards.length > DECK_CAP) throw new Error(`the deck would hold ${cards.length} cards, over the ${DECK_CAP} it can`);
+      if (!saveDeck(cards)) throw new Error('this browser could not store the deck');
+      setDeck(cards);
+      setAnswered(null);
+      setDeckMsg([`imported · ${added} new`,
+        replaced ? `${replaced} replaced: the file has a later review` : '',
+        kept ? `${kept} kept: the review here is as late or later` : ''].filter(Boolean).join(' · '));
+    } catch (err: any) { setDeckMsg(`not imported · ${err?.message || 'the file could not be read'}`); }
   };
 
   // ── 2 · POST /api/coach/session ──────────────────────────────────
@@ -233,15 +362,31 @@ export function CoachPanel() {
   const grade = (q: number) => {
     if (!selected) return;
     const id = selected.id;
+    const card = checked ? checked.before : selected;
     setBusy('review');
     act('/api/coach/review',
-      { card: selected, quality: q, now_day: today },
+      { card, quality: q, now_day: today },
       (r: any) => {
-        setReviewRes(r); setReviewErr(''); setBusy('');
+        setReviewRes(r); setReviewErr(''); setBusy(''); setAnswered(null);
         /* The returned card IS the new state — the server persists nothing, so if this
            deck does not take it, the review is lost. It is only written back when the
            response carries the id we sent; an `id: null` echo is reported, not patched. */
         if (r && r.id === id) setDeck((d) => d.map((c) => (c.id === id ? { ...r } : c)));
+      },
+      (err: any) => { setReviewRes(null); setReviewErr(why(err)); setBusy(''); });
+  };
+
+  // ── POST /api/coach/answer ───────────────────────────────────────
+  const checkAnswer = () => {
+    if (!selected || checked || !typed.trim() || busy === 'review') return;
+    const before = selected;
+    setBusy('review');
+    act('/api/coach/answer',
+      { card: before, answer: typed, now_day: today },
+      (r: any) => {
+        setReviewRes(r?.card ?? null); setReviewErr(''); setBusy('');
+        setAnswered({ before, res: r });
+        if (r?.card?.id === before.id) setDeck((d) => d.map((c) => (c.id === before.id ? { ...r.card } : c)));
       },
       (err: any) => { setReviewRes(null); setReviewErr(why(err)); setBusy(''); });
   };
@@ -310,8 +455,9 @@ export function CoachPanel() {
         SM-2 spaced repetition + prerequisite curriculum planning. The coach API is
         stateless and stores nothing — no GET route, no server-side deck, no id namespace —
         so <b>this deck lives in this browser only</b> and a returned card is the new state
-        only because this panel keeps it. The pack schedules and orders; it never generates
-        lesson content.
+        only because this panel keeps it. To study elsewhere, export the deck and import the
+        file there: the due dates move with it. The pack schedules, orders and compares
+        spelling; it never generates lesson content.
       </Note>
 
       {/* ── 1 · DECK ─────────────────────────────────────────────── */}
@@ -331,8 +477,31 @@ export function CoachPanel() {
         />
         <button className="tool-btn" onClick={addCard}>add card</button>
       </div>
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', padding: '5px 0' }}>
+        <input
+          style={{ ...inpS, flex: '2 1 200px', minWidth: 140 }}
+          aria-label="fact" placeholder="a fact, as one sentence" maxLength={2000}
+          value={fact}
+          onChange={(e) => setFact(e.target.value)}
+        />
+        <input
+          style={{ ...inpS, flex: '1 1 130px', minWidth: 110 }}
+          aria-label="answer in the fact" placeholder="its answer (optional)" maxLength={1000}
+          value={factAnswer}
+          onChange={(e) => setFactAnswer(e.target.value)}
+        />
+        <button className="tool-btn" onClick={makeCard} disabled={busy === 'card'}>make card from fact</button>
+      </div>
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', padding: '5px 0' }}>
+        <button className="tool-btn" onClick={exportDeck} disabled={!deck.length}>export deck</button>
+        <label style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
+          import deck{' '}
+          <input type="file" accept=".json,application/json"
+            onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; void importDeck(f); }} />
+        </label>
+      </div>
       {deckMsg && (
-        deckMsg.startsWith('not added')
+        deckMsg.startsWith('not ')
           ? <Amber>{deckMsg}</Amber>
           : <Note>{deckMsg}</Note>
       )}
@@ -344,7 +513,7 @@ export function CoachPanel() {
             {typeof c.repetitions === 'number' ? <Tag>reps {c.repetitions}</Tag> : null}
             {typeof c.interval === 'number' ? <Tag>interval {c.interval}d</Tag> : null}
             {typeof c.ease === 'number' ? <Tag>ease {c.ease}</Tag> : null}
-            {typeof c.due_day === 'number' ? <Tag>due_day {c.due_day}</Tag> : null}
+            {typeof c.due_day === 'number' ? <Tag>{dueText(c.due_day)}</Tag> : null}
             {c.due_day == null && !c.repetitions ? <Tag>never reviewed</Tag> : null}
             <button className="tool-btn" title={`remove ${c.id}`} onClick={() => dropCard(c.id)}>✕</button>
           </span>
@@ -389,7 +558,7 @@ export function CoachPanel() {
               <Tag>due</Tag>
               <span style={{ ...note, color: 'var(--ink-2)' }}>{label(c)}</span>
               {typeof c?.due_day === 'number' && (
-                <span style={{ marginLeft: 'auto' }}><Tag>due_day {c.due_day}</Tag></span>
+                <span style={{ marginLeft: 'auto' }}><Tag>{dueText(c.due_day)}</Tag></span>
               )}
             </Row>
           ))}
@@ -428,6 +597,30 @@ export function CoachPanel() {
           >{g.q}</button>
         ))}
       </div>
+      {selected?.answer && (
+        <>
+          <Row><span style={{ ...note, color: 'var(--ink-2)' }}>{selected.question || selected.label || selected.id}</span></Row>
+          <form
+            style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', padding: '5px 0' }}
+            onSubmit={(e) => { e.preventDefault(); checkAnswer(); }}
+          >
+            <input
+              style={{ ...inpS, flex: '1 1 160px', minWidth: 130 }}
+              aria-label="your answer" placeholder="type your answer" maxLength={1000}
+              value={typed} disabled={!!checked}
+              onChange={(e) => setTyped(e.target.value)}
+            />
+            <button type="submit" className="tool-btn" disabled={!!checked || !typed.trim() || busy === 'review'}>check answer</button>
+          </form>
+          {checked && (
+            <Note>
+              {String(checked.res?.verdict)} · grade {num(checked.res?.quality)} · the answer
+              is: {String(checked.res?.expected)}. Only spelling is compared; if you were right in
+              other words, press your own grade above and it replaces this one.
+            </Note>
+          )}
+        </>
+      )}
       <Note>
         your recall grade, 0–5 (SM-2). The pack: &ldquo;a grade &lt; 3 is a lapse: the
         repetition count resets and the card is seen again tomorrow&rdquo;. The graded card
@@ -444,7 +637,7 @@ export function CoachPanel() {
               <Tag>repetitions {num(reviewRes.repetitions)}</Tag>
               <Tag>interval {num(reviewRes.interval)}d</Tag>
               <Tag>ease {num(reviewRes.ease)}</Tag>
-              <Tag>due_day {num(reviewRes.due_day)}</Tag>
+              <Tag>{typeof reviewRes.due_day === 'number' ? dueText(reviewRes.due_day) : 'due_day —'}</Tag>
             </span>
           </Row>
           {reviewRes.lapsed === true && (
@@ -524,7 +717,8 @@ export function CoachPanel() {
         </label>
       </div>
       <Note>
-        user-tier POSTs (act) · /api/coach/session, /api/coach/review, /api/coach/curriculum ·
+        user-tier POSTs (act) · /api/coach/card, /api/coach/answer, /api/coach/session,
+        /api/coach/review, /api/coach/curriculum ·
         the pack is offline, deterministic and stateless — no GET, no server-side deck,
         nothing persisted; there is no enable/disable route for it. Refusals are shown with
         the backend&apos;s own status and body text; a line starting &ldquo;not sent&rdquo;

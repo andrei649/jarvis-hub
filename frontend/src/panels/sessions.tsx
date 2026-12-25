@@ -18,16 +18,23 @@
    own title, with an "earlier part" badge (the hub marks it `earlier_part`): its later
    turns are in no continuation. And a whole-conversation delete that stops part way says
    what it did delete (the hub's refusal carries `deleted` and `backups`) and reloads the
-   list — it used to read "not deleted" over a list that still showed the deleted rows. */
+   list — it used to read "not deleted" over a list that still showed the deleted rows.
+   H141 — tick chats and delete them together, or by a rule (SessionPrune), with an undo; and
+   the list follows what other windows, channels and processes do: it reads its first page
+   again every few seconds while nothing on it is being used, and redraws only on a change. */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { apiDelete, apiDownload, apiGet, apiPatch, apiPost, apiPut } from '../api/client';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { Card, Row, State, arr, asLive, mono, note as noteS, refusalReason } from '../panel-kit';
 import { LABEL, MONO } from '../theme/type';
 import { HermesReview } from './HermesReview';
+import { SessionOverview } from './SessionOverview';
+import { SessionPrune } from './SessionPrune';
 import { SessionRestore } from './SessionRestore';
 import { SessionBranch, type BranchReceipt } from './session-branch';
+import { SessionCheckouts } from './session-checkouts';
 import { listWorkshopBoards } from '../workshop-studio/api';
+import { show } from '../clock';
 
 export const RESUME_PATH = '/sessions/resume';
 /** H218 — archive, bring back, or delete a conversation for good (backup first, admin). */
@@ -45,6 +52,16 @@ export const titlePath = (sid: string) => `/sessions/${encodeURIComponent(sid)}/
 export function resumeTarget(s: any): string {
   const sid = s?.session_id || s?.id || (typeof s === 'string' ? s : '');
   return typeof s?.resume_id === 'string' && s.resume_id ? s.resume_id : sid;
+}
+
+const SPEAKER_NAMES: Record<string, string> = { house_guest: 'user token', guest: 'guest', system: 'automatic', unknown: 'unidentified' };
+
+/** H435: who is recorded in a conversation besides the owner, as `guest via widget`; empty when nobody is.
+    `unidentified` is the hub's own microphone: whoever is in the room can speak into it. */
+export function spokenBy(speakers: unknown): string {
+  return (Array.isArray(speakers) ? speakers : [])
+    .filter(row => typeof row?.surface === 'string' && typeof SPEAKER_NAMES[row?.speaker] === 'string')
+    .map(row => `${SPEAKER_NAMES[row.speaker]} via ${row.surface}`).join(', ');
 }
 
 /** "[3 tool calls: a, b]" — the count of calls, then the distinct names. */
@@ -110,12 +127,15 @@ function sessionAgent(session: any): string | null {
 
 function sessionDateGroup(session: any): string {
   const timestamp = sessionStartedAt(session);
-  return timestamp === null ? 'Unknown date' : new Intl.DateTimeFormat('en-US', {
+  return timestamp === null ? 'Unknown date' : show(timestamp, {
     year: 'numeric', month: 'long', day: 'numeric',
-  }).format(new Date(timestamp));
+  });
 }
 
 const SESSION_PAGE_SIZE = 20;
+/** H141 — how often the open list reads itself again; slower when each row costs a history read. */
+export const REFRESH_MS = 5000;
+export const REFRESH_DETAILS_MS = 30000;
 
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
 
@@ -124,30 +144,40 @@ const READ_STATES: ReadState[] = ['read', 'unread', 'unmarked', 'empty', 'unknow
 const readRevision = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const readStatusKey = 'hud.sessions.read-state';
 
-function sessionPagePath(archived: boolean, cursor?: string, projectId = '', activity = false, readState = false): string {
+/** D45 — Telegram chats: only these, or all but these. The hub filters, so this reaches older pages. */
+type TelegramFilter = '' | 'only' | 'hide';
+
+function sessionPagePath(archived: boolean, cursor?: string, projectId = '', activity = false, readState = false,
+  telegram: TelegramFilter = '', visitors = false): string {
   const params = new URLSearchParams({ archived: String(archived), limit: String(SESSION_PAGE_SIZE) });
   if (cursor !== undefined) params.set('cursor', cursor);
   if (projectId) params.set('project_id', projectId);
   if (activity) params.set('activity', 'true');
   if (readState) params.set('read_state', 'true');
+  if (telegram) params.set('telegram', telegram);
+  if (visitors) params.set('visitors', 'true');
   return `/sessions/page?${params.toString()}`;
 }
 
-function legacySessionPath(archived: boolean): string {
-  return archived ? '/sessions?archived=true' : '/sessions';
+function legacySessionPath(archived: boolean, visitors: boolean): string {
+  const query = [archived && 'archived=true', visitors && 'visitors=true'].filter(Boolean).join('&');
+  return query ? `/sessions?${query}` : '/sessions';
 }
 
 const SOURCES = ['native', 'hermes', 'claude', 'codex', 'nerva', 'unknown'];
 
-function validSessionPage(value: any, projectId = '', activity = false, readState = false): value is { sessions: any[]; next_cursor: string | null } {
+function validSessionPage(value: any, projectId = '', activity = false, readState = false,
+  telegram: TelegramFilter = ''): value is { sessions: any[]; next_cursor: string | null } {
   return !!value && typeof value === 'object' && Array.isArray(value.sessions)
     && (!projectId || value.project_id === projectId)
+    && (!telegram || value.telegram === telegram)
     && value.sessions.length <= SESSION_PAGE_SIZE && value.sessions.every((row: any) => {
       if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
       const id = row.session_id ?? row.id;
       return validId(id) && (!projectId || row.project_id === projectId)
         && (!activity || (SOURCES.includes(row.source)
           && (row.tool_calls === null || (Number.isSafeInteger(row.tool_calls) && row.tool_calls >= 0))))
+        && (!telegram || row.delivery_channel === (telegram === 'only' ? 'telegram' : 'unknown'))
         && (!readState || READ_STATES.includes(row.read_state));
     })
     && (value.next_cursor === null || (typeof value.next_cursor === 'string'
@@ -186,7 +216,10 @@ function appendUniqueSessions(current: any[], incoming: any[]): any[] {
 type RetainedTranscript = {
   schema_version: 1; session_id: string; scope: 'retained_current_history'; redacted: true;
   turn_count: number;
-  turns: { role: 'user' | 'assistant'; content: string; agent_id: string | null; timestamp: string }[];
+  turns: { turn?: number; role: 'user' | 'assistant'; content: string; agent_id: string | null; timestamp: string;
+    /** H678: the reply to this message was cut off, with the words that are kept. */
+    interrupted_reply?: { text?: unknown } }[];
+  earlier_turns?: number; next_turn?: number;   // H640: one page of a long conversation
   read_state?: ReadState; read_revision?: string | null;
 };
 
@@ -194,6 +227,7 @@ function validTranscript(value: any, sid: string): value is RetainedTranscript {
   return value?.schema_version === 1 && value.session_id === sid
     && value.scope === 'retained_current_history' && value.redacted === true
     && Array.isArray(value.turns) && value.turns.length <= 100
+    && [value.earlier_turns, value.next_turn].every(at => at === undefined || (Number.isSafeInteger(at) && at > 0))
     && value.turn_count === value.turns.length
     && value.turns.every((turn: any) => turn && (turn.role === 'user' || turn.role === 'assistant')
       && typeof turn.content === 'string' && turn.content.length <= 2 * 1024 * 1024
@@ -210,6 +244,9 @@ function transcriptRefusal(error: any): string {
 }
 
 const transcriptPath = (sid: string) => `/sessions/${encodeURIComponent(sid)}/transcript`;
+/** H640 — where the page before this one starts, or null when it is the first. */
+const earlierPage = (data: RetainedTranscript): number | null =>
+  data.earlier_turns && Number.isSafeInteger(data.turns[0]?.turn) ? Math.max(0, data.turns[0].turn! - 100) : null;
 const readStatePath = (sid: string) => `/sessions/${encodeURIComponent(sid)}/read-state`;
 
 /** H440 third review — what a refused delete did before it stopped: the hub's refusal of a
@@ -225,7 +262,10 @@ export function partDeleted(err: any): string {
 
 export function SessionsPanel() {
   const [archived, setArchived] = useState(false);
+  /** H435: website visitors', webhooks' and other people's MCP conversations, apart from the owner's. */
+  const [visitors, setVisitors] = useState(false);
   const [projectFilter, setProjectFilter] = useState('');
+  const [telegramFilter, setTelegramFilter] = useState<TelegramFilter>('');
   const [projects, setProjects] = useState<{id: string; title: string}[] | null>(null);
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [projectsError, setProjectsError] = useState('');
@@ -259,8 +299,10 @@ export function SessionsPanel() {
   const [note, setNote] = useState('');
   const [confirming, setConfirming] = useState('');   // the session a delete waits to be confirmed for
   const [renaming, setRenaming] = useState<{ sid: string; title: string } | null>(null);
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());   // H141: chats picked for a delete
+  const [pruning, setPruning] = useState(false);
   const [preview, setPreview] = useState<{ sid: string; loading: boolean; data: RetainedTranscript | null;
-    error: string; downloading: boolean; marking: boolean; stale: boolean; note: string } | null>(null);
+    error: string; downloading: boolean; marking: boolean; stale: boolean; note: string; from?: number } | null>(null);
   const previewGeneration = useRef(0);
   const clearPreview = useCallback(() => { ++previewGeneration.current; setPreview(null); }, []);
   const requestGeneration = useRef(0);
@@ -300,9 +342,11 @@ export function SessionsPanel() {
     setActivityUnavailable(false);
     setReadStatusUnavailable(false);
     try {
-      const result: any = await apiGet(sessionPagePath(archived, undefined, projectFilter, showActivity, showReadStatus), { admin: true });
+      const result: any = await apiGet(sessionPagePath(archived, undefined, projectFilter, showActivity, showReadStatus, telegramFilter, visitors), { admin: true });
       if (!current()) return;
-      if (!validSessionPage(result, projectFilter)) throw new Error('The hub returned an invalid session page');
+      if (telegramFilter && Array.isArray((result as any)?.sessions) && !('telegram' in (result as any)))
+        throw new Error('This hub cannot filter Telegram chats. Update it, or choose All channels.');
+      if (!validSessionPage(result, projectFilter, false, false, telegramFilter)) throw new Error('The hub returned an invalid session page');
       // Older hubs ignore the optional query and still support ordinary pagination.
       const missing = showActivity && result.sessions.length > 0
         && result.sessions.every(row => !('source' in row) && !('tool_calls' in row));
@@ -318,12 +362,12 @@ export function SessionsPanel() {
       setNextCursor(result.next_cursor);
     } catch (error: any) {
       if (!current()) return;
-      if (projectFilter || (error?.status !== 401 && error?.status !== 403 && error?.status !== 404 && error?.status !== 405)) {
+      if (projectFilter || telegramFilter || (error?.status !== 401 && error?.status !== 403 && error?.status !== 404 && error?.status !== 405)) {
         setListError(error?.message || 'Failed to load sessions');
         return;
       }
       try {
-        const legacy: any = await apiGet(legacySessionPath(archived));
+        const legacy: any = await apiGet(legacySessionPath(archived, visitors));
         if (!current()) return;
         if (!Array.isArray(legacy?.sessions)) throw new Error('The hub returned an invalid session list');
         setList(uniqueSessions(legacy.sessions));
@@ -337,7 +381,7 @@ export function SessionsPanel() {
     } finally {
       if (current()) setLoading(false);
     }
-  }, [archived, projectFilter, showActivity, showReadStatus, clearPreview]);
+  }, [archived, visitors, projectFilter, telegramFilter, showActivity, showReadStatus, clearPreview]);
 
   useEffect(() => {
     void loadInitialPage();
@@ -356,6 +400,32 @@ export function SessionsPanel() {
     window.addEventListener('focus', refresh);
     return () => window.removeEventListener('focus', refresh);
   }, [showReadStatus, preview, reload]);
+
+  // H141: what other processes did shows up by itself. Only while the first page is all
+  // there is, nothing is open or picked, and the tab is visible; one request at a time,
+  // and an answer that something here overtook is dropped.
+  const idle = !loading && !busy && !listError && !paginationUnavailable && !preview && !confirming && !renaming
+    && !pruning && ticked.size === 0;
+  useEffect(() => {
+    if (!idle) return;
+    let asking = false; let stopped = false;
+    const refresh = async () => {
+      if (asking || document.hidden || loadedOlder.current || pageBusy.current) return;
+      asking = true;
+      const generation = requestGeneration.current;
+      try {
+        const result: any = await apiGet(sessionPagePath(archived, undefined, projectFilter, activityReady, readStatusReady, telegramFilter), { admin: true });
+        if (stopped || !mounted.current || generation !== requestGeneration.current || loadedOlder.current || pageBusy.current
+          || !validSessionPage(result, projectFilter, activityReady, readStatusReady, telegramFilter)) return;
+        const rows = uniqueSessions(result.sessions);
+        setList((previous) => JSON.stringify(previous) === JSON.stringify(rows) ? previous : rows);
+        seenCursors.current = new Set(result.next_cursor === null ? [] : [result.next_cursor]);
+        setNextCursor(result.next_cursor);
+      } catch { /* the list on screen stays; the next turn asks again */ } finally { asking = false; }
+    };
+    const timer = setInterval(() => void refresh(), activityReady || readStatusReady ? REFRESH_DETAILS_MS : REFRESH_MS);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [idle, archived, projectFilter, telegramFilter, activityReady, readStatusReady]);
 
   const invalidateListRequests = () => {
     ++requestGeneration.current;
@@ -387,11 +457,11 @@ export function SessionsPanel() {
     setLoadingOlder(true);
     setOlderError('');
     try {
-      const result: any = await apiGet(sessionPagePath(archived, cursor, projectFilter, activityReady, readStatusReady), { admin: true });
+      const result: any = await apiGet(sessionPagePath(archived, cursor, projectFilter, activityReady, readStatusReady, telegramFilter, visitors), { admin: true });
       if (!current()) return;
       const missingRead = readStatusReady && Array.isArray(result?.sessions) && result.sessions.length > 0
         && result.sessions.every((row: any) => row && typeof row === 'object' && !('read_state' in row));
-      if (!validSessionPage(result, projectFilter, activityReady, readStatusReady && !missingRead)
+      if (!validSessionPage(result, projectFilter, activityReady, readStatusReady && !missingRead, telegramFilter)
         || (result.next_cursor !== null && seenCursors.current.has(result.next_cursor))) {
         throw new Error('The hub returned an invalid session page cursor');
       }
@@ -408,24 +478,26 @@ export function SessionsPanel() {
         setLoadingOlder(false);
       }
     }
-  }, [archived, projectFilter, activityReady, readStatusReady, loading, nextCursor]);
+  }, [archived, visitors, projectFilter, telegramFilter, activityReady, readStatusReady, loading, nextCursor]);
 
-  const openPreview = async (sid: string) => {
+  const openPreview = async (sid: string, from?: number) => {
     const generation = ++previewGeneration.current;
     const current = () => mounted.current && previewGeneration.current === generation;
     setPreview({ sid, loading: true, data: null, error: '', downloading: false, marking: false, stale: false, note: '' });
     try {
-      const result = await apiGet(`${transcriptPath(sid)}${readStatusReady ? '?read_state=true' : ''}`, { admin: true });
+      const withState = readStatusReady && from === undefined;
+      const query = from !== undefined ? `?from_turn=${from}` : withState ? '?read_state=true' : '';
+      const result = await apiGet(`${transcriptPath(sid)}${query}`, { admin: true });
       if (!current()) return;
       if (!validTranscript(result, sid)) throw new Error('Invalid retained conversation response');
       const hasReadState = READ_STATES.includes(result.read_state)
         && (['read', 'unread', 'unmarked'].includes(result.read_state)
           ? readRevision(result.read_revision) : result.read_revision === null);
-      if (readStatusReady && !hasReadState) setReadStatusUnavailable(true);
-      if (readStatusReady && hasReadState) {
+      if (withState && !hasReadState) setReadStatusUnavailable(true);
+      if (withState && hasReadState) {
         setList(previous => previous.map(row => sessionIdentity(row) === sid ? { ...row, read_state: result.read_state } : row));
       }
-      setPreview({ sid, loading: false, data: result, error: '', downloading: false, marking: false, stale: false, note: '' });
+      setPreview({ sid, loading: false, data: result, error: '', downloading: false, marking: false, stale: false, note: '', from });
     } catch (error: any) {
       if (current()) setPreview({ sid, loading: false, data: null, downloading: false, marking: false, stale: false, note: '',
         error: `Could not preview retained conversation · ${transcriptRefusal(error)}` });
@@ -436,7 +508,8 @@ export function SessionsPanel() {
     const current = () => mounted.current && previewGeneration.current === generation;
     setPreview((previous) => previous && ({ ...previous, loading: false, downloading: true, error: '', note: '' }));
     try {
-      const result = await apiDownload(`${transcriptPath(sid)}?download=true${portable ? '&transfer=true' : ''}`,
+      const page = !portable && preview?.sid === sid && preview.from !== undefined ? `&from_turn=${preview.from}` : '';
+      const result = await apiDownload(`${transcriptPath(sid)}?download=true${portable ? '&transfer=true' : page}`,
         `session-${sid.replace(/[^A-Za-z0-9_-]/g, '_')}-${portable ? 'portable' : 'transcript'}.json`, { admin: true });
       if (current()) setPreview((previous) => previous && ({ ...previous, downloading: false,
         note: `${portable ? 'Portable chat' : 'Retained conversation'} JSON ${result === 'streamed' ? 'saved' : 'download requested'}` }));
@@ -485,7 +558,7 @@ export function SessionsPanel() {
   // Retain a selected agent if a same-scope refresh removes its last loaded row.
   if (agentFilter.startsWith('agent:') && !agentOptions.includes(agentFilter.slice(6))) agentOptions.push(agentFilter.slice(6));
   const invalidRange = activityReady && minTools !== '' && maxTools !== '' && Number(minTools) > Number(maxTools);
-  const filtersActive = agentFilter !== 'all' || dateFilter !== 'all' || !!projectFilter
+  const filtersActive = agentFilter !== 'all' || dateFilter !== 'all' || !!projectFilter || !!telegramFilter
     || (activityReady && (sourceFilter !== 'all' || noTools || minTools !== '' || maxTools !== ''))
     || (readStatusReady && readFilter !== 'all');
   const now = Date.now();
@@ -506,13 +579,21 @@ export function SessionsPanel() {
     return dateFilter === 'all' || (dateFilter === 'unknown' ? started === null
       : started !== null && started <= now && started >= now - Number(dateFilter) * 24 * 60 * 60 * 1000);
   });
+  // Only what is on screen can be deleted: a ticked row that a filter hides does not count.
+  const loadedIds = visibleSessions.map(sessionIdentity).filter(validId);
+  const chosen = loadedIds.filter((sid) => ticked.has(sid));
+  const tick = (sid: string, on: boolean) => setTicked((previous) => {
+    const next = new Set(previous);
+    if (on) next.add(sid); else next.delete(sid);
+    return next;
+  });
   const clearFilterContext = () => {
     clearPreview();
     setConfirming('');
     setRenaming(null);
   };
   const resetFilters = () => {
-    if (projectFilter) { flip(archived, ''); return; }
+    if (projectFilter || telegramFilter) { flip(archived, '', ''); return; }
     clearFilterContext();
     setAgentFilter('all');
     setDateFilter('all');
@@ -612,8 +693,8 @@ export function SessionsPanel() {
       .finally(() => { if (current()) setBusy(''); });
   };
   const confirmingMore = Number(list.find((s: any) => (s?.session_id || s?.id) === confirming)?.continuations) || 0;
-  const flip = (next: boolean, nextProject = projectFilter) => {
-    if (next === archived && nextProject === projectFilter) return;
+  const flip = (next: boolean, nextProject = projectFilter, nextTelegram = telegramFilter, nextVisitors = visitors) => {
+    if (next === archived && nextProject === projectFilter && nextTelegram === telegramFilter && nextVisitors === visitors) return;
     clearPreview();
     ++scopeGeneration.current;
     ++mutationGeneration.current;
@@ -631,7 +712,9 @@ export function SessionsPanel() {
     setActivityUnavailable(false);
     seenCursors.current.clear();
     setArchived(next);
+    setVisitors(nextVisitors);
     setProjectFilter(nextProject);
+    setTelegramFilter(nextTelegram);
     setQuery('');
     setAgentFilter('all');
     setDateFilter('all');
@@ -643,6 +726,7 @@ export function SessionsPanel() {
     setResumed(null);
     setBranchReceipt(null);
     setRenaming(null);
+    setTicked(new Set());
   };
   const loadProjects = async () => {
     const request = ++projectsRequest.current;
@@ -664,7 +748,7 @@ export function SessionsPanel() {
     }
   };
   const afterRestore = (result: { archived: boolean }) => {
-    if (result.archived !== archived || projectFilter) flip(result.archived, '');
+    if (result.archived !== archived || projectFilter || telegramFilter || visitors) flip(result.archived, '', '', false);
     else {
       clearPreview();
       setQuery(''); setAgentFilter('all'); setDateFilter('all');
@@ -673,11 +757,20 @@ export function SessionsPanel() {
     }
   };
   return <Card title={archived ? 'ARCHIVED CHATS' : 'SESSIONS'} live={asLive(!loading && !listError)} sub={list.length} onReload={() => reload(showReadStatus)}>
-    <div role="tablist" aria-label="sessions view" style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
-      <button role="tab" aria-selected={!archived} className="tool-btn" onClick={() => flip(false)}>chats</button>
-      <button role="tab" aria-selected={archived} className="tool-btn" onClick={() => flip(true)}>archived</button>
+    <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+      <div role="tablist" aria-label="sessions view" style={{ display: 'flex', gap: 6 }}>
+        <button role="tab" aria-selected={!archived} className="tool-btn" onClick={() => flip(false)}>chats</button>
+        <button role="tab" aria-selected={archived} className="tool-btn" onClick={() => flip(true)}>archived</button>
+      </div>
+      <button className="tool-btn" aria-pressed={visitors} onClick={() => flip(archived, projectFilter, telegramFilter, !visitors)}>visitors</button>
     </div>
+    {visitors && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 5 }}>
+      Conversations of website visitors, webhooks and MCP clients that are not yours. Each is put away after 7 idle days, under archived.
+    </div>}
     <SessionRestore onImported={afterRestore} />
+    {!paginationUnavailable && <SessionPrune chosen={chosen} disabled={!!busy || loading} onOpen={setPruning}
+      onChanged={() => { clearPreview(); setTicked(new Set()); reload(); }} />}
+    {!paginationUnavailable && <SessionOverview />}
     <HermesReview />
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 6 }}>
       <button className="tool-btn" disabled={projectsLoading} onClick={() => void loadProjects()}>Choose Workshop project</button>
@@ -690,7 +783,16 @@ export function SessionsPanel() {
           <option value={projectFilter}>Missing Workshop board ({projectFilter})</option>}
       </select></label>}
       {projectsError && <span role="alert">{projectsError}</span>}
+      <label style={{ fontSize: 'var(--n-fs-meta)' }}>Channel <select aria-label="Filter sessions by Telegram" value={telegramFilter}
+        onChange={event => flip(archived, projectFilter, event.target.value as TelegramFilter)}>
+        <option value="">All channels</option>
+        <option value="only">Only Telegram</option>
+        <option value="hide">Hide Telegram</option>
+      </select></label>
     </div>
+    {telegramFilter && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 5 }}>
+      Telegram chats are the ones that hold a message sent from Telegram. A chat shared with the desktop or continued there before Nerva recorded this can be missing from them.
+    </div>}
     <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 4 }}>
       <input aria-label="Search loaded recent sessions" type="search" maxLength={256}
         placeholder="Search loaded recent sessions" value={query}
@@ -755,7 +857,7 @@ export function SessionsPanel() {
       {filtersActive && <button className="tool-btn" aria-label="Reset filters for sessions" onClick={resetFilters}>reset filters</button>}
     </div>
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 5 }}>
-      Filters apply to all pages loaded here. Project filtering also reaches older saved pages. Dates use your local calendar and recent ranges exclude future dates. Tool filters skip unknown counts.
+      Filters apply to all pages loaded here. Project and channel filtering also reach older saved pages. Dates use your local calendar and recent ranges exclude future dates. Tool filters skip unknown counts.
     </div>
     <State e={listError || null} loading={loading} n={list.length} />
     {preview && !list.some(row => sessionIdentity(row) === preview.sid) && !loading && <div role="status">
@@ -767,6 +869,10 @@ export function SessionsPanel() {
       <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>
         {filtersActive ? 'No loaded sessions match these filters' : 'No recent sessions match this search'}
       </div>}
+    {!paginationUnavailable && loadedIds.length > 0 && <label style={{ display: 'block', fontSize: 'var(--n-fs-meta)', marginTop: 4 }}>
+      <input type="checkbox" aria-label="Select all chats shown" checked={chosen.length === loadedIds.length}
+        onChange={(event) => setTicked(new Set(event.target.checked ? loadedIds : []))} /> Select all shown
+    </label>}
     {visibleSessions.map((s: any, i: number) => {
       const sid = s?.session_id || s?.id || (typeof s === 'string' ? s : '');
       const pinned = typeof s?.pinned_at === 'string' && s.pinned_at !== '';
@@ -787,6 +893,8 @@ export function SessionsPanel() {
       </Row></React.Fragment>;
       return <React.Fragment key={sid || i}>{separator}
       <div className="n-row" style={{ flexWrap: 'wrap', overflowWrap: 'anywhere' }}>
+        {!paginationUnavailable && validId(sid) && <input type="checkbox" aria-label={`select ${sid}`} checked={ticked.has(sid)}
+          onChange={(event) => tick(sid, event.target.checked)} />}
         {/* H413: the session's title (its first words, then the local model's name); the id stays visible. */}
         {s?.title
           ? <span style={{ fontSize: 'var(--n-fs-label)', color: 'var(--ink)' }} title={sid}>{s.title}
@@ -798,9 +906,15 @@ export function SessionsPanel() {
           onClick={() => flip(archived, s.project_id)}
           title={`filed under project ${s.project_id}`}
           style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>project · {s.project_id}</button>}
+        {s?.delivery_channel === 'telegram' && <span data-testid="telegram-badge" title="holds a message sent from Telegram"
+          style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>telegram</span>}
         {archived && (s?.archived_reason === 'auto_idle' || s?.archived_reason === 'imported' || s?.archived_reason === 'manual') && <span data-testid="archive-origin-badge"
           title={`archive origin: ${s.archived_reason}`}
           style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>{s.archived_reason === 'auto_idle' ? 'auto-idle' : s.archived_reason}</span>}
+        {/* D13: the process a live chat is held by; the footer's runtime details say who started it. */}
+        {Number.isSafeInteger(s?.holder?.pid) && s.holder.pid > 0 && <span data-testid="holder-badge"
+          title={`${s.holder.answering === true ? 'a turn is running' : 'a chat is open'} on this session in the hub process ${s.holder.pid}`}
+          style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>{s.holder.answering === true ? 'answering' : 'open'} · process {s.holder.pid}</span>}
         {more > 0 && <span data-testid="lineage-badge"
           title={`${plural(more, 'other session')} in this conversation (earlier parts, other branches)`}
           style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>+{more}</span>}
@@ -811,6 +925,8 @@ export function SessionsPanel() {
           style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: s.read_state === 'unread' ? 'var(--amber)' : 'var(--ink-2)' }}>
           <span aria-hidden="true">● </span>{s.read_state}
         </span>}
+        {spokenBy(s?.speakers) && <span data-testid="speakers-badge" title="who has spoken in this conversation besides the owner; 'unidentified' is a speaker the hub cannot place, such as its microphone"
+          style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--amber)' }}>{spokenBy(s.speakers)}</span>}
         {activityReady && <>
           <span data-testid="session-source" style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{s.source}</span>
           <span data-testid="session-tool-count" style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
@@ -871,14 +987,28 @@ export function SessionsPanel() {
           </div>}
         {preview.data && <>
           <div style={{ fontSize: 'var(--n-fs-meta)' }}>{plural(preview.data.turn_count, 'retained text turn')} · redacted</div>
+          {(earlierPage(preview.data) !== null || preview.data.next_turn !== undefined) && <div
+            style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 'var(--n-fs-meta)' }}>
+            {earlierPage(preview.data) !== null && <>
+              <span>{plural(preview.data.earlier_turns!, 'earlier message')} not shown</span>
+              <button className="tool-btn" aria-label={`earlier messages of ${sid}`}
+                onClick={() => void openPreview(sid, earlierPage(preview.data!)!)}>earlier</button></>}
+            {preview.data.next_turn !== undefined && <button className="tool-btn" aria-label={`later messages of ${sid}`}
+              onClick={() => void openPreview(sid, preview.data!.next_turn)}>later</button>}
+            <span>Download JSON saves the messages shown here; a portable file holds only the newest messages. For every message, run <code>nerva sessions transcript {sid} --all</code>.</span>
+          </div>}
           {preview.data.turn_count === 0 && <div style={{ fontSize: 'var(--n-fs-meta)' }}>No retained text turns.</div>}
           <div style={{ maxHeight: 320, overflow: 'auto', overflowWrap: 'anywhere' }}>
             {preview.data.turns.map((turn, index) => <div key={index} style={{ paddingTop: 8 }}>
               <div style={{ ...mono, color: 'var(--ink-2)' }}>{turn.role}{turn.agent_id ? ` · ${turn.agent_id}` : ''}{turn.timestamp ? ` · ${turn.timestamp}` : ''}</div>
               <div style={{ whiteSpace: 'pre-wrap', fontSize: 'var(--n-fs-label)' }}>{turn.content}</div>
+              {turn.interrupted_reply && <div style={{ whiteSpace: 'pre-wrap', fontSize: 'var(--n-fs-meta)' }}>
+                {typeof turn.interrupted_reply.text === 'string' && turn.interrupted_reply.text
+                  ? `The reply was cut off after: ${turn.interrupted_reply.text}` : 'The reply was cut off. None of its text is saved.'}</div>}
             </div>)}
           </div>
         </>}
+        <SessionCheckouts key={sid} sid={sid} />
         {preview.data && <SessionBranch sid={sid}
           onBranch={(receipt) => { setBranchReceipt(receipt); reload(); }}
           onMove={(result) => { setNote(`Moved ${result.moved} session${result.moved === 1 ? '' : 's'} to ${result.project_id ?? 'unfiled'}.`); reload(); }} />}

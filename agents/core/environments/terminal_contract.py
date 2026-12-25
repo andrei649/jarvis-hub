@@ -18,7 +18,9 @@ here spawns anything; the transport (``local_transport.py``) and the runner
    read by its basename so ``/sbin/mkfs.ext4`` is ``mkfs``, intra-word
    quoting/escapes (``mk""fs``) are collapsed, and each segment is read again
    from the word it runs, past a wrapper's options and their values (``sudo -u
-   root mkfs…``, ``nice -n 10 rm -rf /``). Every extra spelling can only
+   root mkfs…``, ``nice -n 10 rm -rf /``). ``command_spellings`` adds the
+   spellings a shell resolves (``'mkfs.ext4' …``, ``$(printf mkfs) …``,
+   ``echo $(rm -rf /)``, base64 piped to ``sh``). Every extra spelling can only
    *add* a refusal — none can clear one — and every payload that is found is
    both screened *and* unwrapped again, because a budget the caller can fill
    with decoy segments is not a floor and a re-expansion budget spent in
@@ -46,6 +48,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shlex
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -98,7 +101,11 @@ _ROOT_OPERANDS = frozenset({
 # the standard shape on exactly the container targets this module says it keeps
 # the floor on.
 _WRAPPERS = frozenset({"sudo", "doas", "env", "nice", "nohup", "xargs", "time", "command",
-                       "exec", "busybox"})
+                       "exec", "busybox", "timeout", "stdbuf", "setsid", "ionice", "chrt",
+                       "taskset", "chroot"})
+# Wrappers whose first word that is not an option is their own (a duration, a CPU mask, a
+# directory), so the command starts one word later: `timeout 5 reboot` runs `reboot`.
+_WRAPPER_POSITIONALS: Mapping[str, int] = {"timeout": 1, "chrt": 1, "taskset": 1, "chroot": 1}
 
 # Shells whose ``-c`` payload is a command line in its own right. A floor whose
 # promise is "regardless of who approved it" cannot be bypassed by writing
@@ -195,7 +202,8 @@ HARDLINE: tuple[HardlinePattern, ...] = (
     ),
     HardlinePattern(
         "network_to_shell",
-        r"\b(?:curl|wget|invoke-webrequest|iwr)\b.*\|\s*(?:sudo\s+)?"
+        r"\b(?:curl|wget|invoke-webrequest|iwr)\b.*\|\s*"
+        r"(?:(?:sudo|doas|env|nice|nohup)\s+(?:-\S+\s+|[a-z_][a-z0-9_]*=\S*\s+|root\s+|\d+\s+)*)*"
         + _PATH_PREFIX + r"(?:ba|z|k|da|fi)?sh\b",
     ),
     HardlinePattern(
@@ -978,6 +986,19 @@ def _substituted(text: str) -> str:
     return " ; ".join(parts)
 
 
+def _statements_only(command: str) -> str:
+    """*command* without heredoc data and ``case`` labels: what a shell runs, a line each.
+
+    A line that is data keeps the substitutions the shell still runs in it.
+    """
+    lines = _unquoted_lines(command)
+    is_body, _is_script = _heredoc_body(lines)
+    kept = [_substituted(line) if is_body[position] else line for position, line in enumerate(lines)]
+    # The labels are found on one line. A vertical tab stands for the line break meanwhile,
+    # because a comment must still end where its line does.
+    return _strip_case_labels(";\x0b".join(line for line in kept if line.strip())).replace("\x0b", "\n")
+
+
 def _normalize(command: str | Sequence[str]) -> tuple[str, tuple[tuple[str, ...], ...]]:
     """Return ``(flat_text, segments)`` for either a command string or an argv.
 
@@ -1057,6 +1078,16 @@ def _normalize(command: str | Sequence[str]) -> tuple[str, tuple[tuple[str, ...]
     return flat, tuple(segments)
 
 
+def _is_root_operand(token: str) -> bool:
+    """A root as listed, or a path that comes back to one (``/etc/*``, ``/tmp/..``, ``//.``)."""
+    if token in _ROOT_OPERANDS or token.rstrip("/") in _ROOT_OPERANDS:
+        return True
+    base = token[:-2] if token.endswith("/*") else token
+    if base.startswith("/"):
+        base = "/" + posixpath.normpath(base).lstrip("/")
+    return (base.rstrip("/") or "/") in _ROOT_OPERANDS
+
+
 def _recursive_root_removal(tokens: Sequence[str]) -> bool:
     """``rm -rf /``-style deletions (any flag spelling, any root operand).
 
@@ -1086,7 +1117,7 @@ def _recursive_root_removal(tokens: Sequence[str]) -> bool:
     if not recursive:
         return False
     return any(
-        token.rstrip("/") in _ROOT_OPERANDS or token in _ROOT_OPERANDS
+        _is_root_operand(token)
         for token in lowered[head + 1:]
         if not token.startswith("-")
     )
@@ -1200,6 +1231,10 @@ _WRAPPER_VALUE_OPTIONS: Mapping[str, frozenset[str]] = {
     }),
     "time": frozenset({"-f", "-o", "--format", "--output"}),
     "exec": frozenset({"-a"}),
+    "timeout": frozenset({"-k", "-s", "--kill-after", "--signal"}),
+    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
+    "ionice": frozenset({"-c", "-n", "--class", "--classdata"}),
+    "chrt": frozenset({"-T", "-P", "-D"}),
 }
 # Options with which a wrapper NAMES a program without running it: `command -v rm`
 # prints where `rm` is, `sudo -l rm` lists whether it is allowed, `sudo -e` edits
@@ -1211,6 +1246,9 @@ _WRAPPER_NON_EXECUTING_OPTIONS: Mapping[str, frozenset[str]] = {
         "--edit", "--help", "--list", "--remove-timestamp", "--validate", "--version",
     }),
     "doas": frozenset({"-C"}),
+    "chrt": frozenset({"-p", "--pid"}),
+    "ionice": frozenset({"-p", "-P", "-u", "--pid", "--pgid", "--uid"}),
+    "taskset": frozenset({"-p", "--pid"}),
 }
 # What `_CMD` reads as a command position inside a word of an unwrapped segment:
 # each of ; & | ( and the backtick, and a `{` only where `_CMD`'s `\{\s+` reads one
@@ -1268,6 +1306,7 @@ def _command_start(words: Sequence[str]) -> int | None:
     while index < len(words) and words[index] in _COMMAND_PREFIXES:
         index += 1
     wrapper: str | None = None
+    own = 0                              # words the wrapper keeps for itself
     while index < len(words):
         word = words[index]
         if wrapper is not None and len(word) > 1 and word.startswith("-"):
@@ -1280,12 +1319,17 @@ def _command_start(words: Sequence[str]) -> int | None:
                 return None
             index += consumed
             continue
+        if own:
+            own -= 1
+            index += 1
+            continue
         if _ASSIGNMENT_RE.fullmatch(word):
             index += 1
             continue
         name = _command_name(word.lower())
         if name in _WRAPPERS:
             wrapper = name
+            own = _WRAPPER_POSITIONALS.get(name, 0)
             index += 1
             continue
         return index
@@ -1410,7 +1454,8 @@ def _detection_variants(command: str | Sequence[str]) -> Iterator[str | Sequence
     Variant 0 is the command as given, so an existing match keeps its existing
     name. Then the payloads of shell wrappers (recursive, depth-capped), then a
     de-obfuscated copy of each, then here-string scripts, and last every segment
-    of all of those read from the word it runs (``_command_start``), in that order.
+    of all of those read from the word it runs (``_command_start``), in that order,
+    and after them the spellings ``command_spellings.screened`` resolves.
 
     **Every payload found is yielded, and every payload found is re-expanded.**
     The only cap is ``_MAX_SHELL_DEPTH``, because the caller chooses the order and
@@ -1423,20 +1468,22 @@ def _detection_variants(command: str | Sequence[str]) -> Iterator[str | Sequence
     each level's payloads are disjoint substrings of the input.
 
     Spellings this deliberately does **not** reach, so nobody reads it as total:
-    nesting deeper than ``_MAX_SHELL_DEPTH``; a quote at a word *boundary*
-    (``'mkfs.ext4' /dev/sda``) rather than inside a word; payloads of non-shell
+    payloads of non-shell
     interpreters (``python -c``, ``perl -e``, ``node -e``) — left alone on
     purpose, since ``jobs_scripts.snapshot_script`` legitimately builds
     ``[sys.executable, '-I', '-c', source]``; ``powershell -EncodedCommand``
-    base64; a ``cmd /c`` payload split across several argv items; an obfuscated
+    base64; text another program transforms on its way to a shell (``rev``,
+    ``tr``, ``openssl``); a program name or evaluated text only a run can tell
+    (``$CMD /dev/sda``); a command line given to another machine or a container
+    (``ssh``, ``docker exec``) — the approval card names these, see
+    ``autonomy.terminal_risk``; a ``cmd /c`` payload split across several argv items; an obfuscated
     shell HEAD in argv form (``['s""h', '-c', …]``), because the de-obfuscation
     pass runs after payload extraction and its output is not fed back through it;
     and, for a heredoc body written to a file, the ways of running that file that
     name neither a shell nor the file: a bare path in command position (``…
     >x.sh; ./x.sh``), a file name carried by a variable (``for f in x.sh; do sh
-    $f; done``), a file the environment loads (``BASH_ENV=x.sh bash -c :``), and
-    a heredoc opened inside a command substitution (``eval "$(cat <<EOF …)"``,
-    which ``_heredoc_open`` reads as quoted text). ``_heredoc_feeds_a_shell``
+    $f; done``) and a file the environment loads (``BASH_ENV=x.sh bash -c :``).
+    ``_heredoc_feeds_a_shell``
     catches ``sh x.sh``, ``. x.sh``/``source x.sh``, the same behind ``(``/``{``/
     ``then``, a ``tee`` or quoted target, ``cat x.sh | sh``, ``sh -c '. x.sh'``,
     the pipe forms, a subshell or brace group as the final pipe stage
@@ -1463,20 +1510,13 @@ def _detection_variants(command: str | Sequence[str]) -> Iterator[str | Sequence
     and reads a wrapper by its basename, so ``{ sh -c 'rm -rf /'; }``, ``! sh -c
     …``, ``/usr/bin/sudo -u root sh -c …`` and ``/usr/bin/sudo bash <<< …`` are
     unwrapped as ``sh -c …`` is. Neither reaches a wrapper that is not in
-    ``_WRAPPERS`` (``timeout 5 reboot``, ``setsid``, ``ionice``, ``runuser``,
-    ``su -c 'reboot'``), an option with a separate value that
+    ``_WRAPPERS`` or an option with a separate value that
     ``_WRAPPER_VALUE_OPTIONS`` does not list (its value is read as the command,
-    the reading ``_CMD`` applies), the command line ``env -S`` carries, a
-    redirection in front of the command word (``2>/dev/null rm -rf /``, ``sudo -u
-    root >/dev/null mkfs…``, ``exec 2>/dev/null rm -rf /`` — the walk takes the
-    redirection for the command), a ``!`` after ``time`` (``time ! rm -rf /``; a
-    ``!`` is stepped over only at the front of a segment), or a wrapper OPTION in
-    front of a piped shell (``curl … | sudo -E bash``), because
-    ``network_to_shell`` allows a bare ``sudo`` only.
-
-    The ``rm`` token check does not read a command substitution inside a statement
-    (``echo $(rm -rf /)``); it reads one in a heredoc body, whether the body is data
-    or a script a shell runs.
+    the reading ``_CMD`` applies). ``command_spellings`` reads what those two walks
+    miss: ``su -c``, ``env -S``, ``eval``, a redirection in front of the command
+    word, ``time !``, a quoted or computed-from-a-literal program word and a command
+    substitution inside a statement. It refuses to guess past its bounds: a line it
+    cannot finish reading is ``unparseable``.
 
     Nor is a ``case`` label with a leading ``(`` (``(shutdown) echo bye ;;``) or a
     ``case`` nested inside another one read as a label — both are refusals that
@@ -1581,6 +1621,17 @@ def _detection_variants(command: str | Sequence[str]) -> Iterator[str | Sequence
                 continue
             seen.add(key)
             yield words
+    # Then the spellings a shell resolves and the readings above do not: a quoted program
+    # word, `$( )` inside a statement, a literal `$(printf mkfs)`, a value set on the same
+    # line, full-width letters, `$IFS`, and literal base64 or hex decoded into a shell.
+    from .command_spellings import screened
+
+    for spelling in screened(command):
+        key = spelling if isinstance(spelling, str) else tuple(spelling)
+        if key in seen:
+            continue
+        seen.add(key)
+        yield spelling
 
 
 def _scan_one(command: str | Sequence[str]) -> str | None:
@@ -1621,15 +1672,18 @@ def hardline_match(command: str | Sequence[str] | Iterable[str]) -> str | None:
             command = list(command)  # type: ignore[arg-type]
         except Exception:
             return "unparseable"
-    for index, variant in enumerate(_detection_variants(command)):
-        try:
-            hit = _scan_one(variant)
-        except Exception:
-            if index == 0:
-                return "unparseable"
-            continue
-        if hit is not None:
-            return hit
+    try:
+        for index, variant in enumerate(_detection_variants(command)):
+            try:
+                hit = _scan_one(variant)
+            except Exception:
+                if index == 0:
+                    return "unparseable"
+                continue
+            if hit is not None:
+                return hit
+    except Exception:                    # text nested past what the reader can follow
+        return "unparseable"
     return None
 
 
@@ -1681,6 +1735,16 @@ def _valid_timeout(view: Mapping[str, Any]) -> bool:
     if isinstance(ceiling, bool) or not isinstance(ceiling, int) or ceiling <= 0:
         return False
     return 1 <= timeout <= min(ceiling, MAX_TIMEOUT_S)
+
+
+def _valid_background(view: Mapping[str, Any]) -> bool:
+    """H302: a program that keeps running is of this computer, and has a limit too."""
+    if "background_minutes" not in view:
+        return True
+    from .processes import MAX_MINUTES
+
+    minutes = view["background_minutes"]
+    return type(minutes) is int and 1 <= minutes <= MAX_MINUTES and view.get("backend") == "local"
 
 
 def _valid_task_id(value: Any) -> bool:
@@ -1735,6 +1799,8 @@ def _terminal_exec_contract_template() -> ContractTemplate:
             ),
             predicate("timeout-bounded", lambda view, _now: _valid_timeout(view),
                       reason="invalid_timeout"),
+            predicate("background-bounded", lambda view, _now: _valid_background(view),
+                      reason="invalid_background"),
             predicate(
                 "durable-approval",
                 lambda view, _now: _valid_task_id(view.get("approved_task_id")),
@@ -1758,6 +1824,7 @@ def terminal_exec_payload(
     timeout: int,
     approved_task_id: int | None,
     max_timeout: int = MAX_TIMEOUT_S,
+    background_minutes: int | None = None,
 ) -> dict[str, Any]:
     """Build the canonical ``terminal.exec`` view the contract and kernel see."""
     argv_list = [str(item) for item in argv]
@@ -1772,6 +1839,7 @@ def terminal_exec_payload(
         "timeout": timeout,
         "max_timeout": max_timeout,
         "approved_task_id": approved_task_id,
+        **({} if background_minutes is None else {"background_minutes": background_minutes}),
     }
 
 

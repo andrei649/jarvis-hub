@@ -178,4 +178,9 @@ def test_router_declares_complete_user_admin_surface():
         # /drive takes a request_id, but nothing enumerated pending requests, so the
         # control had no way to name one — this is the missing half of that pair.
         "/api/acquisition/requests",
+        # H353: what a drive proposed, the owner's answer to it, and the key an install is signed with.
+        "/api/acquisition/proposals",
+        "/api/acquisition/proposals/{proposal_id}",
+        "/api/acquisition/proposals/{proposal_id}/decision",
+        "/api/acquisition/signing-key",
     }

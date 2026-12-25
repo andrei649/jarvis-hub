@@ -13,16 +13,16 @@ Alternates:
 
 ## Body
 
-I built Nerva because I wanted an always-on personal AI that actually *does* things — triage email, watch my calendar, run nightly jobs — without sending my life to someone else's cloud, and without the "ungoverned agent" risk that's been all over the news this year.
+I built Nerva because I wanted an always-on personal AI that actually *does* things — triage email, watch my calendar, run scheduled jobs — without sending my life to someone else's cloud, and without the "ungoverned agent" risk that's been all over the news this year.
 
-It's 16 specialized agents orchestrated by a planner, running **entirely on your own hardware** (LM Studio or Ollama on your GPU). No cloud by default, ~$0/month. The part I care most about: **every autonomous action passes through an approval queue and lands in a tamper-evident audit log**, with an observability view of what each agent did and why. There's a kill-switch, encrypted secrets, and a family-memory agent that never touches the internet.
+It's 16 specialized agents orchestrated by a planner, running **on your own hardware** (LM Studio or Ollama on your GPU). No cloud model until you connect one, ~$0/month. The part I care most about: **every autonomous action is checked against a risk policy, what cannot be undone waits in an approval queue, and it all lands in a hash-chained audit log**, with an observability view of what each agent did and why. There's a kill-switch, encrypted secrets, and a family-memory agent that never uses a cloud model.
 
-The 2026 wave of local agents (you know the one — ~377k stars in six months) proved people want this. But that class of tool ships *ungoverned* autonomy — and we've now seen the consequences (an infostealer lifting a local agent's gateway token; zero-click exfiltration from a major cloud copilot; surveys putting AI-agent incident rates around two-thirds of orgs). Jarvis's bet is that the missing piece isn't more autonomy, it's **governed** autonomy: local, auditable, reversible.
+The 2026 wave of local agents (you know the one — ~377k stars in six months) proved people want this. But that class of tool ships *ungoverned* autonomy — and we've now seen the consequences (an infostealer lifting a local agent's gateway token; zero-click exfiltration from a major cloud copilot; surveys putting AI-agent incident rates around two-thirds of orgs). Nerva's bet is that the missing piece isn't more autonomy, it's **governed** autonomy: local, auditable, reversible.
 
 Honest about where it is:
-- **Local-first, hybrid by design.** Local models handle the daily 80%; you can opt into a cloud model for the hard 20%. Nothing leaves the box unless you flip that switch.
-- **Code-complete, pre-1.0 audit gate.** ~186 backlog items, 1,623 tests passing offline. I'm now doing a code audit + real-hardware testing before tagging 1.0.
-- **Pure Python, MIT, self-host.** A hosted "Pro" (managed sync/relay) may come later, but self-host stays first-class — that's the point.
+- **Local-first, hybrid by design.** A small local model is weaker at heavy reasoning; you can connect a cloud model for the agents you choose. No cloud model is used until you do, and one agent, Athena, is cloud-only and waits for that.
+- **1.0 is released, and early.** 40,000+ automated tests, run offline. What it still needs is weeks of real use on other people's hardware.
+- **Pure-Python hub, Apache-2.0, self-host.** A hosted "Pro" (managed sync/relay) may come later, but self-host stays first-class — that's the point.
 
 I'd love feedback from people running local models: where does the governance get in your way, and what would make you trust an agent to act unattended?
 
@@ -32,8 +32,8 @@ Repo: <GITHUB_URL>
 
 Some technical notes for the HN crowd:
 - **Routing:** a keyword/intent classifier picks a fast vs. deep local slot; the deep slot gets a bigger token budget so reasoning models don't get truncated mid-thought.
-- **Memory:** conversation history + a vector store + a knowledge graph, fused with reciprocal-rank fusion; a nightly job consolidates conversations into the graph.
-- **Governance:** reversible actions can run autonomously; irreversible/costly ones block on an approval queue (Telegram one-tap or the HUD). Every tool call is hash-chained into an audit log. There's a global kill-switch the agent can't reach.
+- **Memory:** conversation history + a vector store + a knowledge graph, fused with reciprocal-rank fusion; an opt-in nightly job consolidates conversations into the graph.
+- **Governance:** reversible actions can run autonomously; irreversible/costly ones block on an approval queue (Telegram or the web interface). Every autonomous action is hash-chained into an audit log. There's a global kill-switch the agent can't reach.
 - **Security posture:** the local agent secures *itself* — no exposed gateway port by default, encrypted secret broker, SSRF/PII/secret scanners. (The recent local-agent infostealer stole a gateway token precisely because the port was reachable; don't do that.)
 - **Stack:** Python 3.12 + FastAPI, LM Studio/Ollama, optional Qdrant/Neo4j.
 

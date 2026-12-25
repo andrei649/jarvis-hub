@@ -45,8 +45,7 @@ def test_reset_and_unknown_verdict():
     assert m.snapshot()["total"] == 1
     m.reset()
     snap = m.snapshot()
-    enabled = snap.pop("enabled")
-    assert isinstance(enabled, bool)
+    assert isinstance(snap.pop("enabled"), bool) and isinstance(snap.pop("unified_action_api"), bool)
     assert snap == {"total": 0, "by_verdict": {"grant": 0, "deny": 0, "queue": 0},
                      "by_kind": {}, "ungoverned_by_kind": {}, "ungoverned_actions": 0,
                      "deny_rate": 0.0, "recent_denials": []}

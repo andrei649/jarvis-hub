@@ -5,6 +5,7 @@ import React from 'react';
 import { fmt, type Lang } from '../frame/strings';
 import { clockTime } from '../frame/kit/strings';
 import { V2 } from '../data';
+import { onOwnerClock, sameDay, show } from '../clock';
 
 /** A template whose {placeholders} are filled with elements (and strings): the sentence stays
  *  whole, the element sits where the translation puts it. Unknown placeholders stay visible. */
@@ -25,17 +26,14 @@ export function fillNodes(template: string, values: { readonly [name: string]: R
   return <>{parts}</>;
 }
 
-const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-
 /** A time on the docket: "10:50" today, "2 Jul" (with the time when asked) on another day of this
  *  year, "2 Jul 2025" in another year. */
 export function formatWhen(at: number, lang: Lang | string, opts: { now?: number; withTime?: boolean } = {}): string {
   const now = new Date(opts.now ?? Date.now());
   const d = new Date(at);
   if (sameDay(d, now)) return clockTime(d);
-  const locale = lang === 'ro' ? 'ro-RO' : 'en-GB';
-  const day = new Intl.DateTimeFormat(locale, d.getFullYear() === now.getFullYear()
-    ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' }).format(d);
+  const day = show(d, onOwnerClock(d).year === onOwnerClock(now).year
+    ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' }, lang);
   return opts.withTime ? `${day}, ${clockTime(d)}` : day;
 }
 

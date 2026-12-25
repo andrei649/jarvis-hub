@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -212,6 +213,36 @@ async def test_the_plan_turns_reply_is_saved_by_the_hub_in_the_plans_folder(tmp_
     plan_commands.begin_plan_turn("s-plan", str(tmp_path / "evil.md"))
     assert await plan_commands.finish_plan_turn("s-plan", "x") is None
     assert await plan_commands.finish_plan_turn("s-plan", "x") is None
+
+
+@pytest.mark.parametrize("reply, saved", [
+    ("# Plan\n[learn: a | b | c]\n[handoff:friday] \n", "# Plan"),
+    ("# Plan\n[learn: a] stays in the middle", "# Plan\n[learn: a] stays in the middle"),
+    ("# Plan\n- [learn: a] and [x]", "# Plan\n- [learn: a] and [x]"),
+    ("# Plan" + "\n" * 60_000 + "end", "# Plan" + "\n" * 60_000 + "end"),
+], ids=["notes", "note-inside", "other-bracket-last", "long-gap"])
+async def test_only_the_notes_a_plan_ends_with_are_left_out_and_quickly(reply, saved):
+    from agents.core import plan_commands
+
+    orch = _plan_orch()
+    outcome = await orch.commands.dispatch("/plan migrate the db", orch=orch, principal=OWNER)
+    plan_commands.begin_plan_turn("s-plan", outcome.continuation.path)
+    began = time.process_time()
+    path = await plan_commands.finish_plan_turn("s-plan", reply)
+    assert time.process_time() - began < 2                    # the event loop waits for this
+    assert Path(path).read_text(encoding="utf-8") == saved + "\n"
+
+
+async def test_the_one_writer_of_a_plan_is_offered_no_handoff_in_a_cloud_prompt_either():
+    from agents.core import chat_cloud_history
+
+    scope = SimpleNamespace(active=True, instructions={})
+    token = chat_cloud_history._turn.set(scope)
+    try:
+        chat_cloud_history.remember_instructions("a", {"_answers_alone": True, "_private": "x"})
+        assert scope.instructions["a"] == {"_answers_alone": True}
+    finally:
+        chat_cloud_history._turn.reset(token)
 
 
 def test_the_adopted_plan_prompt_is_byte_identical_with_the_manifest():
@@ -524,11 +555,88 @@ async def test_context_and_compress_commands_are_owner_only_and_report_the_tier(
     shown = await orch.commands.dispatch("/context", orch=orch, principal=OWNER)
     assert shown.status == "answered" and "Context:" in shown.reply and "history" in shown.reply
     assert (await orch.commands.dispatch("/context", orch=orch, principal=GUEST)).status == "refused"
-    noop = await orch.commands.dispatch("/compress", orch=orch, principal=OWNER)
+    noop = await orch.commands.dispatch("/compress --preview", orch=orch, principal=OWNER)
     assert noop.reply.splitlines()[1].startswith("No-op")
     big = _meter_orch([{"role": "user", "content": "w " * 60_000}], window=32_000)
-    hard = await big.commands.dispatch("/compress", orch=big, principal=OWNER)
+    hard = await big.commands.dispatch("/compress --preview", orch=big, principal=OWNER)
     assert "Above the hard tier" in hard.reply and "was not changed" in hard.reply
+
+
+async def test_reading_the_meter_of_an_idle_conversation_calls_no_model_and_no_network(tmp_path, monkeypatch):
+    """D21 — the meter of a saved conversation nobody is using, through the route the panel
+    reads and through /context: labelled estimates beside the provider's own count, with no
+    model call and no connection."""
+    import socket
+
+    import httpx
+
+    from agents import web
+    from agents.core.llm import tokenizer  # noqa: F401 — its vocabulary may be fetched on first import
+    from agents.core.llm.tool_protocol import TokenUsage
+    from tests.test_h026_skill_bundles import _hub, _say
+
+    orch, _ = _hub(tmp_path, monkeypatch)
+    for role, text in (("user", "plan the Cluj trip " * 40), ("assistant", "Here is the plan. " * 40)):
+        await orch.memory.add_turn("s", role, text, channel="web")
+    before = await orch.memory.get_history("s")
+
+    calls: list[str] = []
+
+    class Router:                                     # any use of a model is recorded and fails
+        active_model = "qwen2.5"
+
+        def __getattr__(self, name):
+            def used(*args, **kwargs):
+                calls.append(name)
+                raise AssertionError(f"the meter called the model router: {name}")
+            return used
+
+    def offline(name):
+        def refuse(*args, **kwargs):
+            calls.append(name)
+            raise OSError("no network in this test")
+        return refuse
+
+    orch.llm_router = Router()
+    for agent in orch.agents.values():
+        agent.llm_router = orch.llm_router
+    monkeypatch.setattr(web, "orch", orch)
+    for name in ("connect", "connect_ex", "sendto"):
+        monkeypatch.setattr(socket.socket, name, offline(name), raising=False)
+    for name in ("getaddrinfo", "create_connection"):
+        monkeypatch.setattr(socket, name, offline(name))
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app, client=("127.0.0.1", 1)),
+                                 base_url="http://localhost") as client:
+        async def read():
+            answer = await client.get("/sessions/s/context")
+            assert answer.status_code == 200, answer.text
+            return answer.json()
+
+        unmeasured = await read()
+        assert unmeasured["measured"] is None         # nothing reported yet, and none is made up
+
+        # What the provider reported for the last request, kept as a turn keeps it.
+        orch._context_anchor, orch._ctx_turns_at_build = {}, len(before)
+        orch._record_context_anchor("athena", TokenUsage(input_tokens=1200, output_tokens=40, cache_read=34))
+        meter = await read()
+        assert await read() == meter                  # looking again changes nothing
+    assert await orch.memory.get_history("s") == before
+
+    assert meter["estimated"] is True and meter["note"].startswith("Estimates")
+    history = next(row for row in meter["categories"] if row["name"] == "history")
+    assert history["turns"] == 2 and history["tokens"] > 0
+    assert meter["measured"] == 1234                  # input and cache together: the whole prompt
+    assert meter["used"] == unmeasured["used"]        # the count is shown beside the estimate, not mixed in
+    difference = meter["used"] - meter["measured"]
+    assert difference != 0
+
+    text, _ = await _say(orch, "/context")
+    headline = text.splitlines()[0]
+    shown = int(headline.split()[1].replace(",", ""))   # the same estimate, plus the "/context" just typed
+    assert meter["used"] <= shown < meter["used"] + 20 and headline.endswith("estimated")
+    assert "The provider measured the last request at 1,234 tokens." in text
+    assert calls == []
 
 
 def test_the_grid_always_has_a_hundred_cells():
@@ -586,6 +694,46 @@ async def test_a_loop_set_on_telegram_pushes_each_wakeup_to_that_chat(_isolated)
     assert any("Loop finished" in text for _c, text, _k in sent[1:])
     _channel, _channel_name, _session, principal = orch.prompts[0]
     assert principal.channel == "telegram" and principal.chat == "123" and principal.admin
+
+
+async def test_a_loop_that_read_bank_figures_keeps_its_judge_local_and_says_why_a_page_shows_nothing(
+        _isolated, monkeypatch):
+    from agents.core import session_loops
+    from agents.core.llm import local_turn
+
+    async def reads_the_bank(text, **kwargs):
+        local_turn.hold()
+        return "You have 12,450.32 RON."
+
+    judged, sent = [], []
+
+    async def judge(_orch, until, reply):
+        judged.append(local_turn.held())
+        return "continue", ""
+
+    async def send(channel, text, **kwargs):
+        sent.append(str(text))
+        return True
+
+    monkeypatch.setattr(session_loops, "_judge", judge)
+    orch = _LoopOrch([], _isolated, channel_manager=SimpleNamespace(send=send),
+                     _channel_principal=_owner_judge({"42"}))
+    orch.handle_input = reads_the_bank
+    owner = Principal(channel="telegram", sender="42", admin=True, chat="123")
+    await orch.commands.dispatch("/loop 1m my balance --until it is over 20000", orch=orch, principal=owner)
+    _due()
+    assert (await session_loops.run_tick(orch, "s-loop"))["delivered"] is True
+    assert judged == [True] and "12,450.32" in sent[0]
+    assert local_turn.held() is False
+
+    # On the page the conversation is all there is, and it does not keep the answer.
+    await orch.commands.dispatch("/loop stop", orch=orch, principal=owner)
+    await _set(orch, "/loop 1m my balance")
+    _due()
+    result = await session_loops.run_tick(orch, "s-loop")
+    assert result["status"] == "paused" and "not kept in a conversation" in result["reason"]
+    assert _due().state.status == "paused"
+    assert "12,450.32" not in repr(orch.written)
 
 
 # ── review round: owner authority, budgets, migration, plan-mode reads, meter, fork ──
@@ -865,7 +1013,7 @@ async def test_the_whole_wakeup_holds_the_session_lease(_isolated, monkeypatch):
 
     orch = _LoopOrch(["report"], _isolated, turn_lease=turn_lease)
 
-    async def deliver(_orch, route, text):
+    async def deliver(_orch, route, text, *, session):
         seen.append(("deliver", lock.locked()))
         return False
 

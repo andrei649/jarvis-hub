@@ -11,6 +11,7 @@ import type {
   LlmLiveState, LocalModelRef, ModelState,
 } from './types';
 import { runningTasks } from '../task-state';
+import { setOwnerZone } from '../clock';
 import { STATUS_CHROME_UNKNOWN, readStatusChrome, type StatusChrome } from './status-chrome';
 // data.ts is the prototype's (untyped) mock — used ONLY as the opt-in demo corpus.
 import { V2 } from '../data';
@@ -66,6 +67,17 @@ const MODE_HOLDS: Record<string, string> = {
   off: 'nothing a machine approved runs',
 };
 
+/* What set the mode, beside the global dial: the agent's own override, or a floor above both
+   (agents/core/autonomy/mode.py InForce). A source this build does not know is not named. */
+const MODE_SOURCE: Record<string, { tag: string; why: string }> = {
+  agent: { tag: 'agent override', why: '' },
+  floor: { tag: 'hub floor', why: ' This hub never asks less than that (autonomy.mode_floor).' },
+  managed: { tag: "administrator's policy", why: ' A policy managed by your administrator asks for it.' },
+  room: { tag: 'room policy', why: ' The policy of the room it was asked in asks for it.' },
+  unreadable: { tag: 'mode unreadable', why: ' The stored mode could not be read, so the action asked.' },
+};
+const modeSource = (source: unknown) => (typeof source === 'string' && Object.prototype.hasOwnProperty.call(MODE_SOURCE, source) ? MODE_SOURCE[source] : null);
+
 /* H484 — the approval mode on an approval card, from what the backend sent:
    `approval_mode` ({effective, source, global}) is the mode in force NOW; `asked_under`
    ({mode, source, global, by_mode}) is the mode recorded when the task was held, and
@@ -78,17 +90,19 @@ export function approvalModeNote(shown: any, asked?: any): { label: string; why:
     ? shown.effective : null;
   if (asked && typeof asked === 'object' && APPROVAL_MODES.includes(asked.mode)) {
     const mode: string = asked.mode;
-    const label = `asked under ${mode}` + (asked.source === 'agent' ? ' · agent override' : '');
+    const from = modeSource(asked.source);
+    const label = `asked under ${mode}` + (from ? ` · ${from.tag}` : '');
     if (asked.by_mode === true && MODE_HOLDS[mode]) {
       const drift = current && current !== mode ? ` The mode is ${current} now.` : '';
-      return { label, why: `Held because the approval mode was ${mode} when this was queued: ${MODE_HOLDS[mode]}.${drift}` };
+      return { label, why: `Held because the approval mode was ${mode} when this was queued: ${MODE_HOLDS[mode]}.${from?.why ?? ''}${drift}` };
     }
     return { label, why: `Queued under approval mode ${mode}. The mode is not why it waits: its risk tier, a money cap or a safety check is.` };
   }
   if (!current) return null;
+  const from = modeSource(shown.source);
   return {
-    label: `mode now ${current}` + (shown.source === 'agent' ? ' · agent override' : ''),
-    why: `Approval mode is ${current} now. The mode in force when this was queued was not recorded, so it may not be why this waits.`,
+    label: `mode now ${current}` + (from ? ` · ${from.tag}` : ''),
+    why: `Approval mode is ${current} now.${from?.why ?? ''} The mode in force when this was queued was not recorded, so it may not be why this waits.`,
   };
 }
 
@@ -134,10 +148,19 @@ export async function loadJarvisData(demo = false, isCurrent: () => boolean = ()
     chrome: STATUS_CHROME_UNKNOWN,
   };
 
+  // One read that got no answer in time speaks for the rest of this cycle: seven of them, one after
+  // another, would keep the page waiting for minutes.
+  let silent: unknown = null;
+  const read = async <T,>(path: string, opts?: Parameters<typeof apiGet>[1]): Promise<T> => {
+    if (silent) throw silent;
+    try { return await apiGet<T>(path, opts); }
+    catch (err) { if ((err as { name?: unknown } | null)?.name === 'TimeoutError') silent = err; throw err; }
+  };
+
   // 1) full enriched roster (real registry)
   let agents: any[] = [];
   try {
-    const d = await apiGet<AgentsResp>('/api/agents');
+    const d = await read<AgentsResp>('/api/agents');
     agents = (d.agents || []).map((a) => {
       const m = META[a.id] || ({} as any);
       return {
@@ -158,7 +181,7 @@ export async function loadJarvisData(demo = false, isCurrent: () => boolean = ()
   // 2) live system + LLM readiness; /status is unguarded so it usually succeeds
   let statusAgents: { id: string; status: string }[] = [];
   try {
-    const d = await apiGet<any>('/status');
+    const d = await read<any>('/status');
     out.serverUp = true;
     out.safeMode = readSafeMode(d.safe_mode);
     out.chrome = readStatusChrome(d);
@@ -199,7 +222,8 @@ export async function loadJarvisData(demo = false, isCurrent: () => boolean = ()
 
   // 4) ambient: weather / calendar / heartbeat — real only when actually populated
   try {
-    const d = await apiGet<DashboardResp>('/dashboard');
+    const d = await read<DashboardResp>('/dashboard');
+    setOwnerZone(d.timezone);
     const w = (d as any).weather;
     if (w && w.temp != null && String(w.temp) !== '—' && String(w.temp) !== '') {
       out.weather = normWeather(w); out.sources.weather = true;
@@ -211,7 +235,7 @@ export async function loadJarvisData(demo = false, isCurrent: () => boolean = ()
 
   // 5) tasks (autonomy queue) — empty is a valid, honest state
   try {
-    const d = await apiGet<TasksResp>('/tasks?view=running');
+    const d = await read<TasksResp>('/tasks?view=running');
     if (Array.isArray(d.tasks)) {
       out.tasks = runningTasks(d.tasks);
       out.sources.tasks = true;
@@ -221,7 +245,7 @@ export async function loadJarvisData(demo = false, isCurrent: () => boolean = ()
 
   // 6) situation ticker — map backend {obj,pct,pri} → UI {text,bar,cls}
   try {
-    const d = await apiGet<TickerResp>('/ticker');
+    const d = await read<TickerResp>('/ticker');
     if (Array.isArray(d.ticker) && d.ticker.length) {
       out.ticker = d.ticker.map((it) => ({
         agent: String(it.agent || '').toUpperCase(),
@@ -244,7 +268,7 @@ export async function loadJarvisData(demo = false, isCurrent: () => boolean = ()
      nobody measured. Fail-closed in both directions: a non-array payload leaves the flag
      false too. */
   try {
-    const d = await apiGet<any>('/autonomy/approvals', { admin: true });
+    const d = await read<any>('/autonomy/approvals', { admin: true });
     if (d && Array.isArray(d.pending)) {
       out.decisions = d.pending.map(decisionCard);
       out.sources.decisions = true;
@@ -254,7 +278,7 @@ export async function loadJarvisData(demo = false, isCurrent: () => boolean = ()
 
   // 8) trust signal — mic state + strict-local (visible governance, H12.10)
   try {
-    const d = await apiGet<any>('/api/trust/status');
+    const d = await read<any>('/api/trust/status');
     if (d && typeof d === 'object') {
       out.sources.trust = true;
       // Fail-closed parse. `d.mic || 'on'` used to turn a missing, empty or otherwise

@@ -201,7 +201,7 @@ class AwayNotifier:
                 return False
             # The worker hands the notifier a Task object; render_escalation reads
             # a dict (id/title/agent/kind/…), so normalize before rendering.
-            payload = task.to_dict() if hasattr(task, "to_dict") else task
+            payload = task.to_view() if hasattr(task, "to_view") else task
             message = self._render(payload) if callable(self._render) else str(payload)
             result = await router.escalate(message, targets)
         except Exception:

@@ -16,6 +16,7 @@ read-only tools (`annotations.readOnlyHint = true`) compatible with Nerva's defa
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -196,7 +197,8 @@ def parse_tscn(scene_file: Path, project: Path) -> dict:
     size = scene_file.stat().st_size
     if size > MAX_SCENE_BYTES:
         raise ValueError(f"scene exceeds {MAX_SCENE_BYTES} bytes")
-    text = scene_file.read_text(encoding="utf-8-sig", errors="replace")
+    raw = scene_file.read_bytes()
+    text = raw.decode("utf-8-sig", errors="replace")
     nodes: list[dict] = []
     ext_resources: list[dict] = []
     current_node: dict | None = None
@@ -236,7 +238,8 @@ def parse_tscn(scene_file: Path, project: Path) -> dict:
                     current_node["properties"][prop_key] = _unquote(prop_val)[:200]
     return {
         "scene": "res://" + scene_file.relative_to(project).as_posix(),
-        "bytes": size,
+        "bytes": len(raw),
+        "sha256": hashlib.sha256(raw).hexdigest(),
         "node_count": len(nodes),
         "nodes": nodes[:200],
         "ext_resources": ext_resources,

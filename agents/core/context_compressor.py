@@ -14,8 +14,10 @@ survives every eviction); ``structured=True`` wraps the evicted transcript in
 hermes's Historical context / Pending asks / Remaining work summary template
 before calling the summarizer; ``compress(..., prior=...)`` merges a previous
 compression's summary so the summarizer only reads turns it hasn't seen yet
-(iterative summary-merge). A summarizer failure always degrades to the
-deterministic digest over the FULL older window — nothing is silently lost.
+(iterative summary-merge). A summarizer failure always degrades to a deterministic
+digest: the previous summary, when there is one, with a digest of every older turn
+it does not cover. The result then says ``summary_failed``, so the caller keeps its
+last good summary and has those turns read again later (D43).
 
 Compaction policy (2026-09-06): the compressor had a budget but no *policy*, so a
 24/7 run on a local 32–128k window died after about twenty screenshots. A policy
@@ -61,6 +63,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
+from . import turn_status
 from .security.rag_guard import (
     COMPRESSION_CONTEXT_MAX_CHARS,
     COMPRESSION_TURN_MAX_CHARS,
@@ -147,6 +150,10 @@ CLOUD_WINDOWS: Mapping[str, int] = {
 # The lookup table window_for() walks. Longest prefix wins, so a local key and
 # a cloud key that share a stem ("deepseek-r1" / "deepseek-reasoner") stay apart.
 MODEL_WINDOWS: Mapping[str, int] = {**LOCAL_WINDOWS, **CLOUD_WINDOWS}
+
+# How much of one older turn a digest keeps, and how short an older user message is cut
+# when the rolling view has no room left for it word for word.
+DIGEST_LINE_CHARS = 160
 
 # What an image costs, in the same units the rest of this module counts in. The
 # figure is deliberately a floor: undercounting an image is how the accounting
@@ -288,12 +295,22 @@ def lineage_row(
     images_dropped: int,
     tier: str,
     model: str | None = None,
+    method: str = "",
+    fallback: str = "",
+    written_by: str = "",
+    prior_summary: str = "",
 ) -> dict[str, Any]:
     """What a compaction leaves behind so it can be explained later.
 
     A summary with no provenance is a claim about a conversation nobody can
     check. The hash is over the summary text, so a stored summary can be matched
     back to the row that recorded it even after the session is gone.
+
+    H390: *method* says where the text comes from (``model``, ``digest``: the fixed one,
+    ``reused``: the summary there was already, ``left_out``: a count of messages, "" when no
+    turn left), *fallback* why the fixed digest stands in for a model
+    (``compaction_lineage.FALLBACKS``, or ``late``), *written_by* on which tier the model ran,
+    and *prior_summary* is the summary this one was built on.
     """
     digest = hashlib.sha256((summary or "").encode("utf-8")).hexdigest()
     return {
@@ -305,6 +322,10 @@ def lineage_row(
         "images_dropped": int(images_dropped),
         "tier": tier,
         "model": str(model or "")[:64],
+        "method": method,
+        "fallback": fallback,
+        "written_by": written_by,
+        "prior_summary_sha256": hashlib.sha256(prior_summary.encode("utf-8")).hexdigest() if prior_summary else "",
     }
 
 
@@ -350,12 +371,9 @@ class ContextCompressor:
             score += 0.1
         return score
 
-    def _sanitize_turn_text(self, text: Any) -> str:
+    def _sanitize_turn_text(self, text: Any, limit: int = COMPRESSION_TURN_MAX_CHARS) -> str:
         raw = str(text or "")
-        return sanitize_compression_context(
-            raw,
-            max_chars=min(COMPRESSION_TURN_MAX_CHARS, self.max_context_chars),
-        )
+        return sanitize_compression_context(raw, max_chars=min(limit, self.max_context_chars))
 
     def _fallback_digest(self, older: "list[dict]") -> str:
         """Deterministic digest: the most important older turns, first sentence each."""
@@ -364,39 +382,92 @@ class ContextCompressor:
         for t in ranked:
             cleaned = self._sanitize_turn_text(t.get("content", ""))
             first = re.split(r"(?<=[.!?])\s", cleaned.strip())[0]
-            lines.append(f"- {t.get('role', '')}: {first[:160]}")
+            lines.append(f"- {t.get('role', '')}: {first[:DIGEST_LINE_CHARS]}")
         digest = "[summary of earlier conversation]\n" + "\n".join(lines)
         return sanitize_compression_context(digest, max_chars=self.max_context_chars)
 
     def micro_summary(self, covered: "list[dict]", *, prior: str,
-                      new_turns: "list[dict]", defrag_threshold_tokens: int) -> str:
-        """Absorb one completed exchange; rebuild from source when the marker grows."""
+                      new_turns: "list[dict]", defrag_threshold_tokens: int,
+                      keep_prior: bool = False) -> str:
+        """Absorb one completed exchange; rebuild from source when the marker grows.
+
+        *keep_prior*: the summarizer is on and failed, so a rebuild keeps the start of
+        *prior* (the last text a model wrote) in front of the digest.
+
+        Only replies are folded. The user's own messages are not in the text: the prompt
+        takes them from the saved conversation (:meth:`micro_view`)."""
+        covered = [row for row in covered if row.get("role") != "user"]
+        new_turns = [row for row in new_turns if row.get("role") != "user"]
         threshold = (defrag_threshold_tokens if type(defrag_threshold_tokens) is int
                      and defrag_threshold_tokens >= 1 else 2000)
         if not prior:
             return self._fallback_digest(new_turns)
         clean_prior = sanitize_compression_context(prior, max_chars=self.max_context_chars)
         lines = [
-            f"- {row.get('role', '')}: {self._sanitize_turn_text(row.get('content', ''))[:160]}"
+            f"- {row.get('role', '')}: {self._sanitize_turn_text(row.get('content', ''))[:DIGEST_LINE_CHARS]}"
             for row in new_turns
         ]
         candidate = clean_prior.rstrip() + "\n" + "\n".join(lines)
         if self.estimate_tokens(candidate) >= threshold or len(candidate.encode("utf-8")) > 8192:
-            return self._fallback_digest(covered)
+            rebuilt = self._fallback_digest(covered)
+            if not keep_prior:
+                return rebuilt
+            start = clean_prior.encode("utf-8")[:min(threshold * 2, 4000)].decode("utf-8", "ignore")
+            return f"{start.rstrip()}\n{rebuilt}"
         return sanitize_compression_context(candidate, max_chars=self.max_context_chars)
 
+    def micro_view(self, turns: "list[dict]", micro: Mapping[str, Any],
+                   budget_tokens: int) -> "tuple[list[dict], int]":
+        """The turns as a rolling view shows them, and how many leading rows nothing may fold.
+
+        Order: the protected head, the user's older messages, the summary of the older
+        replies, the recent turns. The user's messages stay word for word, newest first, in
+        what the other rows leave of *budget_tokens*, up to half of it (and never less than
+        an eighth, so a long reply cannot push them all out). One that does not fit is cut to
+        its first ``DIGEST_LINE_CHARS`` characters and marked; the ones without room even for
+        that are counted in the summary."""
+        protected, covered = int(micro["protected_count"]), int(micro["covered_count"])
+        head, recent = list(turns[:protected]), list(turns[covered:])
+        asked = [row for row in turns[protected:covered] if row.get("role") == "user"]
+        summary = str(micro["summary"])
+        # 56: the summary's label, the line that says what it is and the one that counts what was left out.
+        taken = self.estimate_tokens(summary) + 56 + sum(self._cost(row) + 4 for row in (*head, *recent))
+        room = max(budget_tokens // 8, min(budget_tokens // 2, budget_tokens - 1 - taken))
+        kept: list[dict] = []
+        for row in reversed(asked):
+            text = str(row.get("content", "") or "")
+            for shown in (text, text[:DIGEST_LINE_CHARS] + " … [message shortened]"):
+                cost = self.estimate_tokens(shown) + 4          # its "[user]: " label
+                if cost <= room:
+                    room -= cost
+                    kept.append({**row, "content": shown})
+                    break
+        kept.reverse()
+        left_out = len(asked) - len(kept)
+        if left_out:
+            summary += f"\n[{left_out} older user message{'s' if left_out > 1 else ''} left out for length]"
+        rows = [*head, *kept,
+                {"role": "assistant", "agent_id": "summary", "content": summary, "synthetic_summary": True},
+                *recent]
+        return rows, len(head) + len(kept) + 1
+
     def _block(self, turns: "list[dict]") -> str:
+        texts = [self._sanitize_turn_text(turn.get("content", "")) for turn in turns]
+        if sum(map(len, texts)) > self.max_context_chars:
+            # Long turns are cut to an equal share, so none is dropped whole from the middle.
+            share = max(40, self.max_context_chars // len(texts) - 40)
+            texts = [text if len(text) <= share else
+                     self._sanitize_turn_text(turn.get("content", ""), share) if share >= 200 else text[:share]
+                     for turn, text in zip(turns, texts, strict=True)]
         if self.untrusted_history:
             from .foreign_history import render_turn
             rendered = "\n".join(
-                render_turn({**turn, "content": self._sanitize_turn_text(turn.get("content", ""))}, tainted=True)
-                for turn in turns
+                render_turn({**turn, "content": text}, tainted=True)
+                for turn, text in zip(turns, texts, strict=True)
             )
             return sanitize_compression_context(rendered, max_chars=self.max_context_chars)
         rendered = "\n".join(
-            f"{t.get('role', '')}: {self._sanitize_turn_text(t.get('content', ''))}"
-            for t in turns
-        )
+            f"{t.get('role', '')}: {text}" for t, text in zip(turns, texts, strict=True))
         return sanitize_compression_context(rendered, max_chars=self.max_context_chars)
 
     def _summarizer_input(self, new_older: "list[dict]", prior_summary: str) -> str:
@@ -602,6 +673,11 @@ class ContextCompressor:
             session_id=session_id, summary=result.get("summary", ""),
             evicted=int(result.get("evicted", 0)), images_dropped=dropped,
             tier="summarize", model=model,
+            method=str(result.get("summary_method") or "digest") if result.get("compressed") else "",
+            fallback=str(result.get("summary_fallback") or ""),
+            written_by=(str(getattr(self._summarize, "tier", "") or "")
+                        if result.get("summary_method") == "model" else ""),
+            prior_summary=str(result.get("summary_prior") or ""),
         ) if (dropped or result.get("compressed")) else None
         self._emit(sink, row)
         return {**result, "tier": "summarize", "images_dropped": dropped, "lineage": row}
@@ -617,6 +693,22 @@ class ContextCompressor:
         except Exception:
             logger.warning("context compaction lineage sink failed", exc_info=True)
 
+    async def _held_back(self, leaving: "list[dict]", turns: "list[dict]", total: int) -> dict | None:
+        """H427: the checkpoint for the messages about to leave the prompt. The answer to give
+        instead of compressing when a required one did not land, else None."""
+        if self._checkpoint is None:
+            return None
+        from .memory.precompress import CheckpointAborted
+        turn_status.say(turn_status.COMPACTION, "checkpoint",
+                        "Making sure that the older messages are kept before they are summarised")
+        try:
+            await self._checkpoint(list(leaving), list(turns))
+        except CheckpointAborted as exc:
+            return {"compressed": False, "kept": list(turns), "kept_first": [],
+                    "summary": "", "evicted": 0, "tokens": total, "covered": 0,
+                    "checkpoint_aborted": str(exc)}
+        return None
+
     async def compress(self, turns: "list[dict]", prior: Optional[dict] = None) -> dict:
         total = sum(self._turn_tokens(t) for t in (turns or []))
         protected = self.keep_first + self.keep_recent
@@ -626,6 +718,10 @@ class ContextCompressor:
         first = turns[:self.keep_first]
         recent = turns[-self.keep_recent:]
         older = turns[self.keep_first:-self.keep_recent]
+        if all(t.get("synthetic_summary") for t in older):
+            # Only a summary this turn already wrote is left to fold: nothing to gain.
+            return {"compressed": False, "kept": list(turns), "kept_first": [],
+                    "summary": "", "evicted": 0, "tokens": total, "covered": 0}
 
         # Iterative merge: a valid prior summary lets the summarizer read only
         # the older turns it hasn't folded in yet. A stale prior (history was
@@ -638,28 +734,31 @@ class ContextCompressor:
                 prior_summary, covered = s, c
         new_older = older[covered:]
 
-        if self._checkpoint is not None:
-            from .memory.precompress import CheckpointAborted
-            try:
-                await self._checkpoint(list(older), list(turns))
-            except CheckpointAborted as exc:
-                return {"compressed": False, "kept": list(turns), "kept_first": [],
-                        "summary": "", "evicted": 0, "tokens": total, "covered": 0,
-                        "checkpoint_aborted": str(exc)}
+        held = await self._held_back(older, turns, total)
+        if held is not None:
+            return held
 
         summary = ""
         raw_summary_tokens = 0
-        deferred = False
-        if self._summarize is not None:
+        deferred = failed = False
+        method = fallback = ""          # H390: who wrote the text, and why a digest had to
+        if prior_summary and not new_older:
+            # The summary at hand already covers every older turn: nothing new to write.
+            method = "reused"
+            summary = sanitize_compression_context(prior_summary, max_chars=self.max_context_chars)
+        elif self._summarize is not None:
             request = self._summarizer_input(new_older, prior_summary)
+            turn_status.say(turn_status.COMPACTION, "summarising", "A model is writing the summary of about "
+                            f"{sum(self._turn_tokens(t) for t in new_older):,} tokens of older messages")
 
             async def _run_sanitized_summary() -> str:
                 nonlocal raw_summary_tokens
                 raw_text = str(await self._summarize(request) or "")
                 raw_summary_tokens = self.estimate_tokens(raw_text) if raw_text else 0
-                return sanitize_compression_context(
-                    raw_text, max_chars=self.max_context_chars
-                )
+                clean = sanitize_compression_context(raw_text, max_chars=self.max_context_chars)
+                if not clean.strip():
+                    raise ValueError("the summarizer returned nothing")
+                return clean
 
             try:
                 if self._gate is None:
@@ -668,13 +767,25 @@ class ContextCompressor:
                     held = await self._gate(_run_sanitized_summary, len(older))
                     deferred = held is None
                     summary = held or ""
-            except Exception:
+                method, fallback = "model", "late" if deferred else ""
+            except Exception as exc:
+                logger.info("no summary for this turn (%s); it uses a digest", type(exc).__name__)
                 summary = ""
                 raw_summary_tokens = 0
+                failed = True
+                from .compaction_lineage import FALLBACKS, fallback_reason
+                fallback = fallback_reason(exc)
+                turn_status.say(turn_status.COMPACTION, "digest",
+                                f"{FALLBACKS[fallback]}; the hub writes a fixed digest instead")
         if not summary:
-            # Fallback covers ALL older turns: the prior (possibly LLM-written)
-            # summary can't be merged deterministically, so recompute from scratch.
-            summary = self._fallback_digest(older)
+            method = "digest"
+            # The digest stands beside the last good summary, never in place of it: together
+            # they cover ALL older turns, and turns that already left the window as well.
+            summary = self._fallback_digest(new_older)
+            if prior_summary:
+                title, _, lines = summary.partition("\n")
+                summary = sanitize_compression_context(
+                    f"{title}\n{prior_summary}\n{lines}", max_chars=self.max_context_chars)
             raw_summary_tokens = self.estimate_tokens(summary)
         summary_tokens_for_salvage = max(self.estimate_tokens(summary), raw_summary_tokens)
         kept_tokens = (sum(self._turn_tokens(t) for t in first)
@@ -690,10 +801,16 @@ class ContextCompressor:
                         "summary": "", "evicted": 0, "tokens": total, "covered": 0}
             if deferred:
                 salvaged["summary_deferred"] = True
+            if failed:
+                salvaged["summary_failed"] = True
             return salvaged
         result = {"compressed": True, "kept": recent, "kept_first": first,
                   "summary": summary, "evicted": len(older), "tokens": kept_tokens,
                   "covered": len(older)}
         if deferred:
             result["summary_deferred"] = True
+        if failed:
+            result["summary_failed"] = True
+        if self._summarize is not None:         # H390: for the lineage row
+            result.update(summary_method=method, summary_fallback=fallback, summary_prior=prior_summary)
         return result

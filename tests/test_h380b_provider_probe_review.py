@@ -68,6 +68,12 @@ class _Hub:
         return client
 
 
+def _keyed(hub):
+    """The hosts a key was sent to. An address the owner set is also asked once with no key
+    (H008): a list that opens to anyone does not prove the key."""
+    return [r.url.host for r in hub.requests if "authorization" in r.headers]
+
+
 class _Clock:
     def __init__(self):
         self.t = 1000.0
@@ -112,9 +118,9 @@ def test_check_all_keeps_a_gateway_key_away_from_api_openai_com(monkeypatch):
     monkeypatch.setattr(settings_db, "get_value", lambda section, key, default=None: "openai-compatible")
     hub = _Hub()
     results = asyncio.run(provider_probe.probe_all(client_factory=hub.factory))
-    assert [r.url.host for r in hub.requests] == ["api.groq.com"]
+    assert _keyed(hub) == ["api.groq.com"] and {r.url.host for r in hub.requests} == {"api.groq.com"}
     assert "openai-responses" not in {r["provider"] for r in results}
-    assert {r["provider"]: r["verdict"] for r in results}["openai-compatible"] == "ok"
+    assert {r["provider"]: r["verdict"] for r in results}["openai-compatible"] == "not_proven"     # it answered anyone
 
 
 def test_check_all_asks_openai_when_the_key_is_openais(monkeypatch):
@@ -129,7 +135,7 @@ def test_check_all_asks_openai_when_the_key_is_openais(monkeypatch):
     monkeypatch.setattr(settings_db, "get_value", lambda section, key, default=None: "openai-responses")
     hub = _Hub()
     asyncio.run(provider_probe.probe_all(client_factory=hub.factory))       # the owner chose OpenAI
-    assert sorted(r.url.host for r in hub.requests) == ["api.groq.com", "api.openai.com"]
+    assert sorted(_keyed(hub)) == ["api.groq.com", "api.openai.com"]
 
 
 # ── F3: a bad key refused with a 400 ─────────────────────────────────────────────
@@ -174,12 +180,14 @@ def test_the_key_is_read_the_way_the_router_reads_it(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEYS", "key-one key-two")                 # a whitespace pool
     assert provider_probe.configured_key(get_profile("anthropic")) == "key-one"
     assert provider_probe.configured_key(get_profile("gemini"), environ={"GEMINI_API_KEYS": "g1\tg2"}) == "g1"
-    # Only Anthropic and Gemini have a rotation pool: OPENROUTER_API_KEYS is never read.
+    # H372: every provider asked with an API key has a pool, read before the single name.
     monkeypatch.setenv("OPENROUTER_API_KEY", "single")
-    monkeypatch.setenv("OPENROUTER_API_KEYS", "leftover")
     assert provider_probe.configured_key(get_profile("openrouter")) == "single"
-    monkeypatch.setenv("XAI_API_KEYS", "leftover")
-    assert provider_probe.configured_key(get_profile("xai")) == ""
+    monkeypatch.setenv("OPENROUTER_API_KEYS", "pool-one,pool-two")
+    assert provider_probe.configured_key(get_profile("openrouter")) == "pool-one"
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
+    monkeypatch.setenv("XAI_API_KEYS", "pool-one")
+    assert provider_probe.configured_key(get_profile("xai")) == "pool-one"
 
 
 def test_the_command_center_asks_with_the_compatible_backends_own_key(monkeypatch):
@@ -369,7 +377,7 @@ def test_a_changed_base_url_is_probed_afresh():
     hub, clock = _Hub(), _Clock()
     for base in ("https://a.example/v1", "https://b.example/v1", "https://a.example/v1"):
         _probe("openrouter", hub, key=KEY, clock=clock, environ={"OPENROUTER_BASE_URL": base})
-    assert [r.url.host for r in hub.requests] == ["a.example", "b.example"]
+    assert _keyed(hub) == ["a.example", "b.example"]
     assert provider_probe.last("openrouter", key=KEY, clock=clock,
                                environ={"OPENROUTER_BASE_URL": "https://c.example/v1"}) is None
 

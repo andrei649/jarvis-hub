@@ -50,6 +50,8 @@ export interface DocketTask {
   readonly judge_pending?: boolean;
   /** A terminal consent offer (see DocketConsentOffer). */
   readonly consent_offer?: unknown;
+  /** H481: `{level, reversible, findings, summary}` for a terminal command (see DocketCommandRisk). */
+  readonly command_risk?: unknown;
   readonly [field: string]: unknown;
 }
 
@@ -91,6 +93,10 @@ export type Verb = 'sign' | 'preview' | 'edit' | 'defer' | 'reject' | 'rejectGro
 /** The approval modes the hub knows (agents/core/autonomy/mode.py). */
 export type ApprovalMode = 'auto' | 'ask' | 'off';
 
+/** What sets a mode: the global dial, the agent's own override, or a floor above both — the hub's,
+ *  the administrator's or the room's (agents/core/autonomy/mode.py InForce) — or an unread store. */
+export type ModeSource = 'agent' | 'global' | 'floor' | 'managed' | 'room' | 'unreadable';
+
 /** The Why row's facts (H484), read fail-closed as loaders.ts approvalModeNote() reads them:
  *  only the three exact mode words survive, anything else is null and the row says nothing about
  *  the mode. The docket words them from its own {en, ro} table; approvalModeNote() is
@@ -98,12 +104,12 @@ export type ApprovalMode = 'auto' | 'ask' | 'off';
 export interface DocketWhy {
   /** `approval_mode.effective`: the mode in force now for the task's agent. */
   readonly modeNow: ApprovalMode | null;
-  /** `approval_mode.source`: the agent's own override, or the global mode. */
-  readonly modeNowSource: 'agent' | 'global' | null;
+  /** `approval_mode.source`: what sets it; null for a source this build does not know. */
+  readonly modeNowSource: ModeSource | null;
   /** `asked_under`: the mode recorded when the task was held; null when not recorded. */
   readonly askedUnder: {
     readonly mode: ApprovalMode;
-    readonly source: 'agent' | 'global';
+    readonly source: ModeSource;
     /** `by_mode`: the mode itself is why it waits ("Held because the approval mode was ask…");
      *  false: its risk tier, a money cap or a safety check is. */
     readonly byMode: boolean;
@@ -120,6 +126,16 @@ export interface DocketConsentOffer {
   readonly choices: readonly ('session' | 'always' | 'deny')[];
   /** The hub's own descriptions (reviewed text), verbatim. */
   readonly categories: readonly { readonly description: string; readonly permanent: boolean }[];
+}
+
+/** What the hub found in the command of a terminal request, in every spelling of it
+ *  (agents/core/autonomy/terminal_risk.py). The findings are the hub's own fixed words, shown
+ *  verbatim; the level and the undo are worded by the docket. */
+export interface DocketCommandRisk {
+  readonly level: 'none' | 'caution' | 'high' | 'refused';
+  /** true: can usually be undone; false: cannot; null: the hub cannot say. */
+  readonly reversible: boolean | null;
+  readonly findings: readonly string[];
 }
 
 /** One line of the docket. */
@@ -163,6 +179,8 @@ export interface DocketEntry {
   readonly pushed?: boolean | null;
   readonly rollback?: { readonly description: string; readonly limitations: string | null } | null;
   readonly tainted?: boolean;
+  /** Only on a request to run a terminal command. */
+  readonly commandRisk?: DocketCommandRisk;
   /** The judge's opinion. `advisory` false is a guardian's terminal verdict (`verdict`: the
    *  hub's word, 'deny' or 'escalate'); `flagged` and `truncated` are the judge's own caveats. */
   readonly opinion?: {

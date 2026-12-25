@@ -157,7 +157,8 @@ def _hit_text(hit) -> str:
 
 
 async def _recall_answer(question: str, facts: list[str], *, case_id: str, top_k: int) -> tuple[str, list[str]]:
-    manager = MemoryManager()
+    # A store of its own: the made-up facts of a test must never reach the owner's (H424).
+    manager = MemoryManager(graph_backend="memory", vector_backend="memory")
     from agents.core.ingestion.embedder import Embedder
     manager._embedder = Embedder(backend="hash")
 

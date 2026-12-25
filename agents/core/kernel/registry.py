@@ -1,13 +1,13 @@
 """registry.py — the action-auth mediation registry (ORIZONT-24 Gate K seed).
 
 Routes have a runtime registry (``app.routes``) that ``test_route_auth_matrix``
-introspects; privileged **actions** do not, and AST-scanning call sites is
-fragile. So we mirror the route-auth pattern with a registry whose *enumeration*
-is runtime-derived (broker ``KIND`` constants) and whose *classification* is
-curated + snapshotted:
+introspects; privileged **actions** do not. So their kinds are read from the source
+(``tests/support/task_kind_producers.py``: every ``Action``, queue intake, gated tool and
+executor handler of the program), and their *classification* is curated + snapshotted:
 
-  * ``known_broker_action_kinds()`` reads the brokers' own ``KIND`` / ``KIND_PREFIX``
-    — a new broker surfaces here automatically, so it can't be added unclassified.
+  * a kind the source names that is in neither ``ACTION_REGISTRY`` nor
+    ``UNREGISTERED_KINDS`` fails ``tests/test_action_auth_matrix.py`` by name. A kind chosen at
+    run time needs an entry in ``tests/support/action_kind_accounts.py``.
   * ``ACTION_REGISTRY`` pins each kind to a ``Mediation`` state, snapshotted in
     ``tests/_snapshots/action_auth.json`` and gated by ``tests/test_action_auth_matrix.py``.
 
@@ -54,7 +54,8 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     # loop). The B3 strict-egress-downgrade audit landed earlier; this is the routing half.
     "plugin.egress": Mediation.KERNEL,
     # Wave 3 (in progress) — MCP mutating tools route through kernel.authorize after
-    # the per-identity gate (a DENY blocks the write: kill-switch / budget / loop).
+    # the per-identity gate (a DENY blocks the write: kill-switch / budget / loop). A write
+    # on a connected MCP server crosses under it too, at the ask and at the run (H321).
     "mcp.mutating": Mediation.KERNEL,
     # Owner-authorized local-model autonomy. Chat/MCP start-load-unload requests
     # fail closed unless the kernel is enabled and explicitly GRANTs this
@@ -82,6 +83,10 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     # who answers, so each crosses the kernel (in addition to admin_guard) through the same
     # admin helper: a halt or a refused token denies it before the roster is touched.
     "admin.agent_roster": Mediation.KERNEL,
+    # H372 — the owner's provider key pools: adding or removing an inference key changes which
+    # account the hub acts as, so each change crosses the kernel through the same admin helper
+    # before the encrypted store is written. The payload never holds the key.
+    "admin.provider_key_pool": Mediation.KERNEL,
     # Wave 3/4b — externally-driven KG writes (the /api/kg/* mutating HTTP handlers) are
     # mediated with a MANDATORY capability token (kernel.TOKEN_MANDATORY_KINDS); the
     # high-frequency *internal* ingestion path (incremental.ingest from
@@ -91,6 +96,8 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     "kg.write": Mediation.KERNEL,
     # Reviewed tracking and living memory removal has its own irreversible approval.
     "memory.forget": Mediation.KERNEL,
+    # H218: erasing the kept copies of deleted chats, after which they cannot come back.
+    "session.purge": Mediation.KERNEL,
     # ORIZONT 29 wave 1 — the Media Director's present() capability is mediated at
     # the CapabilityActionAPI facade (reversible tier; contract-gated before the
     # kernel; NullMediaDriver default until the owner wires real device drivers).
@@ -190,6 +197,70 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     "message": Mediation.KERNEL,
     "channel_send": Mediation.KERNEL,
     "skill_install": Mediation.KERNEL,
+    # DRA-59 — the notices the hub files on its own: health alerts and recoveries, the log
+    # scans, the technology scout. Exact kinds; their handler only records them
+    # (``autonomy_coordinator.record_notice``), so no other ``monitor.*`` kind is implied.
+    "monitor.alert": Mediation.KERNEL,
+    "monitor.recovery": Mediation.KERNEL,
+    "monitor.log_spike": Mediation.KERNEL,
+    "monitor.log_trend": Mediation.KERNEL,
+    "monitor.log_daily": Mediation.KERNEL,
+    "tech_scout.finding": Mediation.KERNEL,
+    # DRA-59 — what an ambient monitor proposes (``ambient/proposals.py``): a card that only
+    # records the decision, and the silent action, refused until an action is bound to it.
+    "ambient.decision": Mediation.KERNEL,
+    "ambient.action": Mediation.KERNEL,
+    # DRA-59 — a meeting's action item (``autonomy/transcript_watcher.py``) and the media
+    # request that no provider runs yet (``media_gen.py``).
+    "create_task": Mediation.KERNEL,
+    "media.image": Mediation.KERNEL,
+    "media.thumbnail": Mediation.KERNEL,
+    "media.video": Mediation.KERNEL,
+    # H246 — a task that another agent sent (``a2a_tasks.py``): the owner lets an agent answer it.
+    "a2a.task": Mediation.KERNEL,
+    # DRA-59 — a room member on another machine (``room_peers.py``): the owner's invitation,
+    # the confirmation of its key, and each call that waits for the owner.
+    "roompeer.invite": Mediation.KERNEL,
+    "roompeer.confirm": Mediation.KERNEL,
+    "roompeer.call": Mediation.KERNEL,
+    # DRA-59 — the owner's own requests that cannot be undone (``autonomy/irreversible.py``).
+    # The kernel decides whether the card may enter the signed queue; the tier-three human
+    # decision stays whatever the kernel answers. Exact kinds: no ``files.*`` or ``hub.*``
+    # is implied.
+    "backup.restore": Mediation.KERNEL,
+    "extensions.install": Mediation.KERNEL,
+    "files.delete": Mediation.KERNEL,
+    "files.rename": Mediation.KERNEL,
+    "hooks.define": Mediation.KERNEL,
+    "hub.update_rollback": Mediation.KERNEL,
+    "hub.update_trust": Mediation.KERNEL,
+    "lsp.install": Mediation.KERNEL,
+    "settings.retention": Mediation.KERNEL,
+    "skills.publish": Mediation.KERNEL,
+    "skills.publish_target": Mediation.KERNEL,
+    "skills.tap_add": Mediation.KERNEL,
+}
+
+
+# Kinds the source names that have no classification, each with the reason. This list is read
+# by the tests alone: ``classify`` answers None for them, so a task of such a kind is refused
+# under ``JARVIS_TASK_MEDIATION=enforce``. A kind that starts to reach the queue belongs above.
+UNREGISTERED_KINDS: dict[str, str] = {
+    "identity.change": "Nothing in the hub proposes one yet. The change that wires it registers "
+                       "the kind together with its handler.",
+    "desktop.control": "DesktopControl asks the kernel about each planned step. Nothing in the hub "
+                       "builds one (only the module's plan, allowlist and app list are used); the "
+                       "live desktop path asks under desktop.step. It is never a task.",
+    "room.remote_call": "RoomPeerService asks the kernel about each call of a remote room member "
+                        "before the tool server sees it. A call that waits for the owner becomes "
+                        "a roompeer.call task, which is registered.",
+    "creative.draft": "The export renderer asks the kernel before it starts ffmpeg and renders on "
+                      "a GRANT alone. It is never a task.",
+    "task.create": "A second name the write-back handler accepts for create_task, which is "
+                   "registered. No producer uses it.",
+    "market.monitor": "Made up by a reality check, which asks a kernel of its own.",
+    "trade.buy": "Made up by a reality check, which asks a kernel of its own.",
+    "release.publish": "Made up by a reality check, which asks a kernel of its own.",
 }
 
 

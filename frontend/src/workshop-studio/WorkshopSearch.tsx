@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiGet } from '../api/client';
 import { onOwnerSession } from '../api/owner-session';
-import { historyOwnerKey, searchHistory, type Hit as ChatHit, type HistoryPage } from '../chat-history-search';
+import { historyOwnerKey, searchHistory, sourcePagePath, type Hit as ChatHit, type HistoryPage } from '../chat-history-search';
 import './WorkshopSearch.css';
 
 type WorkshopHit = { kind: 'project' | 'source' | 'artifact'; board_id: string; card_id?: string;
@@ -121,7 +121,7 @@ export function WorkshopSearch({ lang, onOpenBoard }: { lang: string; onOpenBoar
     const owner = historyOwnerKey();
     setBusy(true); setError(''); setItem(null);
     try {
-      const transcript: any = await apiGet(`/sessions/${encodeURIComponent(hit.session_id)}/transcript?references=true`,
+      const transcript: any = await apiGet(sourcePagePath(hit.session_id, hit.turn),
         { admin: true, timeoutMs: 12000 });
       const turn = Array.isArray(transcript?.turns) && transcript.turns.length <= 100
         ? transcript.turns.find((row: any) => row.turn === hit.turn) : null;

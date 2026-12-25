@@ -184,7 +184,7 @@ against the vendored profile.
 | `openai-codex` | ChatGPT OAuth sign-in on the Responses wire; Nerva's `openai-responses` route serves OpenAI API keys |
 | `tencent-tokenhub` | the profile has no base URL; the endpoint lives in `hermes_cli/auth.py` |
 | `opencode-zen` | needs `httpx` (account usage) and `hermes_cli.runtime_provider` |
-| `router` | needs `hermes_constants`, `hermes_cli.config`, disk caches and its own catalog fetches |
+| `router` | needs `hermes_constants`, `hermes_cli.config`, disk caches and its own catalog fetches; Nerva has its own `router` provider (`agents/core/llm/ramp_router.py`) |
 | `solstice` | OAuth PKCE plugin and its own transport |
 | `vertex` | Gemini wire through `agent.transports` |
 | `custom` | needs `utils`; Nerva's custom endpoints cover it |
@@ -430,12 +430,46 @@ Nerva's existing skill import, without a second skills system.
   Hermes's browse and saying when it cut the list; `nerva skills catalog install|repair
   [--force]` call the owner route. The catalog page is [`docs/SKILLS_CATALOG.md`](../SKILLS_CATALOG.md).
 
+### What Nerva recommends, offers and leaves out (H337)
+
+Every skill has one decision and its reason in `agents/core/skills/hermes_selection.json`: the 185 of the
+vendored catalog (pin `9c0560f8`), the 25 that only the older pin still lists (`hermes_pin_v2.json`,
+v2026.8.31, which the remote import reads), and `docx`, `powerpoint` and `xlsx`, which neither lists. The
+catalog is the current one. For a skill in both, install it from the catalog: 73 of the 165 changed upstream
+since the older pin.
+
+| Decision | Skills | What happens |
+|---|---|---|
+| `recommended` | 14 | first in the list, with the reason. Nothing is installed by itself |
+| `available` | 138 | installable. The reason says what it needs or whom it is for. 39 of them carry programs and wait for your review |
+| `excluded` | 61 | shown with the reason. Neither the catalog nor the remote import installs it (422 `excluded`) |
+
+The first comparison counted 58 core and 137 optional skills. The 58 core are the 54 bundled ones of the older
+pin and the four office skills the owner refused on 2026-09-01 (`docx`, `pdf`, `powerpoint`, `xlsx`); the
+137 optional the 136 of the pin and `blogwatcher`, which the current catalog holds again. The owner refused
+the four for the license of an earlier version. In v2026.8.31 their `SKILL.md` and `LICENSE` say MIT, Nous
+Research, but [the decision](../decisions/2026-09-01-hermes-evaluation-scope-and-anthropic-skill-terms.md)
+stands until the owner makes a new one, so no import takes them from Hermes's repository. Any other excluded
+skill can still come from its repository, as a source or an exact commit you name. That copies its text and
+references, never its programs, and it waits for your review. The older pin copies no programs either, so it
+offers none of the 39: the catalog does.
+
+`nerva skills catalog --recommended` lists the first group. The bulk import stays out on purpose: each skill a
+model can see takes room in a local model's small window. To change a decision, move the slug in the file and
+run `python scripts/gen_hermes_catalog_docs.py`, which writes the pages in `docs/hermes/catalog/`. A skill that
+is installed already can still be repaired and updated after it is excluded, the four office skills apart.
+`tests/test_h337_skill_selection.py` fails while a skill of either pin has no decision or two, when one that is
+offered cannot be installed or would be hidden from the model, and when a license is not MIT or Apache-2.0. The
+licenses and their owners are in `agents/vendor/hermes/NOTICE.md`. The texts of the older pin are not in this
+repository: `scripts/scan_hermes_pin.py --write` reads each one, checked against its digest, and keeps the
+license it names in `tests/fixtures/hermes_pin_scan.json` (181 MIT, 9 Apache-2.0).
+
 ### What is in the catalog (pin `9c0560f8`)
 
 | Kind | Count | What happens |
 |---|---|---|
-| `instruction` | 125 (31 in `skills/`, 94 in `optional-skills/`): 459 files, 3.9 MB | vendored, installable |
-| `upstream_only` | 55 (12 + 43) | listed with their code files; `POST` answers 422 `upstream_only` and writes nothing |
+| `instruction` | 125 (31 in `skills/`, 94 in `optional-skills/`): 459 files, 3.9 MB | vendored, installable except the 12 left out by decision |
+| `upstream_only` | 55 (12 + 43) | carries code: the index holds the sha256 of every file, not the files. 39 are installable (below), 16 are left out by decision |
 | `excluded` | 5 (1 + 4) | listed with the reason; `POST` answers 422 `excluded` |
 
 Excluded: `skills/creative/architecture-diagram`, `optional-skills/creative/concept-diagrams` and
@@ -446,15 +480,23 @@ reasons the builder can give: `symlink`, `nested_skill`, `not_utf8`, `invalid_sk
 `declared_name_differs_from_folder`, `unsafe_file_path`, `duplicate_slug_of:<path>`,
 `file_not_plain_data`.
 
-**Why skills with code are not installable.** None of Nerva's import paths copies code: the
-pinned and GitHub imports and the local migration write a SKILL.md (the migration quarantines
-it), and the only path that carries code is a marketplace package (`install-zip`, admin: its
-code is scanned with warnings, the signature gate applies when required, and an external
-package's code is not run in-process without a keyed signature or the owner's approval).
-Installing only the SKILL.md of such a skill would give the model instructions that call scripts
-that are not there, so the catalog refuses it and shows which code it carries (`.py` in 41
-skills, `.sh` in 11, `.mjs` in 7, `.js` in 6, and a few `.ts`/`.tsx`, `.ps1` and a `Makefile`).
-Bringing one in is the owner's call, through the marketplace path.
+**How a skill with code is installed (H336).** `agents/core/skills/catalog_package.py` makes the row
+of the index into an exact pin, and the one remote import (`_import_remote`) does the rest:
+
+1. A skill left out by decision is refused before anything is asked of the network. So is a package
+   that a review could not show whole (over 49 files, 64 KiB a file or 496 KiB in all), and one with a
+   `main.py` at the top, the one file the loader would run inside the hub.
+2. `skill.install` is crossed, every file is fetched from `raw.githubusercontent.com` at the
+   catalog's commit through governed egress, and each one must have the digest the index ships.
+3. The package scan (H332) reads the whole package. A dangerous one is not written, `force` or not.
+4. The folder is published with `PENDING_REVIEW`. No model is offered it and nothing of it runs until
+   the owner approves the fingerprint of the files they read.
+5. Its Python files under `scripts/` then run in the closed container only (H342). Its other programs
+   are never run by Nerva; they are there to be read.
+
+An update or a repair swaps the whole folder, keeps the old one, and needs the approval again.
+Programs by kind: `.py` in 41 of the 55, `.sh` in 11, `.mjs` in 7, `.js` in 6, a few `.ts`/`.tsx`, `.ps1`
+and a `Makefile`.
 
 ### Refreshing it
 
@@ -478,8 +520,9 @@ installable skill, another commit), `DRIFT` for a catalog row with a rewrite, an
 - ~~Installing still needs `DEV_MODE=1`, as every skill import does.~~ Since H336 the owner
   installs and repairs catalog skills without it (`POST /api/skills/catalog/install`, admin);
   `POST /skills/import` keeps the gate for every source.
-- The 55 skills that carry code are still refused; a scanned, approved package path for them
-  is open.
+- ~~The 55 skills that carry code are refused.~~ Since H336, 39 of them are installable as a scanned
+  package that waits for the owner's approval. Their files are not on this machine, so that install
+  needs GitHub; the text-only skills still install offline.
 - The network import (`source: "hermes"`) stays on its own pin, the release `v2026.8.31`
   (`29112bef`), because `hermes_pin_v2.json` must name a release; the catalog is at main
   `9c0560f8`. `GET /api/skills/taps` reports how far apart they are (`pin_alignment`) and the HUD
@@ -731,9 +774,8 @@ import it. It imports no Nerva module, no `os` and no I/O library; all confineme
 
 ### Limits of slice 5
 
-- No app boot and readiness poll (Hermes's `start` phase): the governed transports run a
-  bounded command to completion and cannot keep a server alive and tear its process group down.
-  The start command and port are shown, never run.
+- App boot and readiness poll (Hermes's `start` phase) came later, with H023: `/verify start` runs the
+  start command as an approved background program, and `/verify stop` ends its process group.
 - No `pre_verify` plugin hook: Nerva has no hook that returns prompt text (extension events
   are observe-only; owner hooks are G17, an open owner decision).
 - Edit-format steering: Nerva's only editor is `file_write` (whole file), so the per-family

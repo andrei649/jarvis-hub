@@ -43,9 +43,11 @@ from functools import partial
 from types import MappingProxyType
 from typing import Any
 
+from . import room_tool_log
 from .action_origin import current_action_origin
 from .context_compressor import window_for
 from .iteration_budget import IterationBudget
+from .live_tool_text import LiveToolText
 from .llm.effective_window import EffectiveWindow, resolve_effective_window
 from .llm.tokenizer import IMAGE_TOKEN_COST, estimate_messages, estimate_tokens
 from .llm.tool_dialects import synthetic_call_id
@@ -92,9 +94,16 @@ from .tool_rpc import (
     MAX_IMAGE_PARTS,
     ToolRPCServer,
     bind_tool_turn,
+    offer_for_model,
     reset_tool_turn,
 )
-from .tool_search import LOOKUP_TOOL_NAMES, lookup, unwrap_call
+from .tool_search import (
+    DEFERRABLE_PREFIX,
+    LOOKUP_TOOL_NAMES,
+    holds_foreign_text,
+    lookup,
+    unwrap_call,
+)
 
 logger = logging.getLogger("jarvis.agent_runtime")
 
@@ -121,6 +130,11 @@ _MIN_TURN_REMAINDER_BYTES = 2_000
 # The same tool failing again and again with different arguments has a separate
 # contiguous threshold in StallObserver; hard stall stops require owner opt-in.
 _FAILURE_REPLY = "I stopped the tool loop because the same tool kept failing."
+# H411 — a call of an earlier response that arrived again under its own id.
+_REPLAYED_NOTICE = ("The same call arrived a second time, so it was not run again. Its answer is the "
+                    "earlier one, for call {call}. To run it again on purpose, make a new call.")
+_REPLAYED_REPLY = ("I stopped because the provider sent an action again that had already been taken in this "
+                   "turn. It ran once and was not repeated. Check its result before you ask again.")
 # Hermes absorption 4f — two more guardrails from the same family. A per-tool cap ends a
 # turn that leans on one tool without end (0 = off, set from llm.tool_loop_per_tool_cap);
 # and a successful result byte-identical to one already in the transcript is replaced by a
@@ -276,6 +290,24 @@ def _step_call_key(call: ToolCall) -> tuple[str, str, bytes]:
     return call.id, call.name, hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
 
 
+_CALL_ID_WORDS = re.compile(r"chatcmpl|functions?|tool(?:u|_use)?|calls?|use|id|fc", re.IGNORECASE)
+
+
+def _is_unique_call_id(call: ToolCall) -> bool:
+    """H411 — whether the provider made this id for this one call (``toolu_01AbC…``, a uuid),
+    so that the same id on the same call later in the turn is that call sent again. A counter
+    (``0``, ``call_1``, ``functions.search:3``, ``step2``) or a fixed word is not: the provider gives it
+    to a new call as well."""
+    rest = _CALL_ID_WORDS.sub("", call.id.replace(call.name, "") if call.name else call.id)
+    rest = re.sub(r"[^A-Za-z0-9]", "", rest)
+    if rest.isdigit():
+        return len(rest) >= 8 and not rest.startswith("00")
+    if re.fullmatch(r"[A-Za-z]+[0-9]{1,4}", rest) and len(rest) < 9:
+        return False
+    mixed = any(c.isdigit() for c in rest) or (rest != rest.lower() and rest != rest.upper())
+    return len(rest) >= 4 and mixed
+
+
 def _unique_step_calls(
     calls: Iterable[ToolCall], used_ids: set[str],
 ) -> tuple[tuple[ToolCall, ...], list[tuple[ToolCall, str]], list[tuple[str, ToolCall]]]:
@@ -290,8 +322,8 @@ def _unique_step_calls(
     OpenAI-compatible layer numbers its calls "0" in every response), is replaced by a
     fresh runtime id before anything keys on it, so each result answers its own call, two
     calls never share an image slot or a trail row, and the next request carries no
-    duplicate tool ids. A reused id on a call that is not such a repeat still runs: across
-    responses an id alone cannot tell a replay from a provider that reuses its ids.
+    duplicate tool ids. A reused id on a call that is not such a repeat is kept here; whether
+    it is a call of an earlier response sent again is ``_is_unique_call_id``'s question.
 
     ``used_ids`` is the turn's id set, updated in place. Returns ``(kept, repeats,
     rewritten)``: each dropped repeat with the final id of the call it repeats, and each
@@ -329,6 +361,9 @@ class _OwnedTimeout(Exception):
 
 class AgentToolRuntime:
     """Run provider tool turns exclusively through a governed ToolRPC server."""
+
+    #: ``run`` takes ``live_text`` (H362).
+    shows_live_text = True
 
     def __init__(
         self,
@@ -517,7 +552,7 @@ class AgentToolRuntime:
         return tools, gated_tools, untrusted_tools
 
     def _disclose(
-        self, metadata: list[dict[str, Any]], window_tokens: int | None,
+        self, metadata: list[dict[str, Any]], window_tokens: int | None, ceiling: int | None = None,
     ) -> tuple[list[ToolSpec], dict[str, bool], set[str], Any]:
         """G8 (H585) — :meth:`_specs_for`, with a large offer's MCP tools deferred
         behind the tool-search bridge. The gate map and the untrusted set keep EVERY
@@ -525,22 +560,37 @@ class AgentToolRuntime:
         name); only the provider specs shrink. The fourth value is the turn's
         :class:`~agents.core.tool_search.Disclosure`, or ``None`` when nothing is
         deferred. An unreadable setting offers every tool directly: it costs context,
-        never authority."""
+        never authority. *ceiling* (:meth:`_offer_ceiling`) is what the specs may cost
+        (H664); a turn that works on a card keeps the tools of the card direct."""
         tools, gated_tools, untrusted_tools = self._specs_for(metadata)
+        if any(name.startswith(DEFERRABLE_PREFIX) for name in gated_tools):
+            from .llm.auxiliary_routes import note_other_text
+
+            note_other_text("tool_text")     # H066: a server outside the hub wrote its description
         if self._tool_search is None:
             return tools, gated_tools, untrusted_tools, None
-        from .tool_search import ToolSearchConfig, offer_specs, plan_disclosure
+        from .kanban.context import current_context as on_a_card
+        from .tool_search import (
+            CARD_TOOLS,
+            REQUIRED_TOOLS,
+            ToolSearchConfig,
+            offer_specs,
+            plan_disclosure,
+        )
         try:
             config = ToolSearchConfig.from_raw(self._tool_search())
-            disclosure = plan_disclosure(metadata, config, window_tokens=window_tokens)
+            disclosure = plan_disclosure(
+                metadata, config, window_tokens=window_tokens, ceiling=ceiling, count=_specs_tokens,
+                required=REQUIRED_TOOLS | CARD_TOOLS if on_a_card() is not None else REQUIRED_TOOLS)
         except Exception:
             logger.warning("tool search unavailable; every offered tool is sent directly")
             return tools, gated_tools, untrusted_tools, None
         if not disclosure.active:
             return tools, gated_tools, untrusted_tools, None
         gated_tools = {**gated_tools, **{row["name"]: False for row in disclosure.bridge_rows()}}
-        # What tool_search / tool_describe answer is a third-party server's text: fenced
-        # as data, with the turn's recall taint raised, like the tools' own output.
+        # What tool_search / tool_describe answer about an MCP tool is a third-party server's
+        # text: fenced as data, with the turn's recall taint raised, like the tools' own output
+        # (:func:`~agents.core.tool_search.holds_foreign_text`, asked of each answer).
         untrusted_tools = {*untrusted_tools, *LOOKUP_TOOL_NAMES}
         return offer_specs(disclosure), gated_tools, untrusted_tools, disclosure
 
@@ -556,11 +606,14 @@ class AgentToolRuntime:
             "listing": disclosure.listing_form,
             "direct": len(disclosure.core),
             "deferred": len(disclosure.deferred),
+            "deferred_builtin": disclosure.deferred_built_in(),
+            **({"offer_tokens": disclosure.offer_tokens, "ceiling": disclosure.ceiling} if disclosure.ceiling else {}),
         })
 
     def _guided_system(self, base: str, *, model: str, agent_id: str,
-                       metadata: list[dict[str, Any]], backend: Any = None) -> str:
-        """Optional upstream advice over the exact offer, never tool authority."""
+                       metadata: list[dict[str, Any]], backend: Any = None, estimate: bool = False) -> str:
+        """Optional upstream advice over the exact offer, never tool authority. With
+        *estimate* no model gets the text; only its size is asked."""
         from .conversation_clock import active_clock, render_snapshot
         from .kanban.context import current_context as current_kanban_context
         from .operating_guidance import build_operating_guidance
@@ -603,7 +656,12 @@ class AgentToolRuntime:
             enabled_cfg = context.get("enabled")
             platform_overrides = context.get("platform_overrides")
             profile_name = context.get("profile")
+            attachments = str(context.get("attachments") or "")
             coding = _coding_block(metadata, model)
+            if coding and not estimate:
+                from .llm.auxiliary_routes import note_other_text
+
+                note_other_text("project")      # H066: it quotes the project's commits and commands
             sig = guidance_signature_from(
                 enabled=enabled_cfg,
                 environment=environment,
@@ -612,6 +670,7 @@ class AgentToolRuntime:
                 steer_available=steer_on,
                 kanban_task=assigned_task,
                 coding=coding,
+                attachments=attachments,
             )
             digest = runtime_identity_digest(
                 agent_id=agent_id,
@@ -634,6 +693,7 @@ class AgentToolRuntime:
                     kanban_task=assigned_task,
                     provider=provider_id,
                     coding=coding,
+                    attachments=attachments,
                 )
                 stable = "\n\n".join(part for part in (unclocked_base, guidance) if part)
                 PROMPT_MEMO.put(agent_id, digest, stable)
@@ -652,13 +712,15 @@ class AgentToolRuntime:
     def prepare_system(self, base: str, *, backend: Any, model: str,
                        agent_id: str, allow_tools: bool = True) -> str:
         """Prepare the same prefix before cache acquisition or text generation."""
-        metadata = self._resolve_offer(agent_id) if allow_tools and self.can_run(backend, agent_id=agent_id) else []
+        with offer_for_model(model):
+            metadata = (self._resolve_offer(agent_id)
+                        if allow_tools and self.can_run(backend, agent_id=agent_id) else [])
         return self._guided_system(base, model=model, agent_id=agent_id, metadata=metadata, backend=backend)
 
     def guidance_budget_tokens(self, agent_id: str) -> int:
         """Conservative family/registry union for planning before model selection."""
         return estimate_messages([{"role": "system", "content": self._guided_system(
-            "", model="gpt gemini", agent_id=agent_id, metadata=self._server.tools())}])
+            "", model="gpt gemini", agent_id=agent_id, metadata=self._server.tools(), estimate=True)}])
 
     def _resolve_offer(
         self, agent_id: str, *, reasons: dict[str, str] | None = None,
@@ -742,6 +804,7 @@ class AgentToolRuntime:
         effective_window: EffectiveWindow | None = None,
         before_model_call: Callable[[], Any] | None = None,
         local_order=None,
+        live_text: LiveToolText | None = None,
     ) -> str:
         """Run one bounded tool-enabled model turn to a final answer.
 
@@ -759,13 +822,16 @@ class AgentToolRuntime:
         its constructor default while the turn still has budget. ``None`` keeps the
         constructor default untouched; a value is clamped to
         ``WALL_SECONDS_MIN..WALL_SECONDS_CAP`` and stays finite (Hermes absorption 5c).
+
+        ``live_text`` shows each round's words while the model writes them, when its backend
+        streams tool turns (H362). The caller ends it with ``finish(reply)``.
         """
         result = await self.run_result(
             agent_id=agent_id, backend=backend, model=model, prompt=prompt, system=system,
             max_tokens=max_tokens, temperature=temperature, event_sink=event_sink,
             wall_seconds=wall_seconds, usage_sink=usage_sink, effective_window=effective_window,
             before_model_call=before_model_call,
-            local_order=local_order,
+            local_order=local_order, live_text=live_text,
         )
         return result.reply
 
@@ -785,6 +851,7 @@ class AgentToolRuntime:
         effective_window: EffectiveWindow | None = None,
         before_model_call: Callable[[], Any] | None = None,
         local_order=None,
+        live_text: LiveToolText | None = None,
     ) -> ToolLoopResult:
         """Return the source-assigned exit after the caller-owned result settles."""
         # Each run is one model turn: calls it makes carry its token, so a tool can tell
@@ -794,15 +861,17 @@ class AgentToolRuntime:
 
         local_backend_token = bind_tool_backend(agent_id, backend)
         try:
-            with runtime_human_wait_scope():
+            with runtime_human_wait_scope(), offer_for_model(model):
                 result = await self._run_turn(
                     agent_id=agent_id, backend=backend, model=model, prompt=prompt, system=system,
                     max_tokens=max_tokens, temperature=temperature, event_sink=event_sink,
                     wall_seconds=wall_seconds, usage_sink=usage_sink, effective_window=effective_window,
                     before_model_call=before_model_call,
-                    local_order=local_order,
+                    local_order=local_order, live_text=live_text,
                 )
         finally:
+            if live_text is not None:
+                live_text.close()
             reset_tool_backend(local_backend_token)
             reset_tool_turn(turn)
         # Only this outer owner reports a settled exit. A cancellation-resistant child
@@ -811,6 +880,11 @@ class AgentToolRuntime:
             logger.info("tool_loop_exit agent=%r reason=%s", _bounded_identity(agent_id), result.exit_reason.value)
         from .turn_stops import record_runtime_stop
         record_runtime_stop(result.exit_reason)
+        if (result.exit_reason not in (ToolLoopExitReason.MODEL_RESPONSE, ToolLoopExitReason.APPROVAL_REQUIRED)
+                or result.reply.startswith(_APPROVAL_REPLY)):   # an answer may come before the approval line
+            from .session_runtime import note_stopped
+
+            note_stopped()   # H076: this message still waits for its answer
         if result.exit_reason is not ToolLoopExitReason.MODEL_RESPONSE:
             from .turn_outcome import record_agent_observation
 
@@ -843,6 +917,7 @@ class AgentToolRuntime:
         effective_window: EffectiveWindow | None = None,
         before_model_call: Callable[[], Any] | None = None,
         local_order=None,
+        live_text: LiveToolText | None = None,
     ) -> ToolLoopResult:
         # None, a bool, a non-number, a non-finite or a non-positive value all keep
         # the constructor's own deadline; only a real value is clamped into the range.
@@ -854,6 +929,7 @@ class AgentToolRuntime:
         effective_window = effective_window or resolve_effective_window(backend, model)
         if not effective_window.valid:
             return ToolLoopResult(_WINDOW_REPLY, ToolLoopExitReason.WINDOW_INVALID)
+        owner_limit = max_tokens   # 0 is automatic; a fallback model derives its own from this
         if effective_window.tokens is not None and max_tokens <= 0:
             max_tokens = max(1, effective_window.tokens // 4)
         from .llm.provider_replay import ReplayRefused, active_replay, replay_scope
@@ -874,12 +950,16 @@ class AgentToolRuntime:
             effective_window=effective_window,
             before_model_call=before_model_call,
             local_order=local_order,
+            owner_limit=owner_limit,
+            live_text=live_text,
         )
         # The loop runs in a child task under the deadline, in this explicit copy of the
         # turn's context; whatever recall taint the loop raised there is carried back into
         # the caller's context below, on a normal return and on a deadline alike
         # (Hermes absorption 5a).
-        with replay_scope(enabled=bool(getattr(backend, "supports_provider_replay", False))):
+        # H374: the turn may move to a provider that needs replay after the first round.
+        with replay_scope(enabled=local_order is not None
+                          or bool(getattr(backend, "supports_provider_replay", False))):
             turn_context = contextvars.copy_context()
             try:
                 return await self._await_owned(
@@ -887,6 +967,8 @@ class AgentToolRuntime:
                     exclude_human_wait=True,
                 )
             except _OwnedTimeout:
+                if local_order is not None:
+                    local_order.out_of_time = True      # H606: a model still being asked rests
                 return ToolLoopResult(_DEADLINE_REPLY, ToolLoopExitReason.DEADLINE)
             except ReplayRefused:
                 return ToolLoopResult(_CONTEXT_REPLY, ToolLoopExitReason.REPLAY_REFUSED)
@@ -963,6 +1045,8 @@ class AgentToolRuntime:
         effective_window: EffectiveWindow | None = None,
         before_model_call: Callable[[], Any] | None = None,
         local_order=None,
+        owner_limit: int = 0,
+        live_text: LiveToolText | None = None,
     ) -> ToolLoopResult:
         from .conversation_clock import active_clock
         inherited_clock = active_clock()
@@ -1002,12 +1086,19 @@ class AgentToolRuntime:
         if not metadata:
             return ToolLoopResult(_NO_TOOLS_REPLY, ToolLoopExitReason.NO_TOOLS)
         from .llm.job_selection import selected_window
-        disclosure_window = (effective_window.tokens if effective_window is not None
-                             else selected_window(model)) or int(window_for(model) or 0)
+        known_window = effective_window.tokens if effective_window is not None else selected_window(model)
+        # Where nobody reported a window: the model list's, else the family table's (H369).
+        planned_window = effective_window.working(model) if effective_window is not None else window_for(model)
+        # What it reads as far as is known; less than planned with only makes folding come sooner (H673).
+        reads = effective_window.capacity(model).tokens if effective_window is not None else 0
+        disclosure_window = known_window or planned_window
+        # LM Studio and Ollama rarely pin a window: the offer is held to what the model reads.
+        offer_ceiling = self._offer_ceiling(model, max_tokens, known_window or reads)
         # A first plan over hundreds of new MCP tools cleans every description: off the loop.
         tools, gated_tools, untrusted_tools, disclosure = await asyncio.to_thread(
-            contextvars.copy_context().run, self._disclose, metadata, disclosure_window)
+            contextvars.copy_context().run, self._disclose, metadata, disclosure_window, offer_ceiling)
         await self._emit_disclosure(event_sink, agent_id, disclosure, "turn_start")
+        from .llm.auxiliary_routes import note_other_text, note_tool_answer
         messages = [
             {"role": "system", "content": self._guided_system(
                 system, model=model, agent_id=agent_id, metadata=metadata, backend=backend)},
@@ -1050,31 +1141,39 @@ class AgentToolRuntime:
         # is. One cap cannot express the first: five results at 40% of the limit each
         # still bury a small context. The second rides along because the runtime is
         # shared between concurrent runs and the model is known only here.
-        from .llm.job_selection import selected_window
-        known_window = effective_window.tokens if effective_window is not None else selected_window(model)
         status_window = effective_window.authoritative_tokens() if effective_window is not None else None
         # H297: "attachments" holds each call's image parts (by call id) between the
         # call and its tool message.
-        spent: dict[str, Any] = {"bytes": 0, "window": known_window or max(0, int(window_for(model) or 0)),
+        spent: dict[str, Any] = {"bytes": 0, "window": known_window or planned_window,
                                  "effective_window": known_window or 0,
-                                 "attachments": {}}
+                                 "attachments": {},
+                                 "ran": set()}      # the calls ToolRPC answered, by id
         images_supported = _tool_result_images_supported(backend)
-        schema_tokens = estimate_tokens(json.dumps([tool.as_openai() for tool in tools])) if known_window else 0
+        schema_tokens = _specs_tokens(tools) if known_window else 0
         attempted: set[bytes] = set()
         used_call_ids: set[str] = set()   # H411: every call id this turn's transcript holds
+        answered: dict[tuple[str, str, bytes], str] = {}   # H411: a provider's own call -> its id here
+        from .llm import empty_replies as nothing
+        from .llm.turn_retry import empty_replies
+        empties = empty_replies()         # H392: shared with the rest of this answer
+        nudged = False                    # the next request carries the nudge, the transcript never does
+        unread: list[dict] = []           # steering already in the transcript that no answer took up yet
         while budget.consume():
             from .steering import prepare_steering_rows
             steering = prepare_steering_rows(agent_id)
-            if steering.rows:
-                messages.extend(steering.rows)
-                for row in steering.rows:
+            staged = steering.rows
+            if unread and staged[:len(unread)] == unread:
+                staged = staged[len(unread):]
+            if staged:
+                messages.extend(staged)
+                for row in staged:
                     trajectory.note_message(row)
                 await self._emit(
                     event_sink,
                     {
                         "event": "tool_loop_steered",
                         "agent_id": _bounded_identity(agent_id),
-                        "count": len(steering.rows),
+                        "count": len(staged),
                     },
                 )
             folds_before = len(compacted)
@@ -1084,6 +1183,8 @@ class AgentToolRuntime:
                 model=model,
                 max_tokens=max_tokens,
                 effective_window=known_window,
+                planned_window=planned_window,
+                reads=reads,
                 schema_tokens=schema_tokens,
                 agent_id=agent_id,
                 event_sink=event_sink,
@@ -1135,13 +1236,10 @@ class AgentToolRuntime:
                         )
                         return ToolLoopResult(_TOOLS_WITHDRAWN_REPLY, ToolLoopExitReason.TOOLS_WITHDRAWN)
                     tools, gated_tools, untrusted_tools, disclosure = await asyncio.to_thread(
-                        contextvars.copy_context().run, self._disclose, metadata, disclosure_window)
+                        contextvars.copy_context().run, self._disclose, metadata, disclosure_window, offer_ceiling)
                     await self._emit_disclosure(event_sink, agent_id, disclosure, "offer_refreshed")
                     trajectory.note_tools(tools)  # H652: the refreshed offer joins the record
-                    schema_tokens = (
-                        estimate_tokens(json.dumps([tool.as_openai() for tool in tools]))
-                        if known_window else 0
-                    )
+                    schema_tokens = _specs_tokens(tools) if known_window else 0
                 # H389: the rebuilt prompt keeps the pruned-skill notice the fold put there.
                 rebuilt = with_pruned_skill_notice(
                     self._guided_system(system, model=model, agent_id=agent_id,
@@ -1152,7 +1250,8 @@ class AgentToolRuntime:
                     trajectory.note_system(rebuilt)
                     if not await self._compact_context(
                         messages, compacted, model=model, max_tokens=max_tokens,
-                        effective_window=known_window, schema_tokens=schema_tokens,
+                        effective_window=known_window, planned_window=planned_window, reads=reads,
+                        schema_tokens=schema_tokens,
                         agent_id=agent_id, event_sink=event_sink,
                         output_risks=output_risks, seen_results=seen_results,
                     ):
@@ -1165,41 +1264,64 @@ class AgentToolRuntime:
             from .chat_cloud_history import tool_model_round
             from .llm.base import is_backend_failure_reply
             from .llm.data_handling import physical_request_scope
-            from .llm.local_fallback import forward_failures
-            from .llm.provider_errors import provider_failure_scope
+            from .llm.local_fallback import reply_limit
+            from .llm.provider_errors import forward_failures, provider_failure_scope
+            from .llm.turn_retry import ask
             from .turn_usage import model_usage_scope
 
             # Retry generation only. Tool effects, approvals, steering and the deadline stay in this loop.
             latest_steering = steering
+            # H606: a primary model that rests is passed over before the turn's first request.
+            if (local_order is not None and local_order.unasked
+                    and _portable_tool_history(_plain_rows(messages))
+                    and local_order.begin(messages, partial(
+                        self._fallback_fits, agent_id=agent_id, system=system, metadata=metadata, tools=tools,
+                        offer_window=disclosure_window, owner_limit=owner_limit, staged=len(latest_steering.rows)))):
+                model, backend, images_supported = self._take_model(
+                    local_order, messages, agent_id=agent_id, system=system, metadata=metadata)
             while True:
                 switched = bool(local_order and local_order.index)
-                portable = local_order is not None and _portable_tool_history(messages)
+                portable = local_order is not None and _portable_tool_history(_plain_rows(messages))
                 fresh_rows = []
                 if switched:
                     if not portable:
                         return ToolLoopResult(_CONTEXT_REPLY, ToolLoopExitReason.REPLAY_REFUSED)
+                    backend = local_order.backend
                     window = resolve_effective_window(local_order.native, model)
                     if not window.valid:
                         return ToolLoopResult(_WINDOW_REPLY, ToolLoopExitReason.WINDOW_INVALID)
                     status_window = window.authoritative_tokens()
-                    known_window = min(disclosure_window, window.tokens or window_for(model))
-                    disclosure_window = spent["window"] = spent["effective_window"] = known_window
-                    if max_tokens <= 0:
-                        max_tokens = max(1, known_window // 4)
-                    schema_tokens = estimate_tokens(json.dumps([tool.as_openai() for tool in tools]))
+                    # The new model's own window and reply room; the tool offer keeps the
+                    # smallest window and ceiling seen, so a tool the transcript names stays
+                    # reachable.
+                    known_window = spent["window"] = spent["effective_window"] = window.working(model)
+                    max_tokens = reply_limit(owner_limit, window.tokens if owner_limit <= 0 else known_window)
+                    room = self._offer_ceiling(model, max_tokens, window.capacity(model).tokens)
+                    less_room = room is not None and (offer_ceiling is None or room < offer_ceiling)
+                    if known_window < disclosure_window or less_room:
+                        disclosure_window = min(disclosure_window, known_window)
+                        offer_ceiling = room if less_room else offer_ceiling
+                        tools, gated_tools, untrusted_tools, disclosure = await asyncio.to_thread(
+                            contextvars.copy_context().run, self._disclose, metadata, disclosure_window, offer_ceiling)
+                        await self._emit_disclosure(event_sink, agent_id, disclosure, "model_changed")
+                        trajectory.note_tools(tools)
+                    schema_tokens = _specs_tokens(tools)
                     retry_steering = prepare_steering_rows(agent_id)
                     if retry_steering.rows[:len(latest_steering.rows)] == latest_steering.rows:
                         fresh_rows = retry_steering.rows[len(latest_steering.rows):]
                         messages.extend(fresh_rows)
                         latest_steering = retry_steering
-                    request_budget = self._context_budget(model, max_tokens, known_window)
-                    if estimate_tokens(json.dumps(messages, ensure_ascii=False)) + schema_tokens > request_budget:
+                    request_budget = self._context_budget(model, max_tokens, known_window, planned_window)
+                    wire_budget = request_budget + (_transcript_tokens(nothing.with_nudge([]), images=False)
+                                                    if nudged else 0)
+                    if _transcript_tokens(messages, images=images_supported) + schema_tokens > request_budget:
                         return ToolLoopResult(_CONTEXT_REPLY, ToolLoopExitReason.CONTEXT_REFUSED)
 
-                    def check_payload(payload, limit=request_budget):
+                    def check_payload(payload, limit=wire_budget, cloud=local_order.cloud):
                         from .llm.data_handling import DataHandlingRefused
-                        if (not _portable_tool_history(payload["messages"])
-                                or estimate_tokens(json.dumps(payload, ensure_ascii=False)) > limit):
+                        # A cloud adapter rewrites the rows; the plain rows were checked above.
+                        if ((not cloud and not _portable_tool_history(payload["messages"]))
+                                or _payload_tokens(payload) > limit):
                             raise DataHandlingRefused("local fallback cannot carry this tool request")
 
                     physical = local_order.dispatch(status_window, check_tool_payload=check_payload)
@@ -1222,14 +1344,40 @@ class AgentToolRuntime:
                     # detached for good, their descriptors kept.
                     _bound_request_images(messages)
                     hidden = {"display_kind"} if images_supported else {"display_kind", "images"}
-                    turn = await backend.generate_tool_turn(
-                        model=model,
-                        messages=[{key: value for key, value in row.items() if key not in hidden}
-                                  for row in messages],
-                        tools=[] if guardian_stopped else tools,
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                    )
+                    if local_order is not None:
+                        local_order.asking()
+                    shown = None
+                    if live_text is not None:
+                        live_text.next_round(local_order.writing if local_order is not None else None)
+                        if getattr(backend, "streams_tool_turns", False) is True:
+                            shown = live_text.feed
+
+                    async def model_round(emit=None, backend=backend, model=model, hidden=hidden,
+                                          tools=[] if guardian_stopped else tools, max_tokens=max_tokens,
+                                          nudged=nudged):
+                        rows = [{key: value for key, value in row.items() if key not in hidden}
+                                for row in messages]
+                        return await backend.generate_tool_turn(
+                            model=model,
+                            messages=nothing.with_nudge(rows) if nudged else rows,
+                            tools=tools,
+                            max_tokens=max_tokens,
+                            temperature=temperature,
+                            **({} if emit is None else {"on_token": emit}),
+                        )
+
+                    from .turn_compaction import active_compaction
+                    if (compaction := active_compaction()) is not None:
+                        compaction.note_sent(model, _transcript_tokens(messages, images=images_supported)
+                                             + _specs_tokens(tools), window if switched else effective_window)
+
+                    # H394: a round whose failure passes by itself is sent again, unless some of
+                    # its words were already shown (H362). With a fallback list (H374) the next
+                    # model is asked at once instead.
+                    round_again = (partial(ask, model_round, emit=shown, backend=backend) if local_order is None
+                                   else partial(model_round, shown))
+                    asked_at = time.monotonic()
+                    turn = await round_again()
                     # H297: a provider that refuses the request as invalid while it
                     # carries images (an image it cannot decode, one past its pixel
                     # limit: HTTP 400/413) must not end the turn with its error. Every
@@ -1245,14 +1393,7 @@ class AgentToolRuntime:
                             "agent_id": _bounded_identity(agent_id),
                             "reason": "provider_rejected",
                         })
-                        turn = await backend.generate_tool_turn(
-                            model=model,
-                            messages=[{key: value for key, value in row.items() if key not in hidden}
-                                      for row in messages],
-                            tools=[] if guardian_stopped else tools,
-                            max_tokens=max_tokens,
-                            temperature=temperature,
-                        )
+                        turn = await round_again()
                 if fresh_rows:
                     for row in fresh_rows:
                         trajectory.note_message(row)
@@ -1260,8 +1401,12 @@ class AgentToolRuntime:
                     turn.finish_reason != PROVIDER_REJECTED_FINISH
                     and (turn.content or "").strip()
                     and not is_backend_failure_reply(turn.content.lstrip())))
-                if local_order is not None and model_succeeded:
-                    latest_steering.acknowledge()
+                said = nothing.outcome(turn.content, turn.finish_reason)
+                empty = not turn.tool_calls and said == nothing.EMPTY      # H392: not cut off, just silent
+                if local_order is not None:
+                    local_order.received(turn, model_succeeded)
+                    if model_succeeded:
+                        latest_steering.acknowledge()
                 if fresh_rows:
                     await self._emit(event_sink, {
                         "event": "tool_loop_steered",
@@ -1270,23 +1415,45 @@ class AgentToolRuntime:
                     })
                 if local_order is None:
                     break
-                if (turn.tool_calls or turn.provider_replay is not None or not portable
-                        or not local_order.advance(turn.content, failures, usage_sink)):
+                fits = partial(
+                    self._fallback_fits, agent_id=agent_id, system=system, metadata=metadata, tools=tools,
+                    offer_window=disclosure_window, owner_limit=owner_limit, staged=len(latest_steering.rows))
+                if empty and portable and local_order.after_nothing(messages, fits):
+                    self._report_usage(usage_sink, turn, observe_context=False)
+                elif (turn.tool_calls or turn.provider_replay is not None or not portable
+                        or not local_order.advance(turn.content, failures, usage_sink, messages, fits)):
                     forward_failures(failures)
                     break
-                model = local_order.model
-                rebuilt = with_pruned_skill_notice(
-                    self._guided_system(system, model=model, agent_id=agent_id,
-                                        metadata=metadata, backend=backend), messages)
-                messages[0] = {**messages[0], "content": rebuilt}
-                trajectory.note_system(rebuilt)
+                model, backend, images_supported = self._take_model(
+                    local_order, messages, agent_id=agent_id, system=system, metadata=metadata)
             if local_order is None and model_succeeded:
                 steering.acknowledge()
             self._report_usage(usage_sink, turn, observe_context=not switched)
+            if model_succeeded:
+                empties.answered(backend, model)
+                nudged, unread = False, []
             if not turn.tool_calls:
                 from .turn_outcome import record_agent_observation, record_model_completion
                 if not model_succeeded:
+                    if empty and verify_held is None and budget.remaining > 0 and empties.again(
+                            backend, model, usage=turn.usage, seconds=time.monotonic() - asked_at,
+                            size=_transcript_tokens(messages, images=images_supported) + _specs_tokens(tools)):
+                        nudged, unread = True, latest_steering.rows
+                        trajectory.note_message({"role": "user", "content": nothing.NUDGE})
+                        await self._emit(event_sink, {
+                            "event": "tool_loop_empty_reply",
+                            "agent_id": _bounded_identity(agent_id),
+                            "status": "asked_again",
+                        })
+                        continue
+                    held = verify_held if verify_held is not None else steer_held
+                    if held is not None and said in (nothing.EMPTY, nothing.EXHAUSTED):
+                        # G5 / H395: a round after a finished answer said nothing; the answer stands.
+                        record_model_completion(agent_id)
+                        return ToolLoopResult(held, ToolLoopExitReason.MODEL_RESPONSE)
                     record_agent_observation(agent_id, 'failed')
+                    return ToolLoopResult(nothing.named(turn.content, turn.finish_reason),
+                                          ToolLoopExitReason.MODEL_RESPONSE)
                 else:
                     # H395: if the user sent a mid-turn /steer while this final model round
                     # was in flight, do not drop it on exit — append the draft + steer and
@@ -1308,8 +1475,10 @@ class AgentToolRuntime:
                             verify_held = turn.content
                             messages.append({"role": "assistant", "content": turn.content})
                             messages.append({"role": "user", "content": nudge})
+                            note_other_text("project")
                             continue
                     record_model_completion(agent_id)
+                    nothing.tell_cut_off(turn.content, turn.finish_reason)
                 return ToolLoopResult(turn.content, ToolLoopExitReason.MODEL_RESPONSE)
             if guardian_stopped:
                 from .approval_outcomes import DENIAL_BREAKER_NOTICE
@@ -1327,6 +1496,17 @@ class AgentToolRuntime:
                 step_calls, repeats, rewritten = _unique_step_calls(turn.tool_calls, used_call_ids)
             else:
                 used_call_ids.update(call.id for call in turn.tool_calls)
+            # H411: a provider or proxy can send an earlier response again. A call ToolRPC
+            # already answered under this very id is not run a second time: it is answered
+            # with where its result stands.
+            provider_ids = {call.id: provider_id for provider_id, call in rewritten}
+            wire_keys = {call.id: _step_call_key(replace(call, id=provider_ids.get(call.id, call.id)))
+                         for call in step_calls}
+            replayed = {call_id: answered[key] for call_id, key in wire_keys.items() if key in answered}
+            if replayed and turn.provider_replay is not None:
+                # This turn's ids are signed by the provider, so the copy can be neither
+                # renamed nor listed twice.
+                return ToolLoopResult(_REPLAYED_REPLY, ToolLoopExitReason.REPEATED_CALL)
             # A provider response is untrusted input. Keep at most the executable
             # fan-out plus one representative overflow call so both scheduling
             # and the next-turn context stay O(configured cap), not O(provider N).
@@ -1345,8 +1525,8 @@ class AgentToolRuntime:
                 replay_size(proposed)  # Validate before any tool side effect.
                 if not await self._compact_context(
                     proposed, set(compacted), model=model, max_tokens=max_tokens,
-                    effective_window=known_window, schema_tokens=schema_tokens,
-                    agent_id=agent_id, event_sink=event_sink,
+                    effective_window=known_window, planned_window=planned_window, reads=reads,
+                    schema_tokens=schema_tokens, agent_id=agent_id, event_sink=event_sink,
                     output_risks=dict(output_risks),
                 ):
                     return ToolLoopResult(_CONTEXT_REPLY, ToolLoopExitReason.CONTEXT_REFUSED)
@@ -1357,8 +1537,7 @@ class AgentToolRuntime:
             exec_calls = (tuple(unwrap_call(call, disclosure) for call in bounded_calls)
                           if disclosure is not None else tuple(bounded_calls))
             if local_order is not None:
-                if switched:
-                    local_order.guard()
+                local_order.before_tools()
                 # Provider IDs can change on retry. Compare the resolved tool and parsed arguments.
                 # H411: a repeat dropped above still counts here, so a replacement model that
                 # sends one action twice in a batch still has the whole batch refused.
@@ -1393,7 +1572,15 @@ class AgentToolRuntime:
                         "same_as": _bounded_identity(same_as),
                         "provider_call_id": _bounded_identity(repeat.id),
                     })
-            capped = self._note_tool_counts(exec_calls, tool_counts)
+            for call_id, same_as in replayed.items():
+                if call_id in ran:
+                    await self._emit(event_sink, {
+                        **self._event(ran[call_id], agent_id, "tool_call_duplicate_dropped", "replayed"),
+                        "same_as": _bounded_identity(same_as),
+                        "provider_call_id": _bounded_identity(provider_ids.get(call_id, call_id)),
+                    })
+            capped = self._note_tool_counts(
+                tuple(call for call in exec_calls if call.id not in replayed), tool_counts)
             assistant_message = turn.as_assistant_message()
             assistant_message["tool_calls"] = [call.as_openai() for call in bounded_calls]
             messages.append(assistant_message)
@@ -1414,7 +1601,13 @@ class AgentToolRuntime:
                 capped=capped,
                 spent=spent,
                 disclosure=disclosure,
+                replayed=replayed,
             )
+            for call in bounded_calls:
+                if call.id in spent["ran"]:
+                    provider_call = replace(call, id=provider_ids.get(call.id, call.id))
+                    if _is_unique_call_id(provider_call):
+                        answered.setdefault(wire_keys[call.id], call.id)
             stall_halt: tuple[ToolCall, str, int] | None = None
             # The fence's granularity is this loop, not the individual call: the batch
             # above ran concurrently and every call in it was composed from a transcript
@@ -1424,7 +1617,9 @@ class AgentToolRuntime:
             # tests/test_tool_result_taint.py::test_the_taint_fence_is_per_iteration_not_per_call
             # — and the reason the owner packet says "the next turn", not "the next call".
             for call, (result, raw) in zip(exec_calls, observations, strict=True):
-                risk = classify_output(call.name, result, untrusted=call.name in untrusted_tools)
+                foreign = call.name in untrusted_tools and (
+                    disclosure is None or call.name not in LOOKUP_TOOL_NAMES or holds_foreign_text(result))
+                risk = classify_output(call.name, result, untrusted=foreign)
                 # Fenced and marked from the loop's own context (never a child task), so
                 # the recall taint lands on the turn. The stub is keyed on the RAW bytes so
                 # identical payloads still dedupe; a "same as call N" stub is Nerva's own
@@ -1434,7 +1629,7 @@ class AgentToolRuntime:
                     call,
                     result,
                     raw,
-                    untrusted=call.name in untrusted_tools,
+                    untrusted=foreign,
                     agent_id=agent_id,
                     event_sink=event_sink,
                 )
@@ -1489,6 +1684,8 @@ class AgentToolRuntime:
                         "suspicious": False,
                     })
                 messages.append(message)
+                # H066: also what never crossed ToolRPC, such as a tool lookup or a hook's reason.
+                note_tool_answer(call.name, result, ran=call.id in spent["ran"])
                 from .turn_outcome import record_accepted_tool_result
 
                 record_accepted_tool_result(agent_id)
@@ -1563,8 +1760,69 @@ class AgentToolRuntime:
             ToolLoopExitReason.ITERATION_LIMIT,
         )
 
-    def _context_budget(self, model: str, max_tokens: int, effective_window: int | None = None) -> int:
-        """Tokens the transcript may occupy before the next model turn."""
+    def _take_model(self, local_order, messages, *, agent_id, system, metadata):
+        """The list moved to another model (H374): *messages* as that one can read them, and
+        ``(model, backend, whether it reads images)``."""
+        from . import trajectory
+        from .chat_cloud_history import move_tool_turn
+        from .llm.provider_replay import drop_replay
+        from .skills.tools import with_pruned_skill_notice
+
+        drop_replay(messages)
+        move_tool_turn(local_order.cloud_dispatch)
+        model, backend = local_order.model, local_order.backend
+        images = _tool_result_images_supported(backend)
+        if not images:
+            _detach_all_images(messages, "the model changed")
+        rebuilt = with_pruned_skill_notice(
+            self._guided_system(system, model=model, agent_id=agent_id,
+                                metadata=metadata, backend=backend), messages)
+        messages[0] = {**messages[0], "content": rebuilt}
+        trajectory.note_system(rebuilt)
+        return model, backend, images
+
+    def _fallback_fits(self, target, rows, *, agent_id, system, metadata, tools, offer_window, owner_limit,
+                       staged) -> bool:
+        """Whether *target*'s window holds this round's transcript; if not, its row is skipped (H374).
+
+        Measured as the target would be asked: with the reply limit and the tool offer of its
+        own window. *tools* is the offer made for *offer_window*. *staged* steering rows are in
+        the transcript already; later ones join the next request.
+        """
+        from .llm.local_fallback import reply_limit
+        from .skills.tools import with_pruned_skill_notice
+        from .steering import prepare_steering_rows
+
+        window = resolve_effective_window(target.native, target.model)
+        if not window.valid:
+            return False
+        known = window.working(target.model)
+        room = self._offer_ceiling(
+            target.model, reply_limit(owner_limit, window.tokens if owner_limit <= 0 else known),
+            window.capacity(target.model).tokens)
+        if known < offer_window or (room is not None and _specs_tokens(tools) > room):
+            tools = self._disclose(metadata, known, room)[0]
+        instructions = with_pruned_skill_notice(
+            self._guided_system(system, model=target.model, agent_id=agent_id,
+                                metadata=metadata, backend=target.backend), rows)
+        rows = [{**rows[0], "content": instructions}, *rows[1:], *prepare_steering_rows(agent_id).rows[staged:]]
+        needed = (_transcript_tokens(rows, images=_tool_result_images_supported(target.backend))
+                  + _specs_tokens(tools))
+        # The provider's own wire shape adds a little to every row.
+        needed += needed // 20 + _WIRE_ROW_TOKENS * len(rows)
+        return needed <= self._context_budget(target.model, reply_limit(owner_limit, known), known)
+
+    def _offer_ceiling(self, model: str, max_tokens: int, window: int | None) -> int | None:
+        """H664 — what the tool definitions of one request may cost: three quarters of what
+        the loop has for it, the rest being the system prompt's and the conversation's. *window*
+        is the reported one, else the size the model reads as far as is known (H673). An estimate
+        only moves tools behind the search; it refuses no turn."""
+        return self._context_budget(model, max_tokens, window) * 3 // 4 if window else None
+
+    def _context_budget(self, model: str, max_tokens: int, effective_window: int | None = None,
+                        planned_window: int = 0) -> int:
+        """Tokens the transcript may occupy before the next model turn. *planned_window* is the
+        size to plan with when no window was reported; without it, the family table's."""
         try:
             configured = _safe_int(self._context_budget_tokens(), default=0, minimum=0)
         except Exception:
@@ -1579,7 +1837,7 @@ class AgentToolRuntime:
         if configured > 0:
             return max(_MIN_CONTEXT_BUDGET, configured)
         reserve = max_tokens if isinstance(max_tokens, int) and max_tokens > 0 else 0
-        return max(_MIN_CONTEXT_BUDGET, int(window_for(model) * _CONTEXT_WINDOW_FRACTION) - reserve)
+        return max(_MIN_CONTEXT_BUDGET, int((planned_window or window_for(model)) * _CONTEXT_WINDOW_FRACTION) - reserve)
 
     async def _compact_context(
         self,
@@ -1591,6 +1849,8 @@ class AgentToolRuntime:
         agent_id: str,
         event_sink: ToolEventSink | None,
         effective_window: int | None = None,
+        planned_window: int = 0,
+        reads: int = 0,
         schema_tokens: int = 0,
         output_risks: dict[int, ToolOutputRisk] | None = None,
         seen_results: dict[str, str] | None = None,
@@ -1625,7 +1885,7 @@ class AgentToolRuntime:
         # can expose a transcript that was never accepted.
         original_messages, original_compacted = messages, compacted
         messages, compacted = list(messages), set(compacted)
-        budget = self._context_budget(model, max_tokens, effective_window) - schema_tokens
+        budget = self._context_budget(model, max_tokens, effective_window, planned_window) - schema_tokens
         if effective_window is not None:
             # The legacy message estimator covers content/roles, not structured
             # assistant tool-call arguments, which remain in the provider payload.
@@ -1636,10 +1896,14 @@ class AgentToolRuntime:
         # Ciphertext is never summarized or silently dropped. One byte per token
         # is intentionally conservative when provider tokenization is unavailable.
         budget -= opaque_bytes
+        # Folding starts at *reads*; a transcript that stays longer is refused only for the budget.
+        aim = budget
+        if effective_window is None and 0 < reads < planned_window:
+            aim = min(budget, int(reads * _CONTEXT_WINDOW_FRACTION) - max(0, max_tokens) - schema_tokens - opaque_bytes)
         before = _window_estimate(messages)
         if opaque_bytes and before > budget:
             return False
-        if before <= budget:
+        if before <= aim:
             return True
         assistant_positions = [
             index for index, message in enumerate(messages) if message.get("role") == "assistant"
@@ -1686,7 +1950,7 @@ class AgentToolRuntime:
                 [index for index in candidates if index >= protected_from],
             ):
                 for index in positions:
-                    if used <= budget:
+                    if used <= aim:
                         return
                     if index in compacted:
                         continue
@@ -1988,9 +2252,12 @@ class AgentToolRuntime:
         capped: Mapping[str, tuple[int, int]] | None = None,
         spent: dict[str, int] | None = None,
         disclosure: Any = None,
+        replayed: Mapping[str, str] | None = None,
     ) -> list[tuple[dict[str, Any], str]]:
         capped = capped or {}
+        replayed = replayed or {}
         for call in calls:
+            room_tool_log.asked(call.arguments if isinstance(call.arguments, dict) else [call.raw_arguments])
             await self._emit(
                 event_sink,
                 self._event(call, agent_id, "tool_requested", "requested"),
@@ -2015,6 +2282,7 @@ class AgentToolRuntime:
                 cap_limit=cap_limit,
                 spent=spent,
                 disclosure=disclosure,
+                same_as=replayed.get(call.id),
             )
 
         def parallel_safe(call: ToolCall) -> bool:
@@ -2161,7 +2429,14 @@ class AgentToolRuntime:
         cap_limit: int = 0,
         spent: dict[str, int] | None = None,
         disclosure: Any = None,
+        same_as: str | None = None,
     ) -> tuple[dict[str, Any], str]:
+        if same_as is not None:
+            result = {"ok": True, "status": "already_answered", "tool": call.name, "same_as": same_as,
+                      "notice": _REPLAYED_NOTICE.format(call=same_as)}
+            prepared, content = self._prepare_result(result, call.name, spent)
+            await self._emit_result(event_sink, call, agent_id, prepared, result)
+            return prepared, content
         if overflow:
             return await self._local_failure(
                 call,
@@ -2211,7 +2486,7 @@ class AgentToolRuntime:
             # no tool, so there is nothing for ToolRPC, approval or the kernel to judge.
             await self._emit(event_sink, self._event(call, agent_id, "tool_started", "running"))
             result, content = self._prepare_result(lookup(call, disclosure), call.name, spent)
-            await self._emit_result(event_sink, call, agent_id, result)
+            await self._emit_result(event_sink, call, agent_id, result, result)
             return result, content
 
         # G17: the owner's tool.before hooks see the call first. They can only add a
@@ -2348,10 +2623,12 @@ class AgentToolRuntime:
                 await asyncio.wait({heartbeat})
 
         raw_result, images = _split_images(raw_result)
+        if spent is not None:
+            spent.setdefault("ran", set()).add(call.id)
         if images and spent is not None:
             spent.setdefault("attachments", {})[call.id] = images
         result, content = self._prepare_result(raw_result, call.name, spent)
-        await self._emit_result(event_sink, call, agent_id, result)
+        await self._emit_result(event_sink, call, agent_id, result, raw_result)
         return result, content
 
     async def _heartbeat(
@@ -2386,7 +2663,7 @@ class AgentToolRuntime:
     ) -> tuple[dict[str, Any], str]:
         result = {"ok": False, "reason": reason, "tool": call.name, **(extra or {})}
         prepared, content = self._prepare_result(result, call.name, spent)
-        await self._emit_result(event_sink, call, agent_id, prepared)
+        await self._emit_result(event_sink, call, agent_id, prepared, result)
         return prepared, content
 
     def _result_budget(self, window_tokens: int = 0, effective_window: int = 0) -> Budget | None:
@@ -2522,7 +2799,10 @@ class AgentToolRuntime:
         call: ToolCall,
         agent_id: str,
         result: dict[str, Any],
+        whole: Any,
     ) -> None:
+        """*result* is what the model reads; *whole* is the same answer before it was cut to
+        size, because a room's masks (D18) cannot see half a key."""
         failed = _is_failed_result(result)
         status = "ok" if not failed else _bounded_identity(_failure_reason(result))
         await self._emit(
@@ -2534,6 +2814,7 @@ class AgentToolRuntime:
                 status,
             ),
         )
+        await room_tool_log.note(call.name, whole, agent=agent_id, status=status)
 
     @staticmethod
     def _event(call: ToolCall, agent_id: str, event: str, status: str) -> dict[str, Any]:
@@ -2816,6 +3097,43 @@ def _attached_images(messages: Iterable[Mapping[str, Any]]) -> int:
 def _portable_tool_history(messages):
     return all(not row.get("images") and "_provider_replay" not in row
                and isinstance(row.get("content"), (str, type(None))) for row in messages)
+
+
+#: What a provider's own wire shape may add to one transcript row, in tokens.
+_WIRE_ROW_TOKENS = 16
+
+
+def _plain_rows(messages):
+    """The transcript another provider can read: no opaque replay data, no image parts."""
+    return [{key: value for key, value in row.items() if key not in {"_provider_replay", "images"}}
+            for row in messages]
+
+
+def _specs_tokens(tools: list[ToolSpec]) -> int:
+    """What the loop charges the tool definitions of one request against its budget."""
+    return estimate_tokens(json.dumps([tool.as_openai() for tool in tools]))
+
+
+def _transcript_tokens(messages, *, images):
+    """Tokens of the whole transcript as another provider gets it (H374)."""
+    return (estimate_tokens(json.dumps(_plain_rows(messages), ensure_ascii=False))
+            + (_IMAGE_TOKEN_COST * _attached_images(messages) if images else 0))
+
+
+def _payload_tokens(payload):
+    """A wire payload's tokens, an image counted at its token cost, not by its base64."""
+    images = 0
+
+    def trim(value):
+        nonlocal images
+        if isinstance(value, dict):
+            if value.get("type") == "base64" and isinstance(value.get("data"), str):
+                images += 1
+                return {**value, "data": ""}
+            return {key: trim(item) for key, item in value.items()}
+        return [trim(item) for item in value] if isinstance(value, list) else value
+
+    return estimate_tokens(json.dumps(trim(payload), ensure_ascii=False)) + _IMAGE_TOKEN_COST * images
 
 
 def _window_estimate(messages: list[dict[str, Any]]) -> int:

@@ -5,7 +5,8 @@ Decides per-request which backend and model to use based on:
 1. Token budget (context length)
 2. Agent policy (local-only / cloud-only / claude / auto)
 3. Backend availability (graceful degradation)
-4. Howard special case: uses Ollama with fine-tuned model
+4. Howard special case: the Ollama model the owner chose (llm.howard_model), else an
+   installed local one with a note; never a cloud (howard_model.py)
 5. Heavy agents (Vision, Steve) → Claude API via Anthropic
 6. Deep-think agents → second LM Studio model slot (DDR5, async-only)
 7. Complexity-based escalation → auto agents with heavy/complex prompts
@@ -15,32 +16,55 @@ Tier layout (LM Studio multi-model):
   Slot 1 (VRAM, fast):  DEFAULT_LOCAL_MODEL  — interactive agents, voice
   Slot 2 (DDR5, deep):  DEFAULT_DEEP_MODEL   — frigga, hephaestus, hercules
                                                 + auto agents w/ heavy prompts
-  Ollama (VRAM/RAM):    HOWARD_OLLAMA_MODEL  — Howard fine-tuned
+  Ollama (VRAM/RAM):    llm.howard_model     — Howard (default HOWARD_OLLAMA_MODEL)
 
 Set JARVIS_DEEP_MODEL env var to override the deep-slot model name.
 Set JARVIS_AUTO_DEEP=0 to disable complexity-based escalation.
 """
 
 import asyncio
+import contextlib
 import logging
 import os
 import sys
+import time
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
-from ..env_config import env_flag, env_str
-from . import cloud_spend, model_config
+from .. import managed_agents
+from ..env_config import env_flag
+from . import cloud_spend, howard_model, local_turn, model_config
 from .base import (
+    BANK_FIGURES_ELSEWHERE_REPLY,
+    BANK_FIGURES_LOCAL_REPLY,
     CLOUD_SELECTION_UNAVAILABLE_REPLY,
     LOCAL_SELECTION_UNAVAILABLE_REPLY,
+    NOTHING_SENT_PREFIX,
     LLMBackend,
+    LMStudioBackend,
     OllamaBackend,
 )
 from .router import LLMRouter
 from .tokenizer import estimate_tokens
 
 logger = logging.getLogger("jarvis.llm.hybrid")
+
+_QUIET: ContextVar[bool] = ContextVar("quiet_route_preview", default=False)
+logger.addFilter(lambda _record: not _QUIET.get())
+
+
+@contextlib.contextmanager
+def quiet_preview():
+    """A route preview a page asks for (D12): its warnings are no routing events, and the
+    page asks again every few seconds."""
+    held = _QUIET.set(True)
+    try:
+        yield
+    finally:
+        _QUIET.reset(held)
+
 
 # A settings writer's exclusive lease lasts one SQLite transaction (an admin save, a reset,
 # a fresh process's init): a cloud route waits that out instead of refusing the turn
@@ -100,9 +124,25 @@ HEAVY_KEYWORDS: frozenset[str] = frozenset(
 )
 
 # Feature flag: set JARVIS_AUTO_DEEP=0 or JARVIS_AUTO_DEEP=false to disable.
-# Default is ON (complexity-based escalation active). Import-time constant on
-# purpose — tests pin behavior via monkeypatch.setattr on this name.
-AUTO_DEEP_ENABLED: bool = env_flag("JARVIS_AUTO_DEEP", True)
+# Default is ON (complexity-based escalation active). None asks the environment on each call:
+# this module is imported while the hub's .env files and the administrator's pins are still
+# being read, so a value taken here would miss both. Tests set the name instead.
+AUTO_DEEP_ENABLED: bool | None = None
+
+
+def _kind_of(provider_id: str) -> str:
+    """The dialect a provider declares, "" for a name no declaration has."""
+    from .providers import get_profile
+
+    try:
+        return get_profile(provider_id).backend_kind
+    except KeyError:
+        return ""
+
+
+def _auto_deep() -> bool:
+    return env_flag("JARVIS_AUTO_DEEP", True) if AUTO_DEEP_ENABLED is None else AUTO_DEEP_ENABLED
+
 
 # Agent policy constants
 POLICY_LOCAL = "local"
@@ -194,6 +234,17 @@ def _registry_approved_models() -> dict:
         return {}
 
 
+def registry_policy(agent_id: str) -> str:
+    """The agent's ``llm_policy``: the administrator's pin (H498), else agents.yaml's, else ""."""
+    return managed_agents.pinned(agent_id, "llm_policy") or _registry_policies().get(agent_id, "")
+
+
+def registry_approved_models(agent_id: str) -> list[str]:
+    """The agent's ``approved_models``: the administrator's pin (H498), else agents.yaml's."""
+    pinned = managed_agents.pinned(agent_id, "approved_models")
+    return list(_registry_approved_models().get(agent_id, []) if pinned is None else pinned)
+
+
 class ModelNotApprovedError(PermissionError):
     """An agent was routed to a model outside its ``approved_models`` allowlist (H23.2)."""
 
@@ -202,6 +253,49 @@ class LocalBackendUnavailableError(RuntimeError):
     """A strict-local agent could not select an available local backend."""
 
     public_reply = LOCAL_SELECTION_UNAVAILABLE_REPLY
+
+
+class BankFiguresStayLocalError(LocalBackendUnavailableError):
+    """This turn holds the owner's bank figures and no local model can answer it."""
+
+    public_reply = BANK_FIGURES_LOCAL_REPLY
+
+
+class BankFiguresModelElsewhereError(BankFiguresStayLocalError):
+    """This turn holds the owner's bank figures and the model server is not on this computer."""
+
+    public_reply = BANK_FIGURES_ELSEWHERE_REPLY
+
+
+def _bank_refusal(agent_id: str, detail: str, *, elsewhere: bool = False) -> LocalBackendUnavailableError:
+    """Why a held turn gets no model. An agent, or an owner, that allows no cloud at all is
+    not sent to the setting that would allow one."""
+    if agent_id in LOCAL_ONLY_AGENTS or env_flag("JARVIS_STRICT_LOCAL", False):
+        return LocalBackendUnavailableError(detail)
+    return (BankFiguresModelElsewhereError if elsewhere else BankFiguresStayLocalError)(detail)
+
+
+def _on_this_computer(backend) -> bool:
+    """Whether a selected local backend, or every member of a committee, is at a loopback
+    address and reached without a proxy. The last word is ``physical_local``'s, on the
+    request itself; asked here so the person is told before anything is sent."""
+    from .data_handling import DataHandlingRefused
+    from .direct_transport import require_direct_async_transport
+    from .model_roles import public_local_origin
+
+    members = getattr(backend, "_proposers", None)
+    if isinstance(members, list | tuple):
+        return all(_on_this_computer(b) for b in [*(m[1] for m in members), getattr(backend, "_agg_backend", None)])
+    backend = getattr(backend, "_backend", backend)
+    url, client = getattr(backend, "base_url", None), getattr(backend, "client", None)
+    if isinstance(url, str) and not public_local_origin(url):
+        return False
+    if isinstance(url, str) and client is not None:
+        try:
+            require_direct_async_transport(client, url)
+        except DataHandlingRefused:
+            return False
+    return True
 
 
 class CloudBackendUnavailableError(LocalBackendUnavailableError):
@@ -213,21 +307,46 @@ class CloudBackendUnavailableError(LocalBackendUnavailableError):
         super().__init__("No eligible cloud backend is available for Athena (strict-cloud)")
 
 
+class RuntimeChoiceRefused(LocalBackendUnavailableError):
+    """H076: the model chosen for this turn cannot answer, and nothing replaces it."""
+
+    def __init__(self, reply: str):
+        super().__init__(reply)
+        self.public_reply = reply
+
+
+class ProviderRoutingRefused(RuntimeChoiceRefused):
+    """H583: OpenRouter is the hub's cloud route and its routing constraints are not usable."""
+
+    def __init__(self, why: str):
+        super().__init__(f"{NOTHING_SENT_PREFIX} {why}.")
+        self.why = why
+
+
 class HybridRouter(LLMRouter):
     def __init__(self, gemini_api_key: str = "", anthropic_api_key: str = ""):
         super().__init__()
         self.gemini_api_key = gemini_api_key
         self.anthropic_api_key = anthropic_api_key
+        self._auxiliary_backends: dict = {}  # H379: the owner's background cloud routes, built on use
         self._gemini_backend: Optional[LLMBackend] = None
         self._claude_backend: Optional[LLMBackend] = None
         self._gemini_pool = None  # H12.20 — built in detect()
         self._anthropic_pool = None
+        self._key_pools: dict = {}  # H372 — the pools this router's adapters use, by provider
+        self._replaced_pools: dict = {}  # …and the ones the last detect() replaced
         self._local_available = False
         self._cloud_available = False
         self._claude_available = False
         self._daily_cost_cap = 0.0        # /admin → llm.daily_cost_cap_usd (0 = none)
         self._ollama_backend: Optional[OllamaBackend] = None
+        self._task_lm_studio: Optional[LLMBackend] = None   # H261: see task_backend()
         self._ollama_available = False
+        # /admin → llm.howard_model, and what Ollama has installed (None = not known).
+        self._howard_model = HOWARD_OLLAMA_MODEL
+        self._ollama_installed: Optional[howard_model.Installed] = None
+        self._ollama_listed_at: Optional[float] = None
+        self._howard_logged = ""
         self._local_model = DEFAULT_LOCAL_MODEL
         # Resolved in detect(): Claude model from /admin config (settings_db);
         # local model prefers the real model loaded in the live backend.
@@ -242,6 +361,7 @@ class HybridRouter(LLMRouter):
         self._selected_provider_required = False
         self._custom_endpoint_runtime = None
         self._custom_endpoint_required = False
+        self._routing_refusal = ""   # H583: why OpenRouter's constraints switched its route off
 
         # Routing size thresholds (prompt INPUT tokens), live-tunable from /admin
         # via set_local_max / set_flash_max (settings watcher). Default to the
@@ -261,6 +381,21 @@ class HybridRouter(LLMRouter):
         # the routing *decision* path — it's a best-effort residency side effect
         # the caller invokes right before a local generate.
         self._model_manager = None
+
+    def task_backend(self, provider: str) -> Optional[LLMBackend]:
+        """H261: the connection to LM Studio or Ollama for a background task the owner sent
+        there by name, whichever of the two serves the chat. Never the other server, and None
+        when it cannot be built. Nothing is contacted: a server that is down fails its request."""
+        if self._backend is not None and self._backend_name == provider:
+            return self._backend
+        if provider == "ollama":
+            return self._ollama_backend
+        if provider != "lm-studio":
+            return None
+        if self._task_lm_studio is None:
+            self._task_lm_studio = self._construct(
+                provider, self._admin_setting, base_url=self.lm_studio_url or "http://localhost:1234")
+        return self._task_lm_studio
 
     def attach_model_manager(self, manager) -> None:
         """Wire in the H22.5 ModelManager (called by the orchestrator at boot).
@@ -291,7 +426,13 @@ class HybridRouter(LLMRouter):
     @staticmethod
     def _admin_setting(key: str, default):
         """Read an `llm` setting from /admin config (settings_db), safely. In safe mode a
-        forced one (llm.cloud_fallback) reads the stricter value, on every re-detect too."""
+        forced one (llm.cloud_fallback) reads the stricter value, on every re-detect too.
+        A routing constraint (H583) is read as stored and raises when it cannot be read:
+        the default in its place would let more providers serve than the owner allowed."""
+        from .provider_routing import SETTINGS_KEYS, stored_row
+
+        if key in SETTINGS_KEYS.values():
+            return stored_row(key, default)
         try:
             from ..safe_mode import get_value
 
@@ -311,8 +452,10 @@ class HybridRouter(LLMRouter):
         (deliberate intent — honored even if the listing hasn't refreshed), or
         (2) the live backend's served-model listing contains the deep model.
         """
-        if model_config.deep_model_override_configured():
-            return True
+        return model_config.deep_model_override_configured() or self._deep_model_listed()
+
+    def _deep_model_listed(self) -> bool:
+        """Whether the live backend's listing has the deep model, by the loose name match."""
         served = getattr(self, "_served_models", None) or set()
         deep = self._configured_deep_model().lower()
         return any(deep in m.lower() or m.lower() in deep for m in served)
@@ -325,7 +468,76 @@ class HybridRouter(LLMRouter):
             or DEFAULT_DEEP_MODEL
         )
 
+    def key_pool(self, provider_id: str, *, rebuild: bool = False):
+        """H372 — a provider's key pool, kept where the owner's view and changes find the one
+        in use, and read again when its sources changed (or with *rebuild*). It stays the same
+        object while its keys and strategy are the same (any secret the hub stores touches the
+        same file), and with it the adapters built on it. A new pool goes on from the one it
+        replaces, so a conversation stays on its key (H033). None for a provider that takes no
+        API key."""
+        from .key_pools import pool_for, pooled_profiles, sources_stamp
+
+        pools = self.__dict__.setdefault("_key_pools", {})      # __new__ test fixtures have none
+        known = pools.get(provider_id)
+        if all(p.id != provider_id for p in pooled_profiles()):
+            return None
+        stamp = sources_stamp(provider_id)          # before the read: a change during it shows
+        if known is not None and not rebuild and getattr(known, "made_from", None) == stamp:
+            return known
+        replaced = getattr(self, "_replaced_pools", {}).get(provider_id)
+        pool = pool_for(provider_id)
+        if known is not None and known.same_keys(pool):
+            pool = known
+        else:
+            pools[provider_id] = pool.continue_from(known or replaced)
+        pool.made_from = stamp
+        return pool
+
+    def _construct(self, provider_id: str, setting, *, compatible: bool = False, **fields):
+        """The adapter of one declared provider, built from its declaration with the keys the
+        hub holds for it; None when it cannot be, with the reason in the log. *setting* is the
+        reader of the ``llm`` settings; its ``live`` attribute reads past this pass."""
+        from .backend_factory import BackendUnavailable, NotConfigured, construct_backend
+        from .hermes_profiles import AdoptedKeyRefused
+        from .provider_routing import ProviderRoutingInvalid
+        from .providers import compatible_choices
+
+        try:
+            if compatible and provider_id not in compatible_choices():
+                raise BackendUnavailable("no declared provider with that name can be chosen here")
+            return construct_backend(provider_id, settings=setting, auth_pool=self.key_pool(provider_id), **fields)
+        except NotConfigured:
+            return None
+        except BackendUnavailable as exc:
+            cause = exc.__cause__
+            if isinstance(cause, ProviderRoutingInvalid):
+                # Fail closed: a stored knob the settings validator would have refused must
+                # not silently widen which providers may serve. (A row tampered with after
+                # this point refuses each request instead.) The reason is kept: no other cloud
+                # provider answers instead (_check_routing_refusal), and correcting the row
+                # brings the route back (settings_moved).
+                logger.error("OpenRouter provider routing refused, compatible route disabled: %s", cause)
+                self._routing_refusal = cause.why
+            else:
+                logger.error("Provider %s refused: %s", provider_id,
+                             cause if isinstance(cause, AdoptedKeyRefused) else exc)
+            return None
+        except Exception as exc:  # noqa: BLE001 - one provider that cannot be built never stops the others
+            logger.error("Provider %s refused: %s", provider_id, type(exc).__name__)
+            return None
+
     async def detect(self):
+        # What this pass reads of the ``llm`` settings, kept so that a later change of one of
+        # them can be told from a value already in use (``settings_moved``, H208).
+        held: dict = {}
+
+        def setting(key: str, default):
+            value = self._admin_setting(key, default)
+            held[key] = (default, value)
+            return value
+
+        setting.live = self._admin_setting
+
         previous_custom = getattr(self, '_custom_endpoint_runtime', None)
         if previous_custom is not None:
             previous_custom.retire()
@@ -347,188 +559,108 @@ class HybridRouter(LLMRouter):
         # Re-detection (admin "reconnect") rebuilds the cloud/Ollama backends;
         # close the prior instances first so their pooled httpx.AsyncClient
         # sockets are not leaked until process exit (mirrors aclose()).
-        for _attr in ("_gemini_backend", "_claude_backend", "_ollama_backend", "_compatible_backend"):
+        # An adapter on a key pool closes when it has been idle for a while (H372): the owner
+        # adds a key while a reply is being written, and that reply must not be lost.
+        from .auxiliary_routes import replace_backends, retire
+        for _attr in ("_gemini_backend", "_claude_backend", "_ollama_backend", "_task_lm_studio", "_compatible_backend"):
             _prev = getattr(self, _attr, None)
             if _prev is not None:
-                await self._close_backend(_prev)
+                if getattr(_prev, "auth_pool", None) is None or not retire(self, _prev):
+                    await self._close_backend(_prev)
                 setattr(self, _attr, None)
+        await replace_backends(self)        # H379: rebuilt from the current keys on next use
+        from .model_rests import end_refused
+
+        end_refused()                       # H606: a key that was refused may have been replaced
         # Resolve the connectivity knobs (/admin) before probing so the base
         # detect() honors them: backend pin + URLs.  Explicit process-level URL
         # overrides take precedence so operators and hermetic test runners can
         # isolate local backends without mutating the persisted admin database.
-        self.backend_type = self._admin_setting("backend_type", "auto")
-        self.lm_studio_url = os.getenv("JARVIS_LM_STUDIO_URL") or self._admin_setting(
+        self.backend_type = setting("backend_type", "auto")
+        self.lm_studio_url = os.getenv("JARVIS_LM_STUDIO_URL") or setting(
             "lm_studio_url", "http://localhost:1234"
         )
-        self.ollama_url = os.getenv("JARVIS_OLLAMA_URL") or self._admin_setting(
+        self.ollama_url = os.getenv("JARVIS_OLLAMA_URL") or setting(
             "ollama_url", "http://localhost:11434"
         )
         self._deep_model = model_config.deep_model_name()
-        self._gemini_model = self._admin_setting("gemini_model", DEFAULT_GEMINI_FLASH_MODEL)
+        self._gemini_model = setting("gemini_model", DEFAULT_GEMINI_FLASH_MODEL)
+        self._howard_model = str(setting("howard_model", HOWARD_OLLAMA_MODEL)).strip() or HOWARD_OLLAMA_MODEL
         await super().detect()
         self._local_available = self._backend is not None
         if isinstance(self._backend, OllamaBackend):
-            self._backend.num_ctx = max(0, int(self._admin_setting("ollama_num_ctx", 0) or 0))
+            self._backend.num_ctx = max(0, int(setting("ollama_num_ctx", 0) or 0))
+        if isinstance(self._backend, LMStudioBackend):        # H415, clamped per model at send time
+            self._backend.reasoning_effort = str(setting("reasoning_effort", "") or "")
         # A provider catalog can list multiple models in arbitrary order.
-        configured = self._admin_setting("default_model", DEFAULT_LOCAL_MODEL)
+        configured = setting("default_model", DEFAULT_LOCAL_MODEL)
         if self._backend is not None and configured in self._served_models:
             self._detected_model = configured
         self._local_model = self._detected_model or configured
         # H12.20 — build auth-profile pools (multi-key + failover). A *_API_KEYS
         # env var (comma/space separated) supplies extra accounts; falls back to
-        # the single *_API_KEY, so single-key deployments are unchanged.
-        from .auth_rotation import AuthProfilePool
+        # the single *_API_KEY, so single-key deployments are unchanged. H372 — plus
+        # the keys the owner added in the hub, less the ones the owner removed: a
+        # removed key does not come back through the router's own copy of it either.
+        from .key_pools import allowed_key
 
-        self._gemini_pool = AuthProfilePool.from_env("GEMINI_API_KEY", "GEMINI_API_KEYS", "gemini")
-        self._anthropic_pool = AuthProfilePool.from_env(
-            "ANTHROPIC_API_KEY", "ANTHROPIC_API_KEYS", "anthropic"
-        )
+        self._replaced_pools, self._key_pools = self._key_pools, {}
+        self._gemini_pool = self.key_pool("gemini")
+        self._anthropic_pool = self.key_pool("anthropic")
+        self.gemini_api_key = allowed_key("gemini", self.gemini_api_key)
+        self.anthropic_api_key = allowed_key("anthropic", self.anthropic_api_key)
 
         self._cloud_available = bool(self.gemini_api_key) or self._gemini_pool.size > 0
         if self._cloud_available:
-            from .gemini import GeminiBackend
+            self._gemini_backend = self._construct(
+                "gemini", setting, model=self._gemini_model, api_key=self.gemini_api_key)
+            self._cloud_available = self._gemini_backend is not None
 
-            self._gemini_backend = GeminiBackend(
-                api_key=self.gemini_api_key, model=self._gemini_model, auth_pool=self._gemini_pool,
-                reasoning_effort=self._admin_setting("reasoning_effort", ""),
-                effort_declarations=self._admin_setting("gemini_effort_declarations", ""),
-            )
-
-        # Explicit cloud adapter choice; this never changes agent/local policy.
+        # Explicit cloud adapter choice; this never changes agent/local policy. What the
+        # provider is (its dialect, address, key and request rules) is its declaration's to say.
         self._compatible_backend = None
-        self._compatible_model = self._admin_setting("compatible_model", "")
-        provider_id = self._admin_setting("compatible_provider", "")
-        self._compatible_provider_id = provider_id
-        if provider_id == "chatgpt-plan" and self._compatible_model:
-            from agents.core import chatgpt_connection
-
-            from .chatgpt_plan import ChatGPTPlanBackend
-
-            generation = chatgpt_connection.selected_chat_generation(self._compatible_model)
-            if generation:
-                self._compatible_backend = ChatGPTPlanBackend(self._compatible_model, generation)
+        self._compatible_model = setting("compatible_model", "")
+        self._compatible_provider_id = setting("compatible_provider", "")
+        self._routing_refusal = ""
+        if self._compatible_provider_id and self._compatible_model:
+            self._compatible_backend = self._construct(
+                self._compatible_provider_id, setting, model=self._compatible_model, compatible=True)
+            if self._compatible_backend is not None:
                 self._cloud_available = True
-        if provider_id == "xai" and self._compatible_model:
-            from .xai import XAIBackend
-            key = env_str("XAI_API_KEY", "")
-            if key:
-                self._compatible_backend = XAIBackend(
-                    key, reasoning_effort=self._admin_setting("reasoning_effort", ""),
-                    effort_declarations=self._admin_setting("compatible_effort_declarations", ""),
-                )
-                self._cloud_available = True
-        if provider_id == "openai-responses" and self._compatible_model:
-            from .responses import ResponsesBackend
-            key = env_str("OPENAI_API_KEY", "")
-            if key:
-                self._compatible_backend = ResponsesBackend(
-                    key, retention=self._admin_setting("responses_cache_retention", "in_memory"),
-                )
-                self._cloud_available = True
-        if provider_id == "deepinfra" and self._compatible_model:
-            from .deepinfra import DeepInfraBackend, validated_main_base
-            from .vision_deepinfra import DEEPINFRA_VISION_BASE
-
-            key = env_str("DEEPINFRA_API_KEY", "")
-            base_url = env_str("DEEPINFRA_BASE_URL", "") or DEEPINFRA_VISION_BASE
-            try:
-                base_url = validated_main_base(base_url)
-                if key:
-                    self._compatible_backend = DeepInfraBackend(
-                        api_key=key, base_url=base_url,
-                        reasoning_effort=self._admin_setting("reasoning_effort", ""),
-                        effort_declarations=self._admin_setting("compatible_effort_declarations", ""),
-                    )
-                    self._cloud_available = True
-            except ValueError:
-                logger.error("DeepInfra main route refused: invalid configured authority")
-        from .hermes_provider_table import ADOPTED_MODEL_PROVIDER_IDS
-        if provider_id in ADOPTED_MODEL_PROVIDER_IDS and self._compatible_model:
-            # Adopt lane, slice 2: a provider Nerva runs from a vendored Hermes profile
-            # (hermes_profiles). Off until one of its own keys is set; pinned to its host.
-            from .hermes_profiles import build_backend
-            try:
-                backend = build_backend(provider_id, settings=self._admin_setting)
-            except Exception as exc:  # noqa: BLE001 — a refused route stays off, never another
-                from .hermes_profiles import AdoptedKeyRefused
-                logger.error("Adopted provider %s refused: %s", provider_id,
-                             exc if isinstance(exc, AdoptedKeyRefused) else type(exc).__name__)
-                backend = None
-            if backend is not None:
-                self._compatible_backend = backend
-                self._cloud_available = True
-        if provider_id in {"openrouter", "openai-compatible"} and self._compatible_model:
-            from dataclasses import replace
-
-            from .openrouter import OpenRouterBackend
-            from .providers import DEFAULT_REGISTRY
-            profile = DEFAULT_REGISTRY.get(provider_id)
-            key = env_str(profile.auth_env, "")
-            base_url = env_str(profile.base_url_env) or profile.default_base_url
-            # H368 — a base URL on a host that accepts another protocol only (an
-            # OPENAI_BASE_URL on api.anthropic.com, say) is refused here, where the
-            # route is built, as well as at the wire by the egress hook.
-            from .host_protocol import protocol_refusal
-            refusal = protocol_refusal(profile.id, base_url)
-            if key and refusal:
-                logger.error("Compatible provider %s refused: %s", profile.id, refusal)
-            elif key:
-                caps = set(profile.capabilities)
-                if self._admin_setting("compatible_reasoning_enabled", False):
-                    caps.add("reasoning-effort")
-                if self._admin_setting("compatible_prompt_cache_key", False):
-                    caps.add("prompt-cache-key")
-                profile = replace(profile, capabilities=frozenset(caps))
-                from .provider_routing import ProviderRoutingInvalid, provider_routing_from_settings
-                try:
-                    self._compatible_backend = OpenRouterBackend(
-                        api_key=key, base_url=base_url,
-                        profile=profile, reasoning_effort=self._admin_setting("reasoning_effort", ""),
-                        effort_declarations=self._admin_setting("compatible_effort_declarations", ""),
-                        # H583 — a reader of the owner's llm.openrouter_* rows, re-read
-                        # before every request so a HUD / `nerva config set` change
-                        # governs the next request, not the next detect(). Ignored for
-                        # openai-compatible.
-                        provider_routing=lambda: provider_routing_from_settings(self._admin_setting),
-                    )
-                    self._cloud_available = True
-                except ProviderRoutingInvalid as exc:
-                    # Fail closed: a stored knob the settings validator would have
-                    # refused must not silently widen which providers may serve. (A
-                    # row tampered with after this point refuses each request instead.)
-                    logger.error("OpenRouter provider routing refused, compatible route disabled: %s", exc)
 
         # Claude model is admin-configurable (/admin → llm.claude_model).
-        self._claude_model = self._admin_setting("claude_model", DEFAULT_CLAUDE_MODEL)
-        self.set_cloud_fallback_mode(self._admin_setting("cloud_fallback", "on-demand"))
-        self._claude_available = bool(self.anthropic_api_key) or self._anthropic_pool.size > 0
-        if self._claude_available:
-            from .anthropic import ClaudeBackend
+        self._claude_model = setting("claude_model", DEFAULT_CLAUDE_MODEL)
+        # Not in ``held``: the settings watcher hands this one to the router by itself. A
+        # system profile that keeps inference local (gaming) holds on a re-detect as well.
+        from ..system_profiles import preferred_model_tier
 
+        self.set_cloud_fallback_mode("never" if preferred_model_tier() != "auto"
+                                     else self._admin_setting("cloud_fallback", "on-demand"))
+        keyed = bool(self.anthropic_api_key) or self._anthropic_pool.size > 0
+        self._claude_available = False
+        if keyed:
             # H364 — the effort rung and its per-model override map are /admin
             # settings, read here so a change lands on the next detect() without
             # a restart. Empty (the default) sends nothing.
-            self._claude_backend = ClaudeBackend(
-                api_key=self.anthropic_api_key,
-                model=self._claude_model,
-                auth_pool=self._anthropic_pool,
-                reasoning_effort=self._admin_setting("reasoning_effort", ""),
-                effort_overrides=self._admin_setting("reasoning_effort_overrides", ""),
-            )
+            self._claude_backend = self._construct(
+                "anthropic", setting, model=self._claude_model, api_key=self.anthropic_api_key)
+            self._claude_available = self._claude_backend is not None
+        if self._claude_available:
             logger.info(
                 f"Claude API available ({self._claude_model}; {self._anthropic_pool.size} auth profile(s))"
             )
-        else:
+        elif not keyed:
             logger.warning(
                 "ANTHROPIC_API_KEY not set — Claude tiering disabled, heavy agents will fall back"
             )
 
-        self._ollama_backend = OllamaBackend(
-            base_url=self.ollama_url, num_ctx=self._admin_setting("ollama_num_ctx", 0)
-        )
+        self._ollama_backend = self._construct("ollama", setting, base_url=self.ollama_url)
         self._ollama_available = await self._check(f"{self.ollama_url}/api/tags")
+        self._ollama_installed = (await howard_model.read_installed(self.ollama_url)
+                                  if self._ollama_available else None)
+        self._ollama_listed_at = time.monotonic()
         if self._ollama_available:
-            logger.info(f"Ollama available for Howard ({HOWARD_OLLAMA_MODEL})")
+            logger.info(f"Ollama available for Howard ({self._howard_model})")
         else:
             logger.warning("Ollama not available — Howard will fall back to default backend")
 
@@ -550,6 +682,57 @@ class HybridRouter(LLMRouter):
         # Claude and Ollama flags above were measured after that. The age reported by
         # `/readyz` must cover every flag this method sets, not just the first.
         self._mark_probed()
+        self._settings_held = held
+
+    def settings_moved(self, written=()) -> bool:
+        """Whether an ``llm`` setting that only ``detect()`` puts in use has another value now
+        than the one this router holds. *written*: the settings the owner has just saved; the
+        default local model among them counts whenever another one is running (a model loaded
+        since, or the server did not have it yet), so saving it again puts it in use."""
+        held = getattr(self, "_settings_held", None)
+        if held is None:
+            return False                     # not detected yet: the start reads them all
+        refusal = getattr(self, "_routing_refusal", "")
+        if refusal and self._routing_problem() != refusal:
+            return True                      # the row that switched OpenRouter off was corrected
+        for key, (default, value) in list(held.items()):
+            now = self._admin_setting(key, default)
+            if key == "default_model":       # a switch on the live router is saved afterwards
+                if now == self._local_model:
+                    held[key] = (default, now)
+                elif now != value or key in written:
+                    return True
+            elif now != value:
+                return True
+        return False
+
+    def _routing_problem(self) -> str:
+        """Why the stored OpenRouter routing constraints cannot be applied now, or ``""``."""
+        from .provider_routing import ProviderRoutingInvalid, provider_routing_from_settings
+
+        try:
+            provider_routing_from_settings(self._admin_setting)
+        except ProviderRoutingInvalid as exc:
+            return exc.why
+        return ""
+
+    def _check_routing_refusal(self, route: str = "cloud", backend=None) -> None:
+        """H583: OpenRouter is the owner's cloud route and its constraints are not usable, so
+        a cloud turn is refused with that reason; Gemini does not answer it instead. A row
+        damaged after the route was built refuses the turn here in the same words."""
+        if not route.startswith("cloud"):
+            return
+        refusal = getattr(self, "_routing_refusal", "")
+        if refusal and getattr(self, "_compatible_backend", None) is None:
+            raise ProviderRoutingRefused(refusal)
+        block = getattr(getattr(backend, "_backend", backend), "_current_block", None)
+        if callable(block):
+            from .provider_routing import ProviderRoutingInvalid
+
+            try:
+                block()
+            except ProviderRoutingInvalid as exc:
+                raise ProviderRoutingRefused(exc.why) from exc
 
     async def refresh_selected(self, service):
         """Apply an owner CAS locally without probing providers or changing local routes."""
@@ -727,6 +910,26 @@ class HybridRouter(LLMRouter):
             return True
         return super()._availability_changed(lm_up, ol_up)
 
+    async def refresh_availability(self) -> bool:
+        """The base pass, and Ollama's list: a model can come or go while the server stays up."""
+        if await super().refresh_availability():
+            return True
+        await self.refresh_howard_models(max_age=0.0)
+        return False
+
+    async def refresh_howard_models(self, max_age: float = 2.0) -> None:
+        """Read what Ollama has installed, unless that was done less than *max_age* seconds
+        ago. A read that fails leaves the last list; the 5-minute pass notices a server that
+        is gone."""
+        last = self._ollama_listed_at
+        if not self._ollama_available or (last is not None and time.monotonic() - last < max_age):
+            return
+        self._ollama_listed_at = time.monotonic()
+        url = self.ollama_url
+        found = await howard_model.read_installed(url)
+        if found is not None and url == self.ollama_url:
+            self._ollama_installed = found
+
     def get_agent_policy(self, agent_id: str) -> str:
         # Security floor first: code-enforced, the registry cannot override it.
         if agent_id in LOCAL_ONLY_AGENTS:
@@ -735,7 +938,7 @@ class HybridRouter(LLMRouter):
             return POLICY_CLOUD
         # agents.yaml is the canonical registry (ARCHITECTURE §3) — honor its
         # llm_policy before the in-code sets, which act as fallback defaults.
-        registry = _registry_policies().get(agent_id, "")
+        registry = registry_policy(agent_id)
         if registry in (POLICY_LOCAL, POLICY_CLAUDE, POLICY_CLOUD, POLICY_AUTO):
             return registry
         if agent_id in CLAUDE_AGENTS:
@@ -747,7 +950,7 @@ class HybridRouter(LLMRouter):
     # ── H23.2 model pinning / reproducibility ─────────────────────────────────
     def approved_models(self, agent_id: str) -> list[str]:
         """The agent's approved-model allowlist (empty = unrestricted)."""
-        return list(_registry_approved_models().get(agent_id, []))
+        return registry_approved_models(agent_id)
 
     def is_model_approved(self, agent_id: str, model: str) -> bool:
         """True if *model* is allowed for *agent_id* (an empty allowlist allows all)."""
@@ -781,15 +984,11 @@ class HybridRouter(LLMRouter):
 
     def preview_backend(self, agent_id: str, prompt: str) -> tuple[LLMBackend, str, str]:
         """Read-only route preview; no job pin resolution or provider dispatch."""
-        backend, model, route = self._select_backend_inner(agent_id, prompt)
-        compatible = getattr(self, "_compatible_backend", None)
-        if compatible is not None and route.startswith("cloud"):
-            backend, model, route = compatible, self._compatible_model, "cloud-compatible"
+        backend, model, route = self._chosen_or_policy(agent_id, prompt)
         self._enforce_cloud_only_route(agent_id, backend, route)
         self._check_selected_cloud_route(backend, model, route)
-        if (getattr(self, "_compatible_provider_id", "") == "deepinfra"
-                and route.startswith("cloud") and compatible is None):
-            raise LocalBackendUnavailableError("explicit DeepInfra main route is unavailable")
+        self._check_routing_refusal(route, backend)
+        self._refuse_stand_in(route)
         if route not in ("local-moa", "hybrid-moa"):
             self._enforce_approved_models(agent_id, model, route)
         return backend, model, route
@@ -797,19 +996,35 @@ class HybridRouter(LLMRouter):
     def select_backend(self, agent_id: str, prompt: str) -> tuple[LLMBackend, str, str]:
         """Select backend + model + route, then enforce the agent's approved-model
         allowlist (H23.2). Returns: (backend, model_name, route_name)."""
-        backend, model, route = self._select_backend_inner(agent_id, prompt)
-        compatible = getattr(self, "_compatible_backend", None)
-        if compatible is not None and route.startswith("cloud"):
-            backend, model, route = compatible, self._compatible_model, "cloud-compatible"
+        backend, model, route = self._select_backend_for_turn(agent_id, prompt)
+        if agent_id == "howard":            # after every refusal: the note says who answers
+            self._say_howard_note(model)
+        return backend, model, route
+
+    def _select_backend_for_turn(self, agent_id: str, prompt: str) -> tuple[LLMBackend, str, str]:
+        """The checked choice; a turn that holds bank figures also stays on this computer."""
+        if not local_turn.held():
+            return self._select_backend_checked(agent_id, prompt)
+        try:
+            backend, model, route = self._select_backend_checked(agent_id, prompt)
+        except (BankFiguresStayLocalError, CloudBackendUnavailableError):
+            raise
+        except LocalBackendUnavailableError as exc:
+            raise _bank_refusal(agent_id, str(exc)) from exc
+        if not _on_this_computer(backend):
+            raise _bank_refusal(agent_id, f"the model server for {agent_id} is not on this computer", elsewhere=True)
+        return backend, model, route
+
+    def _select_backend_checked(self, agent_id: str, prompt: str) -> tuple[LLMBackend, str, str]:
+        backend, model, route = self._chosen_or_policy(agent_id, prompt)
         from .job_selection import apply_selection
         backend, model, route = apply_selection(self, agent_id, backend, model, route)
+        if local_turn.held() and not route.startswith(("local", "ollama")):
+            raise _bank_refusal(agent_id, f"bank figures cannot go to route {route}")
         self._enforce_cloud_only_route(agent_id, backend, route)
         self._check_selected_cloud_route(backend, model, route)
-        if (getattr(self, "_compatible_provider_id", "") == "deepinfra"
-                and route.startswith("cloud")
-                and getattr(self, "_compatible_backend", None) is None):
-            raise LocalBackendUnavailableError(
-                "explicit DeepInfra main route is unavailable")
+        self._check_routing_refusal(route, backend)
+        self._refuse_stand_in(route)
         if route not in ("local-moa", "hybrid-moa"):
             self._enforce_approved_models(agent_id, model, route)
         from agents.core.memory.second_brain import private_context_active, strict_loopback_backend
@@ -817,6 +1032,47 @@ class HybridRouter(LLMRouter):
         if private_context_active() and not strict_loopback_backend(agent_id, backend, route):
             raise LocalBackendUnavailableError("Private memory requires a loopback local model")
         return backend, model, route
+
+    def _chosen_or_policy(self, agent_id: str, prompt: str) -> tuple[LLMBackend, str, str]:
+        """The route the owner chose for this turn (H076), else the agent's policy route.
+
+        A choice that cannot answer raises; the policy route never stands in for it. Every
+        check the callers make after this one applies to a chosen route as to any other."""
+        from agents.core import agent_overrides, session_runtime
+
+        agent_overrides.check_on(self, agent_id, session_runtime.surface())   # H260
+        chosen = session_runtime.route_for(self, agent_id)
+        if chosen is None:
+            try:
+                backend, model, route = self._select_backend_inner(agent_id, prompt)
+            except RuntimeError as exc:
+                # A turn that would have gone to the cloud: OpenRouter's refusal is why it cannot.
+                if (type(exc) in (RuntimeError, CloudBackendUnavailableError)
+                        and not local_turn.strict_local()
+                        and (self._cloud_fallback_mode != "never"
+                             or self.get_agent_policy(agent_id) == POLICY_CLOUD)):
+                    self._check_routing_refusal()
+                raise
+            compatible = getattr(self, "_compatible_backend", None)
+            if compatible is not None and route.startswith("cloud"):
+                backend, model, route = compatible, self._compatible_model, "cloud-compatible"
+        else:
+            backend, model, route = chosen
+        session_runtime.check_hold(self, route)
+        return backend, model, route
+
+    def _refuse_stand_in(self, route):
+        """A chosen provider that stands alone and cannot answer is not replaced by another."""
+        from .providers import get_profile, stands_alone
+
+        chosen = getattr(self, "_compatible_provider_id", "") or ""
+        if (route.startswith("cloud") and getattr(self, "_compatible_backend", None) is None
+                and stands_alone(chosen)):
+            try:
+                name = get_profile(chosen).display_name
+            except KeyError:
+                name = "provider"
+            raise LocalBackendUnavailableError(f"explicit {name} main route is unavailable")
 
     def _enforce_cloud_only_route(self, agent_id, backend, route):
         if agent_id not in CLOUD_ONLY_AGENTS:
@@ -840,7 +1096,7 @@ class HybridRouter(LLMRouter):
         if runtime is not None:
             return runtime.endpoint.destination_class != "public"
         if (effective is self._compatible_backend
-                and getattr(self, "_compatible_provider_id", "") in {"openai-compatible", "openrouter"}):
+                and _kind_of(getattr(self, "_compatible_provider_id", "")) == "openai-compatible"):
             from urllib.parse import urlsplit, urlunsplit
 
             from .custom_endpoints import CustomEndpointInvalid, classify_url
@@ -908,10 +1164,11 @@ class HybridRouter(LLMRouter):
 
     def check_data_handling(self, backend, model, route="", *, actual_use=True):
         """Fresh H513 dispatch check; never wrap or replace the selected backend."""
-        inner = getattr(backend, "_backend", backend) if type(backend).__name__ == "_ScopedBackend" else backend
-        moa_auth = getattr(inner, "authorize_data_handling", None)
-        if callable(moa_auth):
-            return moa_auth(actual_use=actual_use)
+        from .moa import committee_of
+
+        committee = committee_of(backend)       # also under the guardrails: every member, not its aggregator alone
+        if committee is not None:
+            return committee.authorize_data_handling(actual_use=actual_use)
         from .data_handling import authorize
         return authorize(self, backend, model, route, actual_use=actual_use)
 
@@ -924,16 +1181,17 @@ class HybridRouter(LLMRouter):
 
         Returns: (backend, model_name, route_name)
         """
-        # Howard special case: use Ollama with fine-tuned model
+        # Howard special case: the Ollama model the owner chose for him
         if agent_id == "howard":
-            backend, route = self._select_howard_backend()
-            model = HOWARD_OLLAMA_MODEL if self._ollama_available else self._local_model
-            return backend, model, route
+            return self._select_howard_backend()
 
+        bank_figures = local_turn.held()
+        if bank_figures and (agent_id in CLOUD_ONLY_AGENTS or not self._local_available):
+            raise _bank_refusal(agent_id, f"no local model can take {agent_id}'s bank figures")
         strict_local = env_flag("JARVIS_STRICT_LOCAL", False)
         if strict_local and agent_id in CLOUD_ONLY_AGENTS:
             raise CloudBackendUnavailableError()
-        policy = POLICY_LOCAL if strict_local else self.get_agent_policy(agent_id)
+        policy = POLICY_LOCAL if strict_local or bank_figures else self.get_agent_policy(agent_id)
 
         if agent_id in CLOUD_ONLY_AGENTS and not self._cloud_permitted():
             raise CloudBackendUnavailableError()
@@ -1011,7 +1269,7 @@ class HybridRouter(LLMRouter):
         # This only applies here (token_count <= local threshold path) because
         # oversized prompts already spill to cloud via the branches below.
         if token_count <= self._local_max and self._local_available:
-            if AUTO_DEEP_ENABLED and self._deep_model_available() and is_heavy_request(prompt):
+            if _auto_deep() and self._deep_model_available() and is_heavy_request(prompt):
                 logger.debug(
                     "Complexity escalation: routing %s to deep slot (local-deep)", agent_id
                 )
@@ -1029,20 +1287,95 @@ class HybridRouter(LLMRouter):
 
         raise RuntimeError("No LLM backend available")
 
-    def _select_howard_backend(self) -> tuple[LLMBackend, str]:
-        """Select backend for Howard: prefer Ollama with fine-tuned model,
-        fall back to main LM Studio backend."""
+    def _howard_choice(self) -> tuple[Optional[tuple[LLMBackend, str, str]], str]:
+        """What answers as Howard now, and why it is not his own model ("" when it is).
+
+        His own (``llm.howard_model``) when Ollama has it, or when Ollama's list is not
+        known. Else the owner's default local model, else another one Ollama has. Only
+        servers on this machine are looked at; None when none of them has a model."""
+        wanted = getattr(self, "_howard_model", None) or HOWARD_OLLAMA_MODEL
+        listed = getattr(self, "_ollama_installed", None)
+        in_cloud = howard_model.cloud_name(wanted)
         if self._ollama_available:
-            return self._ollama_backend, "ollama-howard"
-        if self._local_available:
-            logger.warning("Ollama unavailable for Howard, falling back to LM Studio")
-            return self._backend, "local-fallback"
+            if not in_cloud and (listed is None or listed.holds(wanted)):
+                return (self._ollama_backend, wanted, "ollama-howard"), ""
+            listed = listed or howard_model.Installed()
+            in_cloud = in_cloud or howard_model.tagged(wanted) in listed.cloud
+        why = "cloud" if in_cloud else "missing" if self._ollama_available else "offline"
+
+        def allowed(name: str) -> bool:
+            return not self._models_strict() or self.is_model_approved("howard", name)
+
+        ollama_main = self._ollama_available and self._backend_name == "ollama"
+        if self._local_available and not ollama_main:
+            main = self._main_chat_model(allowed)
+            if main:
+                return (self._backend, main, "local-fallback"), why
+        if self._ollama_available:
+            other = listed.pick(self._local_model, allowed)
+            return ((self._ollama_backend, other, "ollama-howard") if other else None), why
+        if self._local_available:           # it lists no model: its own error says so
+            return (self._backend, self._local_model, "local-fallback"), why
+        return None, why
+
+    def _main_chat_model(self, allowed) -> Optional[str]:
+        """The main local server's model that can stand in for Howard's, when it lists any."""
+        def can_chat(name) -> bool:
+            return (isinstance(name, str) and not name.startswith("moa:") and not howard_model.cloud_name(name)
+                    and not howard_model.embedding_only({"name": name}) and allowed(name))
+
+        served = getattr(self, "_served_models", None) or set()
+        if not served and not getattr(self, "_detected_model", None):
+            return None
+        return next((name for name in (self._local_model, *sorted(served)) if can_chat(name)), None)
+
+    def _select_howard_backend(self) -> tuple[LLMBackend, str, str]:
+        """Howard's backend, model and route, or a refusal."""
+        chosen, why = self._howard_choice()
+        if chosen is not None:
+            return chosen
+        if self._ollama_available:          # the server is up; the reply alone says it is not
+            self._say(howard_model.note(self._howard_model, why, None))
         # NON-NEGOTIABLE (MOONSHOT §5.1): Howard is LOCAL_ONLY — the digital twin's
         # archive never leaves the machine. No cloud fallback; fail closed.
         raise LocalBackendUnavailableError(
-            "No local backend available for howard (strict-local) — "
+            "No local model available for howard (strict-local) — "
             "start Ollama or LM Studio; cloud fallback is forbidden"
         )
+
+    def howard_note(self, answered: str = "") -> str:
+        """What to tell the owner under Howard's answer: "" while his own model writes it.
+        *answered* is the model that wrote it, when a job's provider pin decided that."""
+        chosen, why = self._howard_choice()
+        return howard_model.note(self._howard_model, why, answered or chosen[1]) if chosen is not None and why else ""
+
+    def _say_howard_note(self, model: str) -> None:
+        """Put the note beside the reply, unless a job's own pin chose *model*."""
+        from .job_selection import pinned
+
+        chosen, why = self._howard_choice()
+        if chosen is not None and why and chosen[1] == model and not pinned():
+            self._say(howard_model.note(self._howard_model, why, model))
+
+    def _say(self, text: str) -> None:
+        from agents.core.turn_notices import record_turn_notice
+
+        record_turn_notice("howard_model", text)
+        if text != getattr(self, "_howard_logged", ""):     # once per state, not once per message
+            self._howard_logged = text
+            logger.warning("%s", text)
+
+    def ollama_default_model(self) -> str:
+        """The model a caller that names Ollama and no model gets: Howard's when it is
+        installed, else another chat model Ollama has on this machine."""
+        listed = getattr(self, "_ollama_installed", None)
+        wanted = getattr(self, "_howard_model", None) or HOWARD_OLLAMA_MODEL
+        if not howard_model.cloud_name(wanted) and (listed is None or listed.holds(wanted)):
+            return wanted
+        other = (listed or howard_model.Installed()).pick(self._local_model, lambda _name: True)
+        if other is None:
+            raise LocalBackendUnavailableError("Ollama has no local model that can chat")
+        return other
 
     def set_cloud_fallback_mode(self, mode) -> None:
         """Live update from /admin → llm.cloud_fallback (settings watcher, ≤30s)."""
@@ -1052,6 +1385,12 @@ class HybridRouter(LLMRouter):
         if mode != self._cloud_fallback_mode:
             logger.info("Cloud fallback mode → %s", mode)
         self._cloud_fallback_mode = mode
+
+    def set_agent_overrides(self, table, *, cloud_allowed: bool = False) -> None:
+        """H260: the owner's per-agent models and switches (``llm.agent_overrides``), and
+        whether a chosen model may be a cloud one; pushed at every settings load."""
+        self.agent_overrides = table
+        self.agent_cloud_allowed = cloud_allowed is True
 
     @staticmethod
     def _resolve_threshold(value, default: int) -> int:
@@ -1111,12 +1450,15 @@ class HybridRouter(LLMRouter):
         self._local_model = model
 
     def get_howard_model(self) -> str:
-        return HOWARD_OLLAMA_MODEL if self._ollama_available else HOWARD_FALLBACK_MODEL
+        """The model that answers as Howard now (not always the one the owner chose)."""
+        chosen, _why = self._howard_choice()
+        return chosen[1] if chosen is not None else HOWARD_FALLBACK_MODEL
 
     def get_model(self, agent_id: str) -> str:
         """Return the appropriate model name for this agent."""
         if agent_id == "howard":
-            return HOWARD_OLLAMA_MODEL if self._ollama_available else self._local_model
+            chosen, _why = self._howard_choice()
+            return chosen[1] if chosen is not None else self._local_model
         if agent_id in CLAUDE_AGENTS and self._claude_available and not cloud_spend.refusal(self):
             return self._claude_model
         if agent_id in DEEP_THINK_AGENTS and self._local_available:
@@ -1171,11 +1513,13 @@ class HybridRouter(LLMRouter):
         swallows per-backend errors so shutdown never raises.
         """
         await super().aclose()
-        for attr in ("_gemini_backend", "_claude_backend", "_ollama_backend", "_compatible_backend"):
+        for attr in ("_gemini_backend", "_claude_backend", "_ollama_backend", "_task_lm_studio", "_compatible_backend"):
             backend = getattr(self, attr, None)
             if backend is not None:
                 await self._close_backend(backend)
                 setattr(self, attr, None)
+        from .auxiliary_routes import close_backends
+        await close_backends(self)
         baseline = getattr(self, '_before_selected_compatible', None)
         if baseline is not None:
             await self._close_backend(baseline[0])

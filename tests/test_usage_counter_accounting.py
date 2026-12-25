@@ -41,6 +41,33 @@ def _record(usage, monkeypatch, *, prompt="hi", answer="ok", last_prompt=0):
     return learning[0]["metadata"], charges[0]
 
 
+def test_the_trace_takes_the_metered_amount_and_a_refusing_ledger_is_not_a_free_turn(monkeypatch):
+    from agents.core import cognition_trace, cost_tracker
+
+    metered = {"model": "openai/gpt-4o-mini", "locality": "cloud", "input_tokens": 900, "output_tokens": 40,
+               "cost_usd": 0.0125, "priced": True}
+    intent = SimpleNamespace(confidence=1.0, target_agents=["jarvis"], context={})
+    for answer, expected in ((metered, ("openai/gpt-4o-mini", "cloud", 900, 40, 0.0125, 0)),
+                             (None, ("", "unknown", 900, 40, 0.0, 1))):
+        monkeypatch.setattr(cost_tracker, "record", lambda *args, _answer=answer, **kwargs: _answer)
+        traces, runs = [], []
+        orch = Orchestrator.__new__(Orchestrator)
+        orch.agents = {"jarvis": SimpleNamespace(config={"model": "configured"}, soul={})}
+        orch.learning = orch.bench = SimpleNamespace(record=lambda **kwargs: None)
+        orch.run_history = SimpleNamespace(record=lambda _runs=runs, **kwargs: _runs.append(kwargs))
+        orch.tracer = SimpleNamespace(record=lambda trace, _traces=traces: _traces.append(trace))
+        orch.quality = orch.soul_versions = None
+        orch.get_setting = lambda *_: False
+        orch._last_models, orch._last_routes = {"jarvis": "openai/gpt-4o-mini"}, {"jarvis": "cloud"}
+        orch._last_reported_usage = {"jarvis": _flagged(900, 40, complete=True)}
+        orch._record_interactions("hi", {"jarvis": "ok"}, "ok", route_name="cloud")
+        cognition_trace.update_cognition(orch, "hi", intent, {}, "ok", 1, 1, 1, 1)
+        trace, = traces
+        keys = ("model", "locality", "tokens_in", "tokens_out", "cost", "unpriced_calls")
+        assert tuple(trace[key] for key in keys) == expected
+        assert (runs[0]["cost"], runs[0]["priced"]) == (expected[4], expected[5] == 0)
+
+
 def test_flagged_zero_is_observed_but_legacy_zero_stays_unreported():
     events = []
     AgentToolRuntime._report_usage(events.append, ToolTurn(usage=_flagged(complete=True)))

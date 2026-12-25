@@ -29,7 +29,7 @@ async def test_failed_real_snapshot_has_no_receipt_but_retains_live_reply(memory
     original = persistence.atomic_write_json
 
     def fail_snapshot(path, payload):
-        if path.name == "chat.json":
+        if "chat" in path.name:     # H426: written beside chat.json, then put in its place
             raise OSError(error, "snapshot unavailable")
         return original(path, payload)
 
@@ -82,7 +82,7 @@ async def test_failed_answer_snapshot_keeps_interrupted_draft(memory_dir, tmp_pa
             original = persistence.atomic_write_json
 
             def fail_snapshot(path, payload):
-                if path.name == "chat.json":
+                if "chat" in path.name:     # H426: written beside chat.json, then put in its place
                     raise OSError(errno.ENOSPC, "disk full")
                 return original(path, payload)
 
@@ -121,7 +121,7 @@ async def test_rewound_snapshot_disk_full_still_refuses_append(memory_dir, tmp_p
         original = persistence.atomic_write_json
 
         def fail_snapshot(path, payload):
-            if path.name == "chat.json":
+            if "chat" in path.name:     # H426: written beside chat.json, then put in its place
                 raise OSError(errno.ENOSPC, "disk full")
             return original(path, payload)
 

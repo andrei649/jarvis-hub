@@ -8,7 +8,6 @@ Agent policy and approved-model limits remain owned by ``HybridRouter``.
 from __future__ import annotations
 
 import math
-import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -16,7 +15,11 @@ from fnmatch import fnmatchcase
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
-from ..model_config import DEFAULT_CLAUDE_MODEL
+from ..model_config import (
+    DEFAULT_CLAUDE_MODEL,
+    DEFAULT_GEMINI_FLASH_MODEL,
+    DEFAULT_GEMINI_PRO_MODEL,
+)
 from ..reasoning_effort import (
     _model_key,
     clamp_reasoning_effort,
@@ -31,6 +34,10 @@ from ..reasoning_effort import (
 #: acknowledgement before it is chosen (agents/core/llm/selection_guards.py).
 DATA_POLICIES = ("local", "no-training", "trains-on-inputs", "unknown")
 OMIT_TEMPERATURE = "omit"
+#: The ``llm`` setting that holds the model of the one chosen compatible provider.
+COMPATIBLE_MODEL = "compatible_model"
+#: Every setting the router reads a cloud provider's model from.
+MODEL_SETTINGS = (COMPATIBLE_MODEL, "gemini_model", "claude_model")
 _IDENTITY = re.compile(r"[a-z0-9][a-z0-9._:-]{0,127}\Z")
 _HEADER = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}\Z")
 _OWNED_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie", "host",
@@ -87,6 +94,18 @@ class ProviderProfile:
     is_routing_aggregator: bool = False
     is_user_defined: bool = False
     catalog_upstream: str = ""
+    # H379 — the image-reading counterpart of ``default_aux_model``: a model this
+    # provider documents as accepting images, for a background vision route.
+    default_aux_vision_model: str = ""
+    # H360 — the declarations routing reads instead of naming providers. The ``llm``
+    # setting that holds this provider's model: the shared provider/model pair, or one of
+    # its own (Gemini and Anthropic also answer when nothing is chosen in the pair).
+    model_setting: str = COMPATIBLE_MODEL
+    # The only models the adapter sends; empty when it takes any model ID.
+    closed_models: tuple[str, ...] = ()
+    # While this provider is the chosen one and cannot answer, no other cloud provider
+    # answers in its place.
+    stands_alone: bool = False
 
     def __post_init__(self) -> None:
         if (type(self.supports_health_check) is not bool
@@ -101,7 +120,8 @@ class ProviderProfile:
             raise ValueError("provider aliases must be unique canonical identities")
         object.__setattr__(self, "aliases", aliases)
         for flag in (self.hidden, self.supports_vision_tool_messages,
-                     self.is_aggregator, self.is_routing_aggregator, self.is_user_defined):
+                     self.is_aggregator, self.is_routing_aggregator, self.is_user_defined,
+                     self.stands_alone):
             if type(flag) is not bool:
                 raise ValueError("provider behavior flags must be literal booleans")
         if self.is_routing_aggregator and not self.is_aggregator:
@@ -131,6 +151,9 @@ class ProviderProfile:
         if self.default_max_tokens is not None and (type(self.default_max_tokens) is not int
                                                     or self.default_max_tokens <= 0):
             raise ValueError("provider maximum tokens must be positive")
+        if self.model_setting not in MODEL_SETTINGS:
+            raise ValueError("provider model setting must be one the router reads")
+        object.__setattr__(self, "closed_models", tuple(self.closed_models))
         object.__setattr__(self, "capabilities", frozenset(self.capabilities))
         object.__setattr__(self, "fallback_models", tuple(self.fallback_models))
         object.__setattr__(self, "reasoning_efforts", tuple(self.reasoning_efforts))
@@ -163,6 +186,16 @@ class ProviderProfile:
         return "prompt-cache-key" in self.capabilities
 
     @property
+    def answers_chats(self) -> bool:
+        """A cloud provider this hub sends chats to."""
+        return {"chat", "cloud"} <= self.capabilities and "local" not in self.capabilities and not self.hidden
+
+    @property
+    def compatible_choice(self) -> bool:
+        """Whether ``llm.compatible_provider`` may name it."""
+        return self.answers_chats and self.model_setting == COMPATIBLE_MODEL
+
+    @property
     def supports_vision(self) -> bool:
         return "vision" in self.capabilities
 
@@ -186,20 +219,28 @@ class ProviderProfile:
 
     def default_vision_model(self) -> str | None:
         # Endpoint vision support does not prove that any particular fallback
-        # model accepts images. A provider must explicitly override this hook.
-        return None
+        # model accepts images. A provider must explicitly declare one (H379).
+        return self.default_aux_vision_model or None
 
     def get_max_tokens(self, model: str) -> int | None:
         return self.default_max_tokens
 
     def auth_key(self, environ: Mapping[str, str] | None = None) -> str:
-        env = os.environ if environ is None else environ
-        return next((str(env.get(name, "")).strip() for name in self.env_vars
-                     if str(env.get(name, "")).strip()), "")
+        from agents.core.env_config import env_str
+        from agents.core.security.secret_sources.leases import LEASES
+
+        # The hub's own reader, not os.environ: an administrator's pin and a key held by an
+        # external secret source answer there (H254).
+        read = env_str if environ is None else (lambda name: str(environ.get(name, "") or ""))
+        names = self.env_vars if environ is not None else LEASES.homes(self.env_vars)
+        return next((value for name in names if (value := read(name).strip())), "")
 
     def resolve_base_url(self, environ: Mapping[str, str] | None = None) -> str | None:
-        env = os.environ if environ is None else environ
-        return (str(env.get(self.base_url_env, "")).strip() if self.base_url_env else "") or self.default_base_url
+        """The address the owner set, else the declared one: what the router dials."""
+        from agents.core.env_config import env_str
+
+        read = env_str if environ is None else (lambda name: str(environ.get(name, "") or ""))
+        return (read(self.base_url_env).strip() if self.base_url_env else "") or self.default_base_url
 
     def supported_reasoning_efforts(self, model: str) -> tuple[str, ...] | None:
         """What *model* accepts under this provider — tri-state (H679).
@@ -234,15 +275,11 @@ class ProviderProfile:
     def status(self, environ: Mapping[str, str] | None = None) -> dict:
         """Return public configuration status without exposing secret values."""
 
-        env = os.environ if environ is None else environ
         auth_configured = (
             self.auth_type == "none"
-            or bool(self.auth_key(env))
+            or bool(self.auth_key(environ))
         )
-        base_url = (
-            str(env.get(self.base_url_env, "")).strip()
-            if self.base_url_env else ""
-        ) or self.default_base_url
+        base_url = self.resolve_base_url(environ)
         return {
             "id": self.id,
             "api_mode": self.api_mode,
@@ -257,6 +294,7 @@ class ProviderProfile:
             "supports_vision": self.supports_vision,
             "supports_vision_tool_messages": self.supports_vision_tool_messages,
             "default_aux_model": self.default_aux_model,
+            "default_aux_vision_model": self.default_aux_vision_model,
             "default_max_tokens": self.default_max_tokens,
             "is_aggregator": self.is_aggregator,
             "is_routing_aggregator": self.is_routing_aggregator,
@@ -329,6 +367,8 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         backend_kind="openai-compatible-local",
         default_base_url="http://localhost:1234",
         base_url_env="JARVIS_LM_STUDIO_URL",
+        # H382: the other servers of its protocol take its place (docs/local-models.md).
+        aliases=("lmstudio", "lm_studio", "local", "vllm", "llamacpp", "llama.cpp", "llama-cpp"),
         capabilities=frozenset({"chat", "streaming", "local"}),
         data_policy="local", data_policy_note="runs on this machine; prompts never leave it",
     ),
@@ -349,7 +389,9 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         auth_type="api-key",
         auth_env="GEMINI_API_KEY",
         capabilities=frozenset({"chat", "long-context", "vision", "cloud"}),
-        fallback_models=("gemini-2.5-flash", "gemini-2.5-pro"),
+        default_base_url="https://generativelanguage.googleapis.com/v1beta", model_setting="gemini_model",
+        fallback_models=(DEFAULT_GEMINI_FLASH_MODEL, DEFAULT_GEMINI_PRO_MODEL),
+        default_aux_model="gemini-2.5-flash-lite", default_aux_vision_model="gemini-2.5-flash-lite",
         data_policy_note=("depends on the key: Google may use prompts sent with an unbilled (free-tier) "
                           "Gemini API key to improve its products; a billed key's are not"),
     ),
@@ -361,7 +403,9 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         auth_type="api-key",
         auth_env="ANTHROPIC_API_KEY",
         capabilities=frozenset({"chat", "reasoning", "vision", "cloud"}),
+        default_base_url="https://api.anthropic.com/v1", model_setting="claude_model",
         fallback_models=(DEFAULT_CLAUDE_MODEL,),
+        default_aux_model="claude-haiku-4-5", default_aux_vision_model="claude-haiku-4-5",
         # Read from the same table the request path uses, so the profile cannot
         # advertise a rung the wire would reject.
         reasoning_efforts=vendor_efforts("anthropic"),
@@ -380,6 +424,8 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
                           "keeps requests off providers that store or train on prompts"),
         data_policy_models=(("*:free", "trains-on-inputs",
                              "OpenRouter's free variants are served by providers that may log and train on prompts"),),
+        default_aux_model="google/gemini-2.5-flash-lite",
+        default_aux_vision_model="google/gemini-2.5-flash-lite",
     ),
     ProviderProfile(
         id="deepinfra",
@@ -392,6 +438,7 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         capabilities=frozenset({"chat", "vision", "model-catalog", "cloud"}),
         data_policy="unknown",
         data_policy_note="DeepInfra chat and vision data handling has not been verified",
+        stands_alone=True,
     ),
     ProviderProfile(
         id="nous", display_name="Nous Vision", backend_kind="nous-vision",
@@ -399,13 +446,14 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         base_url_env="JARVIS_NOUS_INFERENCE_BASE_URL",
         capabilities=frozenset({"vision", "model-catalog", "cloud"}),
         data_policy="unknown",
-        data_policy_note="Nous model data handling has not been verified for this vision route",
+        data_policy_note=("Nous model data handling has not been verified for this vision route; the Portal picks "
+                          "the upstream provider itself, so the llm.openrouter_* limits do not apply to it"),
     ),
     ProviderProfile(
         id="xai", display_name="xAI Grok (Responses)", backend_kind="xai-responses",
         api_mode="responses",
         auth_type="bearer", auth_env="XAI_API_KEY", default_base_url="https://api.x.ai/v1",
-        fallback_models=("grok-4.6", "grok-4.5"),
+        fallback_models=("grok-4.6", "grok-4.5"), closed_models=("grok-4.6", "grok-4.5"),
         capabilities=frozenset({"chat", "streaming", "cloud", "reasoning-effort", "vision"}),
         reasoning_declarations={"grok-4.6": ("low", "medium", "high", "xhigh"),
                                 "grok-4.5": ("low", "medium", "high")},
@@ -414,7 +462,7 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         id="chatgpt-plan", display_name="ChatGPT plan", backend_kind="chatgpt-plan",
         api_mode="responses", auth_type="oauth", default_base_url="https://api.openai.com/v1",
         capabilities=frozenset({"chat", "streaming", "cloud"}),
-        supports_health_check=False, supports_model_listing=False,
+        supports_health_check=False, supports_model_listing=False, stands_alone=True,
         data_policy_note="ChatGPT plan controls apply to the connected account and workspace",
     ),
     ProviderProfile(
@@ -424,7 +472,30 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         default_base_url="https://api.openai.com/v1",
         capabilities=frozenset({"chat", "streaming", "cloud", "prompt-cache-key", "vision"}),
         reasoning_declarations={"gpt-4.1": (), "gpt-4.1-2025-04-14": ()},
+        closed_models=("gpt-4.1", "gpt-4.1-2025-04-14"),
+        # The only model this route admits, so it is also its cheapest one.
+        default_aux_model="gpt-4.1", default_aux_vision_model="gpt-4.1",
         data_policy="no-training", data_policy_note="OpenAI's API terms: API inputs are not used for training by default",
+    ),
+    # Ramp Router answers natively on Responses; its /chat/completions is a partial copy.
+    # Which models it has depends on the account, so none is listed until its key is checked.
+    ProviderProfile(
+        id="router", display_name="Ramp Router", backend_kind="ramp-router", api_mode="responses",
+        auth_type="bearer", auth_env="RAMP_ROUTER_API_KEY", env_vars=("RAMP_ROUTER_API_KEY", "ROUTER_API_KEY"),
+        default_base_url="https://api.router.com/v1", signup_url="https://app.router.com/keys",
+        description="One key for many vendors' models; Ramp Router picks the vendor that answers",
+        capabilities=frozenset({"chat", "streaming", "cloud", "reasoning-effort", "prompt-cache-key", "model-catalog"}),
+        fixed_temperature=OMIT_TEMPERATURE, is_aggregator=True,
+        data_policy_note="depends on the vendor that Ramp Router sends the request to; not verified",
+    ),
+    ProviderProfile(
+        id="tencent-tokenplan", display_name="Tencent TokenPlan (China)", backend_kind="anthropic-compatible",
+        api_mode="anthropic_messages", auth_type="bearer", auth_env="TOKENPLAN_API_KEY",
+        default_base_url="https://api.lkeap.cloud.tencent.com/plan/anthropic/v1",
+        signup_url="https://console.cloud.tencent.com/tokenhub/apikey",
+        description="Tencent Cloud's token subscription, over Anthropic Messages",
+        capabilities=frozenset({"chat", "streaming", "cloud"}),
+        data_policy_note="Tencent Cloud's handling of TokenPlan prompts has not been verified",
     ),
     ProviderProfile(
         id="openai-compatible",
@@ -470,6 +541,23 @@ def list_profiles() -> list[ProviderProfile]:
     return DEFAULT_REGISTRY.list()
 
 
+def compatible_choices() -> tuple[str, ...]:
+    """What ``llm.compatible_provider`` may name: every declared cloud chat provider that has
+    no model setting of its own, in declaration order."""
+    return tuple(profile.id for profile in list_profiles() if profile.compatible_choice)
+
+
+def stands_alone(provider_id: str) -> bool:
+    """Whether the chosen *provider_id*, unable to answer, may not be stood in for. A name no
+    declaration has says nothing about where its chats may go, so nothing takes them."""
+    if not provider_id:
+        return False
+    try:
+        return get_profile(provider_id).stands_alone
+    except KeyError:
+        return True
+
+
 def provider_catalog(environ: Mapping[str, str] | None = None) -> list[dict]:
     rows = DEFAULT_REGISTRY.catalog(environ=environ)
     if environ is None:
@@ -481,6 +569,13 @@ def provider_catalog(environ: Mapping[str, str] | None = None) -> list[dict]:
         except chatgpt_connection.ConnectionError:
             connected = False
         plan["configured"] = plan["auth"]["configured"] = connected
+        # H372: a key the owner added in the hub counts, one the owner removed does not.
+        from ..key_pools import configured
+
+        pooled = configured()
+        for row in rows:
+            if row["id"] in pooled:
+                row["configured"] = row["auth"]["configured"] = pooled[row["id"]]
     return rows
 
 
@@ -502,6 +597,8 @@ __all__ = [
     "ProviderProfile",
     "ProviderRegistry",
     "OMIT_TEMPERATURE",
+    "compatible_choices",
+    "stands_alone",
     "get_profile",
     "list_profiles",
     "provider_catalog",

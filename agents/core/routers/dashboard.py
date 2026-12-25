@@ -31,11 +31,12 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 
-from agents.core import settings_db
+from agents.core import owner_clock, settings_db
 from agents.core.app_state import get_orch
 from agents.core.memory_tool import MAX_FACT_CHARS
-from agents.core.routers._deps import admin_guard, user_guard
-from agents.core.web_helpers import nocache_json
+from agents.core.routers._deps import admin_guard, presented_capability, user_guard
+from agents.core.session_access import without_words
+from agents.core.web_helpers import nocache_json, shown_json
 
 logger = logging.getLogger("jarvis.web")
 
@@ -151,6 +152,7 @@ async def dashboard():
         "weather": weather_data,
         "calendar": calendar_data,
         "notifications": notifications,
+        "timezone": (await asyncio.to_thread(owner_clock.zone)).key,      # H284: the page writes its dates in it
     })
 
 
@@ -175,12 +177,13 @@ async def get_tasks(
 
     # Format and enrich tasks for both backend model schema and frontend React network/widgets schema
     def format_task(t):
-        d = t.to_dict() if hasattr(t, "to_dict") else dict(t)
+        d = t.to_view() if hasattr(t, "to_view") else dict(t)
         # TASK-5: this is a USER-tier surface; the raw row carries the full payload
         # and result (email drafts, writeback bodies) that every /autonomy/* read
         # keeps admin-only. Titles/decisions/status only — never payload/result.
         d.pop("payload", None)
         d.pop("result", None)
+        d = without_words(d, "title", "label", "mediation_scope", "reason")     # H435: what was asked, and why it was decided so
         # Ensure owner, state, label, and project are present for React component compatibility (e.g. NetworkBrain)
         d["owner"] = d.get("owner") or d.get("agent_id") or d.get("agent") or "jarvis"
         d["state"] = d.get("state") or d.get("status") or "done"
@@ -262,9 +265,12 @@ async def dashboard_today(days: int = Query(1, ge=1, le=30), limit: int = Query(
 
     from agents.core.memory.timeline import build_unified_digest
     body = build_unified_digest(queue, memory_entries, days=days, limit=limit, kind=kind, learned=learned)
+    # H435: an action's title repeats what the owner asked for; what was learned is shared.
+    body["items"] = [without_words(item, "title") if item["kind"] == "action" or item.get("source") == "task"
+                     else item for item in body["items"]]
     if drift:
         body["drift"] = drift
-    return nocache_json(body)
+    return shown_json(body)
 
 
 # ── H046: one learned entry of the timeline, by its id (Hermes `hermes journey`) ─────
@@ -382,7 +388,7 @@ def _learning_write_denied(orch, payload: dict, req: Request | None):
     if denied is not None:
         return JSONResponse({"error": f"contract denied: {denied}"}, status_code=403)
     # req is None only for a direct (non-HTTP) call; the kernel helper then mints the token.
-    token_id = req.headers.get("x-capability-token", "") if req is not None else ""
+    token_id = presented_capability(req)
     denied = _kg_kernel_denial(orch, payload, token_id)
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
@@ -542,17 +548,44 @@ def _read_learned(orch, *, include_source: bool = False) -> tuple[list[dict], st
     return items, drift
 
 
-async def _store_rows() -> list[dict]:
+async def _fact_rows() -> list[dict]:
     # Read the persistent fact store the same way memory_kg/data_spaces do — a fresh
     # handle on the shared SQLite DB under JARVIS_HOME (no orch coupling).
-    rows: list[dict] = []
+    allmem = await (await _memory_store()).get_all()
+    return [row for entries in (allmem or {}).values() for row in entries]
+
+
+async def _store_rows() -> list[dict]:
     try:
-        allmem = await (await _memory_store()).get_all()
-        for entries in (allmem or {}).values():
-            rows.extend(entries)
+        return await _fact_rows()
     except Exception:
-        rows = []
-    return rows
+        return []
+
+
+async def read_journey(orch, *, include_source: bool = False) -> tuple[list[dict], str | None, list[str]]:
+    """``(every learned entry oldest first, a ring's drift, the stores not read)``: the one
+    read behind ``journey list`` and the memory map (H445), so both show the same entries,
+    ids and order. A store that fails is named (``rings`` | ``skills`` | ``facts``) and the
+    others are still answered."""
+    from agents.core.memory.timeline import journey_entries
+
+    drift, missing, learned, rows = None, [], [], []
+    try:
+        learned, drift = await asyncio.to_thread(_read_rings_items, orch, include_source=include_source)
+    except Exception:
+        logger.warning("journey: the curated rings could not be read", exc_info=True)
+        missing.append("rings")
+    try:
+        learned = learned + await asyncio.to_thread(_skill_items, orch)
+    except Exception:
+        logger.warning("journey: the learned skills could not be read", exc_info=True)
+        missing.append("skills")
+    try:
+        rows = await _fact_rows()
+    except Exception:
+        logger.warning("journey: the fact store could not be read", exc_info=True)
+        missing.append("facts")
+    return journey_entries(rows, learned), drift, missing
 
 
 @router.get("/api/dashboard/today/entries", dependencies=[Depends(user_guard)])
@@ -564,22 +597,24 @@ async def dashboard_today_entries(store: Literal["facts", "memory", "user", "ski
     facts of both curated rings (``memory``: the agent's notes, ``user``: the user
     profile), the skills it learned (``skill``) and the fact store's rows (``facts``).
     ``store`` keeps one store; past ``limit`` the newest are kept. ``total`` and
-    ``counts`` cover every entry; ``drift`` says a ring could not be read back."""
+    ``counts`` cover every entry; ``drift`` says a ring could not be read back and
+    ``missing`` names a store that could not be read at all."""
     if references:
         await admin_guard(req)
     orch = get_orch()
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
-    from agents.core.memory.timeline import LEARNED_STORES, journey_entries
+    from agents.core.memory.timeline import LEARNED_STORES
 
-    learned, drift = await asyncio.to_thread(_read_learned, orch, include_source=references)
-    entries = journey_entries(await _store_rows(), learned)
+    entries, drift, missing = await read_journey(orch, include_source=references)
     counts = {name: sum(1 for it in entries if it.get("store") == name) for name in LEARNED_STORES}
     if store is not None:
         entries = [it for it in entries if it.get("store") == store]
     body = {"entries": entries[-limit:], "total": len(entries), "counts": counts}
     if drift:
         body["drift"] = drift
+    if missing:
+        body["missing"] = missing
     return nocache_json(body)
 
 
@@ -898,9 +933,13 @@ async def _discard_pending_skill(orch, entry_id: str, name: str):
     (``POST /api/skills/{name}/discard``, the loader's own move): its folder leaves the
     skills tree for the discard archive (kept, never loaded again), with its registry entry
     and any approval bound to its path."""
-    from agents.core.routers.skills import _discard_archive
+    from agents.core.routers.skills import _discard_archive, _not_recorded
+    from agents.core.skills.mutation_ledger import SkillLedgerError
 
-    dest = await asyncio.to_thread(orch.skills.discard_generated_skill, name, _discard_archive())
+    try:
+        dest = await asyncio.to_thread(orch.skills.discard_generated_skill, name, _discard_archive())
+    except SkillLedgerError as exc:
+        return _not_recorded(exc)
     if dest is None:
         return _no_learned_skill(name)
     return nocache_json({"ok": True, "deleted": entry_id, "store": "skill", "discarded": True,

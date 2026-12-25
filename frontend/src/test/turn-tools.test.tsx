@@ -79,6 +79,35 @@ describe('browser chat shows what the turn ran and what it queued', () => {
   });
 });
 
+describe('what the hub does before the first words (H412)', () => {
+  it('stands in the working reply, one line at a time, until the answer starts', async () => {
+    const encoder = new TextEncoder();
+    let push: (o: any) => void = () => {};
+    const other = global.fetch as any;
+    vi.stubGlobal('fetch', vi.fn(async (path: string, init: any) => path !== '/chat/stream' ? other(path, init)
+      : new Response(new ReadableStream({ start: (controller) => { push = (o) => controller.enqueue(encoder.encode(frame(o))); } }))));
+    const line = () => document.querySelector('[data-working-status]')?.textContent;
+    render(<App />);
+    await waitFor(() => expect(document.querySelector('[data-composer]')).toBeTruthy());
+    fireEvent.change(composerField(), { target: { value: '/compress' } });
+    fireEvent.click(composerSend());
+    await waitFor(() => expect(line()).toBeTruthy());
+    push({ type: 'start', agent: 'jarvis' });
+    push({ type: 'status', status: { kind: 'compaction', phase: 'started', text: 'Compressing this conversation' } });
+    await waitFor(() => expect(line()).toBe('Compressing this conversation'));
+    push({ type: 'status', status: { kind: 'compaction', phase: 'summarising', text: 'A model is writing the summary' } });
+    await waitFor(() => expect(line()).toBe('A model is writing the summary'));
+    push({ type: 'status', status: { kind: 'page', phase: 'done', text: 'Read example.com' } });
+    await waitFor(() => expect(line()).toBe('Started — waiting for the first words…'));
+    push({ type: 'status', status: { kind: 'compaction', phase: 'saving', text: 'Saving' } });
+    push({ type: 'token', text: 'Compressed, about' });
+    await waitFor(() => expect(line()).toContain('Writing'));
+    push({ type: 'end', text: 'Compressed, about 90 → 20 tokens.', agent: 'jarvis', pending_approvals: [] });
+    await screen.findByText('Compressed, about 90 → 20 tokens.');
+    expect(document.body.textContent).not.toContain('Saving');
+  });
+});
+
 describe('mergeToolEvent', () => {
   it('does not mark informational tool events or statuses as completed calls', () => {
     let cards = mergeToolEvent([], { event: 'tool_started', tool: 'web_search', call_id: 'a' });

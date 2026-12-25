@@ -70,7 +70,7 @@ def test_signed_webhook_endpoint(monkeypatch):
         assert secret
 
         captured = {}
-        async def fake_handle(text, channel="webhook", agent_override=None):
+        async def fake_handle(text, channel="webhook", agent_override=None, session_id=None):
             captured["text"] = text
             return "ok"
         orig = web.orch.handle_input

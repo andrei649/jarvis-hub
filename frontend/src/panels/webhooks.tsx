@@ -44,12 +44,18 @@ import { ConfirmAction, RISK_TIER } from '../confirm';
    style is imported as noteS. */
 import { Card, Row, State, Tag, arr, asLive, codeS, inpS, mono, note as noteS, refusalReason, taS, useApi } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { showDateTime } from '../clock';
 
 const HOOKS_PATH = '/api/webhooks';
 const RECEIVER_PATH = '/api/admin/settings/webhooks';
-/** Where a delivery can go: the log, or the owner's own channels that something
-    receives. The web channel is not one: nothing in the hub receives a push there. */
-export const DESTINATIONS = ['log', 'telegram', 'voice'];
+/** Where a delivery can go: the log, the owner's own channels that something receives, or
+    (H648) a review of each pull request of one GitHub repository, as a draft to approve. The web channel is not one: nothing in the hub receives a push there. */
+export const DESTINATIONS = ['log', 'telegram', 'voice', 'github_review'];
+const REVIEW = 'github_review';
+export const REVIEW_NEEDS = 'github_review needs a signed hook, an agent and a repository (owner/name)';
+const REVIEW_NOTE = 'When a pull request of this repository is opened or updated, the hub reads its diff from GitHub, the agent '
+  + '(with no tools) writes a review, and the review waits in your approvals. Nothing is posted until you approve it. '
+  + 'The prompt above is what the reviewer should look at, sent as written.';
 export const DELIVER_ONLY_NEEDS_A_CHANNEL = 'deliver only needs a channel: with log the sender’s text would go nowhere';
 export const FILTER_NOT_JSON = 'the filter is a JSON list of rules, e.g. [{"path": "ref", "op": "eq", "value": "refs/heads/main"}]';
 /** What a test delivery found (H039), as the hub's schema spells it. */
@@ -75,12 +81,7 @@ export function triggerUrl(id: string): string {
 
 function when(ts: any): string {
   const seconds = Number(ts);
-  if (!Number.isFinite(seconds) || seconds <= 0) return 'never';
-  try {
-    return `${new Date(seconds * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
-  } catch {
-    return 'never';
-  }
+  return (Number.isFinite(seconds) && seconds > 0 && showDateTime(seconds * 1000)) || 'never';
 }
 
 const hookName = (hook: any): string => String(hook.name || hook.target || hook.id || 'webhook');
@@ -94,6 +95,8 @@ export type SubscriptionChange = {
   events: string[]; prompt: string; deliver: string; deliver_only: boolean; description: string;
   /** Absent when the owner left an unreadable filter alone: saving another field must not clear it. */
   filter?: unknown[];
+  /** Sent only with github_review (H648): the repository it reviews. */
+  repo?: string;
 };
 
 /** The filter editor's text for a hook: one rule per line, or nothing for no rule. */
@@ -127,6 +130,7 @@ function Subscription({ hook, label, held, onSave, onProblem }: {
   const [deliver, setDeliver] = useState(DESTINATIONS.includes(hook.deliver) ? hook.deliver : 'log');
   const [deliverOnly, setDeliverOnly] = useState(hook.deliver_only === true);
   const [description, setDescription] = useState(String(hook.description || ''));
+  const [repo, setRepo] = useState(String(hook.repo || ''));
   const filterBad = !!hook.filter_unreadable;
   const [filter, setFilter] = useState(filterBad ? '' : filterText(hook));
   const [filterEdited, setFilterEdited] = useState(false);
@@ -143,6 +147,7 @@ function Subscription({ hook, label, held, onSave, onProblem }: {
     }
     const change: SubscriptionChange = { events: parseEvents(events), prompt, deliver, deliver_only: deliverOnly, description };
     if (!filterBad || filterEdited) change.filter = rules;
+    if (deliver === REVIEW) change.repo = repo.trim();
     onSave(change);
   };
   const saveLabel = clearsFilter ? 'save: clears the unreadable filter' : everyEvent ? 'save: every event' : 'save';
@@ -166,6 +171,10 @@ function Subscription({ hook, label, held, onSave, onProblem }: {
         <select aria-label={`deliver ${label} to`} value={deliver} onChange={(e) => setDeliver(e.target.value)} style={inpS}>
           {DESTINATIONS.map((d) => <option key={d} value={d}>{d}</option>)}
         </select>
+        {deliver === REVIEW && (
+          <input aria-label={`repository of ${label}`} placeholder="owner/name" value={repo} maxLength={140}
+            onChange={(e) => setRepo(e.target.value)} style={inpS} />
+        )}
         <label style={noteS}>
           <input type="checkbox" checked={deliverOnly} onChange={(e) => setDeliverOnly(e.target.checked)}
             aria-label={`deliver only for ${label} (skip the agent)`} /> deliver only
@@ -182,6 +191,9 @@ function Subscription({ hook, label, held, onSave, onProblem }: {
 function lastDelivery(hook: any): string {
   const d = hook.last_delivery;
   if (!d || typeof d !== 'object') return 'no delivery yet';
+  if (d.channel === REVIEW) {
+    return `last delivery ${when(d.at)} · ${d.ok ? 'a review was drafted for your approval' : `no review drafted${d.reason ? `: ${d.reason}` : ''}`}`;
+  }
   const outcome = d.ok ? `delivered to ${d.channel}` : `not delivered to ${d.channel}${d.reason ? `: ${d.reason}` : ''}`;
   return `last delivery ${when(d.at)} · ${outcome}`;
 }
@@ -198,7 +210,8 @@ export function testSummary(t: TestReport): string[] {
   const head = `${t.auth} ${t.authenticated ? 'verified' : 'NOT verified'} · event ${t.event} · receiver ${t.receiver}`
     + ` · hook ${t.enabled ? 'on' : 'off'}`;
   let would: string;
-  if (t.outcome === 'run') would = `would run ${t.target}, reply to ${t.deliver}`;
+  if (t.outcome === 'run' && t.deliver === REVIEW) would = `would run ${t.target}, its review waits for your approval`;
+  else if (t.outcome === 'run') would = `would run ${t.target}, reply to ${t.deliver}`;
   else if (t.outcome === 'deliver_only') would = `would deliver only to ${t.deliver}: no turn`;
   else if (t.outcome === 'skipped' || t.outcome === 'filtered') would = `would be ${t.outcome}: ${t.reason}`;
   else would = `would be refused (${t.status}): ${t.reason}`;
@@ -255,7 +268,8 @@ function Reveal({ hook, onDismiss }: { hook: any; onDismiss: () => void }) {
       </Row>
       <div style={{ ...noteS, color: 'var(--ink-2)', margin: '4px 0 6px' }}>
         {hook.signed
-          ? 'The sender signs each raw body: X-Signature-256: sha256=<HMAC-SHA256 with this secret>.'
+          ? 'The sender signs each raw body: X-Signature-256: sha256=<HMAC-SHA256 with this secret>. '
+            + 'GitHub does this itself: put the secret in the webhook’s Secret field, content type application/json.'
           : 'The sender puts it in the X-Webhook-Token header.'}
       </div>
       {loopback && (
@@ -295,6 +309,7 @@ export function WebhooksPanel() {
   const [deliverOnly, setDeliverOnly] = useState(false);
   const [description, setDescription] = useState('');
   const [filter, setFilter] = useState('');
+  const [repo, setRepo] = useState('');
   const [created, setCreated] = useState<any>(null);
   const [open, setOpen] = useState('');
   const [confirming, setConfirming] = useState('');
@@ -331,6 +346,10 @@ export function WebhooksPanel() {
       setNote(DELIVER_ONLY_NEEDS_A_CHANNEL);
       return;
     }
+    if (deliver === REVIEW && (!signed || targetType !== 'agent' || deliverOnly || !repo.trim())) {
+      setNote(REVIEW_NEEDS);
+      return;
+    }
     const rules = parseFilter(filter);
     if (rules === null) {
       setNote(FILTER_NOT_JSON);
@@ -338,7 +357,8 @@ export function WebhooksPanel() {
     }
     setBusy(true);
     apiPost(HOOKS_PATH, { name: name.trim(), target: target.trim(), target_type: targetType, signed,
-      events: parseEvents(events), prompt, deliver, deliver_only: deliverOnly, description: description.trim(), filter: rules },
+      events: parseEvents(events), prompt, deliver, deliver_only: deliverOnly, description: description.trim(), filter: rules,
+      ...(deliver === REVIEW ? { repo: repo.trim() } : {}) },
       { admin: true })
       .then((rec: any) => {
         setCreated(rec);
@@ -350,6 +370,7 @@ export function WebhooksPanel() {
         setDeliverOnly(false);
         setDescription('');
         setFilter('');
+        setRepo('');
         setNote('');
         list.reload();
       })
@@ -513,6 +534,10 @@ export function WebhooksPanel() {
               {DESTINATIONS.map((d) => <option key={d} value={d}>{d}</option>)}
             </select>
           </label>
+          {deliver === REVIEW && (
+            <input aria-label="repository" placeholder="owner/name" value={repo} maxLength={140}
+              onChange={(e) => setRepo(e.target.value)} style={inpS} />
+          )}
           <label style={noteS}>
             <input type="checkbox" checked={deliverOnly} onChange={(e) => setDeliverOnly(e.target.checked)}
               aria-label="deliver only (skip the agent)" /> deliver only
@@ -522,6 +547,7 @@ export function WebhooksPanel() {
             title={created ? 'save the new hook’s credentials first' : undefined}>create</button>
         </span>
       </div>
+      {deliver === REVIEW && <div style={{ ...noteS, color: 'var(--ink-2)', marginBottom: 6 }}>{REVIEW_NOTE}</div>}
       {note && <div role="status" style={{ ...noteS, color: 'var(--amber)', marginBottom: 6 }}>{note}</div>}
       <State e={list.e} loading={list.loading && !list.d} n={hooks.length} />
       {hooks.map((hook: any) => {
@@ -537,7 +563,7 @@ export function WebhooksPanel() {
               <span style={mono}>{hook.target_type}:{hook.target}</span>
               <Tag c={hook.signed ? 'var(--green)' : undefined}>{hook.signed ? 'HMAC' : `token ${hook.token_hint || ''}`}</Tag>
               <Tag c={hook.enabled ? 'var(--green)' : 'var(--amber)'}>{hook.enabled ? 'on' : 'off'}</Tag>
-              {hook.deliver && hook.deliver !== 'log' && <Tag>{`→ ${hook.deliver}`}</Tag>}
+              {hook.deliver && hook.deliver !== 'log' && <Tag>{`→ ${hook.deliver}${hook.deliver === REVIEW && hook.repo ? ` ${hook.repo}` : ''}`}</Tag>}
               {hook.deliver_only === true && <Tag>deliver only</Tag>}
               {hook.events_unreadable
                 ? <Tag c="var(--amber)">event list unreadable</Tag>
@@ -570,7 +596,7 @@ export function WebhooksPanel() {
             {open === hook.id && (
               <div style={{ ...noteS, color: 'var(--ink-2)', padding: '2px 0 8px 8px' }}>
                 <div style={mono}>POST {triggerUrl(hook.id)}</div>
-                <div>{hook.signed ? 'X-Signature-256 (HMAC-SHA256 of the raw body)' : `X-Webhook-Token (${hook.token_hint || '…'})`}</div>
+                <div>{hook.signed ? 'X-Signature-256, or GitHub’s X-Hub-Signature-256 (HMAC-SHA256 of the raw body)' : `X-Webhook-Token (${hook.token_hint || '…'})`}</div>
                 {hook.description ? <div>{hook.description}</div> : null}
                 <div>{hook.calls ?? 0} calls · last {when(hook.last_called)} · created {when(hook.created_at)}</div>
                 <div>
@@ -586,7 +612,8 @@ export function WebhooksPanel() {
                 </div>
                 <div>
                   {hook.deliver_only === true ? `deliver only: no turn, the text goes to ${hook.deliver || 'log'}`
-                    : `the reply goes to ${hook.deliver || 'log'}`}
+                    : hook.deliver === REVIEW ? `each pull request of ${hook.repo || 'no repository'} gets a review drafted for your approval`
+                      : `the reply goes to ${hook.deliver || 'log'}`}
                   {' · '}{lastDelivery(hook)}
                 </div>
                 {lastTest(hook) ? <div>{lastTest(hook)}</div> : null}
@@ -598,8 +625,8 @@ export function WebhooksPanel() {
                 )}
                 <div>{hook.deliver_only === true ? 'The sender’s text reaches you labelled with this hook.'
                   : 'Each delivery runs as an inbound, untrusted turn.'}</div>
-                {hook.deliver && hook.deliver !== 'log' ? <div>{PUSH_NOTE}</div> : null}
-                <Subscription key={`${hook.id}:${hook.events_unreadable ? '!' : arr(hook, 'events').join(',')}:${hook.prompt || ''}:${hook.deliver}:${hook.deliver_only}:${hook.description || ''}:${hook.filter_unreadable ? '!' : filterText(hook)}`}
+                {hook.deliver && hook.deliver !== 'log' ? <div>{hook.deliver === REVIEW ? REVIEW_NOTE : PUSH_NOTE}</div> : null}
+                <Subscription key={`${hook.id}:${hook.events_unreadable ? '!' : arr(hook, 'events').join(',')}:${hook.prompt || ''}:${hook.deliver}:${hook.deliver_only}:${hook.repo || ''}:${hook.description || ''}:${hook.filter_unreadable ? '!' : filterText(hook)}`}
                   hook={hook} label={label} held={held} onSave={(change) => save(hook, change)} onProblem={setNote} />
               </div>
             )}

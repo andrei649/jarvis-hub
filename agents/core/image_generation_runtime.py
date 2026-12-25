@@ -142,6 +142,26 @@ class LocalImageRuntime:
             raise ImageGenerationError("runtime_changed_restart_required")
         return config
 
+    def offer(self) -> dict[str, dict]:
+        """H296 — the local backends a proposal may name now, each with its models, whether it
+        takes edits and whether it is the one used when none is named (that one first); empty
+        while local generation is off, refused or not set up."""
+        from .media_backends.registry import configured_provider_registry, resolve_provider
+
+        found = {}
+        try:
+            unnamed = resolve_provider({}).name
+        except (ImageGenerationError, AttributeError):       # none is configured under that name, or at all
+            unnamed = None
+        try:
+            for provider in configured_provider_registry().list("image"):
+                self._config({"backend": provider.name})
+                found[provider.name] = {"models": list(provider.models), "edit": provider.protocol == "comfyui",
+                                        "default": provider.name == unnamed}
+        except (ImageGenerationError, OSError):
+            return {}
+        return dict(sorted(found.items(), key=lambda item: not item[1]["default"]))
+
     def _head(self, config):
         return _digest({"backend": config.fingerprint(), "registry": registry_fingerprint(), "runtime": _SOURCE_SHA})
 
@@ -187,19 +207,21 @@ class LocalImageRuntime:
         from .action_origin import current_action_origin
         from .kernel import Action, Decision, Verdict
         from .security.taint import mark_if_untrusted
+        from .subagents import delegated_title
 
         self._config(args)
         if self._queue is None:
             raise ImageGenerationError("queue_required")
         origin = current_action_origin()
         payload = mark_if_untrusted({"tool": TOOL, "args": args, "target": TOOL}, origin)
+        title = delegated_title(TITLE)
         decision = self._authorizer(Action(
-            kind=KIND, agent=agent, title=TITLE, payload=payload, origin=origin,
+            kind=KIND, agent=agent, title=title, payload=payload, origin=origin,
         ))
         if not isinstance(decision, Decision) or decision.verdict not in {Verdict.GRANT, Verdict.QUEUE}:
             raise ToolRPCValidationError("kernel_denied")
         task_id = self._enqueue(
-            agent, KIND, TITLE, payload=payload, risk_tier=2,
+            agent, KIND, title, payload=payload, risk_tier=2,
             autonomy_level="ask", origin=origin,
         )
         task = self._queue.get(task_id)

@@ -170,6 +170,7 @@ def _plugin_records(orch=None) -> list[CapabilityRecord]:
         return []
     from agents.core.plugins.honesty import (
         degradation_info,
+        failure_of,
         honesty_for,
         live_plugin_for,
         runtime_configuration,
@@ -192,7 +193,10 @@ def _plugin_records(orch=None) -> list[CapabilityRecord]:
             detail.update({
                 "configured": configured,
                 "honesty": honesty_for(pid, configured, configuration_source,
-                                       degraded=degradation is not None),
+                                       degraded=degradation is not None,
+                                       degraded_reason=(degradation or {}).get("reason", ""),
+                                       degraded_needs=(degradation or {}).get("needs"),
+                                       failed=failure_of(orch, pid)),
                 "degraded": degradation is not None,
                 "degraded_reason": (degradation or {}).get("reason", ""),
                 "degraded_needs": list((degradation or {}).get("needs", [])),

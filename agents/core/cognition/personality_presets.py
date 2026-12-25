@@ -230,6 +230,17 @@ class PersonalityOverlayStore(JsonStore):
             self._save()
         return True
 
+    def migrate(self, old: object, new: object, *, keep: bool = False) -> bool:
+        """A conversation that continues under a new id keeps its choice (H076)."""
+        old_key, new_key = _key(old), _key(new)
+        with self._lock:
+            name = self._sessions.get(old_key) if keep else self._sessions.pop(old_key, None)
+            if name is None:
+                return False
+            self._sessions.setdefault(new_key, name)
+            self._save()
+        return True
+
     def effective(self, session: object) -> str | None:
         """The preset in force for *session*: its own choice, else the global default."""
         own = self.get_session(session)
@@ -258,21 +269,46 @@ def use_store(store: PersonalityOverlayStore | None) -> None:
         _default = store
 
 
+def in_force(session: object, store: PersonalityOverlayStore | None = None) -> tuple[str | None, str]:
+    """H076: the preset in force and the layer that chose it, a key of
+    ``session_runtime.SOURCES``: this message's own, then the conversation's, the channel's
+    (``llm.channel_overrides``) and the hub-wide one. Inside a turn or a ``peek`` only do the
+    first and the third exist."""
+    from ..session_runtime import current
+
+    store, turn = store or default_store(), current()
+    for source, name in (("once", turn.once_personality if turn else None),
+                         ("session", store.get_session(session)),
+                         ("channel", turn.channel_personality if turn else None),
+                         ("global", store.get_global())):
+        if name:
+            return (None if name == NONE else name), source
+    return None, "policy"
+
+
+def not_applied(name: str) -> str:
+    """Why the chosen preset *name* changes nothing now, or ""."""
+    if safe_mode.enabled():
+        return "safe mode is on"
+    preset = resolve(name)
+    return "" if preset is not None and not preset.blocked and preset.text else "there is no usable preset of that name"
+
+
 def overlay_block(session: object, *, store: PersonalityOverlayStore | None = None) -> str:
     """The per-turn overlay block for *session*, or ``""`` when none applies.
 
     In safe mode (H275) none applies: an owner file and a persisted choice (even of a
     built-in) are both owner customization, so the turn runs on the plain SOUL and the
     ``personality_overlays`` layer is noted on the status surfaces."""
-    name = (store or default_store()).effective(session)
+    name, _source = in_force(session, store)
     if not name:
         return ""
     if safe_mode.enabled():
         safe_mode.note("personality_overlays")
         return ""
-    preset = resolve(name)
-    if preset is None or preset.blocked or not preset.text:
+    if not_applied(name):
         return ""
+    preset = resolve(name)
     return (f"{HEADER}: {preset.name} — a style the owner chose for this conversation. "
             "It changes tone and form only; the identity, the rules and the contract in "
             f"the system prompt still apply.]\n{preset.text}\n{_FOOTER}")

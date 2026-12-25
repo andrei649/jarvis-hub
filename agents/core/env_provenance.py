@@ -60,6 +60,7 @@ import logging
 import os
 import re
 import stat
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
@@ -83,22 +84,29 @@ LABELS = {
 # The hub loads its .env files before anything else it starts (``load_hub_env``: serve.py
 # before it builds the server, the lifespan before its boot guards), so only what is read
 # while agents.web is imported comes first. Importing it freezes these into module
-# constants (the ASGI root path, the rate limit, CORS, CSP, the router's auto-deep switch,
-# the graph's Neo4j defaults) or locates the hub's own files with them.
-# Log redaction is decided before the load on purpose: only the boot environment can lower
-# it. A .env value for any of them is recorded but not in effect: they belong in the
+# constants (the ASGI root path, the rate limit, CORS, CSP, the graph's Neo4j defaults) or
+# locates the hub's own files with them.
+# Log redaction is decided before the load on purpose: only the boot environment, or the
+# administrator's pin (H498), can lower it. A .env value for any of them is recorded but not in effect: they belong in the
 # process environment. The list is measured, not remembered: the H273 review tests spy on
 # the environment while the hub is imported and started, and fail on a Nerva name read
 # before the load that is in none of these lists.
 READ_BEFORE_LOAD = frozenset({
     "JARVIS_APP_ROOT", "JARVIS_HOME", "JARVIS_MEMORY_DIR", "JARVIS_PROFILE", "JARVIS_ROOT_PATH",
     "JARVIS_RATE_LIMIT", "JARVIS_CORS_ORIGINS", "JARVIS_CSP", "JARVIS_DISABLE_CSP",
-    "JARVIS_AUTO_DEEP",
     "NEO4J_URL", "NEO4J_USER", "NEO4J_PASSWORD", "JARVIS_LOG_REDACTION",
     # G1 — where the administrator's managed layer is, and managed mode: fixed from the
     # process environment before any .env file is read (managed_scope.capture)
     "JARVIS_MANAGED_DIR", "JARVIS_MANAGED",
 })
+#: H498 — of those, what a module keeps from the moment it is imported, and that module.
+#: serve.py applies the administrator's pins before it imports them. A process that imported
+#: one first (``uvicorn agents.web:app``) may hold another value than the pinned one.
+KEPT_AT_IMPORT = {
+    **dict.fromkeys(("JARVIS_ROOT_PATH", "JARVIS_RATE_LIMIT", "JARVIS_CORS_ORIGINS", "JARVIS_CSP",
+                     "JARVIS_DISABLE_CSP"), "agents.web"),
+    **dict.fromkeys(("NEO4J_URL", "NEO4J_USER", "NEO4J_PASSWORD"), "agents.core.memory.graph"),
+}
 # What locates the hub's own files. A file cannot move them: the stores opened while the
 # hub was imported would stay under one root and the rest would follow the file, so a .env
 # value is recorded, with the note, and never put in the environment.
@@ -106,9 +114,15 @@ FROM_PROCESS_ONLY = frozenset({"JARVIS_APP_ROOT", "JARVIS_HOME", "JARVIS_MEMORY_
                                # G1 — where the administrator's pins live: a .env the owner
                                # edits must never be able to point it somewhere else
                                "JARVIS_MANAGED_DIR"})
+#: What the program that started the hub says about itself. Only it can know, and the hub asks
+#: before any file is read.
+_BY_THE_STARTER = ("only the program that starts the hub (systemd, s6, a service wrapper, the desktop shell) can know "
+                   "it, and the hub reads it before the .env files: a .env value says nothing true")
 # A name a file may set that the hub also reads before any file can: the file's value
 # reaches only what runs after the load.
 SPLIT_NOTES = {
+    **dict.fromkeys(("NOTIFY_SOCKET", "WATCHDOG_PID", "SYSTEMD_EXEC_PID", "S6_VERSION", "S6_CMD_ARG0",
+                     "NERVA_SERVICE_WRAPPER", "NERVA_DESKTOP_SHELL_PID"), _BY_THE_STARTER),
     "JARVIS_USER_HOME": ("it names the data home and its .env, but when JARVIS_HOME is not set the stores "
                          "the hub opened while it was imported stay under the default root: set it in the "
                          "process environment"),
@@ -149,10 +163,15 @@ SECRET_HINTS = ("key", "token", "secret", "password", "passwd", "pass", "client_
 HUB_PREFIXES = ("JARVIS_", "NERVA_")
 
 
+#: Holds a credential although its name does not say so: a proxy address with a password (H101, H281).
+_MASKED_NAMES = frozenset({"telegram_proxy", "jarvis_proxy", "nerva_proxy", "http_proxy", "https_proxy", "all_proxy",
+                           "ftp_proxy", "ws_proxy", "wss_proxy"})
+
+
 def masked(key: str) -> bool:
     """Whether *key* names a credential: ``/api/admin/env`` never returns its value."""
     lowered = str(key).lower()
-    return any(hint in lowered for hint in SECRET_HINTS)
+    return lowered in _MASKED_NAMES or any(hint in lowered for hint in SECRET_HINTS)
 
 
 def hub_credential(key: str) -> bool:
@@ -926,13 +945,40 @@ def load_hub_env(*, refuse: bool = True) -> dict[str, dict]:
             _HUB_LOADED = load_layered_env(None, profile_env, **tolerant)
             _FILES[REPO_ENV] = {"path": None, "kind": PROFILE_NOT_READ, "present": False, "read": False}
         _apply_managed(refuse=refuse)
+        _check_stored_references(refuse=refuse)
     elif refuse and _PROBLEMS:
         raise env_alias.ConfigurationRefused(_PROBLEMS[0]["message"], permanent=_PROBLEMS[0]["layer"] == PROCESS)
     return _HUB_LOADED
 
 
+#: H272 — the kind of ``problems()`` row a hub key naming a secret it cannot use records.
+STORED_VALUE_UNUSABLE = "stored_value_unusable"
+
+
+def _check_stored_references(*, refuse: bool = True) -> None:
+    """H272 — one of the hub's own keys may be written ``{{secret:NAME}}``. When that secret is
+    not there (or the key is one that must stay outside the store) the hub would start with a
+    door open, or write its files under another key, so the load stops, as it does on a
+    ``${…}`` reference nothing sets. Names only, never a value."""
+    from .secret_refs import hub_problems
+
+    found = hub_problems()
+    if not found:
+        return
+    lines = "; ".join(f"{name}: {why}" for name, why in sorted(found.items()))
+    message = (f"Refusing to start: {lines}. Write the value itself there and start the hub; a "
+               "secret is stored in Console → Trust → Secrets, and may be named once it is there.")
+    for name in sorted(found):
+        _PROBLEMS.append({"kind": STORED_VALUE_UNUSABLE, "layer": (_TABLE.get(name) or {}).get("layer", PROCESS),
+                          "names": [name], "message": message})
+    if refuse:
+        raise env_alias.ConfigurationRefused(message, permanent=False)
+
+
 #: The kind of ``problems()`` row a managed file that cannot be read records.
 MANAGED_UNREADABLE = "managed_unreadable"
+#: H498 — the kind of row a pin records that came after the process had read the name.
+PINNED_TOO_LATE = "pinned_too_late"
 
 
 def _apply_managed(*, refuse: bool = True) -> dict[str, str]:
@@ -944,7 +990,7 @@ def _apply_managed(*, refuse: bool = True) -> dict[str, str]:
     cannot be read stops the load (fail closed: a hub never starts unpinned); a tolerant
     load records the problem and applies what parsed last. Returns the pins applied."""
     from . import managed_scope
-    from .env_config import pin_environment
+    from .env_config import env_flag, pin_environment
 
     # what a pinned ${NAME} may expand from, before the pins are judged (review A2)
     managed_scope.capture_process_env()
@@ -992,6 +1038,18 @@ def _apply_managed(*, refuse: bool = True) -> dict[str, str]:
         _FILES[MANAGED] = {"path": str(path), "kind": "file" if present else "absent",
                            "present": present, "read": present}
     pin_environment(applied)
+    if "JARVIS_LOG_REDACTION" in applied:
+        from .security import log_redaction
+
+        log_redaction.set_by_administrator(env_flag("JARVIS_LOG_REDACTION", True))
+    late = sorted(name for name, value in applied.items()
+                  if KEPT_AT_IMPORT.get(name) in sys.modules and before.get(name) != value)
+    if late:
+        message = (f"{', '.join(late)}: pinned by your administrator, but this process read it before the pin was "
+                   "in place. Start the hub with serve.py, or set the same value in the process environment.")
+        _PROBLEMS.append({"kind": PINNED_TOO_LATE, "layer": MANAGED, "names": late, "message": message})
+        if refuse:
+            raise env_alias.ConfigurationRefused(message, permanent=False)
     return applied
 
 
@@ -1015,14 +1073,108 @@ def successor_environ(environ: Mapping[str, str]) -> dict[str, str]:
                 if row["layer"] == MANAGED and loaded is not None and key in _REPLACED:
                     out[key] = _REPLACED[key]      # the environment holds this hub's pin
     try:
-        from . import integration_keys
+        from . import channel_config, integration_keys
 
-        for key in list(out):
-            if integration_keys.placed_here(key):
+        for key in list(out):       # the panels' keys and the Channels panel's plain values
+            if integration_keys.placed_here(key) or channel_config.placed_here(key):
                 out.pop(key, None)
     except Exception:  # noqa: BLE001 — the panel is optional
         logger.debug("successor environment: the Integrations panel's keys could not be told apart")
     return out
+
+
+def hub_env_files(environ: Mapping[str, str]) -> list[tuple[str, str, Path]]:
+    """H268 — the ``.env`` files a hub with *environ* reads, in its order: ``(layer, what a
+    reader calls it, path)``. A profile reads its own file only (H689b); a data home that is
+    the repo's own folder is one file. A file need not exist."""
+    from .paths import user_home
+
+    own = profile_env_file(environ)
+    if own is not None:
+        return [(USER_ENV, "the profile's .env", own)]
+    out = [(REPO_ENV, f"the {LABELS[REPO_ENV]}", Path(REPO_ENV_FILE))]
+    home = user_home(after_repo_layer(REPO_ENV_FILE, environ))
+    if home is not None and not _same_file(home / ".env", REPO_ENV_FILE):
+        out.append((USER_ENV, f"the {LABELS[USER_ENV]}", home / ".env"))
+    return out
+
+
+def unread_env_files(environ: Mapping[str, str]) -> dict[str, str]:
+    """H268 — ``{layer: label}`` of the files the hub's load reads and :func:`_file_bindings`
+    does not (a link, a named pipe, one that is not readable): what they set is unknown here."""
+    return {layer: label for layer, label, path in hub_env_files(environ)
+            if is_file_or_fifo(path) and _file_bindings(path) is None}
+
+
+def values_after_files(environ: Mapping[str, str]) -> dict[str, str]:
+    """H268 — *environ* with every ``.env`` file the hub reads laid under it, as its load
+    would (:func:`after_repo_layer` for each): what a start would have, pins aside. Holds
+    values: never logged or returned by a view."""
+    merged = env_alias.normalized(environ)
+    for _layer, _label, path in hub_env_files(environ):
+        merged = after_repo_layer(path, merged)
+    return merged
+
+
+def waiting_pins() -> list[str]:
+    """H266 — the names whose administrator's pin was added, changed or deleted since this hub
+    loaded its environment, where the next start would give another value (canonical names,
+    never a value). A running hub keeps the pins it started with. Empty in a process that is
+    not a hub: it applied none."""
+    from . import managed_scope
+
+    if _HUB_LOADED is None:
+        return []
+    now = dict(os.environ)                      # on Windows its names are in capitals
+
+    def held(name: str) -> str | None:
+        return now.get(name.upper() if os.name == "nt" else name)
+
+    pins = managed_scope.env_pins(strict=False)
+    waiting = {name for name, value in pins.items() if name not in FROM_PROCESS_ONLY and held(name) != value}
+    gone = [name for name, row in _TABLE.items() if row["layer"] == MANAGED and name not in pins]
+    if gone:
+        start = values_after_files(successor_environ(now))
+        waiting.update(name for name in gone if (start.get(name) or "") != (held(name) or ""))
+    return sorted(waiting)
+
+
+def refresh_names(names) -> None:
+    """H268 — bring only *names* (canonical) in this process to what the ``.env`` files say
+    now, as the hub's load would set them: the process environment and the administrator's
+    pins still win, a value a file no longer sets is taken out if a file had supplied it, and
+    the record of where each came from moves with it. Every other name keeps what the start
+    loaded, and so does one from a file that cannot be looked into now."""
+    now = dict(os.environ)
+    base = env_alias.normalized(successor_environ(now))
+    found: dict[str, tuple[str, str]] = {}
+    merged, unread = base, unread_env_files(base)
+    for layer, _label, path in hub_env_files(base):
+        after = after_repo_layer(path, merged)
+        for name in names:
+            if name in after and name not in merged:
+                found[name] = (layer, after[name])
+        merged = after
+    for name in names:
+        row = _TABLE.get(name)
+        if name in base or name in FROM_PROCESS_ONLY or (row is not None and row["layer"] == MANAGED):
+            continue
+        if row is not None and row["layer"] in unread and found.get(name, ("",))[0] != REPO_ENV:
+            continue
+        if name in found:
+            layer, value = found[name]
+            os.environ[name] = value
+            _TABLE[name] = {"layer": layer, "shadowed": []}
+            _LOADED[name] = (layer, _digest(value))
+        elif row is not None and row["layer"] in (REPO_ENV, USER_ENV):
+            loaded = _LOADED.get(name)
+            if loaded is not None and name in now and loaded[1] == _digest(now[name]):
+                os.environ.pop(name, None)
+            _TABLE.pop(name, None)
+            _LOADED.pop(name, None)
+    preferred = env_alias.preferred_supplied(merged)
+    env_alias._record(os.environ, {name: (env_alias.preferred_name(name) if name in preferred else name)
+                                   for name in found if env_alias.preferred_name(name)})
 
 
 def hub_value(key: str, environ: Mapping[str, str] | None = None) -> str | None:
@@ -1083,10 +1235,8 @@ def spelling(key: str, environ: Mapping[str, str] | None = None) -> dict:
 
 
 def note_for(key: str, layer: str) -> str:
-    """Why a row's layer is not the whole story, or ""."""
-    if layer == MANAGED and key in READ_BEFORE_LOAD:
-        return ("the hub reads it before its configuration is loaded: the pinned value reaches what "
-                "reads it later; set it in the process environment as well")
+    """Why a row's layer is not the whole story, or "". A pin always is: a start that could not
+    put one in force is refused (``_apply_managed``)."""
     if layer not in (REPO_ENV, USER_ENV):
         return ""
     if key in FROM_PROCESS_ONLY:
@@ -1120,8 +1270,9 @@ def provenance(environ: Mapping[str, str] | None = None) -> dict[str, dict]:
 __all__ = [
     "FROM_PROCESS_ONLY", "HUB_PREFIXES", "LABELS", "MANAGED", "MANAGED_UNREADABLE", "SECRET_HINTS", "PROCESS_ONLY_NOTE", "PROCESS", "READ_AGAIN_AFTER_LOAD", "READ_BEFORE_LOAD", "REPO_ENV",
     "REPO_ENV_FILE", "RUNTIME", "SPLIT_NOTES", "OPTIONAL_SPLIT_NOTES", "USER_ENV", "after_repo_layer", "derive", "derive_alias", "dotenv_disabled",
-    "env_file_keys", "files", "hub_credential", "hub_values", "is_fifo", "is_file_or_fifo", "layer_values", "load_hub_env",
+    "env_file_keys", "files", "hub_credential", "hub_env_files", "hub_values", "is_fifo", "is_file_or_fifo", "layer_values", "load_hub_env",
     "judge", "load_layered_env", "masked", "note_for", "problems", "profile_env_file", "provenance", "raw_values",
-    "refusal_message", "spelling", "text_keys",
+    "refresh_names", "refusal_message", "spelling", "text_keys", "unread_env_files", "values_after_files",
+    "waiting_pins",
 ]
 

@@ -10,12 +10,17 @@ before any store opens. `DELETE /api/admin/backup/restore` withdraws a staged re
 (a stage also expires on its own). A backup name is resolved by matching the trusted backups
 listing, so no request value reaches a path expression.
 
+`POST /api/backup/download` is the one route here without the admin guard: it takes a one-use
+ticket that `POST /api/admin/backup/download-ticket` issued to the owner a moment earlier, for
+the browser that cannot send a header with a download it saves itself (H162).
+
 Also hosts the destructive sibling `POST /api/admin/forget` (H23.9): a confirm-gated,
 backup-first "forget me" purge of the user's structured content at rest.
 """
 
 import asyncio
 import logging
+import re
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -25,13 +30,20 @@ from agents.core import backup as _backup
 from agents.core import data_export as _export
 from agents.core import data_purge as _purge
 from agents.core.app_state import get_orch
-from agents.core.routers._deps import admin_guard
+from agents.core.routers._deps import _web, admin_guard, audit_door
 from agents.core.routers.integrations_setup import same_origin_write
+from agents.core.secrets import SecretStoreError
+from agents.core.security import browser_session as _browser
+from agents.core.security.download_ticket import TTL_SECONDS, DownloadTickets
+from agents.core.security.store_scrub import scrub_stored_text
 from agents.core.web_helpers import nocache_json
 
 logger = logging.getLogger("jarvis.web")
 
 router = APIRouter(tags=["backup"])
+
+PLAIN_DOWNLOAD_REFUSED = ("this archive is not encrypted and holds your stored credentials; make a new "
+                          "backup (new ones are encrypted) and download that one")
 
 
 @router.get("/api/admin/backup", dependencies=[Depends(admin_guard)])
@@ -43,10 +55,12 @@ async def backup_list():
 
     H010 review r7: an accepted restore is staged by this hub's worker on its next tick, so
     the listing also says how it will be applied without waiting for that: ``restart``
-    (``self``/``manual``, as the restore request's 202), ``stage_within_seconds`` (the
+    (``self``/``manual``, as the restore request's 202), ``key_note`` (H253: the key a new
+    archive is made with, which the owner must keep), ``stage_within_seconds`` (the
     worker's tick) and ``refused_restore`` (the newest accept the apply refused, if no
     restore was staged since)."""
-    return nocache_json({"backups": _backup.list_backups(),
+    rows = _backup.list_backups()
+    return nocache_json({"backups": rows, "key_note": _backup.listing_key_note(rows),
                          "pending_restore": _backup.staged_restore_view(),
                          "last_restore": _backup.last_restore(),
                          "refused_restore": _backup.last_refused_restore(),
@@ -56,7 +70,10 @@ async def backup_list():
 
 @router.post("/api/admin/backup", dependencies=[Depends(admin_guard)])
 async def backup_create(req: Request):
-    """Create a consistent snapshot of the data root. Body: {label?}."""
+    """Create a consistent, encrypted snapshot of the data root. Body: {label?}.
+
+    ``key_note`` in the answer names the key the owner must keep to open the archive (H253).
+    500 ``backup_key_unwritable`` when no key is set and none can be kept."""
     try:
         body = await req.json()
     except Exception:
@@ -64,11 +81,23 @@ async def backup_create(req: Request):
     try:
         # tar+gzip (and optional encrypt) of the whole data root — blocking, so
         # offload it like the export sibling below or it freezes the event loop.
-        result = await asyncio.to_thread(_backup.create_backup, label=(body or {}).get("label", ""))
+        result = await asyncio.to_thread(_backup.create_backup, label=scrub_stored_text(str((body or {}).get("label") or "")))
+    except _backup.BackupKeyUnwritable as e:
+        # H253: never a plain copy instead; the message names the directory and the way out.
+        logger.warning("backup create refused: %s", e.strerror)
+        return JSONResponse({"error": "backup_key_unwritable", "detail": e.strerror}, status_code=500)
     except (OSError, ValueError) as e:
         logger.warning("backup create failed: %s", e)
         return JSONResponse({"error": "backup failed"}, status_code=500)
     return nocache_json({"ok": True, **result})
+
+
+def _undecryptable(error: SecretStoreError) -> JSONResponse:
+    """422: this box holds no key that opens the archive (never which key, never its value)."""
+    if isinstance(error, _backup.BackupKeyMissing):
+        return JSONResponse({"error": "key_missing", "detail": error.reason}, status_code=422)
+    return JSONResponse({"error": "wrong_key", "detail": "no backup key on this box opens the archive, "
+                         "or the archive is damaged"}, status_code=422)
 
 
 @router.post("/api/admin/backup/verify", dependencies=[Depends(admin_guard)])
@@ -91,6 +120,8 @@ async def backup_verify(req: Request):
     try:
         # Extracts the full archive + integrity-checks every DB — blocking.
         report = await asyncio.to_thread(_backup.verify_backup, str(path))
+    except SecretStoreError as e:
+        return _undecryptable(e)
     except (OSError, ValueError) as e:
         logger.warning("backup verify failed: %s", e)
         return JSONResponse({"error": "verify failed"}, status_code=500)
@@ -99,11 +130,13 @@ async def backup_verify(req: Request):
 
 @router.post("/api/admin/backup/restore", dependencies=[Depends(admin_guard)])
 async def backup_restore(req: Request):
-    """Ask to restore a snapshot over the live data root. Body: {name, replace_credentials?}.
+    """Ask to restore a snapshot over the live data root. Body: {name, replace_credentials?, exact?}.
 
     H162 review: ``replace_credentials`` (strictly ``true``) also replaces the credential
     store (security/) and the hooks (hooks/) with the archive's copies; by default they stay
     as they are. The choice is on the card, and an uploaded archive's card says so.
+    ``exact`` (strictly ``true``) also removes every file made since the backup; 422 for a quick
+    snapshot, which does not say what those are. The answer repeats it.
 
     Answers 202 ``{"pending": task id}``: the restore waits for a human in the decision
     inbox at the irreversible tier (``nerva approvals accept <id>``); a card for the same
@@ -124,28 +157,36 @@ async def backup_restore(req: Request):
     replace = body.get("replace_credentials", False)
     if not isinstance(replace, bool):
         return JSONResponse({"error": "replace_credentials must be true or false"}, status_code=400)
+    exact = body.get("exact", False)
+    if not isinstance(exact, bool):
+        return JSONResponse({"error": "exact must be true or false"}, status_code=400)
     try:
-        request = await asyncio.to_thread(_backup.restore_request, name, replace)
+        request = await asyncio.to_thread(_backup.restore_request, name, replace, exact)
+    except _backup.ExactNeedsFull as e:
+        return JSONResponse({"error": str(e)}, status_code=422)
     except FileNotFoundError:
         return JSONResponse({"error": "backup not found"}, status_code=404)
+    except SecretStoreError as e:
+        return _undecryptable(e)
     except (OSError, ValueError) as e:
         logger.warning("backup restore request failed: %s", e)
         return JSONResponse({"error": "the backup could not be drilled"}, status_code=422)
     if not request["preview"]["verify"]["ok"]:
         return JSONResponse({"error": "the backup failed its restore drill",
                              "verify": request["preview"]["verify"]}, status_code=422)
-    orch = get_orch()
+    orch, asked = get_orch(), {"exact": True} if exact else {}
     for task in await asyncio.to_thread(irreversible.pending, orch, _backup.APPROVAL_KIND):
         payload = getattr(task, "payload", None) or {}
         if (payload.get("name") == request["payload"]["name"]
-                and (payload.get("replace_credentials") is True) == replace):
-            return nocache_json({"pending": int(task.id), "existing": True,
+                and (payload.get("replace_credentials") is True) == replace
+                and (payload.get("exact") is True) == exact):
+            return nocache_json({"pending": int(task.id), "existing": True, **asked,
                                 "restart": _restart_mode()}, status_code=202)
     queued = irreversible.enqueue(orch, _backup.APPROVAL_KIND, **request)
     if "pending" not in queued:
-        return JSONResponse({"error": "restore needs the approval queue",
-                             "reason": queued.get("refused")}, status_code=503)
-    return nocache_json({**queued, "restart": _restart_mode()}, status_code=202)
+        return JSONResponse({"error": "restore needs the approval queue", "reason": queued.get("refused"),
+                             **({"detail": queued["detail"]} if queued.get("detail") else {})}, status_code=503)
+    return nocache_json({**queued, **asked, "restart": _restart_mode()}, status_code=202)
 
 
 def _restart_mode() -> str:
@@ -199,12 +240,29 @@ async def backup_download(name: str = Query(..., min_length=1, max_length=255)):
     The name is matched against the trusted listing and the entry's real location must be
     the backups directory (``resolve_backup_arg``: a listed entry that is a link to a file
     elsewhere names no backup), so no request value reaches a path; an encrypted archive
-    stays encrypted. 404 for an unknown name."""
-    if "/" in name or "\\" in name or name.startswith("."):
-        return JSONResponse({"error": "backup not found"}, status_code=404)
-    path = await asyncio.to_thread(_backup.resolve_backup_arg, name)
+    stays encrypted. 404 for an unknown name.
+
+    H253: 409 ``backup_not_encrypted`` for a plain archive. Whoever holds one can read the
+    stored credentials, so it stays on this machine; it can still be restored from the list."""
+    path, refusal = await asyncio.to_thread(_downloadable, name)
+    return refusal or _archive_response(path)
+
+
+def _downloadable(name: str) -> tuple:
+    """``(path, None)`` of the listed archive called *name*, or ``(None, refusal)``.
+
+    Both ways to download go through here. A path, or a link out of backups/, names no
+    archive (404). A plain archive does not leave this machine (409, H253)."""
+    path = None if "/" in name or "\\" in name or name.startswith(".") else _backup.resolve_backup_arg(name)
     if path is None:
-        return JSONResponse({"error": "backup not found"}, status_code=404)
+        return None, JSONResponse({"error": "backup not found"}, status_code=404)
+    if not _backup.is_encrypted_archive(path):
+        return None, JSONResponse({"error": "backup_not_encrypted", "detail": PLAIN_DOWNLOAD_REFUSED},
+                                  status_code=409)
+    return path, None
+
+
+def _archive_response(path) -> FileResponse:
     logger.info("backup download: %s", path.name)
     safe = path.name.encode("ascii", "replace").decode("ascii").replace('"', "_")
     return FileResponse(path, media_type="application/octet-stream", headers={
@@ -212,6 +270,86 @@ async def backup_download(name: str = Query(..., min_length=1, max_length=255)):
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "no-store",
     })
+
+
+DOWNLOAD_TICKETS = DownloadTickets()
+_TICKET_FORM = re.compile(rb"ticket=([A-Za-z0-9_-]{43})")
+_TICKET_FORM_MAX = 64
+
+
+def _ticket_holder(request: Request) -> tuple:
+    """The sign-in the admin guard has just admitted this request with."""
+    web = _web()
+    supplied = request.headers.get("x-admin-token", "")
+    if web._admin_credential_ok(supplied):
+        return ("credential", _browser.token_hash(supplied))
+    if not supplied and web._owner_session_ok(request):
+        return ("session", _browser.token_hash(_browser.cookie_token(request)))
+    return ("this machine",)
+
+
+def _holder_still_signed_in(request: Request, holder: tuple) -> bool:
+    """Whether the sign-in a ticket was issued to still holds: the header credential is still
+    valid, the same browser session is still open in the browser that asks, or the hub still
+    has no owner credential and the caller is on its own machine."""
+    web = _web()
+    if holder[0] == "credential":
+        return web._owner_credential_hash_valid(holder[1])
+    if holder[0] == "session":
+        cookie = _browser.cookie_token(request)
+        if not cookie or _browser.token_hash(cookie) != holder[1]:
+            return False
+        session = _browser.get_session_store().resolve(cookie)
+        return session is not None and web._owner_credential_hash_valid(session["cred_hash"])
+    return not web._admin_configured() and web._real_client_host(request) in web._LOCALHOSTS
+
+
+@router.post("/api/admin/backup/download-ticket",
+             dependencies=[Depends(admin_guard), Depends(same_origin_write)])
+async def backup_download_ticket(request: Request):
+    """Issue a one-use ticket for one listed archive (H162). Body: {name}.
+
+    For the browser that cannot send the owner's header with a download it saves itself: the
+    page posts the ticket to ``POST /api/backup/download`` in a form. 200 ``{ticket,
+    expires_in}``; 404 for a name that is not in the listing, 409 for a plain archive (H253).
+    The ticket ends with the sign-in it was issued to, and is never logged."""
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    name = body.get("name") if isinstance(body, dict) else None
+    if not isinstance(name, str) or not name:
+        return JSONResponse({"error": "name is required (see GET /api/admin/backup)"}, status_code=400)
+    path, refusal = await asyncio.to_thread(_downloadable, name)
+    if refusal is not None:
+        return refusal
+    holder = await asyncio.to_thread(_ticket_holder, request)
+    return nocache_json({"ticket": DOWNLOAD_TICKETS.issue(path.name, holder), "expires_in": TTL_SECONDS})
+
+
+@router.post("/api/backup/download", dependencies=[Depends(_not_cross_site)])
+async def backup_download_with_ticket(request: Request):
+    """Download the archive a ticket was issued for (H162). Form body: ``ticket=…``, nothing else.
+
+    The ticket is the credential, so this route has no owner guard. An unknown, used, expired or
+    malformed ticket, one whose sign-in has ended and an archive that is gone all answer the
+    same 404. A page of another site is refused before the ticket is looked at. Each ticket
+    judged here leaves a row in the sign-in audit (H512)."""
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > _TICKET_FORM_MAX:
+            break
+    form = _TICKET_FORM.fullmatch(body)
+    ticket = DOWNLOAD_TICKETS.redeem(form.group(1).decode("ascii")) if form else None
+    path = None
+    admitted = ticket is not None and await asyncio.to_thread(_holder_still_signed_in, request, ticket.holder)
+    audit_door(request, "backup", ok=admitted, supplied=bool(body))
+    if admitted:
+        path, _refusal = await asyncio.to_thread(_downloadable, ticket.name)
+    if path is None:
+        return nocache_json({"error": "this download link has expired or was already used"}, status_code=404)
+    return _archive_response(path)
 
 
 _UPLOAD_STATUS = {"too_large": 413, "empty": 400, "exists": 409, "key_missing": 422,
@@ -396,6 +534,8 @@ async def forget_data(req: Request):
     except (OSError, ValueError, _purge.PurgeError) as e:
         logger.warning("forget purge failed: %s", e)
         return JSONResponse({"error": "forget failed"}, status_code=500)
+    if orch is not None:
+        live_failed += await asyncio.to_thread(_purge.keep_where_data_is_left, orch)
     # AUDIT-2: never report an unqualified success over data that survived. A wipe that
     # could not reach Qdrant or Neo4j used to be logged and dropped, so the response said
     # ok:true while every embedding was still on disk — an F5 (a claimed completed action

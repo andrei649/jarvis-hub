@@ -43,6 +43,7 @@ from typing import Optional
 
 from httpx import InvalidURL
 
+from agents.core.env_config import env_int, env_str
 from agents.core.llm.data_handling import DataHandlingRefused
 from agents.core.paths import data_path
 
@@ -52,6 +53,22 @@ from .normalizer import NormalizedMessage
 logger = logging.getLogger("jarvis.ingestion.embedder")
 
 EMBEDDING_DIM = 768
+#: How many numbers the usual local models give per text, by a part of their name as Ollama and
+#: LM Studio write it. Any other model: VECTOR_DIMENSION.
+_MODEL_SIZES = (("mxbai-embed-large", 1024), ("bge-m3", 1024), ("bge-large", 1024), ("bge-small", 384),
+                ("all-minilm", 384), ("nomic-embed-text", 768), ("bge-base", 768), ("embeddinggemma", 768))
+
+
+def configured_model(backend: str) -> str:
+    return os.getenv("EMBED_MODEL", "text-embedding-nomic-embed-text-v1.5" if backend == "lmstudio" else "nomic-embed-text")
+
+
+def vector_size() -> int:
+    """How many numbers a stored vector has: VECTOR_DIMENSION, else what the configured embedding
+    model gives, else 768. A store of another size takes nothing the model produces."""
+    model = configured_model(env_str("EMBED_BACKEND", "lmstudio")).lower()
+    known = next((size for part, size in _MODEL_SIZES if part in model), EMBEDDING_DIM)
+    return env_int("VECTOR_DIMENSION", known, minimum=1)
 
 # ── In-process LRU cache (H7.4) ──────────────────────────────────────────────
 # Keyed by (versioned target/source namespace, text); semantic targets include
@@ -196,8 +213,9 @@ class Embedder:
     def __init__(self, backend: str = "ollama", model: str = "nomic-embed-text",
                  cache_dir=None, *, base_url: str = None, http_client=None,
                  max_retries: int = 3, backoff_base: float = 0.5,
-                 backoff_max: float = 8.0, max_workers: int = 1):
+                 backoff_max: float = 8.0, max_workers: int = 1, dimension: int = EMBEDDING_DIM):
         self.backend = backend
+        self.dimension = dimension   # of the fallback, so that a text without a model still fits the store
         self.model = model
         self.base_url = base_url
         self.max_retries = max_retries
@@ -277,16 +295,13 @@ class Embedder:
         ``memory_logs/embedding_cache/recall`` (relative to the repo root).
         Override with the ``EMBED_CACHE_DIR`` env var."""
         backend = os.getenv("EMBED_BACKEND", "lmstudio")
-        model = os.getenv(
-            "EMBED_MODEL",
-            "text-embedding-nomic-embed-text-v1.5" if backend == "lmstudio" else "nomic-embed-text",
-        )
+        model = configured_model(backend)
         base_url = os.getenv("EMBED_BASE_URL", "http://localhost:1234")
         if cache_dir is None:
             _repo_root = Path(__file__).resolve().parent.parent.parent.parent
             _default_cache = data_path("embedding_cache", "recall")
             cache_dir = os.getenv("EMBED_CACHE_DIR") or str(_default_cache)
-        return cls(backend=backend, model=model, cache_dir=cache_dir,
+        return cls(backend=backend, model=model, cache_dir=cache_dir, dimension=vector_size(),
                    base_url=base_url, max_retries=1, backoff_base=0.2, backoff_max=1.0)
 
     # ── public API ────────────────────────────────────────────────────────────
@@ -298,7 +313,7 @@ class Embedder:
         before touching disk or the network backend.
         """
         if not text or not text.strip():
-            return [0.0] * EMBEDDING_DIM
+            return [0.0] * self.dimension
         namespace = self._cache_identity()
         if required_namespace is not None and namespace != required_namespace:
             raise ValueError("embedding destination changed")
@@ -333,7 +348,7 @@ class Embedder:
 
         for i, text in enumerate(texts):
             if not text or not text.strip():
-                results[i] = [0.0] * EMBEDDING_DIM
+                results[i] = [0.0] * self.dimension
                 continue
             if self.cache is not None:
                 cached = self.cache.get(text)
@@ -351,7 +366,7 @@ class Embedder:
                 for pos in misses[text]:
                     results[pos] = produced.vector
 
-        return [r if r is not None else [0.0] * EMBEDDING_DIM for r in results]
+        return [r if r is not None else [0.0] * self.dimension for r in results]
 
     def embed_many(self, messages: list[NormalizedMessage]) -> list[NormalizedMessage]:
         """Embed a list of NormalizedMessages in place (batched + cached)."""
@@ -386,7 +401,8 @@ class Embedder:
 
     def _cache_identity(self):
         if self.backend == "hash":
-            return f"embedding:v2:hash:{self.model}"
+            size = "" if self.dimension == EMBEDDING_DIM else f":{self.dimension}"
+            return f"embedding:v2:hash:{self.model}{size}"
         try:
             provider = "lm-studio" if self.backend == "lmstudio" else "ollama"
             return embedding_policy.describe(self._policy_client(), provider, self.model).namespace
@@ -506,11 +522,11 @@ class Embedder:
     def _embed_hash(self, text: str) -> list[float]:
         text_bytes = text.encode("utf-8")
         if not text_bytes:
-            return [0.0] * EMBEDDING_DIM
-        vec = [0.0] * EMBEDDING_DIM
-        chunk_size = max(1, len(text_bytes) // EMBEDDING_DIM)
+            return [0.0] * self.dimension
+        vec = [0.0] * self.dimension
+        chunk_size = max(1, len(text_bytes) // self.dimension)
 
-        for i in range(EMBEDDING_DIM):
+        for i in range(self.dimension):
             start = (i * chunk_size) % len(text_bytes)
             end = min(start + chunk_size, len(text_bytes))
             chunk = text_bytes[start:end] if end > start else text_bytes[start:start + 1]

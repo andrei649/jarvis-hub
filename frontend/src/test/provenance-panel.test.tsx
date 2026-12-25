@@ -39,4 +39,14 @@ describe('ProvenancePanel — the ingestion provenance read surface is live', ()
     await waitFor(() => expect(screen.getByText(/JARVIS_PROVENANCE is on/)).toBeTruthy());
     expect(screen.getByText('SEED')).toBeTruthy();
   });
+
+  it('shows what the last import read and warns when none of it is the owner\'s, ledger off', async () => {
+    mockFetch({ enabled: false, records: [], stats: { total: 0, runs: 0, by_source: {} }, last_import: {
+      total_messages: 3, my_messages: 0, owner_names: [], senders: [{ name: 'Mara Pop', messages: 2 }],
+      warnings: ['3 WhatsApp messages were read and none is yours: no name is set for you.'] } });
+    render(<ProvenancePanel />);
+    await waitFor(() => expect(screen.getByText('3 messages · 0 yours')).toBeTruthy());
+    expect(screen.getByRole('status').textContent).toMatch(/none is yours/);
+    expect(screen.getByText(/Mara Pop \(2\)/)).toBeTruthy();
+  });
 });

@@ -15,6 +15,8 @@ from ..persistence import JsonStore
 
 class KeyedStore(JsonStore):
     """Locked, keyed durable store for cognition submodules."""
+    sealed = False   # what comes here is masked already (H495)
+
 
     def _deserialize(self, raw) -> None:
         self._data = raw if isinstance(raw, dict) else {}

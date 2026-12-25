@@ -22,6 +22,8 @@ import React, { useState } from 'react';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, act } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { CommandRules } from './command-rules';
+import { showDateTime } from '../clock';
 
 const LEDGER_PATH = '/api/permissions';
 
@@ -40,7 +42,7 @@ const STATUS_COLOR = {
   expired: 'var(--ink-2)',
 };
 
-const stamp = (v) => (typeof v === 'number' && isFinite(v) ? new Date(v * 1000).toLocaleString() : '—');
+const stamp = (v) => (typeof v === 'number' && isFinite(v) ? showDateTime(v * 1000) : '—');
 
 function refusalText(err) {
   const body = (err && err.body) || null;
@@ -81,6 +83,7 @@ export function PermissionsPanel() {
       {d && !enabled && (
         <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 6 }}>
           ledger off ({d.flag || 'JARVIS_PERMISSION_LEDGER'}) — legacy callers are allowed and nothing is recorded
+          {grants.some((g) => g.terms) && ', except the permissions below that carry their own terms'}
         </div>
       )}
       {d && (
@@ -102,12 +105,22 @@ export function PermissionsPanel() {
       {visible.slice(0, 40).map((g) => (
         <Row key={g.id}>
           <Tag>{g.surface}</Tag>
-          <span
+          {g.terms && g.terms.pattern ? (
+            // A command rule (H482): the command, who may run it and where.
+            <span title={g.key} style={{ color: 'var(--accent-light)', flex: 1, overflowWrap: 'anywhere', ...mono }}>
+              {`${g.terms.pattern} · ${g.terms.agent} on ${g.terms.target} · ${g.terms.folder || 'its default folder'}`}
+            </span>
+          ) : g.terms && g.terms.folder ? (
+            // A timed permission (H066): the folder, the chat and the end, not the ledger's own key.
+            <span title={g.key} style={{ color: 'var(--accent-light)', flex: 1, overflowWrap: 'anywhere', ...mono }}>
+              {g.terms.folder} · chat “{g.terms.chat || g.terms.session_id}” · ends {stamp(g.expires_at)}
+            </span>
+          ) : <span
             title={g.key}
             style={{ color: 'var(--accent-light)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', ...mono }}
           >
             {g.key}
-          </span>
+          </span>}
           <Tag c={SCOPE_COLOR[g.scope]}>{g.scope}</Tag>
           <Tag c={STATUS_COLOR[g.status] || 'var(--ink-2)'}>{g.status}</Tag>
           <span title={'granted by ' + (g.granted_by || '—') + ' · ' + stamp(g.created_at)} style={{ ...mono, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
@@ -125,6 +138,7 @@ export function PermissionsPanel() {
           {note}
         </div>
       )}
+      <CommandRules onChange={reload} />
     </Card>
   );
 }

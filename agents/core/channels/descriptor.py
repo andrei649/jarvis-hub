@@ -7,7 +7,9 @@ chunking, streaming edits, media) blocks on a channel being able to *declare* wh
 supports, so the declaration comes first and is deliberately small.
 
 A descriptor is data, not behaviour: the renderer reads ``dialect`` and
-``max_message_length``; nothing here sends anything.
+``max_message_length``, the base class reads ``supports_typing``, the manager reads
+``send_kinds`` and ``target_keys``; nothing here sends anything. The descriptors of the
+channels Nerva ships are in :mod:`.catalog`.
 """
 
 from __future__ import annotations
@@ -19,6 +21,12 @@ DIALECT_TELEGRAM_HTML = "telegram_html"
 #: CommonMark-ish markup the channel renders itself: passed through, only chunked.
 DIALECT_MARKDOWN = "markdown"
 DIALECTS: tuple[str, ...] = (DIALECT_PLAIN, DIALECT_TELEGRAM_HTML, DIALECT_MARKDOWN)
+
+#: H090: the governed action an outbound message is. ``channel.send`` is a message of a turn or a
+#: notice to the owner; ``channel.reply`` is an approved reply into a conversation.
+SEND_KIND = "channel.send"
+REPLY_KIND = "channel.reply"
+SEND_KINDS: tuple[str, ...] = (SEND_KIND, REPLY_KIND)
 
 
 @dataclass(frozen=True)
@@ -46,6 +54,13 @@ class ChannelDescriptor:
     reads_media: tuple[str, ...] = ()
     #: Does the channel have threads / topics a reply can be addressed to?
     supports_threads: bool = False
+    #: Can the channel show that an answer is being worked on? (``ChannelAdapter.typing``)
+    supports_typing: bool = False
+    #: The governed kinds (:data:`SEND_KINDS`) this channel sends under. Empty: it cannot be
+    #: registered (``ChannelManager.register``), so nothing reaches a transport undeclared.
+    send_kinds: tuple[str, ...] = ()
+    #: The send option that names one chat; empty when the channel has only one place to send to.
+    target_keys: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.dialect not in DIALECTS:
@@ -53,12 +68,15 @@ class ChannelDescriptor:
         cap = self.max_message_length
         if cap is not None and (isinstance(cap, bool) or not isinstance(cap, int) or cap < 16):
             raise ValueError("max_message_length must be an int of at least 16, or None")
-        for field in ("recognises_media", "reads_media"):
+        for field in ("recognises_media", "reads_media", "send_kinds", "target_keys"):
             kinds = getattr(self, field)
             if isinstance(kinds, (str, bytes)) or not isinstance(kinds, tuple):
-                raise ValueError(f"{field} must be a tuple of kind names")
+                raise ValueError(f"{field} must be a tuple of names")
             if any(not isinstance(k, str) or not k for k in kinds):
                 raise ValueError(f"{field} entries must be non-empty strings")
+        foreign = set(self.send_kinds) - set(SEND_KINDS)
+        if foreign:
+            raise ValueError(f"unknown send kind: {sorted(foreign)}")
         # The honesty invariant, checked at construction so it cannot drift: an
         # adapter cannot declare it reads a kind it never recognised.
         unknown = set(self.reads_media) - set(self.recognises_media)
@@ -69,5 +87,5 @@ class ChannelDescriptor:
 
 __all__ = [
     "DIALECTS", "DIALECT_MARKDOWN", "DIALECT_PLAIN",
-    "DIALECT_TELEGRAM_HTML", "ChannelDescriptor",
+    "DIALECT_TELEGRAM_HTML", "REPLY_KIND", "SEND_KIND", "SEND_KINDS", "ChannelDescriptor",
 ]

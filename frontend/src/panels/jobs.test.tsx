@@ -16,6 +16,7 @@ import React from 'react';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { webcrypto } from 'node:crypto';
 import { JobsPanel } from './jobs';
+import AFTER_CRASH from '../test/fixtures/job-deliveries-after-crash.json';
 
 // jsdom does not implement native dialog methods; focus/keyboard behavior stays production code.
 HTMLDialogElement.prototype.showModal ||= function () { this.setAttribute('open', ''); };
@@ -234,6 +235,52 @@ describe('JobsPanel', () => {
     } finally { confirm.mockRestore(); document.documentElement.lang = previousLang; }
   });
 
+  it.each([
+    ['resume', 'Resume stand-up', 'Automatic starts resume', 'Resumed', JOB],
+    ['remove', 'Remove stand-up', 'This cannot be undone', 'Removed', null],
+    ['run', 'Run now stand-up', 'Runs once now', 'Run requested for', JOB],
+  ])('says what a proposed %s does, asks once more and reports the outcome', async (operation, button, says, done, job) => {
+    const before = {...JOB, paused_reason: operation === 'resume' ? 'three failures' : null, delivery: ['telegram'],
+      options: {}, created_at: '2026-09-01T08:00:00Z'};
+    const asked = {...proposal, id: 'p-op', operation, blueprint: null, job_id: JOB.id, name: JOB.name,
+      schedule_text: JOB.schedule_text, cron: JOB.cron, action: JOB.action, before};
+    const calls = mockFetch({
+      'POST /api/jobs/proposals/p-op': {ok: true, operation, replayed: false, job},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [before], operation_proposals: [asked], scheduler: {alive: true}},
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    try {
+      render(<JobsPanel />);
+      const region = await screen.findByRole('region', {name: 'Pending automation review'});
+      expect(region.textContent).toContain(says);
+      expect(region.textContent).toContain('Result delivery · telegram');
+      expect(region.textContent).not.toContain('Accepting schedules');
+      fireEvent.click(screen.getByRole('button', {name: button}));
+      expect(calls.some(c => c.method === 'POST')).toBe(false);
+      fireEvent.click(screen.getByRole('button', {name: button}));
+      expect((await screen.findByRole('status')).textContent).toBe(`${done} “stand-up” (${JOB.id})`);
+      expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining(says));
+      expect(calls.filter(c => c.method === 'POST').map(c => c.body)).toEqual([{decision: operation}]);
+    } finally { confirm.mockRestore(); }
+  });
+
+  it('says where the result of a proposal goes: an agent\'s stays in Jobs, the owner\'s own is delivered', async () => {
+    mockFetch({
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [], proposals: [proposal, {...proposal, id: 'p-2', name: 'Water', agent: 'owner', deliver: 'owner'}],
+        scheduler: {alive: true}},
+    });
+    const {container} = render(<JobsPanel ro={false} />);
+    await screen.findByRole('button', {name: 'Accept Water'});
+    const text = container.textContent;
+    expect(text.match(/Results stay in Jobs\./g)).toHaveLength(1);
+    expect(text.match(/Results go to your owner channel\./g)).toHaveLength(1);
+    expect(text).toContain('Proposed by friday');
+    expect(text).toContain('Filled in by you in a chat');
+    expect(text).not.toContain('Proposed by owner');
+  });
+
   it('refreshes an edit conflict without applying the stale proposal again', async () => {
     const edit = {...proposal, id: 'p-edit', operation: 'edit', blueprint: null, job_id: JOB.id,
       before: {...JOB, options: {}, created_at: '2026-09-01T08:00:00Z'}};
@@ -320,6 +367,35 @@ describe('JobsPanel', () => {
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('unknown'));
     await waitFor(() => expect(calls.filter(c => c.url.includes('/api/jobs/deliveries?')).length).toBeGreaterThan(1));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining('does not rerun'));
+    confirm.mockRestore();
+  });
+
+  // The rows are a real hub's answer: tests/test_sw05_unattended_rehearsal.py compares them with it.
+  it('offers a retry only for the refused message after a hub was killed during a send', async () => {
+    const calls = mockFetch({
+      'GET /api/jobs/deliveries?limit=50&open_only=false': {deliveries: AFTER_CRASH, next_before: null},
+      'GET /api/jobs/deliveries?': {deliveries: AFTER_CRASH.filter(row => row.status !== 'sent'), next_before: null},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [{...JOB, id: 'harvest', name: 'harvest'}], scheduler: {alive: true}},
+    });
+    render(<JobsPanel />);
+    fireEvent.click(await screen.findByRole('button', {name: 'deliveries'}));
+    fireEvent.click(await screen.findByLabelText('Include closed deliveries'));
+    const region = screen.getByRole('region', {name: 'Scheduled delivery review'});
+    await waitFor(() => expect(region.textContent).toContain('#1'));
+    for (const [id, target, state, offered] of [
+      [1, '#accepts', 'sent', []], [2, '#refuses', 'unsent', ['retry', 'acknowledge']], [3, '#drops', 'unknown', ['acknowledge']],
+      [4, '#accepts', 'sent', []], [5, '#refuses', 'unsent', ['retry', 'acknowledge']], [6, '#drops', 'unknown', ['acknowledge']],
+    ]) {
+      const row = screen.getByText(`#${id}`, {exact: true}).parentElement;
+      expect(row.textContent).toContain(`run #${id > 3 ? 2 : 1} · Telegram, ${target} · chosen in the job${state}`);
+      expect(['retry', 'acknowledge'].filter(verb => screen.queryByRole('button', {name: `${verb} #${id}`}))).toEqual(offered);
+    }
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', {name: 'acknowledge #3'}));
+    await waitFor(() => expect(calls.filter(c => c.method === 'POST').map(c => [c.url.split('/').pop(), c.body]))
+      .toEqual([['3', {action: 'acknowledge', revision: 'revision-3'}]]));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('without sending it'));
     confirm.mockRestore();
   });
 
@@ -880,6 +956,23 @@ it('explains blocking and advisory readiness issues for active and paused jobs',
   expect(region.textContent).toMatch(/advisory/i);
   expect(region.textContent).toMatch(/load.*model|choose.*model/i);
   expect(region.textContent).toMatch(/connect.*channel|change.*target/i);
+});
+
+it('says a missing script or a closed approval intake stops the job before it starts', async () => {
+  mockFetch({
+    'GET /api/jobs/doctor': {checked_at:'2026-12-09T10:00:00Z', problems:[
+      {job_id:PAUSED.id, code:'script_unavailable', reason:'script is missing or not a regular file'},
+      {job_id:JOB.id, code:'intake_unavailable', reason:'Scheduled scripts need JARVIS_TERMINAL_TARGETS set to 1'},
+    ]},
+    'GET /api/jobs/blueprints':BLUEPRINTS,
+    'GET /api/jobs':{jobs:[JOB,PAUSED],scheduler:{alive:true}},
+  });
+  render(<JobsPanel/>);
+  const region = await screen.findByRole('region',{name:'Scheduled job readiness'});
+  await waitFor(() => expect(region.textContent).toContain('script is missing or not a regular file'));
+  const [script, intake] = Array.from(region.querySelectorAll('li')).map(item => item.textContent);
+  expect(script).toMatch(/blocked before it starts.*restore the named file/i);
+  expect(intake).toMatch(/blocked before it starts.*restart the hub/i);
 });
 
 it('rechecks readiness after repair and resume without replaying a job', async () => {

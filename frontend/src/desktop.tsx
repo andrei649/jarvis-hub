@@ -1,11 +1,12 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { apiGet } from './api/client';
 import { readChatView } from './chat-window';
+import { gatewayChannel } from './gateway';
 import { defineStrings, fmt, pick } from './frame/strings';
 import { TALK_STRINGS } from './home/talk/strings';
 import { fmtTimeShort } from './primitives';
 import { boardSources } from './board-sources';
-import { savedToolOutcomes } from './home/talk/tool-outcomes';
+import { cutOffReply, savedToolOutcomes } from './home/talk/tool-outcomes';
 import type { SessionRecovery } from './session-recovery';
 import { useAppearanceContext } from './theme/appearance-context';
 
@@ -14,6 +15,8 @@ type Capabilities = { compositor: string; positioning: boolean; alwaysOnTop: boo
 function bridge() { return (window as any).__TAURI__?.core; }
 export function isFloatingDesktop() { return !!bridge() && new URLSearchParams(window.location.search).get('desktop') === 'floating'; }
 export function hasDesktopBridge() { return !!bridge(); }
+/** The shell's one separate chat window, brought to the front. */
+export async function showFloatingChat() { await bridge().invoke('desktop_action', { action: 'show' }); }
 // H222: tell the shell's tray whether this window has Nerva listening (and active HUD
 // language when known). Only a change is sent; a refused call is sent again next time.
 let lastListening = '';
@@ -29,7 +32,7 @@ export function setDesktopListening(state: string, lang?: string) {
 }
 export function notifyDesktopConversation() {
   if (!bridge() || typeof BroadcastChannel === 'undefined') return;
-  const channel = new BroadcastChannel('nerva-desktop-conversation');
+  const channel = new BroadcastChannel(gatewayChannel('nerva-desktop-conversation'));
   channel.postMessage('changed'); channel.close();
 }
 // Only invalidation crosses windows; credentials and messages stay in the existing
@@ -68,8 +71,7 @@ export function useDesktopConversation(setMessages: (messages: any[]) => void, b
         setMessages(r.turns.map((tn: any) => ({ role: tn.role === 'user' ? 'user' : 'agent', who: tn.agent_id || 'jarvis', role_label: '', text: tn.content, ts: fmtTimeShort(new Date(tn.timestamp || Date.now())),
           ...(tn.role === 'user' && !('foreign_origin' in tn) && !('tainted' in tn) ? {
             boardSources: boardSources(tn.board_sources),
-            ...(typeof tn.interrupted_reply?.text === 'string' && tn.interrupted_reply.text
-              ? { interruptedReply: { text: tn.interrupted_reply.text, truncated: tn.interrupted_reply.truncated === true } } : {}),
+            ...(cutOffReply(tn.interrupted_reply) ? { interruptedReply: cutOffReply(tn.interrupted_reply) } : {}),
             ...(tn.tool_outcomes ? { toolOutcomes: savedToolOutcomes(tn.tool_outcomes) } : {}),
           } : {}) })));
       }).catch((error: unknown) => {
@@ -85,7 +87,7 @@ export function useDesktopConversation(setMessages: (messages: any[]) => void, b
     resume.current = () => { if (sync.current.pending) refresh(); };
     // Keep subscribers alive across busy changes so queued channel delivery is
     // not discarded by closing the channel during the busy-to-idle commit.
-    const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('nerva-desktop-conversation');
+    const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(gatewayChannel('nerva-desktop-conversation'));
     if (channel) channel.onmessage = refresh;
     window.addEventListener('focus', refresh);
     window.addEventListener('nerva-desktop-handoff', refresh);

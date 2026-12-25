@@ -11,6 +11,9 @@ import io
 import itertools
 import json
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -25,6 +28,7 @@ def store(tmp_path, monkeypatch):
     monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db")
     monkeypatch.setattr(settings_db, "_initialized", False)
     monkeypatch.setattr(settings_db, "_wal_set", False)
+    monkeypatch.setattr(settings_db, "_field_cipher", None)      # it is made for one data root
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "data"))
     monkeypatch.delenv("JARVIS_PROFILE", raising=False)
     monkeypatch.delenv("JARVIS_MANAGED_DIR", raising=False)
@@ -91,14 +95,14 @@ def test_a_managed_pin_is_named_as_the_plane_in_effect(store, monkeypatch):
         os.environ.pop("JARVIS_MANAGED_DIR", None)
 
 
-def test_a_selected_posture_is_named_for_the_runtime(store):
+def test_a_selected_posture_is_named_as_the_plane_in_effect(store):
     settings_db.put_category("product", {"posture": "companion_wave1"})
     view = config_resolve.explain("memory.recall_enabled")
     posture = next(layer for layer in view["layers"] if layer["plane"] == "posture")
     assert posture["source"] == "product.posture:companion_wave1" and posture["value"] is True
-    assert view["runtime"] == {"value": True, "supplied_by": "posture"}
+    assert view["value"] is True and view["supplied_by"] == "posture" and view["saved"] is False
     code, out, _ = _run(["config", "get", "memory.recall_enabled", "--explain"])
-    assert code == EXIT_OK and "the selected posture forces it" in out
+    assert code == EXIT_OK and "saved: false" in out and "the selected posture" in out
 
 
 def test_an_environment_variable_reports_layers_never_a_value(store):
@@ -252,21 +256,27 @@ def _every_reader(hub, category: str, key: str) -> tuple[dict, dict]:
     """What each reader of one setting gets once the hub has reloaded its runtime settings
     (what its settings watcher does every 30 s), and the effective-value view."""
     hub.load_runtime_settings()
+    seen = _every_reader_but_the_hub(category, key)
+    seen["hub runtime settings"] = hub.get_setting(f"{category}.{key}")
+    return seen, config_resolve.explain(f"{category}.{key}")
+
+
+def _every_reader_but_the_hub(category: str, key: str) -> dict:
     name = f"{category}.{key}"
     view = config_resolve.explain(name)
     code, out, err = _run(["config", "get", name])
     assert code == EXIT_OK, err
-    seen = {
+    # a settings page's row holds what is saved, and what is in effect when a posture decides
+    page = {"settings_db.get_category": settings_db.get_category(category),
+            "settings_db.get_all": settings_db.get_all()[category]}
+    rows = {reader: next(r for r in group if r["key"] == key) for reader, group in page.items()}
+    return {
+        **{reader: row.get("in_effect", row["value"]) for reader, row in rows.items()},
         "settings_db.get_value": settings_db.get_value(category, key),
         "settings_db.read_setting": settings_db.read_setting(category, key)[1],
-        "settings_db.get_category": next(r["value"] for r in settings_db.get_category(category)
-                                         if r["key"] == key),
-        "settings_db.get_all": next(r["value"] for r in settings_db.get_all()[category] if r["key"] == key),
         "nerva config get": json.loads(out),
-        "hub runtime settings": hub.get_setting(name),
         "config_resolve.explain": view["value"],
     }
-    return seen, view
 
 
 def test_a_key_changed_and_removed_while_running_has_one_winner_for_every_reader(managed):
@@ -295,64 +305,271 @@ def test_a_key_changed_and_removed_while_running_has_one_winner_for_every_reader
     agree(declared, "default")
 
 
-def test_a_process_that_never_read_the_valid_pin_says_what_a_running_hub_keeps(managed):
-    """`nerva config get --explain` runs in a process of its own, which cannot see the pin a
-    running hub kept. There it gets the owner's value, as the command's other readers do, and
-    names the owner's store; it marks the pin invalid and not applied and notes what a running
-    hub keeps. Until the pin is fixed, the command and the running hub disagree on the value."""
+def _forget(monkeypatch) -> None:
+    """What this process remembers of the administrator's files is gone, as in a process of
+    its own; the settings store and the files stay."""
+    monkeypatch.setattr(settings_db, "_LAST_VALID_PIN", {})
+    managed_scope.invalidate()
+
+
+_CLI = """
+import json, sys
+from agents.core import managed_scope
+managed_scope._TRUST_ANY_OWNER_FOR_TESTS = True      # the test's folder is not root's
+from agents.cli.nerva import main
+for argv in json.loads(sys.argv[1]):
+    if main(argv):
+        sys.exit(1)
+"""
+
+
+def _separate_process(store, *commands: list[str]) -> list[str]:
+    """What ``nerva`` prints for each of *commands* in one new process on the same profile."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("JARVIS_", "NERVA_", "PYTEST_"))}
+    env |= {"JARVIS_HOME": str(store / "data"), "NERVA_MANAGED_DIR": str(store / "etc-nerva"),
+            "JARVIS_USER_HOME": str(store / "home"), "PYTHONIOENCODING": "utf-8"}
+    done = subprocess.run([sys.executable, "-c", _CLI, json.dumps(commands)], env=env, capture_output=True,
+                          cwd=Path(settings_db.__file__).parents[2], encoding="utf-8", timeout=120)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return done.stdout.splitlines()
+
+
+def test_a_separate_process_agrees_with_the_hub_after_a_pin_becomes_invalid(managed, monkeypatch):
+    """The hub keeps the last valid pin when the administrator mistypes it, and leaves a record
+    of the pins it applies in the profile's settings store, so that a `nerva` process, which
+    never read the valid pin, gives the same value and says where it comes from."""
+    monkeypatch.setattr(settings_db, "DB_PATH", managed.parent / "data" / "settings.db")
+    hub, name = _hub(), "llm.cloud_fallback"
     settings_db.put_category("llm", {"cloud_fallback": "always"})
     _edit_pins(managed, "llm:\n  cloud_fallback: never\n")
-    assert settings_db.get_value("llm", "cloud_fallback") == "never"        # the hub reads the valid pin
+    assert set(_every_reader(hub, "llm", "cloud_fallback")[0].values()) == {"never"}
     _edit_pins(managed, "llm:\n  cloud_fallback: Never\n")
-    view = config_resolve.explain("llm.cloud_fallback")
+    assert set(_every_reader(hub, "llm", "cloud_fallback")[0].values()) == {"never"}
+    plain, *explained = _separate_process(managed.parent, ["config", "get", name],
+                                          ["config", "get", name, "--explain"])
+    assert json.loads(plain) == "never"
+    text = "\n".join(explained)
+    assert '= "never"  (supplied by: managed)' in text and "the last valid pin applies" in text, text
+    assert config_resolve.RECORDED_PIN in text and '"always"' in text       # the owner's own value stays shown
+
+    _forget(monkeypatch)                                                     # the same, in this process
+    assert set(_every_reader_but_the_hub("llm", "cloud_fallback").values()) == {"never"}
+    _edit_pins(managed, None)                                                # the pin is removed
+    assert set(_every_reader(hub, "llm", "cloud_fallback")[0].values()) == {"always"}
+    _edit_pins(managed, "llm:\n  cloud_fallback: Never\n")                 # a new pin, never valid:
+    assert set(_every_reader(hub, "llm", "cloud_fallback")[0].values()) == {"always"}     # the old one
+    _forget(monkeypatch)                                                     # does not come back, in the
+    assert set(_every_reader_but_the_hub("llm", "cloud_fallback").values()) == {"always"}     # hub or outside
+    view = config_resolve.explain(name)
     pin = next(layer for layer in view["layers"] if layer["plane"] == "managed")
-    assert view["supplied_by"] == "managed" and pin["applies"] and pin["note"] == config_resolve.KEPT_PIN
-    code, out, _ = _run(["config", "get", "llm.cloud_fallback", "--explain"])
-    assert code == EXIT_OK and "the last valid pin applies" in out and config_resolve.KEPT_PIN in out
-    settings_db._LAST_VALID_PIN.clear()                                      # a process of its own
-    view = config_resolve.explain("llm.cloud_fallback")
-    pin = next(layer for layer in view["layers"] if layer["plane"] == "managed")
-    assert view["supplied_by"] == "store" and view["value"] == "always" and not pin["applies"]
-    assert pin["note"] == config_resolve.UNAPPLIED_PIN and "Never" not in pin["note"]
-    code, out, _ = _run(["config", "get", "llm.cloud_fallback", "--explain"])
-    assert code == EXIT_OK and "(invalid, not applied)" in out and config_resolve.UNAPPLIED_PIN in out
-    assert '= "always"  (supplied by: store)' in out and "← store" in out, out
-    code, out, _ = _run(["config", "get", "llm.cloud_fallback"])
-    assert code == EXIT_OK and json.loads(out) == "always"                   # not the hub's "never"
+    assert not pin["applies"] and pin["note"] == config_resolve.UNAPPLIED_PIN and "Never" not in pin["note"]
 
 
-def test_with_a_posture_the_runtime_and_the_store_readers_get_what_the_view_names(managed):
-    """The selected posture forces a value into the hub's runtime settings only (the view
-    names it there); the administrator's pin beats it for every reader, and removing the
-    pin while the hub runs hands the setting back to the posture."""
+def test_a_managed_file_that_no_longer_parses_reads_the_same_inside_and_outside_the_hub(managed, monkeypatch):
+    settings_db.put_category("llm", {"cloud_fallback": "always"})
+    _edit_pins(managed, "llm:\n  cloud_fallback: never\n")
+    hub = _hub()
+    assert set(_every_reader(hub, "llm", "cloud_fallback")[0].values()) == {"never"}
+    _edit_pins(managed, "llm: [\n")
+    assert set(_every_reader(hub, "llm", "cloud_fallback")[0].values()) == {"never"}
+    _forget(monkeypatch)
+    assert set(_every_reader_but_the_hub("llm", "cloud_fallback").values()) == {"never"}
+    view = config_resolve.explain("llm.cloud_fallback")
+    assert view["supplied_by"] == "managed"
+    assert config_resolve.RECORDED_PIN in [layer.get("note") for layer in view["layers"]]
+
+
+def test_an_agents_pinned_field_reads_the_same_outside_the_hub_after_the_pin_becomes_invalid(managed, monkeypatch):
+    """An agent's policy is pinned in the same file (H498). The hub's router keeps the last valid one
+    after a typo or a file that no longer parses, and `nerva` gives that one, not agents.yaml's."""
+    from agents.core import managed_agents
+    from agents.core.llm.hybrid_router import registry_policy
+
+    monkeypatch.setattr(managed_agents, "_LAST_VALID", {})
+    monkeypatch.setattr(settings_db, "DB_PATH", managed.parent / "data" / "settings.db")
+    monkeypatch.setenv("H248_POLICY", "local")
+    hub, name = _hub(), "agents.vision.llm_policy"
+    declared = config_resolve.explain(name)["value"]
+    assert declared != "local"
+    good, half = "agents: {vision: {llm_policy: local}}\n", "agents: {vision: {llm_policy: Local, tools: [file_read]}}\n"
+
+    def hub_then_outside(text: str | None) -> tuple[str, dict]:
+        _edit_pins(managed, text)
+        hub.load_runtime_settings()
+        inside = registry_policy("vision")
+        _forget(monkeypatch)
+        monkeypatch.setattr(managed_agents, "_LAST_VALID", {})
+        return inside, config_resolve.explain(name)
+
+    for broken in (half, "agents: [\n"):
+        _edit_pins(managed, good)
+        hub.load_runtime_settings()
+        inside, view = hub_then_outside(broken)
+        assert inside == view["value"] == registry_policy("vision") == "local", broken
+        assert view["supplied_by"] == "managed" and view["layers"][0]["value"] == declared
+        assert view["layers"][-1]["note"] == config_resolve.RECORDED_PIN
+    _edit_pins(managed, good)
+    hub.load_runtime_settings()
+    _edit_pins(managed, half)
+    hub.load_runtime_settings()
+    assert config_resolve.explain(name)["layers"][-1]["note"] == config_resolve.KEPT_PIN       # the hub's own view
+    text = "\n".join(_separate_process(managed.parent, ["config", "get", name, "--explain"]))
+    assert f'{name} = "local"  (supplied by: managed)' in text and config_resolve.RECORDED_PIN in text, text
+
+    _edit_pins(managed, "agents: {vision: {tools: [file_read]}}\n")           # the field's pin is removed
+    hub.load_runtime_settings()
+    inside, view = hub_then_outside(half)                                      # a new one, never valid
+    assert inside == view["value"] == declared and view["supplied_by"] == "agents.yaml"
+
+    _edit_pins(managed, "agents: {vision: {llm_policy: '${H248_POLICY}'}}\n")   # the administrator's variable
+    hub.load_runtime_settings()
+    inside, view = hub_then_outside(half)
+    assert inside == registry_policy("vision") == "local"
+    assert view["value"] == view["layers"][-1]["value"] == config_resolve.MASK
+    assert "sealed" in settings_db._pin_record()["agents.vision"]
+
+
+def test_the_task_models_follow_the_pin_every_other_reader_gets(managed, monkeypatch):
+    """The model of a background task is read by a reader of its own (``nerva config task-models``
+    and the hub's side calls), as is a background route: both keep the last valid pin too."""
+    from agents.core.llm.auxiliary_routes import saved_routes
+
+    route = {"provider": "gemini", "model": "gemini-pinned"}
+    settings_db.put_category("llm", {"auxiliary_models": {"session_title": "owner-model"}})
+    pins = {"llm": {"auxiliary_models": {"session_title": "pinned-model"}, "auxiliary_routes": {"compression": route}}}
+    hub = _hub()
+
+    def agree() -> None:
+        assert settings_db.get_value("llm", "auxiliary_models") == {"session_title": "pinned-model"}
+        code, out, err = _run(["config", "task-models", "--json"])
+        assert code == EXIT_OK, err
+        row = next(row for row in json.loads(out) if row["task"] == "session_title")
+        assert (row["model"], row["source"]) == ("pinned-model", "managed setting")
+        assert saved_routes() == ({"compression": route}, {"compression"})
+        assert settings_db.get_value("llm", "auxiliary_routes") == {"compression": route}
+
+    _edit_pins(managed, json.dumps(pins))
+    hub.load_runtime_settings()
+    agree()
+    for broken in ("llm:\n  auxiliary_models: 7\n  auxiliary_routes: 7\n", "llm: [\n"):
+        _edit_pins(managed, json.dumps(pins))
+        hub.load_runtime_settings()
+        _edit_pins(managed, broken)
+        hub.load_runtime_settings()
+        agree()                                    # in the hub
+        _forget(monkeypatch)
+        agree()                                    # and in a process that never read the valid pin
+
+
+def test_the_record_of_the_pins_is_written_only_when_it_changes_and_never_holds_a_secret_in_the_clear(
+        managed, monkeypatch):
+    category, key = next((c, k) for (c, k), spec in settings_db._SPEC.items()
+                         if k in settings_db.SECRET_KEYS and spec["kind"] in ("text", "password", "secret"))
+    monkeypatch.setenv("H248_PINNED", SECRET)
+    _edit_pins(managed, f"llm:\n  cloud_fallback: never\n{category}:\n  {key}: '${{H248_PINNED}}'\n")
+    hub = _hub()
+    hub.load_runtime_settings()
+    files = list(settings_db.DB_PATH.parent.glob("settings.db*"))
+    assert files and not any(SECRET.encode() in p.read_bytes() for p in files)
+    writes = []
+    real = settings_db._write_pin_record
+    monkeypatch.setattr(settings_db, "_write_pin_record", lambda *a: (writes.append(a), real(*a)))
+    hub.load_runtime_settings()
+    hub.load_runtime_settings()
+    assert writes == []
+    _edit_pins(managed, f"llm:\n  cloud_fallback: Never\n{category}:\n  {key}: [1]\n")
+    _forget(monkeypatch)
+    assert settings_db.get_value("llm", "cloud_fallback") == "never"
+    assert settings_db.get_value(category, key) == SECRET                    # readable, not in the clear
+    assert SECRET not in json.dumps(config_resolve.explain(f"{category}.{key}"))
+
+
+def test_a_running_hub_records_its_pins_again_when_the_store_lost_the_record(managed, monkeypatch):
+    """A settings store that was put back from a copy, or lost its record, under a running hub gets
+    the pins in force again at the next load. A record the hub cannot fill is not rewritten on
+    every load."""
+    hub = _hub()
+    _edit_pins(managed, "llm:\n  cloud_fallback: never\n")
+    hub.load_runtime_settings()
+    copy = settings_db.DB_PATH.with_name("copy.db")
+
+    def meta(sql: str, *args) -> None:
+        conn = settings_db.get_conn()
+        with conn:
+            conn.execute(sql, args)
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.close()
+
+    def put_back_an_older_copy() -> None:
+        meta("UPDATE settings_meta SET value=? WHERE key='pins_in_force'",
+             json.dumps({"llm.cloud_fallback": {"source": str(managed / "config.yaml"), "value": "on-demand"}}))
+        copy.write_bytes(settings_db.DB_PATH.read_bytes())
+        for path in settings_db.DB_PATH.parent.glob(settings_db.DB_PATH.name + "-*"):
+            path.unlink()
+        os.replace(copy, settings_db.DB_PATH)
+
+    for lose in (lambda: meta("DELETE FROM settings_meta WHERE key='pins_in_force'"),
+                 lambda: meta("UPDATE settings_meta SET value='{' WHERE key='pins_in_force'"),
+                 put_back_an_older_copy):
+        lose()
+        hub.load_runtime_settings()
+        assert settings_db._recorded_pins()["llm.cloud_fallback"].value == "never"
+
+    writes = []
+    real = settings_db._write_pin_record
+    monkeypatch.setattr(settings_db, "_write_pin_record", lambda *a: (writes.append(a), real(*a)))
+    monkeypatch.setattr(settings_db, "_pin_entry", lambda *a: 1 / 0)         # nothing can be encrypted
+    meta("DELETE FROM settings_meta WHERE key='pins_in_force'")
+    for _ in range(3):
+        hub.load_runtime_settings()
+    assert len(writes) == 1 and settings_db._recorded_pins() == {}
+
+
+def test_a_posture_gives_every_reader_the_forced_value(managed):
+    """The selected posture forces a value for every reader; the administrator's pin beats it,
+    removing the pin while the hub runs hands the setting back to the posture, and deselecting
+    the posture hands it back to the owner. What the owner saved is never written over."""
     from agents.core import product_posture
 
     hub = _hub()
     category, key = "memory", "recall_enabled"
+    name = f"{category}.{key}"
     declared = settings_db._SPEC[(category, key)]["value"]
-    forced = product_posture.WAVE1_FLAGS[f"{category}.{key}"]
+    forced = product_posture.WAVE1_FLAGS[name]
     assert forced != declared
     settings_db.put_category("product", {"posture": "companion_wave1"})
 
-    def agree(stored, runtime, plane: str) -> None:
+    def agree(value, plane: str) -> None:
         seen, view = _every_reader(hub, category, key)
-        assert seen.pop("hub runtime settings") == runtime
-        assert seen == dict.fromkeys(seen, stored) and view["supplied_by"] == plane, (seen, view)
-        assert view.get("runtime", {"value": stored})["value"] == runtime
-        # the command shows the stored value and names the runtime value on a line of its own
-        code, out, err = _run(["config", "get", f"{category}.{key}", "--explain"])
+        assert seen == dict.fromkeys(seen, value) and view["supplied_by"] == plane, (seen, view)
+        assert settings_db.read_settings(category, [key]) == {key: value}
+        assert settings_db.read_setting(category, key, readonly=True) == (True, value)
+        code, out, err = _run(["config", "get", name, "--explain"])
         assert code == EXIT_OK, err
-        assert f"= {json.dumps(stored)}  (supplied by: {plane})" in out, out
-        line = f"in the hub's runtime settings: {json.dumps(runtime)} (the selected posture forces it)"
-        assert runtime == stored or line in out, out
+        assert f"= {json.dumps(value)}  (supplied by: {plane})" in out and f"← {plane}" in out, out
+        assert ("saved: false" in out) is (plane == "posture"), out
+        exported = settings_db.export_settings()["settings"].get(category, {})
+        assert exported.get(key, declared) == declared
+        assert settings_db.read_raw_setting(category, key) == (True, declared)
 
-    agree(declared, forced, "default")                     # the posture forces it in the runtime
+    agree(forced, "posture")
+    code, out, err = _run(["config", "set", name, json.dumps(declared)])
+    assert code == EXIT_OK and "not in effect now: the selected posture forces true" in out, out + err
     _edit_pins(managed, f"{category}:\n  {key}: {json.dumps(declared)}\n")
-    agree(declared, declared, "managed")                   # the pin beats the posture everywhere
+    agree(declared, "managed")                             # the pin beats the posture everywhere
     _edit_pins(managed, None)                              # the administrator removes the pin
-    agree(declared, forced, "default")
+    agree(forced, "posture")
     settings_db.put_category("product", {"posture": "off"})    # the owner deselects the posture
-    agree(declared, declared, "default")
+    agree(declared, "default")
+    _edit_pins(managed, "product:\n  posture: companion_wave1\n")
+    agree(forced, "posture")                               # an administrator's posture counts too
+
+
+def test_safe_mode_turns_the_posture_off_for_every_reader(managed, monkeypatch):
+    settings_db.put_category("product", {"posture": "companion_wave1"})
+    monkeypatch.setenv("JARVIS_SAFE_MODE", "1")
+    seen, view = _every_reader(_hub(), "memory", "recall_enabled")
+    assert set(seen.values()) == {False} and view["supplied_by"] == "default"
 
 
 def test_a_dotenv_key_changed_and_removed_while_running_agrees_after_the_restart(tmp_path, monkeypatch):
@@ -389,7 +606,8 @@ def test_a_dotenv_key_changed_and_removed_while_running_agrees_after_the_restart
         row = ep.provenance().get("JARVIS_OLLAMA_URL")             # the name the hub reads (RB-2)
         assert os.environ.get("JARVIS_OLLAMA_URL") == value == ep.hub_value("NERVA_OLLAMA_URL", shell)
         assert (row or {}).get("layer") == layer
-        assert view["supplied_by"] == (ep.LABELS[layer] if layer else "unset") and view["set"] is bool(layer)
+        nobody = "default" if any(row["plane"] == "default" for row in view["layers"]) else "unset"
+        assert view["supplied_by"] == (ep.LABELS[layer] if layer else nobody) and view["set"] is bool(layer)
 
     first, second = "http://127.0.0.1:11434", "http://127.0.0.1:11435"
     home.write_text(f"NERVA_OLLAMA_URL={first}\n", encoding="utf-8")
@@ -402,3 +620,73 @@ def test_a_dotenv_key_changed_and_removed_while_running_agrees_after_the_restart
     home.write_text("# NERVA_OLLAMA_URL removed\n", encoding="utf-8")     # the owner removes it
     start()
     agree(None, None)
+
+
+def _loose_values() -> dict[str, object]:
+    """For each setting safe mode tightens, a value looser than the one that ships."""
+    from agents.core import safe_mode
+
+    out: dict[str, object] = {}
+    for name, rule in safe_mode.FORCED_SETTINGS.items():
+        shipped = safe_mode.shipped_default(name)
+        if rule == "subset":
+            out[name] = [*shipped, "h248_extra_tool"]
+        elif isinstance(rule, tuple):
+            out[name] = rule[-1]
+        else:
+            out[name] = not shipped if isinstance(shipped, bool) else shipped + 1
+    return out
+
+
+def test_explain_names_what_a_hub_in_safe_mode_uses_instead(managed, monkeypatch):
+    """A hub started in safe mode takes the stricter value of some settings. --explain says which
+    value that is, for every setting where it differs, and it is the one such a hub has."""
+    from agents.core import safe_mode
+
+    for name in (*safe_mode.FORCED_SETTINGS, *safe_mode.ABSENT_SETTINGS):       # as shipped: nothing to say
+        assert "safe_mode" not in config_resolve.explain(name), name
+    loose = _loose_values()
+    monkeypatch.setattr(settings_db, "validate_category", lambda *a, **k: [])      # no limit of a kind here
+    for name, value in loose.items():
+        settings_db.put_category(name.split(".")[0], {name.split(".", 1)[1]: value})
+    settings_db.put_category("autonomy", {"agent_modes": {"jarvis": "auto", "friday": "ask"}})
+    names = [*loose, "autonomy.agent_modes", "memory.recall_enabled", "llm.tool_loop_max_iterations"]
+    normal = {name: config_resolve.explain(name) for name in names}
+    monkeypatch.setenv("JARVIS_SAFE_MODE", "1")
+    hub = _hub()
+    hub.load_runtime_settings()
+    differs = set()
+    for name, view in normal.items():
+        inside = hub._runtime_settings.get(name)
+        assert view.get("safe_mode", {"value": view["value"]}) == {"value": inside}, name
+        if "safe_mode" in view:
+            assert inside != view["value"], name
+            differs.add(name)
+    assert {"llm.cloud_fallback", "product.posture", "autonomy.agent_modes", "llm.guest_tools"} <= differs
+    assert "memory.recall_enabled" in differs                    # the posture forced it, and safe mode turns that off
+    assert "llm.tool_loop_max_iterations" not in differs
+    monkeypatch.delenv("JARVIS_SAFE_MODE")
+    code, out, err = _run(["config", "get", "llm.cloud_fallback", "--explain"])
+    shipped = safe_mode.shipped_default("llm.cloud_fallback")
+    assert code == EXIT_OK and f"a hub started in safe mode uses {json.dumps(shipped)}" in out, out + err
+
+
+def test_the_safe_mode_line_never_shows_what_a_reference_stands_for(managed, monkeypatch):
+    monkeypatch.setenv("H248_TOOLS", "h248_hidden_tool")
+    settings_db.put_category("llm", {"guest_tools": ["${env:H248_TOOLS}"]})
+    assert settings_db.get_value("llm", "guest_tools") == ["h248_hidden_tool"]
+    view = config_resolve.explain("llm.guest_tools")
+    assert view["safe_mode"] == {} and "h248_hidden_tool" not in json.dumps(view)
+    code, out, _ = _run(["config", "get", "llm.guest_tools", "--explain"])
+    assert code == EXIT_OK and "a hub started in safe mode uses a stricter value" in out, out
+
+
+def test_a_setting_safe_mode_drops_is_said_to_be_left_out(managed):
+    settings_db.get_category("learning")
+    conn = settings_db.get_conn()                    # no declaration: only a store from elsewhere has the row
+    with conn:
+        conn.execute("INSERT INTO settings (category, key, value) VALUES ('learning', 'auto_promote', 'true')")
+    conn.close()
+    assert config_resolve.explain("learning.auto_promote")["safe_mode"] == {"left_out": True}
+    code, out, _ = _run(["config", "get", "learning.auto_promote", "--explain"])
+    assert code == EXIT_OK and "a hub started in safe mode leaves it out" in out, out

@@ -153,8 +153,10 @@ unrevoked grant preserves it; revoking and granting again requires explicit reac
 Pending registration and tool/command replies cannot reuse the older grant. Consent
 mutations are serialized across processes; inspection remains read-only. Deactivation
 also invalidates pending registration and waits for existing tool retirement before a
-replacement exposes its bindings. These paths have offline regression coverage; live
-Docker and Windows acceptance remain separate checks.
+replacement exposes its bindings. These paths have offline regression coverage. The
+sandbox-isolation CI job runs the owner's whole path (install, decline a capability,
+activate, a changed manifest, restart, revoke) against a running hub with a real Docker
+container; Windows acceptance remains a separate check.
 
 ```console
 nerva extensions doctor boats.json          # what does it declare, and is it well formed
@@ -310,7 +312,9 @@ are refused. A newer card for the same extension supersedes older waiting ones, 
 is refused if the installed package changed since it was computed (no silent
 downgrade), and a card that is no longer waiting expires with its proposal. Acceptance
 records the permanent owner decision and runs the existing
-install (receipt re-check, signing, rollback archive). The package installs as the
+install (receipt re-check, signing, rollback archive). The signing key is made once, on the
+console's **Build**, **Acquisition** page. If it is lost while something it signed is
+there, the page names the folder to put back and makes no other. The package installs as the
 descriptor's version and with provenance `owner-submitted`, which is never registered
 as a generic acquired tool: **installing grants nothing**, and the extension's surface
 appears only after `consent` and `activate`.
@@ -352,11 +356,12 @@ not an approval prompt per call. `untrusted_output=True` is the part that matter
 call: what comes back is third-party content, so the tool loop fences it as DATA and
 raises the turn's taint.
 
-**Not verified in this repository's tests:** that any of this holds against a real
-pinned Docker image. The runtime tests execute the real invocation scripts with the
-real interpreter against real files, so the protocol is exercised — but the isolation
-itself is the acquisition profile's, tested with the acquisition profile, and live
-proof on a host with Docker is the owner's.
+**Where this is verified:** the ordinary runtime tests execute the real invocation
+scripts with the real interpreter against real files, without a container. The
+sandbox-isolation CI job (`tests/test_h570_live_docker_consent.py`) runs the same path in
+a real pinned image, with an extension that tries the network, a host file, its own code
+and the system directories and gets none of them. To run it yourself on Linux, set
+`RUN_SANDBOX_ISOLATION=1` and `JARVIS_ACQUISITION_SANDBOX_IMAGE` to a pinned image.
 
 ## Watching, not hooking
 
@@ -397,7 +402,7 @@ bus. Their absence remains a functional gap, not an active scope exclusion.
 | `session.started` | `session_id` | `Orchestrator.new_session`, after the checkpoint is flushed |
 | `session.ended` | `session_id` | the same boundary, emitted before `session.started` |
 | `tool.completed` | `tool`, `status` | the tool-event store, on `tool_result`/`tool_failed` only — arguments and results are not omitted there, they never reach it |
-| `approval.smart.requested` | `request_id`, `surface=smart`, `command`, `description` | one validated native guardian send attempt; does not prove remote receipt; static DENYs and advisory scoring do not emit it |
+| `approval.smart.requested` | `request_id`, `surface=smart`, `command`, `description` | one validated native guardian send attempt; does not prove remote receipt; static DENYs and advisory scoring do not emit it; for a file edit `command` is the tool and the path, never the content |
 | `approval.smart.decided` | same fields plus `choice=smart_approve|smart_deny`, `decided_by=aux_llm` | after the corresponding exact task verdict is committed; stale, duplicate, ESCALATE and abandoned results emit no response |
 
 Every payload also carries `event`, a unique `event_id` and `occurred_at`.
@@ -470,8 +475,9 @@ be requested through this pure-computation interface.
 
 A missing handler fails activation; a non-string or oversized protocol result
 fails closed. Native command menus are refreshed at channel startup; the live
-registry and typed slash path update immediately. Live Docker/provider acceptance
-remains separate from offline tests that execute the actual wrapper scripts.
+registry and typed slash path update immediately. After a restart the hub lists again the
+commands of an extension that was active, if the owner's agreement still covers its
+manifest. Acceptance with a live chat provider remains separate.
 
 For a command that expects arguments, the descriptor may include
 `"command_requires_args": ["boat_report"]`. Telegram's menu projection omits it,

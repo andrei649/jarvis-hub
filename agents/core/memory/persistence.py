@@ -6,15 +6,19 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from agents.core.paths import data_root
 from agents.core.persistence import atomic_write_json
+from agents.core.persistence.private_file import replace_file
+from agents.core.security.log_redaction import scrub_record
 from agents.core.session_files import is_session_stem, looks_like_session_snapshot
 from agents.core.validation import is_valid_session_id
 
 from ..turn_notices import record_history_save_failure
+from .persist_lane import LANE
 
 # Resolved LAZILY, not at import. `MEMORY_DIR = data_root()` bound the repo's
 # memory_logs/ before a caller could redirect JARVIS_HOME, so scripts/install_smoke.py
@@ -56,6 +60,9 @@ def _reindex(session_id: str) -> None:
     except Exception:   # noqa: BLE001 - an index miss must never fail a save
         logger.warning("session index update failed for one session", exc_info=True)
 
+
+#: Beside a conversation's files while they are written as a copy of another one.
+COPYING = ".copying"
 
 #: Public name for the rewind path (``manager``), which reindexes once its commit landed.
 reindex_session = _reindex
@@ -108,8 +115,28 @@ def snapshot_digest(document: dict) -> str:
                                      separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
+def lane_key(session_id: str) -> str:
+    """The conversation's name on the save lane (H426): its snapshot file, resolved now."""
+    return str(_memory_dir() / f"{session_id}.json")
+
+
+def _on_its_way(session_id: str) -> dict | None:
+    """H426: a copy of the snapshot that is queued but not on disk yet, or None."""
+    document = LANE.document(lane_key(session_id))
+    return None if document is None else json.loads(json.dumps(document, ensure_ascii=False))
+
+
+def snapshot_document(turns: list[dict], session_id: str, instance_id: str | None, revision: int | None) -> dict:
+    return {"session_id": session_id, "turns": turns,
+            **({"instance_id": instance_id} if instance_id else {}),
+            **({"revision": revision} if revision is not None else {})}
+
+
 def read_snapshot_for_rewind(session_id: str) -> tuple[dict, str]:
     """Read an existing valid snapshot; caller supplies higher-level instance checks."""
+    waiting = _on_its_way(session_id)
+    if waiting is not None:
+        return waiting, snapshot_digest(waiting)
     with session_snapshot_lock(session_id):
         path = _memory_dir() / f"{session_id}.json"
         with path.open("r", encoding="utf-8") as stream:
@@ -176,9 +203,120 @@ def restore_memory_if_current(session_id: str, *, digest: str, previous: dict | 
         return False
 
 
+@contextmanager
+def _staged(path: Path, payload: dict):
+    """*payload* written and flushed beside *path*; yields the function that puts it in place."""
+    stage = path.with_name(f".{path.stem}.{secrets.token_hex(8)}{path.suffix}")
+    try:
+        atomic_write_json(stage, payload)
+        with stage.open("rb+") as stream:
+            os.fsync(stream.fileno())
+        yield lambda: replace_file(stage, path)
+    finally:
+        stage.unlink(missing_ok=True)
+
+
+def _publish_snapshot(path: Path, payload: dict, publish, session_id: str, *, instance_id: str | None,
+                      revision: int | None, checkpoint_mgr, foreign_origin, after: int | None = None) -> bool:
+    """Put a written snapshot in place, when nothing newer or undone is there: under the locks,
+    and nothing slower than the checks. False, with nothing changed, when the conversation was
+    rewound and *payload* does not say so. *after*: the revision a rewound conversation's file is
+    known to be at, when the saves since then were refused (else the one before *revision*)."""
+    rewound = payload.get("rewound") is True
+    with (checkpoint_mgr._lock if checkpoint_mgr is not None else nullcontext()), session_snapshot_lock(session_id):
+        conn = getattr(checkpoint_mgr, "_conn", None)
+        if foreign_origin is not None:
+            from ..foreign_history import status_locked
+            if conn is None or status_locked(conn, session_id) != foreign_origin:
+                raise ValueError("foreign lineage changed")
+            # Mark the immutable seed non-recoverable before attempting a
+            # newer snapshot. A crash can conservatively refuse this session;
+            # it must never resurrect a seed that omits an acknowledged reply.
+            changed = conn.execute(
+                "UPDATE session_imports SET snapshot_required=1 "
+                "WHERE session_id=? AND instance_id=?", (session_id, foreign_origin.instance_id),
+            )
+            if changed.rowcount != 1:
+                raise ValueError("foreign receipt changed")
+            conn.commit()
+        try:
+            head = (conn.execute(
+                "SELECT instance_id,revision,snapshot_sha256 FROM session_history_rewinds "
+                "WHERE session_id=?", (session_id,),
+            ).fetchone() if conn is not None else None)
+        except Exception as exc:
+            if rewound:
+                raise RewindPersistenceError("conversation rewind head unavailable") from exc
+            raise
+        current = None
+        if path.exists():
+            try:
+                with path.open("r", encoding="utf-8") as stream:
+                    current = json.load(stream)
+            except (OSError, ValueError, TypeError) as exc:
+                if head is not None or rewound:
+                    raise RewindPersistenceError("conversation rewind snapshot unavailable") from exc
+                raise
+        if rewound or head is not None or (isinstance(current, dict) and current.get("rewound") is True):
+            if conn is None or head is None:
+                raise RewindPersistenceError("conversation rewind head unavailable")
+            if not rewound:
+                return False
+            try:
+                current_digest = snapshot_digest(current) if type(current) is dict else None
+            except (ValueError, TypeError) as exc:
+                raise RewindPersistenceError("conversation rewind snapshot unavailable") from exc
+            if (type(current) is not dict or current.get("session_id") != session_id
+                    or current.get("rewound") is not True
+                    or type(revision) is not int or type(current.get("revision")) is not int
+                    or instance_id != head[0] or current.get("instance_id") != instance_id
+                    or current["revision"] != head[1]
+                    or current_digest != head[2]):
+                raise SnapshotRevisionConflict("conversation changed after rewind")
+            new_digest = snapshot_digest(payload)
+            # Synchronous callers may re-save the exact durable head. This
+            # is idempotent, never a way to replace history at the same revision.
+            if revision == current["revision"] and new_digest == current_digest:
+                return True
+            if current["revision"] != (revision - 1 if after is None else after):
+                raise SnapshotRevisionConflict("conversation changed after rewind")
+            wrote = False
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                publish()
+                wrote = True
+                changed = conn.execute(
+                    "UPDATE session_history_rewinds SET revision=?,snapshot_sha256=? "
+                    "WHERE session_id=? AND instance_id=? AND revision=? AND snapshot_sha256=?",
+                    (revision, new_digest, session_id, instance_id, head[1], head[2]),
+                )
+                if changed.rowcount != 1:
+                    raise SnapshotRevisionConflict("conversation rewind head changed")
+                conn.commit()
+            except Exception as exc:
+                rollback_failed = False
+                try:
+                    conn.rollback()
+                except Exception:
+                    rollback_failed = True
+                restored = not wrote or restore_memory_if_current(
+                    session_id, digest=new_digest, previous=current, already_locked=True
+                )
+                if rollback_failed or not restored:
+                    raise RewindPersistenceError(
+                        "conversation rewind needs recovery", inconsistent=True
+                    ) from exc
+                if isinstance(exc, RewindPersistenceError):
+                    raise
+                raise RewindPersistenceError("conversation rewind not persisted") from exc
+        else:
+            publish()
+    return True
+
+
 def save_memory(session_id: str, turns: list[dict], *, instance_id: str | None = None,
                 revision: int | None = None, checkpoint_mgr=None,
-                require_rewind: bool = False, foreign_origin=None) -> bool:
+                require_rewind: bool = False, foreign_origin=None, after: int | None = None) -> bool:
     """Return true only when the full snapshot was saved; strict failures still raise."""
     # AUD-5: never let an id that isn't an inert identifier reach the path — a
     # second line of defense behind the router validation, so any internal caller
@@ -191,102 +329,24 @@ def save_memory(session_id: str, turns: list[dict], *, instance_id: str | None =
     try:
         _memory_dir().mkdir(parents=True, exist_ok=True)
         path = _memory_dir() / f"{session_id}.json"
-        # tmp+replace, not open(path, "w"): the truncate-then-stream form left a
-        # half-written snapshot on disk whenever the dump raised (or the process
-        # died) mid-turn, and load_memory() reads that as an empty conversation.
-        payload = {"session_id": session_id, "turns": turns,
-                   **({"instance_id": instance_id} if instance_id else {}),
-                   **({"revision": revision} if revision is not None else {})}
+        payload = snapshot_document(turns, session_id, instance_id, revision)
         if foreign_origin is not None:
             payload["foreign_history"] = {"kind": foreign_origin.kind, "source": foreign_origin.source,
                                           "instance_id": foreign_origin.instance_id}
-        with (checkpoint_mgr._lock if checkpoint_mgr is not None else nullcontext()), session_snapshot_lock(session_id):
-            conn = getattr(checkpoint_mgr, "_conn", None)
-            if foreign_origin is not None:
-                from ..foreign_history import status_locked
-                if conn is None or status_locked(conn, session_id) != foreign_origin:
-                    raise ValueError("foreign lineage changed")
-                # Mark the immutable seed non-recoverable before attempting a
-                # newer snapshot. A crash can conservatively refuse this session;
-                # it must never resurrect a seed that omits an acknowledged reply.
-                changed = conn.execute(
-                    "UPDATE session_imports SET snapshot_required=1 "
-                    "WHERE session_id=? AND instance_id=?", (session_id, foreign_origin.instance_id),
-                )
-                if changed.rowcount != 1:
-                    raise ValueError("foreign receipt changed")
-                conn.commit()
-            try:
-                head = (conn.execute(
-                    "SELECT instance_id,revision,snapshot_sha256 FROM session_history_rewinds "
-                    "WHERE session_id=?", (session_id,),
-                ).fetchone() if conn is not None else None)
-            except Exception as exc:
-                if require_rewind:
-                    raise RewindPersistenceError("conversation rewind head unavailable") from exc
-                raise
-            current = None
-            if path.exists():
-                try:
-                    with path.open("r", encoding="utf-8") as stream:
-                        current = json.load(stream)
-                except (OSError, ValueError, TypeError) as exc:
-                    if head is not None or require_rewind:
-                        raise RewindPersistenceError("conversation rewind snapshot unavailable") from exc
-                    raise
-            if require_rewind or head is not None or (isinstance(current, dict) and current.get("rewound") is True):
-                if conn is None or head is None:
-                    raise RewindPersistenceError("conversation rewind head unavailable")
-                try:
-                    current_digest = snapshot_digest(current) if type(current) is dict else None
-                except (ValueError, TypeError) as exc:
-                    raise RewindPersistenceError("conversation rewind snapshot unavailable") from exc
-                if (type(current) is not dict or current.get("session_id") != session_id
-                        or current.get("rewound") is not True
-                        or type(revision) is not int or type(current.get("revision")) is not int
-                        or instance_id != head[0] or current.get("instance_id") != instance_id
-                        or current["revision"] != head[1]
-                        or current_digest != head[2]):
-                    raise SnapshotRevisionConflict("conversation changed after rewind")
+        # tmp+replace, not open(path, "w"): the truncate-then-stream form left a
+        # half-written snapshot on disk whenever the dump raised (or the process
+        # died) mid-turn, and load_memory() reads that as an empty conversation.
+        # H426: the text goes to the disk before any lock is taken. The checkpoint store's
+        # lock is one every conversation needs, so a slow disk must not be waited for under it.
+        rewound = require_rewind
+        while True:
+            if rewound:
                 payload["rewound"] = True
-                new_digest = snapshot_digest(payload)
-                # Synchronous callers may re-save the exact durable head. This
-                # is idempotent, never a way to replace history at the same revision.
-                if revision == current["revision"] and new_digest == current_digest:
-                    return True
-                if current["revision"] != revision - 1:
-                    raise SnapshotRevisionConflict("conversation changed after rewind")
-                wrote = False
-                try:
-                    conn.execute("BEGIN IMMEDIATE")
-                    atomic_write_json(path, payload)
-                    wrote = True
-                    changed = conn.execute(
-                        "UPDATE session_history_rewinds SET revision=?,snapshot_sha256=? "
-                        "WHERE session_id=? AND instance_id=? AND revision=? AND snapshot_sha256=?",
-                        (revision, new_digest, session_id, instance_id, head[1], head[2]),
-                    )
-                    if changed.rowcount != 1:
-                        raise SnapshotRevisionConflict("conversation rewind head changed")
-                    conn.commit()
-                except Exception as exc:
-                    rollback_failed = False
-                    try:
-                        conn.rollback()
-                    except Exception:
-                        rollback_failed = True
-                    restored = not wrote or restore_memory_if_current(
-                        session_id, digest=new_digest, previous=current, already_locked=True
-                    )
-                    if rollback_failed or not restored:
-                        raise RewindPersistenceError(
-                            "conversation rewind needs recovery", inconsistent=True
-                        ) from exc
-                    if isinstance(exc, RewindPersistenceError):
-                        raise
-                    raise RewindPersistenceError("conversation rewind not persisted") from exc
-            else:
-                atomic_write_json(path, payload)
+            with _staged(path, payload) as publish:
+                if _publish_snapshot(path, payload, publish, session_id, instance_id=instance_id, revision=revision,
+                                     checkpoint_mgr=checkpoint_mgr, foreign_origin=foreign_origin, after=after):
+                    break
+            rewound = True      # another process undid something here since: the file must say so
         # H574: after the locks are released, never under them.
         _reindex(session_id)
         logger.info(f"Memory saved: {path} ({len(turns)} turns)")
@@ -303,10 +363,13 @@ def save_memory(session_id: str, turns: list[dict], *, instance_id: str | None =
         return False
 
 
-def load_memory_snapshot(session_id: str) -> dict:
+def load_memory_snapshot(session_id: str, *, as_written: bool = False) -> dict:
+    """*as_written*: only to compare with what was just saved. Masking a long chat takes a second."""
     if not is_valid_session_id(session_id):
         logger.warning("refusing to load memory for invalid session_id")
         return {}
+    if not as_written and (waiting := _on_its_way(session_id)) is not None:
+        return scrub_record(waiting)
     path = _memory_dir() / f"{session_id}.json"
     if not path.exists():
         return {}
@@ -314,7 +377,11 @@ def load_memory_snapshot(session_id: str) -> dict:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         logger.info(f"Memory loaded: {path} ({len(data.get('turns', []))} turns)")
-        return data if isinstance(data, dict) else {}
+        # H495: a conversation saved before its credentials were masked on the way in is masked on
+        # the way out, so no screen and no model reads them. The journal beside it keeps its lines.
+        if not isinstance(data, dict):
+            return {}
+        return data if as_written else scrub_record(data)
     except Exception as e:
         logger.warning(f"Failed to load memory: {e}")
         return {}
@@ -352,6 +419,8 @@ def list_sessions() -> list[str]:
         sid = f.stem
         if sid in sessions or not is_session_stem(sid):
             continue
+        if (f.parent / f"{sid}{COPYING}").exists():
+            continue        # a copy that was never finished (``session_copy``): not a conversation yet
         # Confirm the payload before treating it as a session. Only reached for
         # name-plausible candidates, and the loop stops at 5, so this reads a
         # handful of small files at boot at most.
@@ -367,8 +436,12 @@ def delete_memory(session_id: str):
     if not is_valid_session_id(session_id):
         logger.warning("refusing to delete memory for invalid session_id")
         return
+    LANE.forget(lane_key(session_id))       # H426: a save still queued would bring it back
     path = _memory_dir() / f"{session_id}.json"
     if path.exists():
         path.unlink()
         logger.info(f"Memory deleted: {path}")
+    from agents.core.memory import earlier_turns
+
+    earlier_turns.path_for(_memory_dir(), session_id).unlink(missing_ok=True)   # H640
     _reindex(session_id)   # H574: its turns leave the search index with the snapshot

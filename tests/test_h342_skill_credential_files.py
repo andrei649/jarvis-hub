@@ -6,7 +6,7 @@ file means ``setup_needed``). Nerva looks for each one only inside the skill's o
 with no link or junction on the way. A declared path that could name anything else (absolute,
 a drive, ``..``, a backslash, ``~``) is refused and never looked up. A runnable skill with a
 declared file missing refuses to run and says which file and where it goes; the owner's setup
-view lists it; skill_view tells the model. A file's content is never read. A guest turn does
+view lists it; skill_view tells the model. The check never reads a file's content. A guest turn does
 not run a skill on the owner's credential file unless the owner shared the skill (H496).
 """
 
@@ -162,7 +162,7 @@ def test_a_skill_that_declares_only_variables_keeps_its_message():
     assert _run(skill) == skill_secrets.setup_message(NAME, ["H342_FILE_KEY"]) == (
         f"[skill:{NAME}] needs setup before it can run: missing environment variable(s) H342_FILE_KEY. "
         f"Set them in Skills → Import → Skill setup (or PUT /api/skills/setup/{NAME}/<NAME>); the value is "
-        "stored encrypted and handed only to this skill's own commands.")
+        "stored encrypted and handed only to this skill's own commands and scripts.")
 
 
 @pytest.mark.parametrize("declared", [

@@ -15,7 +15,8 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 from agents.core.app_state import get_orch
-from agents.core.web_helpers import nocache_json
+from agents.core.security.store_seal import MaskedEdit, restore_edit
+from agents.core.web_helpers import nocache_json, shown_json
 
 from ._deps import admin_guard
 
@@ -78,7 +79,7 @@ async def hooks_list():
     from agents.core.hooks import store
 
     try:
-        return nocache_json(await asyncio.to_thread(_listing))
+        return shown_json(await asyncio.to_thread(_listing))      # H495
     except store.HookRefused as exc:
         return _refusal(exc)
 
@@ -108,12 +109,19 @@ async def hooks_define(body: HookBody):
             "set an admin token first: without one, any local program is trusted as the owner, "
             "so a hook could decide approval cards"))
     try:
-        result = await asyncio.to_thread(
-            store.request_define, orch, event=body.event, argv=list(body.argv), matcher=body.matcher,
-            guard=body.guard, timeout_s=body.timeout_s, name=body.name, replaces=body.replaces)
+        old = next((row for row in await asyncio.to_thread(store.all_hooks) if row["id"] == body.replaces), {})
+        argv, name = restore_edit((old.get("argv"), old.get("name")), (list(body.argv), body.name))
+    except MaskedEdit as exc:
+        return nocache_json({"error": "masked_edit", "detail": str(exc)}, status_code=422)
     except store.HookRefused as exc:
         return _refusal(exc)
-    return nocache_json({"ok": True, "status": "pending_approval", "task_id": result["pending"],
+    try:
+        result = await asyncio.to_thread(
+            store.request_define, orch, event=body.event, argv=argv, matcher=body.matcher,
+            guard=body.guard, timeout_s=body.timeout_s, name=name, replaces=body.replaces)
+    except store.HookRefused as exc:
+        return _refusal(exc)
+    return shown_json({"ok": True, "status": "pending_approval", "task_id": result["pending"],
                          "hook": result["hook"]}, status_code=202)
 
 
@@ -142,7 +150,7 @@ async def hooks_enable(hook_id: str = Path(pattern=HOOK_ID)):
         result = await asyncio.to_thread(store.request_enable, orch, hook_id)
     except store.HookRefused as exc:
         return _refusal(exc)
-    return nocache_json({"ok": True, "status": "pending_approval", "task_id": result["pending"],
+    return shown_json({"ok": True, "status": "pending_approval", "task_id": result["pending"],
                          "hook": result["hook"]}, status_code=202)
 
 

@@ -234,9 +234,10 @@ def test_cancelling_a_review_does_not_swallow_the_callers_own_cancellation(monke
 
 def test_user_turns_settle_the_review_before_the_turn_is_recorded():
     for method in (Orchestrator._handle_input, Orchestrator._handle_input_stream_prepared):
-        source = inspect.getsource(method)
-        settle = source.index("_settle_background_review(")
-        assert source.index("self._resolve_session(") < settle < source.index('add_turn(self.session_id, "user"')
+        assert "Orchestrator._preprocess_turn(self" in inspect.getsource(method)
+    source = inspect.getsource(Orchestrator._preprocess_turn)
+    settle = source.index("_settle_background_review(")
+    assert source.index("self._resolve_session(") < settle < source.index('add_turn(self.session_id, "user"')
 
 
 # ── usage attribution to the parent session ───────────────────────────────────
@@ -313,9 +314,9 @@ def test_the_session_ledger_sums_turns_and_reviews_and_is_bounded(monkeypatch):
 
 
 def test_the_turn_record_site_names_its_session_under_the_reviews_key():
-    source = inspect.getsource(Orchestrator._record_interactions)
-    assert 'purpose="turn"' in source
-    assert 'session_id=Orchestrator._review_key(getattr(self, "session_id", None))' in source
+    source = inspect.getsource(Orchestrator._answer_rows)       # H426: the turn's cost rows are made here
+    assert '"purpose": "turn"' in source
+    assert '"session_id": Orchestrator._review_key(getattr(self, "session_id", None))' in source
     assert Orchestrator._review_key(None) == Orchestrator._review_key("") == "default"
 
 

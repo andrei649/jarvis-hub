@@ -12,7 +12,7 @@ import time
 import uuid
 from dataclasses import dataclass
 
-from agents.core.env_config import env_flag, env_str
+from agents.core.env_config import env_flag, env_str, in_use, names_secret
 
 from .openai_image import IMAGE2_TIERS, SIZES
 
@@ -41,14 +41,54 @@ class CodexCredential:
         return result
 
 
+TOKEN_NAME = "NERVA_CODEX_IMAGE_OAUTH_TOKEN"  # nosec B105 - the name of a setting, not its value
+
+
 def configured_source():
-    """Explicit owner setting; no discovery of existing user credential files."""
-    if not env_flag("NERVA_CODEX_IMAGE_OAUTH_ENABLED"):
+    """Explicit owner setting; no discovery of existing user credential files.
+
+    A sign-in in the hub's environment needs the switch and the address next to it. One the
+    owner saved on the Integrations page (H158) is that decision itself: it needs neither,
+    unless the environment says otherwise (a switch set to off keeps it off)."""
+    from agents.core.integration_keys import placed_here
+
+    saved = placed_here(TOKEN_NAME)
+    if not env_flag("NERVA_CODEX_IMAGE_OAUTH_ENABLED") and (not saved or switched_off()):
         return None
     return {
-        "access_token": env_str("NERVA_CODEX_IMAGE_OAUTH_TOKEN", None),
-        "base_url": env_str("NERVA_CODEX_IMAGE_OAUTH_BASE_URL", None),
+        "access_token": env_str(TOKEN_NAME, None),
+        "base_url": env_str("NERVA_CODEX_IMAGE_OAUTH_BASE_URL", None) or (BASE_URL if saved else None),
     }
+
+
+def switched_off():
+    """Whether the hub's environment sets the switch, and to off."""
+    return bool(env_str("NERVA_CODEX_IMAGE_OAUTH_ENABLED", "").strip()) and not env_flag(
+        "NERVA_CODEX_IMAGE_OAUTH_ENABLED")
+
+
+def problem(token=None):
+    """Why the sign-in in effect (or *token*, about to be saved) cannot be used, or ""."""
+    if switched_off():
+        return "Codex images are switched off on the hub (NERVA_CODEX_IMAGE_OAUTH_ENABLED); change that there first"
+    if names_secret(token):                 # H272: judged by the sign-in it stands for
+        from ..secret_refs import problem as reference_problem
+
+        if why := reference_problem(TOKEN_NAME, token):
+            return why
+        token = in_use(TOKEN_NAME, token)
+    source = configured_source() if token is None else {
+        "access_token": token, "base_url": env_str("NERVA_CODEX_IMAGE_OAUTH_BASE_URL", None) or BASE_URL}
+    if source is None:
+        return "Codex images are not switched on: set NERVA_CODEX_IMAGE_OAUTH_ENABLED=true on the hub"
+    if source["base_url"] != BASE_URL:
+        return f"NERVA_CODEX_IMAGE_OAUTH_BASE_URL on the hub must be {BASE_URL}, or not set"
+    try:
+        resolve_credential(lambda: source)
+    except ValueError:
+        return ("this is not a Codex sign-in that still works: it is not whole, or it has run out. Run "
+                "`codex login`, then copy tokens.access_token from ~/.codex/auth.json")
+    return ""
 
 
 def resolve_credential(source=configured_source):

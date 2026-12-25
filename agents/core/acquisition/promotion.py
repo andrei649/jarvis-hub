@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -52,6 +53,19 @@ def is_acquired_tool(tool_rpc, name: str) -> bool:
     return isinstance(capability, str) and capability.startswith(ACQUIRED_CAPABILITY_PREFIX)
 
 
+def name_held_by_another_tool(tool_rpc, name: str) -> bool:
+    """H294: whether *name* is registered to something other than an acquired package: a
+    built-in, an extension's or an MCP server's tool. A package never takes such a name,
+    and taking a package away never takes that tool with it. The tool-search bridge names
+    belong to the model loop: the registry refuses them without ever holding them. A broker
+    without a registry can propose (nothing holds a name there) but not install."""
+    from agents.core.tool_search import BRIDGE_TOOL_NAMES
+
+    if name in BRIDGE_TOOL_NAMES:
+        return True
+    return tool_rpc is not None and tool_rpc.allows(name) and not is_acquired_tool(tool_rpc, name)
+
+
 class PromotionError(RuntimeError):
     pass
 
@@ -68,6 +82,11 @@ class PromotionInstallFailed(PromotionError):
     install's first durable write, onward — whatever raised: a journal that cannot
     commit, a package store that fails mid-install, a secret store, the marketplace or
     the tool registry (review round 3, item 1; round 4, item 2)."""
+
+
+class SigningKeyUnusable(PromotionError):
+    """The installed package cannot be checked with this hub's key. The text says why and names
+    folders of this computer: for the owner's routes only (H361)."""
 
 
 #: The two kernel kinds a skill's bytes cross: ``skill.install`` (a capability installed or
@@ -324,6 +343,11 @@ class PromotionStore(_EncryptedRows):
         with self._lock:
             return next((row for row in self._load() if row.proposal_id == proposal_id), None)
 
+    def list(self) -> list[PromotionProposal]:
+        """Every proposal, newest first."""
+        with self._lock:
+            return sorted(self._load(), key=lambda row: row.created_at, reverse=True)
+
     def discard(self, proposal_id: str) -> bool:
         """Drop a proposal nobody can approve any more (its card was superseded, rejected or
         expired). Only a pending or rejected row; an approved or installed one is history."""
@@ -463,6 +487,23 @@ class PromotionJournal(_EncryptedRows):
             return [row for row in self._load() if row.stage not in {"committed", "rolled_back"}]
 
 
+def _scored_files(package) -> list:
+    """The files of a generated package, as the package scan reads them (H332)."""
+    from agents.core.skills import package_scan
+
+    return package_scan.files_of({"main.py": str(package.code).encode("utf-8", "replace"),
+                                  "test_generated.py": str(package.test_code).encode("utf-8", "replace")})
+
+
+async def score_ahead(broker, package) -> None:
+    """Score a generated package off the event loop and keep the report, so the check inside
+    :meth:`PromotionBroker.propose`, which is not a coroutine, only looks it up (H332)."""
+    from agents.core.skills import package_scan
+
+    await asyncio.to_thread(package_scan.attested_scan, _scored_files(package),
+                            store=getattr(getattr(broker, "marketplace", None), "scans", None))
+
+
 class PromotionBroker:
     def __init__(
         self,
@@ -494,6 +535,7 @@ class PromotionBroker:
         self.kernel_gate = kernel_gate or (lambda _payload: "queue")
         self.failpoint = failpoint
         self._event_sink = event_sink
+        self._told_waiting: set[str] = set()
 
     def propose(self, artifact_id: str, *, contract, version: str = "0.1.0") -> PromotionProposal:
         self._require_enabled()
@@ -511,6 +553,7 @@ class PromotionBroker:
             raise PromotionError("verification receipt or package integrity is tampered")
         if not _version_bound(record.package, version):
             raise PromotionError("install version is not bound to the package")
+        self._require_free_name(record.package.name)
         payload = {
             "kind": "skill.install",
             "name": record.package.name,
@@ -520,10 +563,17 @@ class PromotionBroker:
             "package_hash": record.package.package_hash,
             "receipt_hash": receipt.receipt_hash,
         }
+        # H332 — the generated package is scored like any other, and the kernel sees the report.
+        from agents.core.skills import package_scan
+
+        scan = package_scan.attested_scan(_scored_files(record.package), store=getattr(self.marketplace, "scans", None))
+        payload["scan"] = scan.summary()
         try:
             decision = str(self.kernel_gate(payload)).lower()
         except Exception as exc:
             raise PromotionError("skill.install kernel gate failed") from exc
+        if scan.verdict == package_scan.DANGEROUS:
+            raise PromotionError("the package scan refused this package")
         if decision == "deny":
             raise PromotionError("skill.install denied by action kernel")
         # Even an accidental kernel GRANT cannot bypass this permanent approval floor.
@@ -549,7 +599,32 @@ class PromotionBroker:
             raise PromotionError("owner decision required")
         if approved and permanent is not True:
             raise PromotionError("permanent owner approval required")
-        return self.proposals.decide(proposal_id, approved=approved, actor="owner")
+        decided = self.proposals.decide(proposal_id, approved=approved, actor="owner")
+        if decided.status == "rejected":
+            self._release(decided, actor="owner")
+        return decided
+
+    def abandon(self, proposal_id: str) -> PromotionProposal | None:
+        """Close an undecided or approved proposal that can no longer be installed, so its gap
+        can be driven again (H353). An installed, rejected or failed one is history and stays."""
+        proposal = self.proposals.get(proposal_id)
+        if proposal is None or proposal.status not in {"pending", "approved"}:
+            return proposal
+        closed = self.proposals.mark_failed(proposal_id)
+        self._release(closed, actor="promotion-broker")
+        return closed
+
+    def _release(self, proposal: PromotionProposal, *, actor: str) -> None:
+        """The gap of a closed proposal is open again, and its package can never be installed."""
+        request = self.requests.get(proposal.request_id)
+        if request is not None and request.status == RequestStatus.APPROVAL_PENDING:
+            self.requests.transition(request.request_id, RequestStatus.BLOCKED, actor=actor)
+        try:
+            quarantine = self.quarantine.get_record(proposal.artifact_id)
+            if quarantine is not None and quarantine.status == "verified":
+                self.quarantine.transition(proposal.artifact_id, "rejected")
+        except QuarantineError:
+            logger.warning("the package of a closed proposal could not be marked rejected", exc_info=True)
 
     async def promote(self, proposal_id: str) -> dict:
         self._require_enabled()
@@ -584,6 +659,31 @@ class PromotionBroker:
             or not _version_bound(record.package, proposal.version)
         ):
             raise PromotionError("approval receipt recheck detected tamper")
+        self._require_free_name(record.package.name)
+        # H332 — scored again here, so a card from before the scan existed is covered, and the
+        # decision is kept with the signature the install makes. The kernel saw the proposal.
+        from agents.core.skills import package_scan
+
+        try:
+            admission = await asyncio.to_thread(
+                package_scan.admit, _scored_files(record.package), name=record.package.name, source="acquired",
+                trust=package_scan.OWNER_REVIEWED, crossed=True,
+                store=getattr(self.marketplace, "scans", None))
+        except package_scan.PackageRefused as exc:
+            raise PromotionError("the package scan refused this package") from exc
+        # The loop ran other work meanwhile: the switch and this very approval must still stand.
+        try:
+            self._require_enabled()
+            try:
+                current = self.proposals.get(proposal_id)
+            except PromotionError as exc:
+                raise PromotionStoreUnavailable(str(exc)) from exc
+            if current != proposal:
+                raise PromotionError("approved permanent proposal required")
+            self._require_free_name(record.package.name)
+        except PromotionError:
+            admission.close()
+            raise
 
         # Every check above declines before anything is written. From here on the
         # install has begun, so ANY error is the install breaking, never a refusal —
@@ -603,6 +703,7 @@ class PromotionBroker:
                 )
             except PackageStoreError as exc:
                 raise PromotionError(str(exc)) from exc
+            admission.placed("installed", signature=json.dumps(asdict(installed.signature), sort_keys=True))
             self.journal.advance(proposal_id, "installed")
             self.marketplace.index_acquired_package(installed.catalog_metadata())
             self._fail("installed")
@@ -621,6 +722,8 @@ class PromotionBroker:
             raise
         except Exception as exc:
             raise PromotionInstallFailed(str(exc)) from exc
+        finally:
+            admission.close()
         return {
             "status": "installed",
             "name": installed.name,
@@ -655,11 +758,27 @@ class PromotionBroker:
         restored = 0
         for record in self.packages.list_records():
             if record.status == "active" and self.packages.verify(record.name):
+                if name_held_by_another_tool(self.tool_rpc, record.name):
+                    logger.warning("acquired package %s is not offered: another tool has its name", record.name)
+                    continue
                 self._register(record.name)
                 restored += 1
         return restored
 
+    def key_trouble(self, name: str) -> str | None:
+        """Why this hub's key cannot check the installed package of this name, and the way back;
+        None when it can, or when there is none (H361). The registry is encrypted whole, so a
+        signature that does not hold means another or a missing key, not a changed manifest."""
+        from .first_key import key_lost, other_key
+
+        record, signing = self.packages.get(name), self.packages.signing
+        if record is None or signing.verify(record.manifest, record.signature):
+            return None
+        return key_lost(signing) or other_key(signing, self.packages.root)
+
     async def reconcile(self) -> dict[str, int]:
+        """Finish or take back what a crash left half installed. What was signed with a key that is
+        not there now keeps its open entry: the key may come back from a backup."""
         result = {"committed": 0, "rolled_back": 0}
         for entry in self.journal.open_entries():
             proposal = self.proposals.get(entry.proposal_id)
@@ -670,6 +789,7 @@ class PromotionBroker:
                 and record is not None
                 and self.packages.verify(entry.name)
                 and record.package_hash == entry.package_hash
+                and not name_held_by_another_tool(self.tool_rpc, entry.name)
             ):
                 self.marketplace.index_acquired_package(record.catalog_metadata())
                 self._register(entry.name)
@@ -678,9 +798,20 @@ class PromotionBroker:
                 self._finalize(proposal, request_id)
                 result["committed"] += 1
                 continue
-            if record is not None:
-                await self.tool_rpc.unregister_tool(entry.name, cancel_inflight=True)
+            # Only what this install left is taken away: the version that ran before it still
+            # runs, or runs again. One the owner had revoked does not (H353).
+            if record is not None and record.package_hash == entry.package_hash:
+                if trouble := self.key_trouble(entry.name):
+                    if entry.proposal_id not in self._told_waiting:       # this is asked at every look at the page
+                        self._told_waiting.add(entry.proposal_id)
+                        logger.warning("the interrupted install of %s waits: %s", entry.name, trouble)
+                    continue
+                await self._unregister(entry.name)
                 self.packages.uninstall(entry.name)
+                prior = self.packages.restore_previous(entry.name)
+                if prior is not None and not name_held_by_another_tool(self.tool_rpc, entry.name):
+                    self.marketplace.index_acquired_package(prior.catalog_metadata())
+                    self._register(entry.name)
             self._rollback_state(entry, proposal)
             self.journal.advance(entry.proposal_id, "rolled_back", reason="restart reconciliation")
             result["rolled_back"] += 1
@@ -691,7 +822,7 @@ class PromotionBroker:
         record = self.packages.get(name)
         if record is None:
             raise PromotionError("acquired package not found")
-        await self.tool_rpc.unregister_tool(name, cancel_inflight=True)
+        await self._unregister(name)
         self._emit_package("registry.unregistered", record, status="revoking")
         self.packages.revoke(name)
         self.marketplace.remove_acquired_package(name)
@@ -709,7 +840,14 @@ class PromotionBroker:
         current = self.packages.get(name)
         if current is None:
             raise PromotionError("acquired package not found")
-        await self.tool_rpc.unregister_tool(name, cancel_inflight=True)
+        if trouble := self.key_trouble(name):
+            # No earlier version could be checked either, and the rollback would remove this one.
+            raise SigningKeyUnusable(trouble)
+        earlier = self.packages.previous(name)
+        if earlier is not None and not self.packages.signing.verify(earlier.manifest, earlier.signature):
+            raise SigningKeyUnusable(f"the earlier version of {name} was signed with another key and cannot come "
+                                     "back, and nothing was changed; revoke stops the version that is installed now")
+        await self._unregister(name)
         self._emit_package("registry.unregistered", current, status="rolling_back")
         prior = self.packages.rollback(name)
         if prior is None:
@@ -725,6 +863,16 @@ class PromotionBroker:
         self._register(name)
         self._emit_package("rollback.completed", prior, status="restored")
         return {"status": "restored", "name": name, "version": prior.version}
+
+    def _require_free_name(self, name: str) -> None:
+        if name_held_by_another_tool(self.tool_rpc, name):
+            raise PromotionError(f"another tool is already named {name}")
+
+    async def _unregister(self, name: str) -> None:
+        """Take the package's own tool off the surface. A tool that merely has the same name
+        (a package installed before that was refused) stays."""
+        if not name_held_by_another_tool(self.tool_rpc, name):
+            await self.tool_rpc.unregister_tool(name, cancel_inflight=True)
 
     def _register(self, name: str) -> None:
         if self.tool_rpc.allows(name):
@@ -827,4 +975,5 @@ __all__ = [
     "PromotionProposal",
     "PromotionStore",
     "PromotionStoreUnavailable",
+    "SigningKeyUnusable",
 ]

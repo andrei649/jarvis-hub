@@ -22,6 +22,8 @@ from .env_config import env_flag, env_str
 from .http_client import PluginHTTPClient, PluginTimeouts
 from .image_generation_runtime import _task_binding
 from .kernel import Action, Verdict, kernel_enabled
+from .llm.key_pools import PoolKey
+from .llm.provider_routing import ProviderRoutingInvalid, image_provider_block
 from .media_backends import (
     codex_image,
     deepinfra_image,
@@ -320,13 +322,13 @@ class CloudImageRuntime:
         # switch those); without one, the module table is asked.
         self.gate = gate
         self.root = Path(root) if root is not None else data_root()
-        self.key = key or (lambda: env_str("OPENAI_API_KEY"))
+        self.key = key or PoolKey("openai-responses")
         self.fal_key = fal_key or (lambda: env_str("FAL_KEY"))
         self.codex_source = codex_source or codex_image.configured_source
-        self.openrouter_key = openrouter_key or (lambda: env_str("OPENROUTER_API_KEY"))
+        self.openrouter_key = openrouter_key or PoolKey("openrouter")
         self.krea_key = krea_key or (lambda: env_str("KREA_API_KEY"))
-        self.xai_key = xai_key or (lambda: env_str("XAI_API_KEY"))
-        self.deepinfra_key = deepinfra_key or (lambda: env_str("DEEPINFRA_API_KEY"))
+        self.xai_key = xai_key or PoolKey("xai")
+        self.deepinfra_key = deepinfra_key or PoolKey("deepinfra")
         self.poll_sleep = poll_sleep
         self.resolver, self.transport_factory = resolver, transport_factory
         self._claim = contextvars.ContextVar("cloud_image_claim", default=None)
@@ -336,10 +338,10 @@ class CloudImageRuntime:
         return _safe(self.root / "media" / "cloud-image")
 
     def _configuration(self, plugin=PLUGIN):
-        key = (codex_image.resolve_credential(self.codex_source) if plugin == CODEX_PLUGIN
-               else {FAL_PLUGIN: self.fal_key, OPENROUTER_PLUGIN: self.openrouter_key,
-                     KREA_PLUGIN: self.krea_key, XAI_PLUGIN: self.xai_key,
-                     DEEPINFRA_PLUGIN: self.deepinfra_key}.get(plugin, self.key)())
+        source = {FAL_PLUGIN: self.fal_key, OPENROUTER_PLUGIN: self.openrouter_key,
+                  KREA_PLUGIN: self.krea_key, XAI_PLUGIN: self.xai_key,
+                  DEEPINFRA_PLUGIN: self.deepinfra_key}.get(plugin, self.key)
+        key = codex_image.resolve_credential(self.codex_source) if plugin == CODEX_PLUGIN else source()
         if plugin != CODEX_PLUGIN and (not isinstance(key, str) or not key.strip()):
             raise _Declined("credential_not_configured", "cloud image credential unavailable")
         # Bind the sidecar publisher implementation before recording this configuration.
@@ -349,7 +351,7 @@ class CloudImageRuntime:
         version = _VERSIONS[plugin]
         code_digest = _CODE_DIGESTS[plugin]
         material = (key.access_token + "\0" + key.base_url + "\0" + key.account_id
-                    if plugin == CODEX_PLUGIN else key)
+                    if plugin == CODEX_PLUGIN else source.accounts() if isinstance(source, PoolKey) else key)
         digest = hashlib.sha256((version + code_digest + "\0" + material).encode()).hexdigest()
         name = {FAL_PLUGIN: "fal-configuration", CODEX_PLUGIN: "codex-configuration",
                 OPENROUTER_PLUGIN: "openrouter-configuration", KREA_PLUGIN: "krea-configuration",
@@ -539,6 +541,19 @@ class CloudImageRuntime:
             }, **extra_providers},
         }
 
+    def offer(self):
+        """H296 — the cloud providers a proposal may name now: ``{name: {"models", "references"}}``,
+        the default model first. DeepInfra is there without models until its catalog was read."""
+        found = {}
+        for name, row in self.status()["providers"].items():
+            if not row["configured"] and not row.get("catalog_refresh_available"):
+                continue
+            models = sorted(row["models"], key=lambda model, first=row["default_model"]: model != first)
+            caps = row["model_capabilities"].values()
+            found[name] = {"models": models,
+                           "references": max((c.get("max_reference_images") or 0 for c in caps), default=0)}
+        return found
+
     def _available(self, *, plugin=PLUGIN, probe_signing=True):
         from .plugin_gate import BUILTIN_PLUGINS
         from .system_profiles import heavy_features_enabled
@@ -589,6 +604,8 @@ class CloudImageRuntime:
             fields.add("enhance")
         if plugin == DEEPINFRA_PLUGIN and not refresh:
             fields.add("catalog_digest")
+        if plugin == OPENROUTER_PLUGIN:
+            fields.add("provider_routing")
         if (not isinstance(value, dict) or set(value) != fields
                 or payload["method"] != ("GET" if continuation or refresh else "POST")):
             raise ValueError("invalid cloud image request")
@@ -619,6 +636,13 @@ class CloudImageRuntime:
                 if clean.get("surface") == "images":
                     options["aspect_ratio_exact"] = clean.get("aspect_ratio")
                 valid_version = value["version"] == OPENROUTER_VERSION
+                # H583: the constraints the owner approved are the ones in force, or nothing is sent.
+                try:
+                    in_force = image_provider_block(clean.get("surface"))
+                except ProviderRoutingInvalid:
+                    raise _Declined("provider_routing_invalid", "OpenRouter routing settings unusable") from None
+                if value["provider_routing"] != in_force:
+                    raise _Declined("provider_routing_changed", "OpenRouter routing settings changed")
             elif enhancement:
                 normalized = krea_enhance._checked_body(body)
                 valid_version = value["version"] == KREA_VERSION
@@ -857,6 +881,8 @@ class CloudImageRuntime:
         }
         if plugin == DEEPINFRA_PLUGIN:
             payload["image"]["catalog_digest"] = self._catalog_digest(catalog)
+        if plugin == OPENROUTER_PLUGIN:
+            payload["image"]["provider_routing"] = image_provider_block(body["surface"])
         self.validate(payload)
         task_id = self.worker.govern_enqueue(
             agent=actor,
@@ -1153,7 +1179,9 @@ class CloudImageRuntime:
                 request = {} if catalog_refresh else {"json": deepinfra_image.wire_body(approved_body)}
                 headers = deepinfra_image.auth_headers(key)
             elif plugin == OPENROUTER_PLUGIN:
-                request = {"json": openrouter_image.wire_body(_provider_body(plugin, approved_body), image_inputs)}
+                request = {"json": openrouter_image.wire_body(
+                    _provider_body(plugin, approved_body), image_inputs,
+                    task.payload["image"]["provider_routing"])}
                 headers = openrouter_image.auth_headers(key)
             elif plugin == KREA_PLUGIN:
                 request = {"json": (krea_enhance.wire_body(approved_body) if "enhance" in task.payload["image"]

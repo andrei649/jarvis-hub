@@ -43,13 +43,13 @@ import re
 import shlex
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from agents.core.acp import sessions as acp_sessions
 from agents.core.app_state import get_orch
-from agents.core.routers._deps import admin_guard
+from agents.core.routers._deps import admin_guard, audit_door
 from agents.core.web_helpers import nocache_json
 
 logger = logging.getLogger("jarvis.acp")
@@ -199,11 +199,14 @@ def _opened(record, folder: Path, **extra):
                          "holder": record.holder, "lease_seconds": acp_sessions.LEASE_SECONDS, **extra})
 
 
-def _holder_refusal(session_id: str, holder: str | None):
-    """None when *holder* holds the live binding of *session_id*; else the refusal."""
+def _holder_refusal(session_id: str, holder: str | None, request: Request | None):
+    """None when *holder* holds the live binding of *session_id*; else the refusal, which is a
+    row in the audit (H512) when it came over HTTP."""
     if acp_sessions.get(session_id) is None:
         return None
     if not acp_sessions.holds(session_id, holder):
+        if request is not None:
+            audit_door(request, "editor", ok=False, supplied=bool(holder))
         return JSONResponse({"error": "not_holder"}, status_code=409)
     return None
 
@@ -304,13 +307,14 @@ async def acp_list_sessions(cwd: str | None = None, cursor: str | None = None):
 
 
 @router.post("/api/acp/sessions/{session_id}/lease", dependencies=[Depends(admin_guard)])
-async def acp_renew_session(session_id: str, holder: str | None = Header(None, alias="X-ACP-Holder")):
+async def acp_renew_session(session_id: str, holder: str | None = Header(None, alias="X-ACP-Holder"),
+                            request: Request = None):
     """`nerva acp` renews its sessions' lease while the editor is connected; a session
     whose lease runs out is reaped (its MCP servers removed) and refused from then on.
     Only the editor holding the binding renews it (``X-ACP-Holder``)."""
     if re.fullmatch(_SESSION_ID, session_id) is None:
         return JSONResponse({"error": "invalid session_id"}, status_code=400)
-    refused = _holder_refusal(session_id, holder)
+    refused = _holder_refusal(session_id, holder, request)
     if refused is not None:
         return refused
     if not acp_sessions.renew(session_id):
@@ -320,7 +324,8 @@ async def acp_renew_session(session_id: str, holder: str | None = Header(None, a
 
 @router.post("/api/acp/sessions/{session_id}/mcp", dependencies=[Depends(admin_guard)])
 async def acp_add_session_mcp(session_id: str, body: AcpMcpBody,
-                              holder: str | None = Header(None, alias="X-ACP-Holder")):
+                              holder: str | None = Header(None, alias="X-ACP-Holder"),
+                              request: Request = None):
     """Register an editor-supplied MCP server for this conversation only (H545), for the
     editor holding the binding (``X-ACP-Holder``)."""
     orch = get_orch()
@@ -331,7 +336,7 @@ async def acp_add_session_mcp(session_id: str, body: AcpMcpBody,
     record = acp_sessions.get(session_id)
     if record is None:
         return JSONResponse({"error": "session_not_found"}, status_code=404)
-    refused = _holder_refusal(session_id, holder)
+    refused = _holder_refusal(session_id, holder, request)
     if refused is not None:
         return refused
     from agents.core.routers.mcp import _managed_refusal, _safe_mode_refusal
@@ -388,7 +393,8 @@ async def acp_add_session_mcp(session_id: str, body: AcpMcpBody,
 
 
 @router.delete("/api/acp/sessions/{session_id}", dependencies=[Depends(admin_guard)])
-async def acp_close_session(session_id: str, holder: str | None = Header(None, alias="X-ACP-Holder")):
+async def acp_close_session(session_id: str, holder: str | None = Header(None, alias="X-ACP-Holder"),
+                            request: Request = None):
     """The editor closed the session: remove its MCP servers, forget its folder. Only the
     editor holding the binding closes it (``X-ACP-Holder``); a session no longer held is a
     no-op."""
@@ -397,7 +403,7 @@ async def acp_close_session(session_id: str, holder: str | None = Header(None, a
         return JSONResponse({"error": "not initialized"}, status_code=503)
     if re.fullmatch(_SESSION_ID, session_id) is None:
         return JSONResponse({"error": "invalid session_id"}, status_code=400)
-    refused = _holder_refusal(session_id, holder)
+    refused = _holder_refusal(session_id, holder, request)
     if refused is not None:
         return refused
     removed = await acp_sessions.close(session_id, getattr(orch, "mcp", None))

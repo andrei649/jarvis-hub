@@ -1,5 +1,6 @@
 """Fixed xAI Responses policy with bounded, invocation-owned encrypted replay."""
 import json
+import weakref
 from dataclasses import replace
 
 import httpx
@@ -35,6 +36,7 @@ from .responses import TIMEOUT, ResponsesBackend
 from .responses_dialect import (
     MAX_TEXT,
     ResponsesRefused,
+    cut_short,
     encoded,
     identifier,
     input_items,
@@ -48,6 +50,11 @@ GROK_LEVELS = XAI_PROFILE.reasoning_declarations
 
 class XAIBackend(ResponsesBackend):
     supports_provider_replay = True
+    #: What a Responses provider with encrypted reasoning differs in (``ramp_router``, H680).
+    provider = 'xai'
+    kind = 'xai-responses'
+    #: A reasoning item without its encrypted text is refused, or left out of what is sent back.
+    requires_ciphertext = True
     error = "[xAI Responses error: request could not be completed]"
 
     def _accept_completion(self):
@@ -55,14 +62,21 @@ class XAIBackend(ResponsesBackend):
         active_replay()
     endpoint = 'https://api.x.ai/v1/responses'
 
+    def _admits(self, profile, model):
+        return isinstance(model, str) and model in profile.fallback_models
+
     def __init__(self, api_key, *, reasoning_effort='', effort_declarations=None,
+                 auth_pool=None,
                  transport=None, profile=None, model=None):
         self.api_key = api_key
+        self.auth_pool = auth_pool
+        # H372 — which account answered each running tool loop (weak: ends with the loop).
+        self._accounts = weakref.WeakKeyDictionary()
         self.reasoning_effort = reasoning_effort
         self.profile = (profile if isinstance(profile, AdmittedProviderProfile) else
                         profile_with_declarations(
                             profile or XAI_PROFILE, effort_declarations, defaults=GROK_LEVELS))
-        require_profile_kind(self.profile, 'xai-responses', 'responses')
+        require_profile_kind(self.profile, self.kind, 'responses')
         from .providers.selected_runtime import current_construction
         selected = current_construction()
         if selected is None:
@@ -79,7 +93,7 @@ class XAIBackend(ResponsesBackend):
                 self.profile, api_key, model or self.profile.fallback_models[0],
                 timeout=TIMEOUT, inner=transport)
         else:
-            self.client = llm_async_client('xai', timeout=TIMEOUT, transport=transport,
+            self.client = llm_async_client(self.provider, timeout=TIMEOUT, transport=transport,
                                           follow_redirects=False, trust_env=False)
 
     def context_window(self, model):
@@ -90,7 +104,7 @@ class XAIBackend(ResponsesBackend):
         profile = profile or self.profile
         ensure_reasoning_active()
 
-        if not isinstance(model, str) or model not in profile.fallback_models:
+        if not self._admits(profile, model):
             raise ResponsesRefused()
         if isinstance(self.profile, AdmittedProviderProfile):
             plain_messages = [{key: value for key, value in message.items() if key != KEY}
@@ -99,7 +113,7 @@ class XAIBackend(ResponsesBackend):
             messages = [{**row, **({KEY: original[KEY]} if KEY in original else {})}
                         for row, original in zip(prepared, messages, strict=True)]
 
-        validate_history(messages, owner=self._replay_owner, provider='xai', model=model)
+        validate_history(messages, owner=self._replay_owner, provider=self.provider, model=model)
         plain = input_items(messages, allow_provider_replay=True)
         native, offset = [], 0
         for message in messages:
@@ -135,7 +149,7 @@ class XAIBackend(ResponsesBackend):
         return payload
 
     async def _prepared_payload(self, model, messages, max_tokens, temperature, tools=()):
-        if not isinstance(model, str) or model not in self.profile.fallback_models:
+        if not self._admits(self.profile, model):
             raise ResponsesRefused()
         plain = [{key: value for key, value in message.items() if key != KEY}
                  for message in messages]
@@ -152,6 +166,8 @@ class XAIBackend(ResponsesBackend):
         encoded(value)
         if not isinstance(value, dict) or not isinstance(value.get('output'), list):
             raise ResponsesRefused()
+        if (cut := cut_short(value)) is not None:
+            return cut
         rows = value['output']
         if len(rows) > 256:
             raise ResponsesRefused()
@@ -171,6 +187,8 @@ class XAIBackend(ResponsesBackend):
             kind = row.get('type')
             if kind == 'reasoning':
                 ciphertext = row.get('encrypted_content')
+                if ciphertext is None and not self.requires_ciphertext:
+                    continue
                 if (not isinstance(ciphertext, str) or not ciphertext
                         or len(ciphertext.encode('utf-8')) > MAX_TEXT):
                     # Never retain or expose provider plaintext reasoning.
@@ -200,20 +218,42 @@ class XAIBackend(ResponsesBackend):
                 raise ResponsesRefused()
         turn = parse_response({**value, 'output': ordinary})
         if turn.tool_calls:
-            envelope = ProviderReplay('xai', model, self._replay_owner,
+            envelope = ProviderReplay(self.provider, model, self._replay_owner,
                                       active_replay(required=True), current_session(),
                                       encoded(native), projection(turn.as_assistant_message()))
             turn = replace(turn, provider_replay=envelope)
         return turn
 
-    async def generate_tool_turn(self, model, messages, tools, max_tokens=1024, temperature=0.7):
+    async def generate_tool_turn(self, model, messages, tools, max_tokens=1024, temperature=0.7,
+                                 on_token=None):
         active_replay(required=True)
-        turn = await super().generate_tool_turn(model, messages, tools, max_tokens, temperature)
+        turn = await super().generate_tool_turn(model, messages, tools, max_tokens, temperature, on_token)
         ensure_reasoning_active()
         active_replay(required=True)
         if turn.provider_replay is not None:
             remember(turn.provider_replay)
         return turn
+
+    def _pooled(self, payload):
+        """As for every provider, except inside a tool loop: the encrypted reasoning it sends
+        back can be read only by the account that wrote it, so those rounds keep that key and
+        a refusal ends the turn. The next message starts on the next key."""
+        if self.auth_pool is None:
+            return None
+        from .key_pools import PoolAuth
+
+        life = active_replay()
+        sealed = any(row.get('type') == 'reasoning' for row in payload['input'])
+        accounts = self._accounts
+
+        class _Remembered(PoolAuth):
+            def auth_flow(self, request):
+                yield from super().auth_flow(request)
+                if life is not None:
+                    accounts[life] = self.lease
+
+        return _Remembered(self.auth_pool, self.provider, affinity=current_session(), pinned=sealed,
+                           lease=accounts.get(life) if sealed and life is not None else None)
 
     async def _request(self, payload, *, profile=None):
         active_replay()

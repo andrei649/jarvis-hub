@@ -248,7 +248,7 @@ const CATALOG = {
     { slug: 'agentmail', category: 'email', kind: 'instruction', installable: true,
       description: 'Give the agent its own inbox', required_env: ['AGENTMAIL_API_KEY'],
       unmapped_keys: ['metadata.hermes.homepage'], injection_flags: [], files: 6 },
-    { slug: 'comfyui', category: 'creative', kind: 'upstream_only', installable: false,
+    { slug: 'comfyui', category: 'creative', kind: 'upstream_only', installable: true, carries_code: true,
       description: 'Drive ComfyUI', code_files: ['scripts/run.py'], required_env: [], files: 9 },
   ],
 };
@@ -316,14 +316,87 @@ describe('SkillsImportPanel — the vendored Hermes catalog', () => {
     await waitFor(() => expect(screen.getByText(/replaced SKILL.md \(a copy was kept\)/)).toBeTruthy());
   });
 
-  it('shows a skill that carries code with its code files and no install button', async () => {
-    mockRoutes(() => null, { imported: [], hermes_catalog: CATALOG });
+  it('still offers the repair of an installed skill that was left out later, and no install', async () => {
+    const left = { ...CATALOG, skills: [{ ...CATALOG.skills[0], installed_commit: CATALOG.commit, installable: false,
+      decision: 'excluded', why: 'It opens this computer to the internet.' }] };
+    mockRoutes(() => null, { imported: [], hermes_catalog: left });
+    render(<SkillsImportPanel />);
+    await waitFor(() => expect(screen.getByText(/HERMES CATALOG · vendored/)).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('catalog kind'), { target: { value: 'excluded' } });
+    expect(btn('repair agentmail').disabled).toBe(false);
+    expect(screen.queryByRole('button', { name: 'install agentmail' })).toBeNull();
+  });
+
+  it('shows a skill that carries code, lets the owner read it, and says that it waits once installed', async () => {
+    const check = { verdict: 'caution', decision: 'queue', findings: [
+      { rule: 'x', category: 'y', severity: 'high', path: 'scripts/run.py', line: 7, message: 'starts another program' }] };
+    const fn = mockRoutes((u, method) => {
+      if (u === '/api/skills/taps/preview' && method === 'POST') {
+        return { status: 200, body: { tap: 'hermes-catalog', skill: 'comfyui', installable: true, carries_code: true, code_copied: true,
+          runs_in_container: ['scripts/run.py'], never_run: ['setup.sh'], package_check: check, scan: { complete: true, findings: 0 },
+          files: [{ path: 'scripts/run.py', size: 9, text: 'print(1)' }] } };
+      }
+      if (u === '/api/skills/catalog/install' && method === 'POST') {
+        return { status: 200, body: { ok: true, action: 'install', status: 'installed_review_required', skill: 'comfyui',
+          quarantined: true, changed: true, audited: true, scan: check } };
+      }
+      return null;
+    }, { imported: [], hermes_catalog: CATALOG });
     render(<SkillsImportPanel />);
     await waitFor(() => expect(screen.getByText(/HERMES CATALOG · vendored/)).toBeTruthy());
     fireEvent.change(screen.getByLabelText('catalog kind'), { target: { value: 'upstream_only' } });
     expect(screen.getByText('comfyui')).toBeTruthy();
     expect(screen.getByText(/code it carries: scripts\/run.py/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'install comfyui' })).toBeNull();
+    fireEvent.click(btn('read comfyui first'));
+    await waitFor(() => expect(screen.getByLabelText('text of scripts/run.py').textContent).toBe('print(1)'));
+    expect(bodyOf(posts(fn)[0])).toEqual({ tap: 'hermes-catalog', skill: 'comfyui' });
+    expect(screen.getByText(/It will be held for your review/)).toBeTruthy();
+    expect(screen.getByText(/only in its closed container/).textContent).toContain('scripts/run.py');
+    expect(screen.getByText(/Nerva never runs these/).textContent).toContain('setup.sh');
+    expect(screen.queryByText('carries code (not copied)')).toBeNull();
+    fireEvent.click(btn('install comfyui'));
+    await waitFor(() => expect(screen.getByText(/nothing of it runs until you read and approve its files/)).toBeTruthy());
+    expect(bodyOf(posts(fn)[1])).toEqual({ skill: 'comfyui', repair: false, force: false });
+    expect(screen.getAllByText(/starts another program/).length).toBe(2);
+  });
+
+  it('shows the line that refuses a dangerous package, and offers no install of one that is left out', async () => {
+    const left = { ...CATALOG.skills[1], slug: 'godmode', installable: false, decision: 'excluded', why: 'It gets around protections.' };
+    mockRoutes((u, method) => (u === '/api/skills/catalog/install' && method === 'POST'
+      ? { status: 403, body: { ok: false, reason: 'scan_dangerous', error: 'the package check refuses it',
+        scan: { verdict: 'dangerous', decision: 'block', findings: [
+          { rule: 'x', category: 'y', severity: 'critical', path: 'scripts/run.py', line: 3, message: 'runs what it downloads' }] } } }
+      : null), { imported: [], hermes_catalog: { ...CATALOG, skills: [...CATALOG.skills, left] } });
+    render(<SkillsImportPanel />);
+    await waitFor(() => expect(screen.getByText(/HERMES CATALOG · vendored/)).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('catalog kind'), { target: { value: 'upstream_only' } });
+    expect(screen.queryByText('godmode')).toBeNull();
+    fireEvent.click(btn('install comfyui'));
+    await waitFor(() => expect(screen.getByText(/runs what it downloads/)).toBeTruthy());
+    expect(screen.getByText(/It cannot be installed or approved/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('catalog kind'), { target: { value: 'excluded' } });
+    expect(screen.getByText('not offered: It gets around protections.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'install godmode' })).toBeNull();
+  });
+
+  it('says why a skill is recommended or not offered, and offers no install for the second', async () => {
+    const decided = { ...CATALOG, skills: [
+      { ...CATALOG.skills[0], slug: 'spike', decision: 'recommended', why: 'A way of working on code that any model can follow.' },
+      { ...CATALOG.skills[0], decision: 'available', why: 'Needs a program or an account of your own.' },
+      { ...CATALOG.skills[0], slug: 'pinggy-tunnel', decision: 'excluded', installable: false, why: 'It opens this computer to the internet.' },
+      CATALOG.skills[1]] };
+    mockRoutes(() => null, { imported: [], hermes_catalog: decided });
+    render(<SkillsImportPanel />);
+    await waitFor(() => expect(screen.getByText(/HERMES CATALOG · vendored/)).toBeTruthy());
+    const kinds = screen.getByLabelText('catalog kind');
+    expect(Array.from((kinds as HTMLSelectElement).options).map((o) => o.textContent))
+      .toEqual(['recommended (1)', 'text only (2)', 'carries code (1)', 'not offered (1)']);
+    fireEvent.change(kinds, { target: { value: 'recommended' } });
+    expect(screen.getByText('A way of working on code that any model can follow.')).toBeTruthy();
+    expect(btn('install spike').disabled).toBe(false);
+    fireEvent.change(kinds, { target: { value: 'excluded' } });
+    expect(screen.getByText('not offered: It opens this computer to the internet.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'install pinggy-tunnel' })).toBeNull();
   });
 
   it('imports through POST /skills/import with source hermes-catalog and no remote pin', async () => {
@@ -374,6 +447,55 @@ describe('SkillSetup — H342 declared variables, values never shown', () => {
     expect(put[1].headers['X-Admin-Token']).toBe('owner-token');
     expect(container.innerHTML).not.toContain(VALUE);
     expect(screen.getByLabelText('value for WEATHER_KEY').value).toBe('');
+  });
+});
+
+describe('SkillSetup — H342 a skill’s own scripts', () => {
+  const SETUP = { skill: 'letters', ready: true, missing: [], requirements: [] };
+  const REVISION = 'e'.repeat(64);
+  const scripts = (over = {}) => ({ skill: 'letters', ready: true, scripts: [{ script: 'scripts/count.py', bytes: 120 }],
+    values: ['LETTERS_KEY'], credential_files: ['account.json'], withheld: [{ name: 'LETTERS_NOTE', why: 'not_set', optional: true }],
+    revision: REVISION, reason: null, detail: null, approve_fingerprint: null, ...over });
+
+  it('says what a script is given and runs exactly what was shown', async () => {
+    const fn = mockRoutes((u, method) => {
+      if (u === '/api/skills/setup/letters') return { status: 200, body: SETUP };
+      if (u === '/api/skills/scripts/letters' && method === 'GET') return { status: 200, body: scripts() };
+      if (u === '/api/skills/scripts/letters/run' && method === 'POST') {
+        return { status: 200, body: { ok: false, script: 'scripts/count.py', exit_code: 3, timed_out: false, stdout: 'two letters', stderr: 'one lost' } };
+      }
+      return null;
+    });
+    localStorage.setItem('hud.admin_token', 'owner-token');
+    render(<SkillSetup skill="letters" />);
+    await waitFor(() => expect(screen.getByText('LETTERS_KEY, account.json')).toBeTruthy());
+    expect(screen.getByText('LETTERS_NOTE').parentElement?.textContent).toContain('is not given: not set');
+    fireEvent.change(screen.getByLabelText('script arguments, one per line'), { target: { value: '--since\nlast monday\n' } });
+    fireEvent.click(btn('run scripts/count.py'));
+    await waitFor(() => expect(screen.getByText('two letters')).toBeTruthy());
+    expect(bodyOf(posts(fn)[0])).toEqual({ script: 'scripts/count.py', args: ['--since', 'last monday'], revision: REVISION });
+    expect(screen.getByText('scripts/count.py ended with exit code 3')).toBeTruthy();
+    expect(screen.getByText('one lost')).toBeTruthy();
+  });
+
+  it('runs nothing while the files are not approved, and approves exactly the files it names', async () => {
+    let approved = false;
+    const fn = mockRoutes((u, method) => {
+      if (u === '/api/skills/setup/letters') return { status: 200, body: SETUP };
+      if (u === '/api/skills/scripts/letters' && method === 'GET') {
+        return { status: 200, body: approved ? scripts()
+          : scripts({ ready: false, revision: null, reason: 'not_approved', detail: 'the owner has not approved the files', approve_fingerprint: 'sha256:' + 'a'.repeat(64) }) };
+      }
+      if (u === '/api/skills/letters/approve' && method === 'POST') { approved = true; return { status: 200, body: { approved: true } }; }
+      return null;
+    });
+    localStorage.setItem('hud.admin_token', 'owner-token');
+    render(<SkillSetup skill="letters" />);
+    await waitFor(() => expect(screen.getByText('the owner has not approved the files')).toBeTruthy());
+    expect(btn('run scripts/count.py').disabled).toBe(true);
+    fireEvent.click(btn('approve this skill’s files as they are'));
+    await waitFor(() => expect(btn('run scripts/count.py').disabled).toBe(false));
+    expect(bodyOf(posts(fn)[0])).toEqual({ expected_fingerprint: 'sha256:' + 'a'.repeat(64) });
   });
 });
 

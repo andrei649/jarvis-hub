@@ -149,7 +149,7 @@ async def test_same_instance_channel_restart_reopens_route_without_losing_histor
     orch.channel_manager.stop_all = AsyncMock()
     orch.channel_manager.start_all = AsyncMock()
     orch._settings_watcher_loop = AsyncMock()
-    orch._autonomy = SimpleNamespace(wire=lambda: None, loop=AsyncMock())
+    orch._autonomy = SimpleNamespace(wire=lambda: None, loop=AsyncMock(), watch_boards=AsyncMock())
     orch._scheduler = SimpleNamespace(schedule_all=lambda: None)
     orch.oracle_bridge = None
     orch.components = SimpleNamespace(summary=lambda: {})

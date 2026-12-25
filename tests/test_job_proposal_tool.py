@@ -229,6 +229,6 @@ def test_schema_is_derived_from_the_live_blueprint_catalog():
     assert schema["properties"]["blueprint"]["enum"] == [item["id"] for item in catalog]
     assert set(schema["properties"]["params"]["properties"]) == {
         field["key"] for item in catalog for field in item["fields"]}
-    assert schema["properties"]["operation"]["enum"] == ["edit", "pause"]
+    assert schema["properties"]["operation"]["enum"] == ["edit", "pause", "resume", "remove", "run"]
     assert set(schema["properties"]["changes"]["properties"]) == {
         "name", "schedule_text", "message", "prompt"}

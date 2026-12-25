@@ -16,6 +16,7 @@ repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
 
+from agents.core import owner_clock
 from agents.core.autonomy.queue import TaskQueue, TaskStatus
 from agents.core.observability.north_star import _percentile, compute_north_star
 
@@ -49,11 +50,11 @@ def _backdate(queue: TaskQueue, tid: int, days: int) -> None:
 
 
 def _set_local_hour(queue: TaskQueue, tid: int, hour: int) -> None:
-    """Set a task's `updated_at` to today's *local* `hour:00`, stored as the UTC ISO
-    the queue uses. So `_local_hour()` recovers exactly `hour` regardless of the
+    """Set a task's `updated_at` to today's `hour:00` on the owner's clock (H284), stored as
+    the UTC ISO the queue uses. So `_local_hour()` recovers exactly `hour` regardless of the
     runner's timezone — the night-shift split stays deterministic in CI (UTC) and
     on a developer box alike."""
-    local_dt = datetime.now().astimezone().replace(hour=hour, minute=0, second=0, microsecond=0)
+    local_dt = owner_clock.at().replace(hour=hour, minute=0, second=0, microsecond=0)
     utc_iso = local_dt.astimezone(UTC).isoformat()
     queue._conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (utc_iso, tid))
     queue._conn.commit()
@@ -234,7 +235,7 @@ def test_proposal_funnel(q):
 
 def test_proposal_funnel_empty(q):
     f = compute_north_star(q, None, None, days=7)["proposal_funnel"]
-    assert f == {"proposed": 0, "surfaced": 0, "accepted": 0, "rejected": 0,
+    assert f == {"proposed": 0, "surfaced": 0, "accepted": 0, "rejected": 0, "guardian_denied": 0,
                  "pending": 0, "surface_rate": None, "accept_rate": None}
 
 

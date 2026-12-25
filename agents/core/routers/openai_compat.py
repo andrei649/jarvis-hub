@@ -7,14 +7,16 @@ Routes (all off until the owner turns ``openai_api.enabled`` on; each then deman
 - ``POST /v1/responses`` — the Responses API: stored responses, ``previous_response_id``
   chaining, named ``conversation``s, typed streaming events.
 - ``GET`` / ``DELETE /v1/responses/{response_id}`` — a stored response, for the key that made it.
-- ``GET /v1/models`` — ``nerva`` (Nerva itself) and ``nerva/<agent>`` for each Nerva agent.
+- ``GET /v1/models`` — ``nerva`` (Nerva itself), ``nerva/<agent>`` for each Nerva agent, and for an
+  owner key ``moa:<preset>`` for each of the owner's Mixture-of-Agents presets.
 
 What a request starts is an ordinary Nerva turn (``agents/core/openai_api/turn.py``): tools,
 memory, the Action Kernel and the approval queue apply as for any turn. A key the owner marked
 as the owner's speaks as the owner at the HUD; every other key speaks on the inbound
 ``openai_api`` channel, so its turns are untrusted and each mutating action waits for the
 owner's approval. Nothing here lends a provider credential or proxies a raw model (that is
-H376/H565/H584, excluded by design): the model name picks a Nerva agent, never a provider.
+H376/H565/H584, excluded by design): the model name picks a Nerva agent, or one of the presets the
+owner saved (an owner key only, under the owner's switch for cloud models in chat), never a provider.
 
 The credential is checked in the handler (``_admit``), not by a dependency: the hub's own
 user/admin tokens do not open this API and an API key opens nothing else. The route-auth
@@ -50,7 +52,7 @@ from agents.core.channels.outbound_stream import final_text
 from agents.core.openai_api import policy, protocol
 from agents.core.openai_api.protocol import ApiError
 from agents.core.openai_api.store import ApiKey, get_store
-from agents.core.openai_api.turn import NoModel, TurnBusy, TurnIncomplete, run_turn
+from agents.core.openai_api.turn import HubBusy, NoModel, TurnBusy, TurnIncomplete, run_turn
 
 logger = logging.getLogger("nerva.openai_api")
 
@@ -95,10 +97,11 @@ def _error(exc: ApiError, extra: dict | None = None) -> JSONResponse:
 
 def _audit(kind: str, *, owner: bool, reason: str, request: Request) -> None:
     try:
+        from agents.core.routers._deps import audit_client
         from agents.core.security.auth_audit import submit_auth_event
 
         submit_auth_event(kind, tier="admin" if owner else "user", reason=reason,
-                          client=request.client.host if request.client else "")
+                          client=audit_client(request))
     except Exception:  # noqa: BLE001 — the audit never decides the request
         logger.debug("openai_api: auth audit unavailable", exc_info=True)
 
@@ -170,9 +173,22 @@ def _orch():
     return orch
 
 
-def _agents(orch) -> list[str]:
+def _agents(orch, key: ApiKey) -> list[str]:
+    """The agents *key* may name: one turned off where its turns run is not served (H260)."""
+    from agents.core import agent_overrides
+    from agents.core.openai_api.turn import speaker_for
+
     agents = getattr(orch, "agents", None)
-    return sorted(str(name) for name in agents) if isinstance(agents, dict) else []
+    surface = speaker_for(key).channel
+    return (sorted(str(name) for name in agents if agent_overrides.is_on(orch, str(name), surface))
+            if isinstance(agents, dict) else [])
+
+
+async def _committees(key: ApiKey) -> list[str]:
+    """The Mixture-of-Agents presets *key* may name as a model (H375): the owner's, or none."""
+    from agents.core.llm.moa import list_presets
+
+    return [preset.model_id for preset in await asyncio.to_thread(list_presets)] if key.owner else []
 
 
 def _check_size(request: Request, text: str) -> None:
@@ -183,11 +199,14 @@ def _check_size(request: Request, text: str) -> None:
 
 
 def _turn_error(exc: Exception) -> ApiError:
+    if isinstance(exc, HubBusy):
+        return ApiError(429, "Nerva is already working on as many conversations as it may at once. "
+                        "Try again in a moment.", code="hub_busy", err_type="rate_limit_error")
     if isinstance(exc, TurnBusy):
         return ApiError(409, "Nerva is still answering the previous message in this conversation.",
                         code="conversation_busy")
     if isinstance(exc, NoModel):
-        return ApiError(503, "No language model is loaded in Nerva yet.", code="model_unavailable",
+        return ApiError(503, str(exc) or "No language model is loaded in Nerva yet.", code="model_unavailable",
                         err_type="server_error")
     return ApiError(502, "Nerva could not finish this turn.", code="agent_incomplete", err_type="server_error")
 
@@ -251,11 +270,11 @@ class _SlotStreamingResponse(StreamingResponse):
 @router.get("/v1/models")
 async def openai_models(request: Request):
     try:
-        await _admit(request)
+        key = await _admit(request)
         orch = _orch()
     except ApiError as exc:
         return _error(exc)
-    return JSONResponse(protocol.models_list(_agents(orch)), headers=_NO_STORE)
+    return JSONResponse(protocol.models_list(_agents(orch, key), await _committees(key)), headers=_NO_STORE)
 
 
 # ── /v1/chat/completions ─────────────────────────────────────────────────────
@@ -299,7 +318,7 @@ async def openai_chat_completions(request: Request):
         raw, body = await _read_json(request)
         orch = _orch()
         stream = protocol.stream_flag(body)
-        model, agent = protocol.resolve_model(body.get("model"), _agents(orch))
+        model, agent = protocol.resolve_model(body.get("model"), _agents(orch, key), await _committees(key))
         convo = protocol.chat_conversation(body)
         session_id = _chat_session(request, key, body, convo)
         store = get_store()
@@ -345,10 +364,10 @@ async def openai_chat_completions(request: Request):
         if started.claim is not None:
             async with started.claim.kept_alive():
                 outcome = await run_turn(orch, key, text, session_id=session_id, agent_override=agent,
-                                         known_session=known)
+                                         known_session=known, model=model)
         else:
             outcome = await run_turn(orch, key, text, session_id=session_id, agent_override=agent,
-                                     known_session=known)
+                                     known_session=known, model=model)
     except (TurnBusy, NoModel, TurnIncomplete) as exc:
         if started.claim is not None:
             started.claim.release()
@@ -416,7 +435,7 @@ async def _chat_stream(orch, key: ApiKey, slot: _Slot, text: str, *, session_id:
         try:
             outcome = await run_turn(orch, key, text, session_id=session_id, agent_override=agent,
                                      known_session=known, on_token=on_token,
-                                     on_tool=on_tool if tool_progress else None)
+                                     on_tool=on_tool if tool_progress else None, model=model)
         except (TurnBusy, NoModel, TurnIncomplete) as exc:
             await queue.put(("error", exc))
             return
@@ -481,7 +500,7 @@ async def openai_create_response(request: Request):
         _raw, body = await _read_json(request)
         orch = _orch()
         stream = protocol.stream_flag(body)
-        model, agent = protocol.resolve_model(body.get("model"), _agents(orch))
+        model, agent = protocol.resolve_model(body.get("model"), _agents(orch, key), await _committees(key))
         convo = protocol.responses_conversation(body)
         store = get_store()
         response_id = protocol.new_id("resp_")
@@ -526,7 +545,7 @@ async def openai_create_response(request: Request):
     created = int(time.time())
     try:
         outcome = await run_turn(orch, key, text, session_id=session_id, agent_override=agent,
-                                 known_session=known)
+                                 known_session=known, model=model)
     except (TurnBusy, NoModel, TurnIncomplete) as exc:
         return _error(_turn_error(exc), {"nerva": {"session_id": session_id,
                                                    "pending_approvals": getattr(exc, "approvals", [])}})
@@ -573,7 +592,7 @@ async def _responses_stream(orch, key: ApiKey, slot: _Slot, text: str, *, agent:
     async def runner() -> None:
         try:
             outcome = await run_turn(orch, key, text, session_id=session_id, agent_override=agent,
-                                     known_session=known, on_token=on_token)
+                                     known_session=known, on_token=on_token, model=context["model"])
         except (TurnBusy, NoModel, TurnIncomplete) as exc:
             await queue.put(("error", exc))
             return

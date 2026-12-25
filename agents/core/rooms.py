@@ -11,6 +11,15 @@ idempotent replica ingestion (refusing sequence gaps, epoch regressions, and
 log divergence), explicit-confirm replica promotion at ``epoch + 1`` with an
 ``authority_claimed`` lineage event, and cryptographic fencing demotion when a
 dead owner host comes back after a newer epoch has been claimed.
+
+H245 is how a copy is kept and handed on between two hubs (``room_follow``). A claim is kept with the
+room (:meth:`RoomStore.claim`), what a returning host had said and nobody had copied is set aside in
+a room of its own (:meth:`RoomStore.set_aside`), and a fenced room whose log holds the claim again is
+an ordinary copy (:meth:`RoomStore.rejoin`).
+
+D18 adds the tool calls a turn completed (:meth:`RoomStore.add_tool_result`): one bounded
+entry each, in the same log, so replicas carry them too. ``room_tool_log`` decides what an
+entry may say. They are never part of what the next agent is sent (:meth:`context_for`).
 """
 
 from __future__ import annotations
@@ -25,8 +34,9 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-from agents.core.env_config import env_str
-from agents.core.paths import data_path
+from agents.core.env_config import env_plain, env_str
+from agents.core.paths import data_path, profile_name
+from agents.core.secret_refs import reference_in_env
 
 from .config import ROOM_HISTORY_CAP as _HISTORY_CAP  # Q4: centralized limit
 from .persistence import JsonStore
@@ -35,6 +45,12 @@ DEFAULT_PATH = data_path("rooms.json")
 _MENTION = re.compile(r"@([A-Za-z0-9_\-]+)")
 _EVENT_LOG_CAP = max(int(_HISTORY_CAP) * 4, 500)
 _GENESIS_DIGEST = "genesis"
+NOTHING_SHARED = (0, _GENESIS_DIGEST)      # the cursor of an empty log
+_HOST_ID_CHARS = 80
+_TOOL_KIND = "tool_result"
+_LATEST = 1e12            # seconds; a time in a page beyond this is none
+_TOOL_LOG_CAP = 2000
+_TOOL_FIELD_CHARS = {"child": 80, "tool": 80, "outcome": 80, "summary": 400}
 
 
 class RoomAuthorityError(Exception):
@@ -48,17 +64,21 @@ class RoomAuthorityError(Exception):
 
 
 def _default_host_id() -> str:
-    for env_name in ("JARVIS_HOST_ID", "JARVIS_DEVICE_ID"):
-        val = env_str(env_name).strip()
-        if val:
-            return val[:80]
-    try:
-        host = socket.gethostname().strip()
-        if host:
-            return host[:80]
-    except OSError:
-        pass
-    return "local-hub"
+    """The name this hub owns rooms under: ``JARVIS_HOST_ID`` as it stands, else the machine,
+    with ``/<profile>`` for a named profile. Two profiles on one computer are two owners, so
+    the profile is never what the length limit cuts."""
+    named = env_str("JARVIS_HOST_ID").strip()
+    if named:
+        return named[:_HOST_ID_CHARS]
+    machine = env_str("JARVIS_DEVICE_ID").strip()
+    if not machine:
+        try:
+            machine = socket.gethostname().strip()
+        except OSError:
+            machine = ""
+    profile = profile_name()
+    suffix = f"/{profile}" if profile else ""
+    return (machine or "local-hub")[:_HOST_ID_CHARS - len(suffix)] + suffix
 
 
 def _compute_event_digest(room_id: str, entry: dict[str, Any]) -> str:
@@ -77,6 +97,76 @@ def _compute_event_digest(room_id: str, entry: dict[str, Any]) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def _plain_json(value: Any) -> bool:
+    """Whether *value* can be kept and hashed as it stands: finite numbers, and text that has a UTF-8 form."""
+    try:
+        json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, RecursionError):
+        return False
+    return True
+
+
+def _read_page(
+    room_id: str, page: Any
+) -> tuple[int, str, dict[str, Any], tuple[int, str], list[dict[str, Any]]]:
+    """``(epoch, holder, room_meta, (base_seq, base_digest), entries)`` of a replication page. Which claim a
+    page stands under is what decides whether it may be taken, so a page that does not say it, or not as a
+    number, is no page."""
+
+    def wrong(detail: str) -> RoomAuthorityError:
+        return RoomAuthorityError("invalid_page", status=400, detail=detail)
+
+    if not isinstance(page, dict):
+        raise wrong("page must be an object")
+    page_room = str(page.get("room_id") or room_id).strip()
+    if page_room != room_id:
+        raise RoomAuthorityError(
+            "room_mismatch",
+            status=400,
+            detail=f"page room_id {page_room!r} does not match target {room_id!r}",
+        )
+    epoch, host = page.get("authority_epoch"), page.get("authority_host")
+    if type(epoch) is not int or epoch < 1:
+        raise wrong("the page must state its authority_epoch, a whole number from 1 on")
+    if not isinstance(host, str) or not host.strip():
+        raise wrong("the page must name its authority_host, the hub that held the room")
+    base = page.get("base_seq", 0)
+    if type(base) is not int or base < 0 or not isinstance(page.get("base_digest", _GENESIS_DIGEST), str):
+        raise wrong("base_seq and base_digest must say after which entry the log begins")
+    entries = page.get("entries")
+    if entries is None:
+        entries = []
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        raise wrong("entries must be a list of objects")
+    meta = page.get("room_meta") if isinstance(page.get("room_meta"), dict) else {}
+    if any(not isinstance(meta.get(field) or "", str) for field in ("name", "description", "default_agent")):
+        raise wrong("the name, description and default_agent of the room must be text")
+    agents = meta.get("agents") or []
+    if not isinstance(agents, list) or not all(isinstance(agent, str) for agent in agents):
+        raise wrong("the agents of the room must be a list of names")
+    for moment in (meta.get("created_at"), *(entry.get("ts") for entry in entries)):
+        if type(moment or 0) not in (int, float) or abs(moment or 0) > _LATEST:
+            raise wrong("created_at and ts must be points in time")
+    if not _plain_json(page):
+        raise wrong("the page holds a number or text that cannot be stored")
+    return epoch, host.strip(), meta, (base, page.get("base_digest", _GENESIS_DIGEST)), entries
+
+
+def _tool_row(entry: dict[str, Any]) -> dict[str, Any]:
+    """The history row of a tool entry. Its fields travel as JSON in the entry's ``text``, so
+    the digest covers them and a hub that does not know the kind still verifies the log. A
+    page from another hub may hold anything there: it is cut, never trusted to be whole."""
+    try:
+        said = json.loads(entry["text"])
+    except (ValueError, RecursionError):
+        said = {}
+    said = said if isinstance(said, dict) else {}
+    child, tool, outcome, summary = (
+        str(said.get(field) or "")[:limit] for field, limit in _TOOL_FIELD_CHARS.items())
+    return {"role": "tool", "agent": entry["agent"], "child": child, "tool": tool, "outcome": outcome,
+            "text": summary, "ts": entry["ts"], "seq": entry["seq"], "epoch": entry["epoch"]}
+
+
 def _sign_fencing_payload(secret: str, payload: dict[str, Any]) -> str:
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hmac.new(secret.encode("utf-8"), canonical.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -91,9 +181,15 @@ class RoomStore(JsonStore):
         signing_secret: Optional[str] = None,
     ) -> None:
         self.host_id = (host_id or _default_host_id()).strip() or "local-hub"
-        env_secret = env_str("JARVIS_ROOM_FENCING_SECRET")
-        self._signing_secret = signing_secret if signing_secret is not None else env_secret
+        self._given_secret = signing_secret if signing_secret is not None else env_plain("JARVIS_ROOM_FENCING_SECRET")
         super().__init__(path)
+
+    @property
+    def _signing_secret(self) -> str:
+        """The key of the fencing proofs; one kept in the hub's store (H272) is read there."""
+        if not self._given_secret and reference_in_env("JARVIS_ROOM_FENCING_SECRET"):
+            return env_str("JARVIS_ROOM_FENCING_SECRET")
+        return self._given_secret
 
     def _serialize(self):
         return self._rooms
@@ -186,13 +282,38 @@ class RoomStore(JsonStore):
         }
         entry["digest"] = _compute_event_digest(str(room["id"]), entry)
         room["event_log"].append(entry)
-        if len(room["event_log"]) > _EVENT_LOG_CAP:
-            overflow = len(room["event_log"]) - _EVENT_LOG_CAP
-            dropped = room["event_log"][overflow - 1]
-            room["base_seq"] = int(dropped["seq"])
-            room["base_digest"] = str(dropped["digest"])
-            room["event_log"] = room["event_log"][overflow:]
+        self._trim(room)
         return dict(entry)
+
+    @staticmethod
+    def _trim(room: dict[str, Any]) -> None:
+        """What is said and what tools did are counted apart, so a turn with many tool calls
+        does not push the conversation out. The log is a chain: only its start can go."""
+        said = tools = 0
+        kept = []
+        for row in reversed(room["history"]):
+            if row.get("role") == "tool":
+                tools += 1
+                keep = tools <= _HISTORY_CAP
+            else:
+                said += 1
+                keep = said <= _HISTORY_CAP
+            if keep:
+                kept.append(row)
+        room["history"] = kept[::-1]
+        log = room["event_log"]
+        tools = sum(entry["kind"] == _TOOL_KIND for entry in log)
+        said, overflow = len(log) - tools, 0
+        while said > _EVENT_LOG_CAP or tools > _TOOL_LOG_CAP:
+            if log[overflow]["kind"] == _TOOL_KIND:
+                tools -= 1
+            else:
+                said -= 1
+            overflow += 1
+        if overflow:
+            room["base_seq"] = int(log[overflow - 1]["seq"])
+            room["base_digest"] = str(log[overflow - 1]["digest"])
+            room["event_log"] = log[overflow:]
 
     # ── CRUD ─────────────────────────────────────────────────────────────────
 
@@ -262,36 +383,45 @@ class RoomStore(JsonStore):
         out = {
             k: v
             for k, v in room.items()
-            if k not in {"history", "event_log", "base_seq", "base_digest"}
+            if k not in {"history", "event_log", "base_seq", "base_digest", "claim"}
         }
         out["last_seq"] = last_seq
         return out
 
     # ── messages ─────────────────────────────────────────────────────────────
 
+    def _require_authority(self, room_id: str, room: dict[str, Any]) -> None:
+        self._ensure_authority_fields(room_id, room)
+        auth_role = room.get("authority_role", "owner")
+        if auth_role == "fenced":
+            fenced = room.get("fenced_by") or {}
+            raise RoomAuthorityError(
+                "room_fenced",
+                status=409,
+                detail=(
+                    f"room {room_id} is fenced by epoch {fenced.get('epoch')} "
+                    f"({fenced.get('host', 'remote-host')})"
+                ),
+            )
+        if auth_role != "owner":
+            raise RoomAuthorityError(
+                "room_not_authority",
+                status=409,
+                detail=f"room {room_id} has role={auth_role}; promote replica before writing",
+            )
+
+    def require_authority(self, room_id: str) -> None:
+        """Raise when another hub holds the room, so nothing may be written in it here."""
+        with self._lock:
+            if (room := self._rooms.get(room_id)) is not None:
+                self._require_authority(room_id, room)
+
     def add_message(self, room_id: str, role: str, text: str, agent: str = "") -> Optional[dict]:
         with self._lock:
             room = self._rooms.get(room_id)
             if room is None:
                 return None
-            self._ensure_authority_fields(room_id, room)
-            auth_role = room.get("authority_role", "owner")
-            if auth_role == "fenced":
-                fenced = room.get("fenced_by") or {}
-                raise RoomAuthorityError(
-                    "room_fenced",
-                    status=409,
-                    detail=(
-                        f"room {room_id} is fenced by epoch {fenced.get('epoch')} "
-                        f"({fenced.get('host', 'remote-host')})"
-                    ),
-                )
-            if auth_role != "owner":
-                raise RoomAuthorityError(
-                    "room_not_authority",
-                    status=409,
-                    detail=f"room {room_id} has role={auth_role}; promote replica before writing",
-                )
+            self._require_authority(room_id, room)
             now = time.time()
             entry = self._append_log_entry(
                 room,
@@ -310,16 +440,38 @@ class RoomStore(JsonStore):
                 "epoch": entry["epoch"],
             }
             room["history"].append(msg)
-            room["history"] = room["history"][-_HISTORY_CAP:]
+            self._trim(room)
             self._save()
             return dict(msg)
 
+    def add_tool_result(self, room_id: str, *, agent: str, child: str, tool: str, outcome: str,
+                        summary: str) -> Optional[dict]:
+        """Record one tool call an agent, or the child it started, completed in this room.
+        The caller has already taken credentials and arguments out of *summary*."""
+        with self._lock:
+            room = self._rooms.get(room_id)
+            if room is None:
+                return None
+            self._require_authority(room_id, room)
+            said = {"child": child, "tool": tool, "outcome": outcome, "summary": summary}
+            entry = self._append_log_entry(
+                room, kind=_TOOL_KIND, role="tool", agent=agent,
+                text=json.dumps(said, sort_keys=True, ensure_ascii=False))
+            row = _tool_row(entry)
+            room["history"].append(row)
+            self._trim(room)
+            self._save()
+            return dict(row)
+
     def history(self, room_id: str, limit: int = 50) -> list[dict]:
+        """The last *limit* messages with the tool calls between them, which do not count."""
         with self._lock:
             room = self._rooms.get(room_id)
             if room is None:
                 return []
-            return list(room["history"])[-max(1, limit):]
+            rows = room["history"]
+            said = [at for at, row in enumerate(rows) if row.get("role") != "tool"]
+            return list(rows if len(said) <= limit else rows[said[-max(1, limit)]:])
 
     # ── H657 replication, promotion & fencing ────────────────────────────────
 
@@ -330,9 +482,9 @@ class RoomStore(JsonStore):
         after_seq: int = 0,
         limit: int = 100,
     ) -> Optional[dict[str, Any]]:
-        """Export a bounded verbatim page of hash-chained room log entries."""
+        """Export a bounded verbatim page of hash-chained room log entries; *limit* 0 is the whole log."""
         bounded_after = max(0, int(after_seq))
-        bounded_limit = max(1, min(int(limit), 500))
+        bounded_limit = max(1, min(int(limit), 500)) if limit else None
         with self._lock:
             room = self._rooms.get(room_id)
             if room is None:
@@ -356,6 +508,8 @@ class RoomStore(JsonStore):
                 "authority_epoch": int(room["authority_epoch"]),
                 "authority_host": str(room["authority_host"]),
                 "authority_role": str(room["authority_role"]),
+                "base_seq": int(room["base_seq"]),            # the last entry the log no longer holds
+                "base_digest": str(room["base_digest"]),
                 "after_seq": bounded_after,
                 "entries": entries,
                 "last_seq": last_seq,
@@ -385,165 +539,190 @@ class RoomStore(JsonStore):
                 "lineage": [dict(item) for item in room.get("lineage", [])],
             }
 
-    def replicate(self, room_id: str, page: dict[str, Any]) -> dict[str, Any]:
-        """Ingest a verbatim room log page onto a standby replica (idempotent, gap/epoch-safe)."""
-        if not isinstance(page, dict):
-            raise RoomAuthorityError("invalid_page", status=400, detail="page must be an object")
-        page_room = str(page.get("room_id") or room_id).strip()
-        if page_room != room_id:
-            raise RoomAuthorityError(
-                "room_mismatch",
-                status=400,
-                detail=f"page room_id {page_room!r} does not match target {room_id!r}",
-            )
-        raw_entries = page.get("entries")
-        if raw_entries is None:
-            raw_entries = []
-        if not isinstance(raw_entries, list):
-            raise RoomAuthorityError("invalid_page", status=400, detail="entries must be a list")
-
-        page_epoch = int(page.get("authority_epoch") or 0)
-        page_host = str(page.get("authority_host") or "").strip() or "remote-hub"
-        meta = page.get("room_meta") if isinstance(page.get("room_meta"), dict) else {}
-
+    def check_page(self, room_id: str, page: dict[str, Any], *, catch_up: bool = False) -> None:
+        """Raise what :meth:`replicate` would raise for *page* as things stand, and change nothing."""
+        asked = _read_page(room_id, page)
         with self._lock:
-            room = self._rooms.get(room_id)
-            created_replica = False
-            if room is None:
-                if page_epoch < 1 and not raw_entries:
-                    raise RoomAuthorityError(
-                        "epoch_regression",
-                        status=409,
-                        detail="initial replica page must declare authority_epoch >= 1",
-                    )
-                init_epoch = max(1, page_epoch or int(raw_entries[0].get("epoch", 1)))
-                now = float(meta.get("created_at") or time.time())
-                room = {
-                    "id": room_id,
-                    "name": str(meta.get("name") or room_id)[:120],
-                    "description": str(meta.get("description") or ""),
-                    "agents": list(meta.get("agents") or []),
-                    "default_agent": str(meta.get("default_agent") or "jarvis"),
-                    "history": [],
-                    "created_at": now,
-                    "authority_epoch": init_epoch,
-                    "authority_role": "replica",
-                    "authority_host": page_host,
-                    "fenced_by": None,
-                    "base_seq": 0,
-                    "base_digest": _GENESIS_DIGEST,
-                    "event_log": [],
-                    "lineage": [
-                        {
-                            "event": "replica_initialized",
-                            "epoch": init_epoch,
-                            "host": page_host,
-                            "seq": 0,
-                            "ts": time.time(),
-                        }
-                    ],
-                }
-                created_replica = True
-            else:
-                self._ensure_authority_fields(room_id, room)
+            self._plan_page(room_id, *asked, catch_up=catch_up)
 
-            current_epoch = int(room["authority_epoch"])
-            if page_epoch and page_epoch < current_epoch:
+    def _plan_page(
+        self, room_id: str, page_epoch: int, page_host: str, meta: dict[str, Any], base: tuple[int, str],
+        raw_entries: list[dict[str, Any]], *, catch_up: bool,
+    ) -> tuple[dict[str, Any], bool, bool, list[dict[str, Any]], int]:
+        """``(room, whether it is new here, whether its log begins anew, entries to add, entries already here)``, or a refusal.
+
+        A page is the word of whoever held the room at its epoch. It never moves the room off this hub
+        unless its epoch is newer, and at the copy's own epoch only the holder the copy knows is heard. A new
+        copy begins where the holder's log does (*base*). One that is there goes on from there only with
+        *catch_up*, and only when the holder no longer has what it misses."""
+        room = self._rooms.get(room_id)
+        created_replica = False
+        if room is None:
+            room = {
+                "id": room_id,
+                "name": str(meta.get("name") or room_id)[:120],
+                "description": str(meta.get("description") or ""),
+                "agents": list(meta.get("agents") or []),
+                "default_agent": str(meta.get("default_agent") or "jarvis"),
+                "history": [],
+                "created_at": float(meta.get("created_at") or time.time()),
+                "authority_epoch": page_epoch,
+                "authority_role": "replica",
+                "authority_host": page_host,
+                "fenced_by": None,
+                "base_seq": base[0],
+                "base_digest": base[1],
+                "event_log": [],
+                "lineage": [
+                    {
+                        "event": "replica_initialized",
+                        "epoch": page_epoch,
+                        "host": page_host,
+                        "seq": 0,
+                        "ts": time.time(),
+                    }
+                ],
+            }
+            created_replica = True
+        else:
+            self._ensure_authority_fields(room_id, room)
+
+        current_epoch = int(room["authority_epoch"])
+        if page_epoch < current_epoch:
+            raise RoomAuthorityError(
+                "epoch_regression",
+                status=409,
+                detail=f"page epoch {page_epoch} regresses below local epoch {current_epoch}",
+            )
+        if room["authority_role"] == "owner" and page_epoch == current_epoch:
+            raise RoomAuthorityError(
+                "room_is_owner",
+                status=409,
+                detail=(
+                    f"room {room_id} is owned locally at epoch {current_epoch}; "
+                    "cannot overwrite owner log without a higher epoch"
+                ),
+            )
+        if page_epoch == current_epoch and page_host != room["authority_host"]:
+            raise RoomAuthorityError(
+                "both_hold_it",
+                status=409,
+                detail=(
+                    f"the page says {page_host} holds the room at epoch {page_epoch}, and by this copy "
+                    f"{room['authority_host']} does; one more promotion decides"
+                ),
+            )
+
+        by_seq: dict[int, dict[str, Any]] = {int(e["seq"]): e for e in room["event_log"]}
+        last_seq, last_digest = self._tail_cursor(room)
+        # Entries never go back behind the last one here. The room's own epoch may be ahead of its log: a
+        # copy that hears of a claim, or starts late, still takes what was said before that claim.
+        highest_seen_epoch = int(room["event_log"][-1]["epoch"]) if room["event_log"] else 0
+        staged: list[dict[str, Any]] = []
+        skipped = 0
+        anew = catch_up and base[0] > last_seq and self._holds_nothing_else(room)
+        if anew:
+            by_seq, (last_seq, last_digest) = {}, base
+
+        for raw in raw_entries:
+            try:
+                seq = int(raw["seq"])
+                entry_epoch = int(raw["epoch"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise RoomAuthorityError(
+                    "invalid_page", status=400, detail="entry missing integer seq/epoch"
+                ) from exc
+            if seq < 1:
+                raise RoomAuthorityError("sequence_gap", status=409, detail="seq must be >= 1")
+            if entry_epoch < highest_seen_epoch and seq > last_seq:
                 raise RoomAuthorityError(
                     "epoch_regression",
                     status=409,
-                    detail=f"page epoch {page_epoch} regresses below local epoch {current_epoch}",
+                    detail=f"entry seq={seq} epoch={entry_epoch} < current epoch={highest_seen_epoch}",
                 )
-            if room["authority_role"] == "owner" and page_epoch <= current_epoch and raw_entries:
+            if entry_epoch > page_epoch:
                 raise RoomAuthorityError(
-                    "room_is_owner",
+                    "invalid_page",
+                    status=400,
+                    detail=f"entry seq={seq} epoch={entry_epoch} is newer than the page's own epoch {page_epoch}",
+                )
+            expected_digest = _compute_event_digest(room_id, raw)
+            provided_digest = str(raw.get("digest") or "")
+            if not provided_digest or not hmac.compare_digest(expected_digest, provided_digest):
+                raise RoomAuthorityError(
+                    "log_divergence",
                     status=409,
-                    detail=(
-                        f"room {room_id} is owned locally at epoch {current_epoch}; "
-                        "cannot overwrite owner log without a higher epoch"
-                    ),
+                    detail=f"entry seq={seq} failed digest verification",
                 )
 
-            by_seq: dict[int, dict[str, Any]] = {int(e["seq"]): e for e in room["event_log"]}
-            last_seq, last_digest = self._tail_cursor(room)
-            highest_seen_epoch = current_epoch
-            staged: list[dict[str, Any]] = []
-            skipped = 0
-
-            for raw in raw_entries:
-                if not isinstance(raw, dict):
-                    raise RoomAuthorityError("invalid_page", status=400, detail="entry must be an object")
-                try:
-                    seq = int(raw["seq"])
-                    entry_epoch = int(raw["epoch"])
-                except (KeyError, TypeError, ValueError) as exc:
-                    raise RoomAuthorityError(
-                        "invalid_page", status=400, detail="entry missing integer seq/epoch"
-                    ) from exc
-                if seq < 1:
-                    raise RoomAuthorityError("sequence_gap", status=409, detail="seq must be >= 1")
-                if entry_epoch < highest_seen_epoch:
-                    raise RoomAuthorityError(
-                        "epoch_regression",
-                        status=409,
-                        detail=f"entry seq={seq} epoch={entry_epoch} < current epoch={highest_seen_epoch}",
-                    )
-                expected_digest = _compute_event_digest(room_id, raw)
-                provided_digest = str(raw.get("digest") or "")
-                if not provided_digest or not hmac.compare_digest(expected_digest, provided_digest):
+            if seq <= last_seq:
+                existing = by_seq.get(seq)
+                if existing is not None and not hmac.compare_digest(
+                    str(existing["digest"]), provided_digest
+                ):
                     raise RoomAuthorityError(
                         "log_divergence",
                         status=409,
-                        detail=f"entry seq={seq} failed digest verification",
+                        detail=f"digest mismatch at already-replicated seq={seq}",
                     )
+                skipped += 1
+                continue
 
-                if seq <= last_seq:
-                    existing = by_seq.get(seq)
-                    if existing is not None and not hmac.compare_digest(
-                        str(existing["digest"]), provided_digest
-                    ):
-                        raise RoomAuthorityError(
-                            "log_divergence",
-                            status=409,
-                            detail=f"digest mismatch at already-replicated seq={seq}",
-                        )
-                    skipped += 1
-                    continue
+            if seq != last_seq + 1:
+                raise RoomAuthorityError(
+                    "sequence_gap",
+                    status=409,
+                    detail=f"expected seq={last_seq + 1}, received seq={seq}",
+                )
+            if str(raw.get("prev_digest") or "") != last_digest:
+                raise RoomAuthorityError(
+                    "log_divergence",
+                    status=409,
+                    detail=f"prev_digest mismatch at seq={seq}",
+                )
 
-                if seq != last_seq + 1:
-                    raise RoomAuthorityError(
-                        "sequence_gap",
-                        status=409,
-                        detail=f"expected seq={last_seq + 1}, received seq={seq}",
-                    )
-                if str(raw.get("prev_digest") or "") != last_digest:
-                    raise RoomAuthorityError(
-                        "log_divergence",
-                        status=409,
-                        detail=f"prev_digest mismatch at seq={seq}",
-                    )
+            clean_entry = {
+                "seq": seq,
+                "epoch": entry_epoch,
+                "host": str(raw.get("host") or page_host),
+                "kind": str(raw.get("kind") or "message"),
+                "role": str(raw.get("role") or "user"),
+                "agent": str(raw.get("agent") or ""),
+                "text": str(raw.get("text") or ""),
+                "ts": float(raw.get("ts") or time.time()),
+                "prev_digest": last_digest,
+                "digest": provided_digest,
+            }
+            staged.append(clean_entry)
+            by_seq[seq] = clean_entry
+            last_seq = seq
+            last_digest = provided_digest
+            highest_seen_epoch = max(highest_seen_epoch, entry_epoch)
+        return room, created_replica, anew, staged, skipped
 
-                clean_entry = {
-                    "seq": seq,
-                    "epoch": entry_epoch,
-                    "host": str(raw.get("host") or page_host),
-                    "kind": str(raw.get("kind") or "message"),
-                    "role": str(raw.get("role") or "user"),
-                    "agent": str(raw.get("agent") or ""),
-                    "text": str(raw.get("text") or ""),
-                    "ts": float(raw.get("ts") or time.time()),
-                    "prev_digest": last_digest,
-                    "digest": provided_digest,
-                }
-                staged.append(clean_entry)
-                by_seq[seq] = clean_entry
-                last_seq = seq
-                last_digest = provided_digest
-                highest_seen_epoch = max(highest_seen_epoch, entry_epoch)
+    @staticmethod
+    def _holds_nothing_else(room: dict[str, Any]) -> bool:
+        """A copy, or a fenced room whose own later entries were set aside: all of its log is the holder's too."""
+        if room["authority_role"] == "replica" or not room["event_log"]:
+            return room["authority_role"] != "owner"
+        fence, (seq, digest) = room.get("fenced_by") or {}, RoomStore._tail_cursor(room)
+        return room["authority_role"] == "fenced" and (seq + 1, digest) == (fence.get("seq"), fence.get("prev_digest"))
 
+    def replicate(self, room_id: str, page: dict[str, Any], *, catch_up: bool = False) -> dict[str, Any]:
+        """Ingest a verbatim room log page onto a standby replica (idempotent, gap/epoch-safe). With *catch_up*
+        a copy that missed more than the holder's log still has begins its own log anew where that one does,
+        as it would have trimmed it itself; without it that is a ``sequence_gap``."""
+        page_epoch, page_host, meta, base, raw_entries = _read_page(room_id, page)
+        with self._lock:
+            room, created_replica, anew, staged, skipped = self._plan_page(
+                room_id, page_epoch, page_host, meta, base, raw_entries, catch_up=catch_up)
+            current_epoch = int(room["authority_epoch"])
             # Commit atomically now that the entire page validated cleanly.
             if created_replica:
                 self._rooms[room_id] = room
+            if anew and staged:
+                room["event_log"], (room["base_seq"], room["base_digest"]) = [], base
+                room["authority_role"], room["fenced_by"] = "replica", None
             for entry in staged:
                 room["event_log"].append(entry)
                 if entry["kind"] == "message":
@@ -557,6 +736,8 @@ class RoomStore(JsonStore):
                             "epoch": entry["epoch"],
                         }
                     )
+                elif entry["kind"] == _TOOL_KIND:
+                    room["history"].append(_tool_row(entry))
                 elif entry["kind"] == "authority_claimed":
                     room["lineage"].append(
                         {
@@ -569,16 +750,10 @@ class RoomStore(JsonStore):
                             "ts": entry["ts"],
                         }
                     )
-            if len(room["history"]) > _HISTORY_CAP:
-                room["history"] = room["history"][-_HISTORY_CAP:]
-            if len(room["event_log"]) > _EVENT_LOG_CAP:
-                overflow = len(room["event_log"]) - _EVENT_LOG_CAP
-                dropped = room["event_log"][overflow - 1]
-                room["base_seq"] = int(dropped["seq"])
-                room["base_digest"] = str(dropped["digest"])
-                room["event_log"] = room["event_log"][overflow:]
+            self._trim(room)
 
-            target_epoch = max(highest_seen_epoch, page_epoch or highest_seen_epoch)
+            last_seq, last_digest = self._tail_cursor(room)
+            target_epoch = max(current_epoch, page_epoch)
             if target_epoch > current_epoch and room["authority_role"] == "owner":
                 # A returning host ingesting a newer-epoch page transitions out of owner.
                 room["authority_role"] = "fenced"
@@ -590,6 +765,9 @@ class RoomStore(JsonStore):
                 }
             elif room["authority_role"] != "fenced":
                 room["authority_role"] = "replica"
+            for field in ("name", "description", "agents", "default_agent"):      # H245: a room can be renamed
+                if isinstance(meta.get(field), type(room[field])):
+                    room[field] = meta[field][:120] if field == "name" else meta[field]
             room["authority_epoch"] = target_epoch
             room["authority_host"] = page_host
             self._save()
@@ -613,8 +791,10 @@ class RoomStore(JsonStore):
         confirm: bool = False,
         new_host: Optional[str] = None,
         reason: str = "",
+        expected_epoch: Optional[int] = None,
     ) -> Optional[dict[str, Any]]:
-        """Promote this surviving host to room authority at ``epoch + 1`` (explicit confirm)."""
+        """Promote this surviving host to room authority at ``epoch + 1`` (explicit confirm). With
+        *expected_epoch* the claim is refused when the room has moved on since it was looked at."""
         if not confirm:
             raise RoomAuthorityError(
                 "confirm_required",
@@ -628,6 +808,12 @@ class RoomStore(JsonStore):
             self._ensure_authority_fields(room_id, room)
             prev_epoch = int(room["authority_epoch"])
             prev_host = str(room["authority_host"])
+            if expected_epoch is not None and expected_epoch != prev_epoch:
+                raise RoomAuthorityError(
+                    "stale_epoch",
+                    status=409,
+                    detail=f"the room is at epoch {prev_epoch} ({prev_host}) by now, not {expected_epoch}; look again",
+                )
             new_epoch = prev_epoch + 1
             claimed_by = (new_host or self.host_id).strip() or self.host_id
             now = time.time()
@@ -679,6 +865,7 @@ class RoomStore(JsonStore):
                     self._signing_secret, proof_payload
                 )
 
+            room["claim"] = fencing_proof
             self._save()
             return {
                 "ok": True,
@@ -691,10 +878,20 @@ class RoomStore(JsonStore):
                 "fencing_proof": fencing_proof,
             }
 
-    def demote(self, room_id: str, *, proof: dict[str, Any]) -> Optional[dict[str, Any]]:
-        """Fence and demote this host upon cryptographic/lineage proof of a newer epoch."""
-        if not isinstance(proof, dict):
-            raise RoomAuthorityError("invalid_proof", status=400, detail="proof must be an object")
+    def claim(self, room_id: str) -> Optional[dict[str, Any]]:
+        """The proof of this host's own claim on the room, for the host it took it over from."""
+        with self._lock:
+            room = self._rooms.get(room_id) or {}
+            proof = room.get("claim")
+            current = (isinstance(proof, dict) and room.get("authority_role") == "owner"
+                       and proof.get("epoch") == room.get("authority_epoch"))
+            return dict(proof) if current else None
+
+    def demote(self, room_id: str, *, proof: dict[str, Any], vouched: bool = False) -> Optional[dict[str, Any]]:
+        """Fence and demote this host upon cryptographic/lineage proof of a newer epoch. *vouched*: the proof
+        came over the signed channel of a hub that may claim this room, so it needs no shared secret."""
+        if not isinstance(proof, dict) or not _plain_json(proof):
+            raise RoomAuthorityError("invalid_proof", status=400, detail="proof must be an object of plain values")
         if str(proof.get("room_id") or "") != room_id:
             raise RoomAuthorityError(
                 "invalid_proof",
@@ -712,9 +909,11 @@ class RoomStore(JsonStore):
             proof_epoch = int(proof["epoch"])
             event_epoch = int(lineage_event["epoch"])
             event_seq = int(lineage_event["seq"])
-        except (KeyError, TypeError, ValueError) as exc:
+            prev_epoch = int(proof.get("prev_epoch", 0))
+            claimed_at = float(proof.get("ts", lineage_event.get("ts", 0.0)))
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
             raise RoomAuthorityError(
-                "invalid_proof", status=400, detail="proof missing integer epoch/seq"
+                "invalid_proof", status=400, detail="proof missing a numeric epoch/seq/prev_epoch/ts"
             ) from exc
 
         claimed_by = str(proof.get("claimed_by") or lineage_event.get("host") or "").strip()
@@ -738,16 +937,16 @@ class RoomStore(JsonStore):
                 detail="lineage_event digest verification failed",
             )
 
-        if self._signing_secret:
+        if self._signing_secret and not vouched:
             sig = str(proof.get("signature") or "")
             proof_payload = {
                 "room_id": room_id,
                 "epoch": proof_epoch,
-                "prev_epoch": int(proof.get("prev_epoch", 0)),
+                "prev_epoch": prev_epoch,
                 "claimed_by": claimed_by,
                 "seq": event_seq,
                 "digest": provided_digest,
-                "ts": float(proof.get("ts", lineage_event.get("ts", 0.0))),
+                "ts": claimed_at,
             }
             expected_sig = _sign_fencing_payload(self._signing_secret, proof_payload)
             if not sig or not hmac.compare_digest(expected_sig, sig):
@@ -778,6 +977,7 @@ class RoomStore(JsonStore):
                 "host": claimed_by,
                 "epoch": proof_epoch,
                 "seq": event_seq,
+                "prev_digest": str(lineage_event.get("prev_digest") or ""),
                 "proof_digest": provided_digest,
                 "at": now,
             }
@@ -802,6 +1002,85 @@ class RoomStore(JsonStore):
                 "authority_host": claimed_by,
                 "fenced_by": dict(room["fenced_by"]),
             }
+
+    def set_aside(self, room_id: str, *, shared: Optional[tuple[int, str]] = None) -> Optional[dict[str, Any]]:
+        """What this fenced host wrote after the last entry the new holder had, moved into a room of its own.
+
+        The new holder went on from the entry its claim is chained to. Whatever stands after that here is
+        in no other hub, and in the way of the entries that follow the claim. ``None`` when there is nothing.
+        When both hosts had gone on, the claim is chained to an entry only the other has: *shared* then names
+        the last one both have, ``(seq, digest)``. That is :data:`NOTHING_SHARED` when the two logs have no entry
+        in common any more: then all that is here goes there, and the copy starts from nothing."""
+        with self._lock:
+            room = self._rooms.get(room_id)
+            if room is None or room.get("authority_role") != "fenced":
+                return None
+            fence = room.get("fenced_by") or {}
+            at, chained = int(fence.get("seq") or 0), str(fence.get("prev_digest") or "")
+            if shared is not None:
+                at, chained = shared[0] + 1, shared[1]
+            log = room["event_log"]
+            tail = [entry for entry in log if int(entry["seq"]) >= at]
+            if not at or not tail or str(tail[0]["digest"]) == str(fence.get("proof_digest") or ""):
+                return None
+            before = [entry for entry in log if int(entry["seq"]) < at]
+            anew = shared == NOTHING_SHARED
+            last = str(before[-1]["digest"]) if before else str(NOTHING_SHARED[1] if anew else room["base_digest"])
+            if not chained or not hmac.compare_digest(last, chained):
+                raise RoomAuthorityError("log_divergence", status=409,
+                                         detail=f"this hub's log is not the one the claim at seq {at} went on from")
+            words = {"message", _TOOL_KIND}
+            aside, placed = None, {}
+            if any(entry["kind"] in words for entry in tail):
+                now, host = time.time(), str(fence.get("host") or "another hub")
+                rid = uuid.uuid4().hex[:12]
+                aside = {
+                    "id": rid, "name": f"{room['name']} (only here)"[:120],
+                    "description": f"What this hub {'' if anew else 'alone '}had of the room “{room['name']}” when {host} took it over",
+                    "agents": list(room["agents"]), "default_agent": room["default_agent"], "history": [],
+                    "created_at": now, "authority_epoch": 1, "authority_role": "owner", "authority_host": self.host_id,
+                    "fenced_by": None, "base_seq": 0, "base_digest": _GENESIS_DIGEST, "event_log": [],
+                    "lineage": [{"event": "set_aside", "epoch": 1, "host": self.host_id, "seq": 0, "ts": now, "from": room_id}],
+                }
+                self._rooms[rid] = aside
+                for entry in tail:
+                    if entry["kind"] in words:
+                        placed[int(entry["seq"])] = self._append_log_entry(
+                            aside, kind=entry["kind"], role=entry["role"], agent=entry["agent"],
+                            text=entry["text"], ts=entry["ts"])["seq"]
+                aside["history"] = [{**row, "epoch": 1, "seq": placed[int(row["seq"])]} for row in room["history"]
+                                    if int(row.get("seq") or 0) in placed]
+            room["event_log"] = before
+            if anew:
+                room["base_seq"], room["base_digest"] = NOTHING_SHARED
+            room["history"] = [row for row in room["history"] if int(row.get("seq") or 0) < at]
+            self._save()
+            return {"room_id": aside["id"], "name": aside["name"], "entries": len(placed)} if aside else None
+
+    def rejoin(self, room_id: str) -> bool:
+        """A fenced room whose log holds the claim that fenced it is an ordinary copy again."""
+        with self._lock:
+            room = self._rooms.get(room_id)
+            fence = (room or {}).get("fenced_by") or {}
+            if room is None or room.get("authority_role") != "fenced" or not any(
+                    int(entry["seq"]) == int(fence.get("seq") or 0) and entry["digest"] == fence.get("proof_digest")
+                    for entry in room["event_log"]):
+                return False
+            room["authority_role"], room["fenced_by"] = "replica", None
+            self._save()
+            return True
+
+    def rename(self, room_id: str, *, name: str, description: Optional[str] = None) -> Optional[dict[str, Any]]:
+        with self._lock:
+            room = self._rooms.get(room_id)
+            if room is None:
+                return None
+            self._require_authority(room_id, room)
+            room["name"] = name
+            if description is not None:
+                room["description"] = description
+            self._save()
+            return self._public(room)
 
     # ── routing helpers ──────────────────────────────────────────────────────
 

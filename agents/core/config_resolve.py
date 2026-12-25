@@ -24,14 +24,15 @@ from pathlib import Path
 from typing import Any
 
 MASK = "••••••"
-AGENT_FIELDS = ("model", "status", "tier", "llm_policy", "channel", "approved_models", "plugins", "name")
+AGENT_FIELDS = ("model", "status", "tier", "llm_policy", "channel", "approved_models", "plugins", "tools", "name")
 #: G1 — what a pin its declaration refuses means for the value readers get (the managed
-#: layer's ``note``): in a process that read a valid pin before the change, that pin stays
-#: in force (``settings_db._pinned_value``); a process that never read one cannot know
-#: what a running hub holds, and a hub's load refuses to start on it.
+#: layer's ``note``). The last valid pin stays in force: the one this process read, or the one
+#: the profile's hub recorded (H248, ``settings_db.record_pins_in_force``).
 KEPT_PIN = "the pinned value is invalid: the last valid pin, read before it changed, stays in force"
-UNAPPLIED_PIN = ("the pinned value is invalid and not applied here; a hub that read a valid pin before it "
-                 "changed keeps that pin in force, and a hub refuses to start on it until it is fixed")
+RECORDED_PIN = ("the administrator's file gives no valid pin now: this is the last valid one, as this profile's hub "
+                "recorded it, and a hub refuses to start until the file is fixed")
+UNAPPLIED_PIN = ("the pinned value is invalid and not applied: no hub of this profile recorded a valid pin before "
+                 "it, and a hub refuses to start on it until it is fixed")
 
 
 def _masked(value: Any, secret: bool) -> Any:
@@ -88,40 +89,71 @@ def explain_setting(category: str, key: str) -> dict[str, Any] | None:
         layers.append({"plane": "environment reference", "source": "${env:…} in the stored value",
                        "names": [{"name": r.get("name"), "set": bool(r.get("set")),
                                   **({"refused": r["refused"]} if r.get("refused") else {})} for r in refs]})
+    stored_secrets = (row or {}).get("secret_refs") or []
+    if stored_secrets:                          # H272: names only, as above
+        layers.append({"plane": "stored secret", "source": "{{secret:…}} in the stored value",
+                       "names": stored_secrets})
     managed = (row or {}).get("managed")
-    # an invalid pin is never applied, but the last valid pin this process read stays in
-    # force: then the managed plane still supplies what every reader here gets
-    kept = (isinstance(managed, Mapping) and bool(managed.get("invalid"))
-            and settings_db._LAST_VALID_PIN.get((category, key)) is not None)
+    # an invalid pin is never applied, but the last valid one stays in force: then the
+    # managed plane still supplies what every reader gets
+    applied = False
     if isinstance(managed, Mapping):
+        kept, invalid = managed.get("kept"), managed.get("invalid")
+        applied = not invalid or bool(kept)
+        note = {"memory": KEPT_PIN, "record": RECORDED_PIN}.get(kept, UNAPPLIED_PIN if invalid else "")
         layers.append({"plane": "managed", "source": managed.get("source"),
-                       "leaves": managed.get("leaves") or [], "applies": not managed.get("invalid") or kept,
-                       **({"invalid": managed["invalid"], "note": KEPT_PIN if kept else UNAPPLIED_PIN}
-                          if managed.get("invalid") else {})})
+                       "leaves": managed.get("leaves") or [], "applies": applied,
+                       **({"invalid": invalid} if invalid else {}), **({"note": note} if note else {})})
     overlay = (row or {}).get("overlay")
     if overlay:
-        layers.append({"plane": "posture", "source": overlay, "value": _masked(row.get("in_effect"), secret),
-                       "scope": "the hub's runtime settings (the orchestrator applies it over what readers "
-                                "of the store see)"})
+        layers.append({"plane": "posture", "source": overlay, "value": _masked(row.get("in_effect"), secret)})
     # which plane supplied what a reader gets
-    if isinstance(managed, Mapping) and (not managed.get("invalid") or kept):
+    if applied:
         supplied = "managed"
+    elif overlay:
+        supplied = "posture"
     elif expands:
         supplied = "environment reference"
     elif found and (spec is None or not settings_db._same_value(stored, spec.get("value"))):
         supplied = "store"
     else:
         supplied = "default"
-    # the value as a view shows it: the pin applied, references as written (readers get
-    # them expanded; ``expands`` says so)
-    shown = row.get("value") if row is not None else (spec or {}).get("value")
+    # the value as a view shows it: the pin applied or the posture's, references as written
+    # (readers get them expanded; ``expands`` says so)
+    shown = (row.get("in_effect") if overlay else row.get("value")) if row is not None else (spec or {}).get("value")
     result = {"name": f"{category}.{key}", "kind": "setting", "value": _masked(shown, secret),
               "supplied_by": supplied, "layers": layers, "secret": secret}
-    if expands:
+    if expands and supplied != "posture":
         result["expands"] = True
-    if overlay:
-        result["runtime"] = {"value": _masked(row.get("in_effect"), secret), "supplied_by": "posture"}
+    if overlay:                         # what the owner saved, back in effect with the posture off
+        result["saved"] = _masked(row.get("value"), secret)
+    if row is not None:
+        inside = _in_safe_mode(category, key, row, secret)
+        if inside is not None:
+            result["safe_mode"] = inside
     return result
+
+
+def _in_safe_mode(category: str, key: str, row: Mapping[str, Any], secret: bool) -> dict[str, Any] | None:
+    """What a hub started in safe mode uses instead of the value in effect (H490), or None when it
+    uses the same: ``{"value": …}``, ``{"left_out": True}`` for a setting it does not read, and
+    ``{}`` when a reference supplies the value, which a view does not show."""
+    from agents.core import safe_mode, settings_db
+
+    if not row.get("overlay") and f"{category}.{key}" not in {
+            *safe_mode.FORCED_SETTINGS, *safe_mode.UNSEEDED_SETTINGS, *safe_mode.ABSENT_SETTINGS}:
+        return None                             # nothing else changes, and a map asks for many
+    used = settings_db.get_value(category, key, row.get("value"))
+    # safe mode turns the posture off: what counts there is the saved value (a pin beats both)
+    base = settings_db._interpolated(category, key, row.get("value")) if row.get("overlay") else used
+    present, inside = safe_mode.served(f"{category}.{key}", base)
+    if not present:
+        return {"left_out": True} if used not in (None, {}) else None
+    if inside == used:
+        return None
+    if base != row.get("value") and inside != base:
+        return {}
+    return {"value": _masked(row.get("value") if inside == base else inside, secret)}
 
 
 def explain_env(name: str, environ: Mapping[str, str]) -> dict[str, Any] | None:
@@ -152,7 +184,8 @@ def explain_env(name: str, environ: Mapping[str, str]) -> dict[str, Any] | None:
                 ep.LABELS.get(hit["layer"], hit["layer"]) if hit else ("default" if layers else "unset"))
     return {"name": canonical or _plain(name), "kind": "environment", "set": bool(hit) or pinned,
             "supplied_by": supplied, "layers": layers, "type": entry.get("type"),
-            "purpose": entry.get("purpose") or "", "known": canonical is not None}
+            "purpose": entry.get("purpose") or "", "default_rule": entry.get("default_rule") or "",
+            "applies": dict(entry.get("applies") or {}), "known": canonical is not None}
 
 
 def env_surface(environ: Mapping[str, str]) -> tuple[dict, list[str]]:
@@ -198,21 +231,51 @@ def _plain(name: str, width: int = 128) -> str:
 
 
 def explain_agent(agent_id: str, field: str) -> dict[str, Any] | None:
-    """An agent's field as the registry (agents.yaml under the owner's roster) declares it."""
+    """An agent's field as the registry (agents.yaml under the owner's roster) declares it, the
+    administrator's pin over it (H498), and H260's own model and switch (``llm.agent_overrides``)."""
+    from agents.core import agent_overrides, managed_agents, settings_db
     from agents.core.config import JarvisConfig
 
-    if field not in AGENT_FIELDS:
+    if field not in (*AGENT_FIELDS, "enabled"):
         return None
     config = JarvisConfig()
     agent = config.agents.get(agent_id)
     if agent is None:
         return None
-    value = getattr(agent, field, None)
-    return {"name": f"agents.{agent_id}.{field}", "kind": "agent", "value": value,
-            "supplied_by": "agents.yaml", "layers": [{"plane": "agents.yaml", "source": str(config.path),
-                                                       "value": value}],
-            "note": "a per-agent override set through PUT /api/admin/agents/{id} lives in the running "
-                    "hub's memory only and is not part of this view"}
+    value = True if field == "enabled" else getattr(agent, field, None)
+    layers = [{"plane": "agents.yaml", "source": str(config.path), "value": value}]
+    answer = {"name": f"agents.{agent_id}.{field}", "kind": "agent", "value": value,
+              "supplied_by": "agents.yaml", "layers": layers}
+    pin = config.pinned.get(agent_id) or {}
+    if field in pin.get("before", {}):
+        layers[0]["value"] = pin["before"][field]
+        kept = managed_agents.kept(agent_id)
+        record = kept.get(field)
+        if record is not None and record.referenced:       # the administrator's variable: not shown
+            answer["value"] = value = MASK
+        layers.append({"plane": "managed", "source": pin["source"], "value": value,
+                       **({"note": RECORDED_PIN if record is not None else KEPT_PIN} if field in kept else {})})
+        answer["supplied_by"] = "managed"
+    if field not in ("enabled", "model"):
+        return answer
+    try:
+        entry = agent_overrides.parse(settings_db.get_value(agent_overrides.CATEGORY, agent_overrides.KEY, {})
+                                      ).get(agent_id, {})
+    except agent_overrides.AgentOverrideError as exc:
+        return {**answer, "note": f"{agent_overrides.SETTING} is not valid ({exc}): only jarvis answers, on "
+                                  "local models, until it is corrected"}
+
+    def own(place: dict) -> Any:
+        found = place.get(field)
+        return f"{found['provider']}:{found['model']}" if field == "model" and found else found
+
+    if (saved := own(entry)) is not None:
+        layers.append({"plane": "settings", "source": agent_overrides.SETTING, "value": saved})
+        answer.update(value=saved, supplied_by="settings")
+    here = {name: own(place) for name, place in entry.get("channels", {}).items() if own(place) is not None}
+    if here:
+        answer["note"] = "set for one surface: " + ", ".join(f"{name}: {value}" for name, value in here.items())
+    return answer
 
 
 def explain(name: str, environ: Mapping[str, str] | None = None) -> dict[str, Any] | None:

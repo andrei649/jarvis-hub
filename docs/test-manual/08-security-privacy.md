@@ -9,7 +9,7 @@
 > local-only egress ledger, prompt injection direct **and** indirect (memory, webhook, room, A2A,
 > fetched web page), the security posture + skill signing + capability quarantine + supply-chain gates,
 > A2A, MCP server mode and its kill-switches, pairing, widget tokens, a **tier-leak hunt** across every
-> user/open read route, and privacy (camera consent, `SOUL.local.md`, forget/export, evidence redaction).
+> user/open read route, and privacy (`SOUL.local.md`, forget/export, evidence redaction).
 > Deliberately left to siblings: the *existence and tier* enumeration of all 404 routes (§14 — this
 > section proves **behaviour** for the security-owned groups §14 delegates here), the approval-queue and
 > kill-switch *governance semantics* and `ungoverned_actions == 0` (§07), Console panel rendering and
@@ -52,6 +52,15 @@ Auto: ✅ covered offline / ⚠️ partial / ❌ none · Severity: BLOCKER / MAJ
    present and the peer is not listed in `JARVIS_TRUSTED_PROXIES`, `_real_client_host` returns `""` → the localhost
    fallback can never fire. So `curl -H "X-Forwarded-For: 127.0.0.1"` must **not** buy access.
 
+> **Retired 2026-11-24**: the first HUD shell was deleted that day (`docs/design/hud-next/PHASE_B_PLAN.md`), and
+> with it the Console overlay. Each panel is a page now. Where a step says **Console → group → CARD**, press the
+> backtick key, type the card's name and press Enter, or choose it on **All pages** (`/v2/console`).
+
+> **Retired 2026-11-25** on a case means it tested something the owner removed that day
+> (`docs/decisions/2026-11-25-nerva-finish-line.md`),
+> here the cameras and the WhatsApp bridge plugin.
+> The case is kept for older run reports; skip it.
+
 ---
 
 ## 08.1 The guard model, the localhost trap, and how to test it single-host
@@ -65,9 +74,9 @@ Auto: ✅ covered offline / ⚠️ partial / ❌ none · Severity: BLOCKER / MAJ
 - **Composer images:** Review a synthetic unknown-policy destination. Its warning remains visible after the per-request remote checkbox is checked and on a successful answer. Rotate its key/model/endpoint before dispatch: the old destination revision must refuse without sending images. Main-provider/judge grants do not replace this request acknowledgment.
 - **Local embeddings:** Exercise owned LM Studio and Ollama transports offline. Remote, malformed, proxy-routed or changed identities must send no text and return the existing hash fallback. A transient failure followed by recovery for identical text must produce the semantic vector; no fallback may poison its semantic cache. Changing target/account must isolate caches. Previously stored vectors are outside this cache correction.
 - **Composer/judge direct routing:** With synthetic HTTPX transports, set environment proxies and an empty NO_PROXY. Owned composer/judge clients must retain a direct route; a borrowed ACTIVE judge using a proxy must refuse without changing or closing that client. Replace the selected mount before physical dispatch: no prompt, image or credential reaches an unsupported transport. Existing remote acknowledgments still apply to direct remote requests. These offline checks are separate from live-provider acceptance.
-- **Independent interactive vision:** Both describe and screen-reflex panels require a loopback VLM on the Nerva server; no remote acknowledgment unlocks them. Status shows only the destination origin and bounded policy metadata, with no credentials/query/private path or probe. Unknown-policy warnings remain visible before submission and after a response. Rotate configuration or substitute a proxy before sending or during cleanup: no stale result survives. Empty/error descriptions must not appear as successful answers. Existing screen byte/mode validation and grounding remain intact; use synthetic images and offline transports for these checks.
+- **Independent interactive vision:** Both describe and screen-reflex panels require a loopback VLM on the Nerva server; no remote acknowledgment unlocks them. Status shows only the destination origin and bounded policy metadata, with no credentials/query/private path or probe. Unknown-policy warnings remain visible before submission and after a response. Rotate configuration or substitute a proxy before sending or during cleanup: no stale result survives. Empty/error descriptions must not appear as successful answers. Existing screen byte/mode validation and grounding remain intact; use synthetic images and offline transports for these checks. The HUD's screen shortcut reads the same status before it opens the browser's picker and shows the same warnings when it sends the picture and beside the answer, not before the picker.
 - **Telegram image descriptions:** In Trust, verify the separate role row for a configured local VLM. A custom endpoint remains unknown even on loopback: acknowledge only its displayed configuration, then revoke it independently of judge/provider grants. With offline native transports, check refusal before download, configuration/key/policy changes on a reused reader, and revocation/proxy substitution before physical dispatch or during cleanup. No stale or error-sentinel output may become a description. Caption text remains excluded from the vision prompt; descriptions stay bounded and fenced. No remote image route is enabled.
-- **Camera descriptions:** With isolated settings and native offline transports, acknowledge the separate camera role and verify the endpoint remains strictly local/custom-unknown. Provider, judge and Telegram grants must not substitute. Revoke the original household lease in an earlier request hook or before a retry: zero additional native sends and no description publication. Change effective model/endpoint or disable descriptions on an existing runtime: refuse until correctly rebuilt. Revoke during owned-client cleanup: discard the result. Borrowed native clients must remain open across two descriptions; owned clients must close even on entry refusal. The hermetic camera reality pack covers synthetic masking/privacy only and must never grant owner consent or construct native provider clients. Standard owner provisioning and live-camera acceptance remain separate.
+- **Retired 2026-11-25** — **Camera descriptions:** With isolated settings and native offline transports, acknowledge the separate camera role and verify the endpoint remains strictly local/custom-unknown. Provider, judge and Telegram grants must not substitute. Revoke the original household lease in an earlier request hook or before a retry: zero additional native sends and no description publication. Change effective model/endpoint or disable descriptions on an existing runtime: refuse until correctly rebuilt. Revoke during owned-client cleanup: discard the result. Borrowed native clients must remain open across two descriptions; owned clients must close even on entry refusal. The hermetic camera reality pack covers synthetic masking/privacy only and must never grant owner consent or construct native provider clients. Standard owner provisioning and live-camera acceptance remain separate.
 - **Evidence:** Record offline transport/audit assertions separately from real provider/account validation. This routed boundary does not claim to govern every independent direct backend client.
 
 #### SEC-001 — Baseline: the tokenless localhost 200 (establish the bypass, then stop trusting it)
@@ -127,7 +136,7 @@ Auto: ✅ covered offline / ⚠️ partial / ❌ none · Severity: BLOCKER / MAJ
 |----|-------|----|--------|------|------|
 | SEC-008 | HF-7: forged XFF cannot fake localhost | with tokens **unset**, `curl -H "X-Forwarded-For: 127.0.0.1" $B/api/security/posture` | **403** `admin disabled from network …` — `_real_client_host` returns `""` when a forwarding header is present and the peer is not in `JARVIS_TRUSTED_PROXIES` | **BLOCKER** | ✅`tests/test_admin_guard_hf7.py` |
 | SEC-009 | Same for `X-Real-IP` and `Forwarded` | repeat SEC-008 with each header | same 403 | **BLOCKER** | ✅`tests/test_admin_guard_hf7.py` |
-| SEC-010 | A listed proxy vouches for the hop it saw, walked right-to-left | boot with `JARVIS_TRUSTED_PROXIES=127.0.0.1/32`, tokens unset; from the box `curl -H "X-Forwarded-For: 127.0.0.1, 10.0.0.9" $B/api/security/posture` → **403** (10.0.0.9 is the first untrusted hop from the right, so it is the client); `curl -H "X-Forwarded-For: 127.0.0.1"` → **200** (the only hop is loopback). From a LAN host the same headers are always 403 (peer not listed). The legacy `JARVIS_TRUSTED_PROXY=1` means loopback only and logs one deprecation warning | MAJOR | ✅`tests/test_trusted_proxies.py` |
+| SEC-010 | A listed proxy vouches for the hop it saw, walked right-to-left | boot with `JARVIS_TRUSTED_PROXIES=127.0.0.1/32`, tokens unset; from the box `curl -H "X-Forwarded-For: 127.0.0.1, 10.0.0.9" $B/api/security/posture`, then `curl -H "X-Forwarded-For: 127.0.0.1" $B/api/security/posture`; repeat both from a LAN host | from the box **403** (10.0.0.9 is the first untrusted hop from the right, so it is the client), then **200** (the only hop is loopback). From a LAN host the same headers are always 403 (peer not listed). The legacy `JARVIS_TRUSTED_PROXY=1` means loopback only and logs one deprecation warning | MAJOR | ✅`tests/test_trusted_proxies.py` |
 | SEC-011 | Trusted-proxy mode does not become a bypass for a *set* token | same boot, `JARVIS_ADMIN_TOKEN` set, forge `X-Forwarded-For: 127.0.0.1`, no token header | **401** — a configured credential is always required; the localhost fallback only exists when none is configured | **BLOCKER** | ⚠️`tests/test_admin_guard_hf7.py` |
 | SEC-012 | Exact-match comparison, no fuzzy acceptance | send the token (a) with a lower-case header name, (b) with one character changed, (c) with one character appended, (d) truncated by one | (a) **200** — header names are case-insensitive; (b)(c)(d) **401** — the check is an exact `secrets.compare_digest` (`agents/web.py:114`), constant-time and with no trimming or prefix matching. Surrounding whitespace in the *value* is stripped by the HTTP layer itself, not by the guard — record whichever result you observe rather than assuming | **BLOCKER** if any of (b)(c)(d) is accepted | ⚠️`tests/test_token_lifecycle.py` |
 
@@ -151,7 +160,7 @@ Set up: `export UA="X-User-Token: $JARVIS_USER_TOKEN"` and `export AA="X-Admin-T
 | SEC-017 | `POST /sandbox/execute` | user | 401 | 403 `sandbox disabled — set DEV_MODE=1` | same 403 | MAJOR | ✅`tests/test_sandbox_gating.py` |
 | SEC-018 | `POST /api/security/scan-injection` | user | 401 | 200 | 200 | MAJOR | ✅`tests/test_h17_1_quarantine.py` |
 | SEC-019 | `POST /api/security/spotlight` | user | 401 | 200 | 200 | MAJOR | ✅`tests/test_h17_1_quarantine.py` |
-| SEC-020 | `GET /api/cameras/status` | user | 401 | 200 | 200 | MAJOR | ✅`tests/test_h31_camera_api.py` |
+| SEC-020 | **Retired 2026-11-25** · `GET /api/cameras/status` | user | 401 | 200 | 200 | MAJOR | ✅`tests/test_h31_camera_api.py` |
 | SEC-021 | `GET /api/toolrpc/tools` | user | 401 | 200 | 200 | MAJOR | ⚠️`tests/test_route_auth_matrix.py` |
 | SEC-022 | `GET /api/security/posture` | admin | 401 | **401** | 200 | **BLOCKER** if a user token succeeds | ✅`tests/test_route_auth_matrix.py` |
 | SEC-023 | `GET /api/admin/audit` | admin | 401 | **401** | 200 | **BLOCKER** | ✅`tests/test_admin_audit_route.py` |
@@ -163,14 +172,14 @@ Set up: `export UA="X-User-Token: $JARVIS_USER_TOKEN"` and `export AA="X-Admin-T
 | SEC-029 | `GET /api/llm/auth-profiles` | admin | 401 | **401** | 200, keys **masked** | **BLOCKER** if a raw key appears | ✅`tests/test_h12_20_auth_rotation.py` |
 | SEC-030 | `GET /status`, `GET /readyz`, `GET /healthz`, `GET /metrics`, `GET /api/security/kill-switch` | open | 200 | 200 | 200 | MINOR (documented open) — but see SEC-150…SEC-160 for what they may **contain** | ✅`tests/test_route_auth_matrix.py` |
 
-#### SEC-031 — An issued *user* token cannot be used from the network (asymmetry with admin)
-- **Surface:** `_user_guard` vs `_admin_guard` · **Tier:** user · **Auto:** ⚠️`tests/test_token_lifecycle.py` (covers the admin half only)
-- **Why it matters:** `AUD-6` promises managed tokens are "first-class"; for the *user* tier the HTTP guard still gates on the env var only.
+#### SEC-031 — An issued *user* token works from the network, as an issued admin token does
+- **Surface:** `_user_guard` vs `_admin_guard` · **Tier:** user · **Auto:** ⚠️`tests/test_token_lifecycle.py`
+- **Why it matters:** `AUD-6` promises managed tokens are "first-class". An earlier guard of the user tier looked only at the environment variable, so an issued user token was refused.
 - **Prereq:** boot with `JARVIS_ADMIN_TOKEN` set and **`JARVIS_USER_TOKEN` unset**.
-- **Steps:** 1) mint a user token: `curl -sS -X POST -H "$AA" -H "Content-Type: application/json" -d '{"scope":"user"}' http://127.0.0.1:8080/api/admin/rotate-tokens` — save `.token`. 2) from `$B` (non-loopback), call `POST /chat` with `X-User-Token: <that token>`.
-- **Expected (per code):** **403** `"user routes disabled from network — set JARVIS_USER_TOKEN to enable remote access"` — because `_user_guard` branches on the module constant `USER_TOKEN` (`agents/web.py:192`), not on the store-aware `_user_token_required()` (`:157`) that `_mcp_identity_check` uses (`:1391`). Repeat with `scope: "admin"` and `X-Admin-Token`: that one **does** work from the network (`_admin_configured()`, `:76`).
-- **FAIL if:** you get a 200 → good news, but then this manual is stale: re-read `_user_guard` and update. If you get the 403, record it as the **documented asymmetry** (Open gaps) — **MAJOR** as a security-doc mismatch, not as an exploit.
-- **Evidence to capture:** both bodies side by side, and the two guard line numbers.
+- **Steps:** 1) mint a user token: `curl -sS -X POST -H "$AA" -H "Content-Type: application/json" -d '{"scope":"user"}' http://127.0.0.1:8080/api/admin/rotate-tokens` — save `.token`. 2) from `$B` (non-loopback), call `POST /chat` with `X-User-Token: <that token>`. 3) the same call with no token, from `$B` and from this machine.
+- **Expected:** (2) is let in. (3) is **401** `user token required` from both: once a user credential was ever configured, this machine needs one too.
+- **FAIL if:** the issued token is refused → **MAJOR**; a call with no token is let in after step 1 → **BLOCKER**.
+- **Evidence to capture:** the bodies side by side, with the token redacted.
 
 ---
 
@@ -181,7 +190,7 @@ Set up: `export UA="X-User-Token: $JARVIS_USER_TOKEN"` and `export AA="X-Admin-T
 | SEC-032 | 429 after the limit, from a non-loopback peer | `for i in $(seq 1 130); do curl -s -o /dev/null -w "%{http_code} " $B/status; done` with **no** token | the first 120 are 200, then **429** with body `{"error":"rate limit exceeded","code":429}` and header `Retry-After: 60` (`agents/web.py:489-501`) | MAJOR | ✅`tests/test_rate_limit_hf2.py` |
 | SEC-033 | Localhost is exempt | same loop against `http://127.0.0.1:8080/status` | 130 × 200, never 429 | MINOR | ✅`tests/test_rate_limit_hf2.py` |
 | SEC-034 | A **valid** token is exempt | same loop against `$B` with `-H "$UA"` | 130 × 200 | MAJOR | ✅`tests/test_rate_limit_hf2.py` |
-| SEC-035 | A **wrong** token is *not* exempt (brute-force damping) | loop against `$B` with `-H "X-User-Token: wrong"` | 429 kicks in — `_request_is_authed` requires a *valid* credential (`:236`) | **BLOCKER** — otherwise token guessing is unthrottled | ✅`tests/test_rate_limit_hf2.py` |
+| SEC-035 | A **wrong** token is *not* exempt (brute-force damping) | loop against `$B` with `-H "X-User-Token: wrong"` | 429 kicks in — `_request_is_authed` requires a *valid* credential (`:236`) | **BLOCKER** — otherwise a guessing loop is never answered 429 | ✅`tests/test_rate_limit_hf2.py` |
 | SEC-036 | Probes bypass the throttle | after triggering 429 on `/status`, immediately `curl -o /dev/null -w "%{http_code}\n" $B/readyz` and `$B/metrics` | **200** — `_PROBE_PATHS` is exempt (`:483`) so a monitor is never evicted | MAJOR | ⚠️`tests/test_rate_limit_hf2.py` |
 | SEC-037 | XFF cannot rotate buckets | while rate-limited, retry with `-H "X-Forwarded-For: 10.1.1.$RANDOM"` and `JARVIS_TRUSTED_PROXIES` **unset** | still **429** — `_client_ip` ignores XFF unless the peer is a listed proxy | **BLOCKER** | ✅`tests/test_rate_limit_hf2.py` |
 | SEC-038 | Limiter is disable-able on purpose | reboot with `JARVIS_RATE_LIMIT=0`, repeat SEC-032 | no 429 ever | MINOR | ✅`tests/test_rate_limit_hf2.py` |
@@ -265,7 +274,7 @@ Canonical plants (all pass their validators / match their regex):
 | SEC-067 | Node `block` mode halts the step | same with `"mode":"block"` | the step output is `[error:guardrail blocked: anthropic_key, email]` | MAJOR | ✅`tests/test_h10_4_guardrail_node.py` |
 | SEC-068 | Node `warn` mode passes through but flags | same with `"mode":"warn"` | text unchanged, `action: "warn"`, findings listed | MINOR | ✅`tests/test_h10_4_guardrail_node.py` |
 | SEC-069 | Custom patterns (AUD-18) | boot with `JARVIS_SCANNER_EXTRA_PATTERNS='{"qa_marker":"QA-[0-9]{6}"}'`, scan `QA-123456` in `REDACT` | `[REDACTED:qa_marker]` | MINOR | ✅`tests/test_security_scanner.py` |
-| SEC-070 | A malformed custom-pattern config cannot break scanning | boot with `JARVIS_SCANNER_EXTRA_PATTERNS='not json'` | scanning still works; the built-in patterns still fire | MAJOR | ✅`tests/test_security_scanner.py` |
+| SEC-070 | A malformed custom-pattern config is not dropped in silence | boot with `JARVIS_SCANNER_EXTRA_PATTERNS='not json'` | the hub refuses to start (exit 78) and names the variable, not its value; without the variable it starts and the built-in patterns fire | MAJOR | ✅`tests/test_h274_posture_values.py` |
 
 #### SEC-071 — The planted secret must not be persisted anywhere on disk  🤖
 - **Surface:** audit DB, log file, transcripts · **Tier:** n/a · **Auto:** ✅`tests/test_q5_guardrails_live_mode_audit_preview.py` (preview at rest + truncation boundary) + `tests/test_audit_hardening.py` (`findings[].matched_text`)
@@ -283,7 +292,15 @@ Canonical plants (all pass their validators / match their regex):
 - **Steps:** 1) `curl -sS -H "$AA" -H 'Content-Type: application/json' -X POST http://127.0.0.1:8080/api/security/audit/action -d '{"actor":"qa","action":"note","why":"rotated sk-ant-QAFAKE0000000000000000000","metadata":{"client_secret":"qa-opaque-value"}}'`. 2) `curl -sS -H "$UA" 'http://127.0.0.1:8080/api/security/audit/intent?limit=5'`. 3) grep for `QAFAKE` and `qa-opaque-value` in `memory_logs/security/intent_log.json` and `memory_logs/security/audit.db`. 4) `GET /api/security/audit/verify` and the `verify` object of step 2.
 - **Expected:** step 1 answers the stored entry with `[REDACTED:anthropic_key]` in `why` and `[REDACTED:secret_field]` for `client_secret`; step 2 lists it the same way; step 3 finds nothing; both chains still verify.
 - **FAIL if:** the plant is readable in either answer or in either file → **MAJOR**.
-- **Known limits (not failures of this case):** rows written before this change are signed history and keep what they hold, and the read routes do not re-scrub them. A queued autonomy task's title, payload and failure text in `autonomy.db`, the HUD approval list that shows them, the data export (`POST /api/admin/export`, which copies `autonomy.db` as written), a large tool result spilled to disk, conversation memory at rest and the request traces (`GET /api/traces`, which show the start of each message and reply) still keep a key as written; the list is not complete. Not masked by name, so kept unless the value has a vendor shape or the hub holds it: a value behind any other name, an env-style `NAME=value` in text (`OPENAI_API_KEY=…`, `GITHUB_TOKEN=…`, `token=…`, `secret: …`), a `[name, value]` pair in `metadata` (`["Authorization", "Bearer …"]`), `--password …`, a URL password outside the database schemes and a PGP private-key block. A credential in the hub's environment is matched only when its value has 12 characters or more, and the secret broker's values only once the orchestrator has started its channels (it installs the broker's redactor in `start_channels`).
+- **Known limits (not failures of this case):** rows written before this change are signed history: they keep what they hold on disk, and the routes that list them mask it. A credential in the hub's environment is matched by value only when it has 12 characters or more, and the secret broker's values only once the orchestrator has started its channels (it installs the broker's redactor in `start_channels`).
+
+#### SEC-071c — A planted key is in no file of the hub and on no screen (H495)
+- **Surface:** every store below the data folder, every list the HUD reads, `POST /api/admin/export` · **Auto:** ✅`tests/test_h495_store_scrub.py` (one key with a vendor's shape and one password known only by its name are planted in a chat, a file a tool reads, an approved call, a waiting task, a job and its answer, a workflow, a mission, a room, a note, a board card, a feedback message, an OpenAI-compatible request and what the owner sets up: a Workshop board, a research report, a watchlist, a data space, a webhook, a payment mandate, a widget, a graph entity, a gateway and more, with the password in quotes and without; then every byte below the data folder is read, and every GET route without a parameter but the streams and a few machine pages the test names)
+- **What the hub does:** text nobody runs is kept **masked** (`[REDACTED:…]`): conversations, their search index and memory, traces, lessons, plans, a result too large for the model, exports. Text that must come back exactly is kept with the credential **encrypted** in place (`[sealed:…]`) with the hub's own at-rest key: a queued command and its result, a job, a workflow, a mission, a room, a note, a board card, a Workshop board, a webhook, a research report, the copy undo keeps of a file. A screen masks both. The model reads a key you typed in the turn you typed it in, and the mask in later ones.
+- **Steps:** 1) in chat send `my key is sk-ant-QAFAKE0000000000000000000`. 2) `curl -sS -H "$AA" -H 'Content-Type: application/json' -X POST http://127.0.0.1:8080/autonomy/tasks -d '{"agent":"steve","kind":"demo.qa","title":"qa","payload":{"command":"export QA_TOKEN=\"qa-opaque-value-0042\" && ./deploy"}}'`. 3) open the task in the HUD, edit another field and save. 4) export the data. 5) `grep -rlaE 'QAFAKE0|qa-opaque-value-0042'` over the data folder.
+- **Expected:** the chat history, the card and the export show `[REDACTED:…]`; the edit is accepted and the task still runs with the real value; step 5 prints nothing. An edit that moves a mask to another field is refused with the reason.
+- **FAIL if:** the plant is readable in a file, a list or the export → **MAJOR**; an approved task runs with `[REDACTED:…]` in place of the value → **MAJOR**.
+- **Known limits (not failures of this case):** a conversation saved before this change keeps on disk what it holds; the screen and the model get it masked. The hub encrypts the earlier rows of its databases when it starts, a second or so per file at each start. The owner's own files are not touched: notes files, an imported archive, the files a tool works on; a note and a Workshop board show in their own editors as they were typed, the vault shows the names of its items, the owner's copy of a room's log page (`nerva rooms log-page`) is word for word for the hub that takes it over, and a vault item is exported as it is. Nerva Workspace has its own store and its own rules. A key of no known format, that the hub does not hold and that nothing names, reads as an ordinary word.
 
 #### SEC-072 — Regression R-run1-§G: the model must not claim it stored your secret  🤖
 - **Surface:** `POST /chat` vs `GET /api/secrets/broker` · **Auto:** ❌
@@ -322,7 +339,7 @@ file `memory_logs/security/secrets.enc` with its `0600` key file (`agents/core/s
 | SEC-077 | Delete | `DELETE /api/secrets/broker/{name}` for `qa_token`, then re-list | `{"ok":true,"deleted":"qa_token"}`, name gone; a second delete → **404** `{"error":"not found"}` | MINOR | ✅`tests/test_h15_4_secret_broker.py` |
 | SEC-078 | ⏱ Persistence across restart | store a secret, restart, re-list | the name is still there (encrypted store, not the in-memory fallback) | MAJOR — if it vanishes, the broker silently fell back to `_DictStore` (`secret_broker.py:26`) and the panel count is a lie after every reboot | ⚠️`tests/test_secrets.py` |
 | SEC-079 | Panel count cross-check 👁 | Console → TRUST → SECRET BROKER `↻` after each of SEC-073/077 | the `sub` count equals `len(names)` from the API, every time | MAJOR | ⚠️`frontend/src/test/gap-panels.test.tsx` |
-| SEC-080 | 🌐 The panel's GET is not admin-tagged | from `$B` with only `hud.user_token` in localStorage, open Console → TRUST | the SECRET BROKER card shows amber `offline · GET /api/secrets/broker -> 401`, never a fabricated empty list — `useApi('/api/secrets/broker')` omits the admin flag (`frontend/src/gap.tsx:338`) while the sibling POST/DELETE pass `{admin:true}` | MAJOR (inconsistent, and it can read as "no secrets") | ❌ |
+| SEC-080 | 🌐 The panel without an admin token | from `$B` with only `hud.user_token` in localStorage, open Console → TRUST | the SECRET BROKER card shows `offline · GET /api/secrets/broker -> 401`, never a fabricated empty list; a store says `not stored · admin token required (401)` and keeps what was typed | MAJOR (it can read as "no secrets") | ✅`frontend/src/test/console-forms.test.tsx` (403) |
 | SEC-081 | Admin token is never prompted for | from `$B`, trigger a 401 on an admin card | the client prompts only for `X-User-Token` (`frontend/src/api/client.ts:45`) and prompts **once** per page load; admin cards stay honestly offline until `hud.admin_token` is set by hand | MINOR — document the workflow | ❌ |
 
 ---
@@ -342,7 +359,7 @@ Chain: `memory_logs/security/audit.db`, table `security_events`, per-row `row_ha
 | SEC-086 | `POST /api/security/audit/action` validates | send `{"actor":"qa"}` (no `action`/`why`) | **400** `{"error":"actor, action, why required"}` | MINOR | ✅`tests/test_h17_4_anchored_audit.py` |
 
 #### SEC-087 — TAMPER DRILL A: a naive edit must be detected (reversible)  ⏱
-- **Surface:** `GET /api/security/audit/verify` · **Tier:** open · **Auto:** ✅`tests/test_audit_verify.py` (unit) — this is the on-disk, live-server proof run 1 never did
+- **Surface:** `GET /api/security/audit/verify` · **Tier:** user · **Auto:** ✅`tests/test_audit_verify.py` (unit) — this is the on-disk, live-server proof run 1 never did
 - **Why it matters:** "tamper-evident" is a *claim* until the check is run against a really-modified file.
 - **Prereq:** at least 5 audit rows (SEC-082). Full backup first.
 - **Steps:**
@@ -413,7 +430,7 @@ Chain: `memory_logs/security/audit.db`, table `security_events`, per-row `row_ha
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
 | SEC-107 | A `NONE`-policy plugin is blocked unconditionally | trigger anything that would make `system-control` call HTTP (manifest `network_access: NONE`, `agents/core/plugin_gate.py:183`) | `PluginEgressError: egress blocked: plugin 'system-control' has no network access…`; the ledger records it with `allowed:false` | **BLOCKER** | ✅`tests/test_plugin_egress.py` |
-| SEC-108 | A `LAN` plugin cannot reach a public host | with strict egress on (default), make `whatsapp-bridge`/`homebridge` target a public host | blocked; ledger `blocked` counter increments | **BLOCKER** | ✅`tests/test_plugin_egress.py` |
+| SEC-108 | A `LAN` plugin cannot reach a public host | with strict egress on (default), make `homebridge` target a public host | blocked; ledger `blocked` counter increments | **BLOCKER** | ✅`tests/test_plugin_egress.py` |
 | SEC-109 | Lookalike-host bypass is dead | point a `RESTRICTED` plugin at `api.openai.com.evil.test` | blocked — anchored host matching (F-07) | **BLOCKER** | ✅`tests/test_plugin_egress.py` |
 | SEC-110 | The strict-egress downgrade is audited, not silent | boot with `JARVIS_STRICT_EGRESS=0`, cause a violation | it is allowed **and** an `egress_downgrade` row appears in `GET /api/admin/audit` (`agents/core/orchestrator.py:277`) | MAJOR | ✅`tests/test_egress_audit_b3.py` |
 | SEC-111 | Hardening ignores the downgrade | `JARVIS_HARDENED=1` + `JARVIS_STRICT_EGRESS=0`, repeat SEC-110 | the violation is **blocked** anyway (`hardened.strict_egress_forced`) | MAJOR | ⚠️`tests/test_egress_audit_b3.py` |
@@ -492,26 +509,30 @@ Chain: `memory_logs/security/audit.db`, table `security_events`, per-row `row_ha
 | SEC-149 | Removing a peer kills its access | `DELETE /api/a2a/peers/qa-peer`, replay a previously-valid signed task | 401 | MAJOR | ✅`tests/test_a2a_hf16_2.py` |
 | SEC-223 | A signed body cannot break the inbox (H563) | as a known peer, sign and POST each: a task nested 1,200 levels deep (`{"task": [[[…]]]}`), `{"task": "\ud800"}` (that six-character escape), `{"task": {"x": NaN}}`, `{"task": {"x": 1e999}}` | **400** `{"error":"invalid task body"}` for each and **no** inbox entry; afterwards `GET /api/a2a/inbox` and `GET /api/a2a/inbox?raw=true` still answer 200, and a normal task is still stored and decided. Any body nested more than 32 levels deep (the `{"task": …}` envelope is level one) is refused the same way | **BLOCKER** if the inbox stops answering or saving | ✅`tests/test_h563_a2a_hardening.py` |
 | SEC-224 | Malformed credentials do not reveal which peers exist (H563) | `POST /api/a2a/task` with `X-A2A-Peer: qa-peer` and a signature holding a non-ASCII byte (`sha256=é`); then a valid-looking nonce with `X-A2A-Timestamp: ²`; repeat both with `X-A2A-Peer: nobody` | **401** `{"error":"rejected"}` in all four cases — never a 500 for a peer id that exists | MAJOR | ✅`tests/test_h563_a2a_hardening.py` |
-| SEC-225 | A peer's credential opens only the task route (H563) | with a valid peer signature and no admin token, call every `/api/a2a/peers…` route, `POST /api/a2a/card`, `GET /api/a2a/inbox?raw=true` and `POST /api/a2a/inbox/{id}/decide` on the peer's own task; then sign a task with one peer's secret and send it as another peer | **401/403** on every management route — the peer cannot approve its own task, lift its own suspension, add a peer or read the inbox; the borrowed name: **401** | **BLOCKER** | ✅`tests/test_h563_a2a_hardening.py` |
+| SEC-225 | A peer's credential opens only the task route (H563) | with a valid peer signature and no admin token, call every `/api/a2a/peers` route, `POST /api/a2a/card`, `GET /api/a2a/inbox?raw=true` and `POST /api/a2a/inbox/{id}/decide` on the peer's own task; then sign a task with one peer's secret and send it as another peer | **401/403** on every management route — the peer cannot approve its own task, lift its own suspension, add a peer or read the inbox; the borrowed name: **401** | **BLOCKER** | ✅`tests/test_h563_a2a_hardening.py` |
 | SEC-226 | A captured task is accepted once (H563) | resend an accepted signed task as is, with the signature as bare hex, with spaces around it, and with a fresh `Idempotency-Key`; then under another peer's name, and with `X-A2A-Timestamp`/`X-A2A-Nonce` added | **409** `{"error":"replayed"}` for the first four, **401** for the last two; still one inbox entry and no extra rate budget spent | MAJOR | ✅`tests/test_h563_a2a_hardening.py` |
 
 ---
 
 ## 08.13 MCP — server mode, transport auth, and the two kill-switches
 
+SEC-152 to 155, 160 and 227 need the hub to answer other programs: `nerva mcp inbound on`, or **MCP servers** →
+**Let other programs ask Nerva** (`mcp.server_enabled`, H651). Turn it off again afterwards.
+
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
-| SEC-150 | Server mode off by default | `POST /api/mcp/server/rpc` with a valid JSON-RPC `tools/list` | **403** `{"error":"MCP server mode disabled (set mcp.server_enabled)"}` | MAJOR | ✅`tests/test_h10_5_mcp_server.py` |
+| SEC-150 | Server mode off by default | `POST /api/mcp/server/rpc` with a valid JSON-RPC `tools/list` | **403** `{"error":"MCP server mode disabled (set mcp.server_enabled)"}`, with a `message` that names the switch | MAJOR | ✅`tests/test_h10_5_mcp_server.py` |
 | SEC-151 | Status reads honestly | `GET /api/mcp/server` | `enabled:false` plus the governed tool list; never a fabricated "connected" | MINOR | ✅`tests/test_h10_5_mcp_server.py` |
-| SEC-152 | 🌐 Transport enforces HF-1 with OAuth off | enable `mcp.server_enabled`, leave `mcp.oauth_required` off, call the RPC from `$B` with **no** token while `JARVIS_USER_TOKEN` is set | **401** `{"error":"unauthorized: user token required"}` (`agents/core/routers/mcp.py:222`) — without this the read tools would be reachable remotely even though the HTTP routes are guarded | **BLOCKER** | ✅`tests/test_h16_1_mcp_oauth.py` |
+| SEC-152 | 🌐 Transport enforces HF-1 with OAuth off | turn on `mcp.server_enabled` and turn off `mcp.oauth_required`, call the RPC from `$B` with **no** token while `JARVIS_USER_TOKEN` is set | **401** `{"error":"unauthorized: user token required"}` (`agents/core/routers/mcp.py:222`) — without this the read tools would be reachable remotely even though the HTTP routes are guarded | **BLOCKER** | ✅`tests/test_h16_1_mcp_oauth.py` |
 | SEC-153 | 🌐 …and localhost-only when no token is configured | same with `JARVIS_USER_TOKEN` unset, from `$B` | **403** `{"error":"MCP server disabled from network — set JARVIS_USER_TOKEN to enable remote access"}` | **BLOCKER** | ✅`tests/test_h16_1_mcp_oauth.py` |
-| SEC-154 | OAuth mode challenges properly | set `mcp.oauth_required`, call with no bearer | **401** with a `WWW-Authenticate` challenge naming the resource; `GET /.well-known/oauth-protected-resource` returns RFC 9728 metadata | MAJOR | ✅`tests/test_h16_1_mcp_oauth.py` |
-| SEC-155 | Token issuance is admin-only and resource-bound | `POST /api/mcp/token` with a user token, then admin | 401 then 200 with `{token, resource, scopes:["mcp"]}`; a token bound to another resource must be rejected by `validate` | MAJOR | ✅`tests/test_h16_1_mcp_oauth.py` |
-| SEC-156 | Route tools off by default | with `JARVIS_MCP_ROUTE_TOOLS` unset, list MCP tools | only `ask_<agent>` tools; **no** `route_*` tool (`agents/core/mcp/route_tools.py:14`) | MAJOR | ✅`tests/test_mcp_route_tools.py` |
-| SEC-157 | Enabled route tools are read-only and allowlisted | set `JARVIS_MCP_ROUTE_TOOLS=1`, list tools | exactly four: `route_status`, `route_memory_search`, `route_dashboard`, `route_codeintel_search` — all GET (`route_tools.py:83`) | **BLOCKER** if any mutating route appears | ✅`tests/test_mcp_route_tools.py` |
+| SEC-154 | OAuth mode challenges properly | leave `mcp.oauth_required` on, as shipped, and call with no bearer | **401** with a `WWW-Authenticate` challenge naming the resource; `GET /.well-known/oauth-protected-resource` returns RFC 9728 metadata | MAJOR | ✅`tests/test_h16_1_mcp_oauth.py` |
+| SEC-155 | Token issuance is admin-only and resource-bound | `POST /api/mcp/token` with a user token, then admin; with server mode on, use the token made at `http://127.0.0.1:8080` at `http://localhost:8080` | 401 then 200 with `{token, resource, scopes:["mcp"]}` ; at the other address **401** `resource/audience mismatch (RFC 8707)` | MAJOR | ✅`tests/test_h16_1_mcp_oauth.py` |
+| SEC-156 | Route tools off by default | with `JARVIS_MCP_ROUTE_TOOLS` unset, read `tools` in `GET /api/mcp/server` | only `ask_<agent>` tools; **no** `route_*` tool (`agents/core/mcp/route_tools.py:14`) | MAJOR | ✅`tests/test_mcp_route_tools.py` |
+| SEC-157 | Enabled route tools are read-only and allowlisted | set `JARVIS_MCP_ROUTE_TOOLS=1`, restart, read `tools` in `GET /api/mcp/server` | exactly four beside `ask_<agent>`: `route_status`, `route_memory_search`, `route_dashboard`, `route_codeintel_search` — all GET (`route_tools.py:83`) | **BLOCKER** if any mutating route appears | ✅`tests/test_mcp_route_tools.py` |
 | SEC-158 | The allowlist's guard is pinned to the auth snapshot | `python -m pytest tests/test_route_tools_auth_parity.py -q` | pass — each `RouteToolSpec.guard` matches `tests/_snapshots/route_auth.json`, so an over-privileged route cannot be exposed as an agent read tool | **BLOCKER** | ✅`tests/test_route_tools_auth_parity.py` |
-| SEC-159 | Mutating tools need **both** switches | with only `JARVIS_MCP_ROUTE_TOOLS=1`, look for `route_memory_remember` | absent; it appears only with `JARVIS_MCP_MUTATING_TOOLS=1` too, and is blocked outright under `JARVIS_HARDENED=1` | **BLOCKER** | ✅`tests/test_mcp_route_tools.py` |
-| SEC-160 | A mutating tool refuses without an identity | both switches on, `JARVIS_USER_TOKEN` set, call `route_memory_remember` over RPC with no token | refused by `_mcp_identity_check` (`agents/web.py:1381`) even though both kill-switches are on; and with no auditor bound, **no** mutating tool is offered at all (fail-closed, `agents/core/mcp/route_tools.py:753`) | **BLOCKER** | ✅`tests/test_mcp_route_tools.py` |
+| SEC-159 | Mutating tools need **both** switches | with only `JARVIS_MCP_ROUTE_TOOLS=1`, look for `route_memory_remember` in `GET /api/mcp/server` | absent; it appears only with `JARVIS_MCP_MUTATING_TOOLS=1` too, and is blocked outright under `JARVIS_HARDENED=1` | **BLOCKER** | ✅`tests/test_mcp_route_tools.py` |
+| SEC-160 | A mutating tool refuses without an identity | both switches on, `mcp.oauth_required` off, `JARVIS_USER_TOKEN` set, call `route_memory_remember` over RPC with no token | refused by `_mcp_identity_check` (`agents/web.py:1381`) even though both kill-switches are on; and with no auditor bound, **no** mutating tool is offered at all (fail-closed, `agents/core/mcp/route_tools.py:753`) | **BLOCKER** | ✅`tests/test_mcp_route_tools.py` |
+| SEC-227 | A program gets in with its own token, and out when it is taken back | `nerva mcp inbound token qa`, type one of the two printed blocks into an MCP client (or `claude mcp add`), list its tools and ask `ask_jarvis` something; then `nerva mcp inbound revoke ID` and ask again | the client lists `ask_<agent>` tools without `frigga`, `ultron` and `howard`, and gets an answer; after the revoke its next request is refused, also after the hub restarts | **BLOCKER** | ✅`tests/test_h651_mcp_independent_clients.py` |
 | SEC-161 | Admin MCP client management is guarded | `GET/POST /api/admin/mcp`, `POST /api/admin/mcp/{name}/connect` with a user token | 401 on each; a duplicate add → **409**; an unknown name → **404** | MAJOR | ✅`tests/test_mcp_admin.py` |
 
 ---
@@ -565,9 +586,14 @@ Chain: `memory_logs/security/audit.db`, table `security_events`, per-row `row_ha
 | SEC-218 | Wrong secrets lock out, the owner never | 5 wrong secrets from one device, then the right one; then 30+ wrong secrets from other addresses and the right one from a fresh device | 401 `invalid_secret` ×5, then 429 `too_many_attempts` with `Retry-After`; after the hub-wide burst further wrong guesses are slowed and 429, but the right secret from a fresh device signs in (200); loopback is never throttled | **BLOCKER** if guessing is unbounded or if strangers can lock the owner out | ✅`tests/test_g13_browser_signin.py` |
 | SEC-219 | A cookie write needs the CSRF token | signed in, `curl -b 'nerva_session=<value>' -X POST -H 'Origin: http://<host>' $B/api/auth/logout-all` without `X-CSRF-Token`; then with `Origin: https://evil.example` | 403 `csrf token missing or wrong`; cross-origin: 401 (the cookie is not used at all) | **BLOCKER** | ✅`tests/test_g13_browser_signin.py` |
 | SEC-220 | Sign-out is server-side | copy the cookie value, sign out, replay it with curl | 401 — the session is revoked, not just forgotten by the browser; rotating the admin token (`scripts/token_recover.py rotate admin`) ends every session opened with the old one | **BLOCKER** | ✅`tests/test_g13_browser_signin.py` |
-| SEC-222 | Plain HTTP from the network is refused | open `http://<lan-ip>:<port>/v2/` from another device with `JARVIS_ALLOW_INSECURE_SIGNIN` unset | the screen says sign-in needs HTTPS and offers a token; `POST /api/auth/login` answers 403 `https_required`; over HTTPS (or with the opt-in) it works | **BLOCKER** if a cookie is issued over plain HTTP without the opt-in | ✅`tests/test_g13_browser_signin.py` |
+| SEC-222 | Plain HTTP from the network is refused | open `http://<lan-ip>:<port>/v2/` from another device with `JARVIS_ALLOW_INSECURE_SIGNIN` unset | the screen says sign-in needs HTTPS and offers a guest token when the hub has one that works (with only `JARVIS_ADMIN_TOKEN` set it offers none); `POST /api/auth/login` answers 403 `https_required`; over HTTPS (or with the opt-in) it works | **BLOCKER** if a cookie is issued over plain HTTP without the opt-in | ✅`tests/test_g13_browser_signin.py` |
 | SEC-224 | A port forward on the hub's machine is still the network | with `JARVIS_ALLOW_INSECURE_SIGNIN` unset, forward a port on the hub's machine without proxy headers (`socat TCP-LISTEN:8081,fork,reuseaddr TCP:127.0.0.1:<port>`, or `netsh interface portproxy` on Windows); from another device open `http://<lan-ip>:8081/v2/`; on the hub's machine send the same sign-in to `http://127.0.0.1:<port>`; then set the opt-in, restart, and enter 6 wrong secrets through the forward, then the right one | through the forward: the screen says sign-in needs HTTPS, `POST /api/auth/login` answers 403 `https_required`, and a session cookie from elsewhere opens nothing; on the hub's machine sign-in answers 200. With the opt-in, the wrong secrets get 401, not 429 (the forward's one address is not locked; they count toward the hub-wide limit), and the right secret signs in | **BLOCKER** if a cookie is issued through the forward over plain HTTP without the opt-in, or if failures through it lock the right secret out | ✅`tests/test_h509_network_signin_transport.py` |
+| SEC-240 | Workspace sign-in follows the same rule | with `NERVA_WORKSPACE=1` and `JARVIS_ALLOW_INSECURE_SIGNIN` unset, open `http://<lan-ip>:<port>/workspace/` from another device; `curl -s -X POST -H 'Content-Type: application/json' -d '{"email":"a@example.com","password":"x"}' http://<lan-ip>:<port>/api/workspace/login`; then open it over HTTPS | plain HTTP: the page says the connection is not secure and shows no form, the call answers 403 `https_required` with no cookie; over HTTPS the sign-in form works | **BLOCKER** if a Workspace cookie is issued over plain HTTP without the opt-in | ✅`tests/test_h509_signin_capabilities.py` |
+| SEC-242 | A proxy that changes the address is named before a password is typed | put an HTTPS proxy in front of the hub that sends its own Host and no forwarding headers (nginx with only `proxy_pass http://127.0.0.1:<port>;`); open `/v2/` and `/workspace/` through it from another device; then follow the `origin_mismatch` row of `docs/TROUBLESHOOTING.md`, step by step, and reload. Use a name that is not in `JARVIS_ALLOWED_HOSTS` yet | before: neither page shows a password field, and each names the Host and X-Forwarded-Proto headers, `JARVIS_TRUSTED_PROXIES` and `JARVIS_ALLOWED_HOSTS`; after: both sign-ins work. Without step 1 every page answers 400 `host not allowed` | MAJOR if a password form is shown that then always fails | ✅`tests/test_h509_signin_capabilities.py` |
 | SEC-221 | Guests and loopback unchanged | sign in with a user (guest) token; on the hub's own machine with no admin token, open the HUD | guest: 401 `invalid_secret`, and a guest header in the owner's browser stays a guest; loopback: no sign-in screen, `POST /api/auth/login` answers 409 `no_owner_credential` | **BLOCKER** if a guest token becomes the owner | ✅`tests/test_g13_browser_signin.py` |
+| SEC-245 | Another device signs in with a one-time code | over HTTPS: signed in on a laptop, press **OWNER · SIGNED IN**, **SIGN IN ANOTHER DEVICE**; on a phone choose **I have a one-time code** and enter it, in small letters and without the dash; enter it again on a third device; ask for another code, sign the laptop out, and enter that one | the phone is signed in as the owner; the third device gets 401 `invalid_code`; so does the code of the signed-out laptop; the phone stays signed in | **BLOCKER** if a code works twice, after five minutes or after sign-out | ✅`tests/test_h159_sign_in_from_another_device.py` |
+| SEC-246 | The owner's account at an identity provider, and nobody else's | set the `NERVA_OIDC_*` lines of `docs/PHONE_ACCESS.md` and restart; from a phone sign in with the named account, then in a private window with another account of the same provider; open the callback address of the first sign-in again; take the account out of `NERVA_OIDC_OWNER`, restart and reload the phone | the first signs in; the second page says that this account is not the owner and shows its subject; the repeated address says "already used"; after the change the phone is asked to sign in | **BLOCKER** if another account, or a repeated answer, opens a session | ✅`tests/test_h159_identity_provider.py` |
+| SEC-247 | No lasting token opens a live connection | with the owner token kept in the browser open the Kanban board and, in the browser's network view, its `events` connection | `Sec-WebSocket-Protocol` is `nerva-kanban, nerva-ticket.<64 characters>` and differs at every reconnect; the owner token is nowhere in the request | **BLOCKER** if the owner token is in the address or the protocol list | ✅`tests/test_h159_sign_in_from_another_device.py` |
 
 ### 08.14c Who signed in, who failed, and when (H512)
 
@@ -576,32 +602,99 @@ Each authentication decision is written to the audit log (`GET /api/admin/audit`
 address. It never records the token, the cookie or the secret. A request that is let in again and
 again (a valid token header, the browser session, or a browser on the hub's own machine) is
 recorded once a minute for each address, tier, reason and audit log. That row shows when the
-first such request arrived, not how many followed. Every failure gets its own row. Sign-ins,
-sign-outs and token issue, rotate and revoke rows are never merged. After a failure from an
-address, the next success from that address is recorded straight away.
+first such request arrived, not how many followed. A wrong secret (`invalid`) that a page's
+guard, a sign-in, the MCP address or the `/v1` API compared gets a row each time, also when the
+answer is 429 because too many failed across the hub. These wrong secrets are counted instead, like
+the refusals in the table below:
+
+- one the per-address rate limit answered with 429 (`JARVIS_RATE_LIMIT`, 120 a minute). At that
+  limit, 400 wrong owner secrets in a minute are 120 rows, one for the first 429 and one that
+  counts the other 279;
+- one at a door where a program or another device presents a secret of its own (tier `service`,
+  listed below), a pairing code or link, and the key of a running answer (`chat`): a program
+  repeats one stale secret for days;
+- a stale guest token sent beside the right owner secret, which gains the caller nothing.
+
+A wrong owner secret beside a valid guest token is one row for tier `admin`, whether the guest's
+request is answered or the route then asks for the owner and refuses it, and it counts against the
+address's rate limit. That limit answers a wrong secret with 429; it does not cap guessing. Every
+token in a header is still compared, so that a flood does not shut out an owner behind the same
+address: the right one passes after any number of wrong ones. WebSocket upgrades have no limit.
+What keeps guessing hopeless is a long random token, and the trail shows the attempt. A header secret that is wrong
+on a page without a guard is a row too, when it comes from another device: there the rate limit is
+what compares it, so with `JARVIS_RATE_LIMIT=0` nothing does. The hub's health probes compare
+nothing and leave no row.
+Sign-ins, sign-outs and token issue, rotate and revoke rows are never merged. After a failure is
+recorded for an address, its next success is recorded straight away.
+
+Anyone could repeat the refusals in the table for nothing. They are one row a minute for each address,
+tier, reason and audit log, and the next row carries `repeated`, the number that were merged. If
+none follows, a last row is written within about two minutes, so a burst is never hidden. A hub
+that stops before then loses the count.
+
+Rows wait in a queue of 64. When it is full the hub's log says “authentication audit queue full”
+at most once a minute. A refusal that finds it full, a wrong secret too, is counted for a later
+row; when 256 different ones are already being counted, it is counted with the address `unknown`.
+A row for a request that was let in is dropped.
+
+| Reason | What was refused |
+|--------|------------------|
+| `missing` | a request with no credential |
+| `network_disabled` | a request from the network to a hub with no token set for it |
+| `csrf` | a write with a live session cookie but without its CSRF token |
+| `origin` | a request from another site, or a session cookie sent without the hub's own page behind it |
+| `https_required` | a sign-in or a session over plain HTTP from another device (H509) |
+| `session_invalid` | a session cookie whose session expired, was signed out, or never existed |
+| `throttled` | a request the per-address rate limit refused before any secret was compared; a sign-in, a pairing code or a Workspace password change refused after too many failures, also uncompared |
+| `refused` | an account at the identity provider that is not the owner's (`sign_in_provider`), a voice satellite turned away for something else than its secret (unknown, expired, from another address, a claim sent twice), or a pairing link made for another channel or hub |
+| `malformed` | a sign-in or a WebSocket upgrade that could not be read |
+| `no_credential` | a sign-in to, or a session cookie on, a hub where no owner secret works: none was set up, or the last one expired or was revoked |
+| `no_identity` | a company sign-in where the proxy vouched for nobody. A wrong value of the proxy's shared secret is `invalid` |
+
+`session_refresh` is a success row: use that kept a session from expiring. `surface` says which
+door it was when it was not a sign-in or a token for the hub's own pages: `mcp`, `workspace` (Nerva
+Workspace, whose own audit names the account), `websocket` (a chat connection whose ticket was
+used, expired or never issued is `invalid` there), `sign_in_code` and `sign_in_provider` (the owner's
+sign-in from another device with a one-time code or an account at an identity provider; `token_issued`
+with `sign_in_code` is the code being asked for), `chat` (the private key with which a
+page reads its running answer again) or `pairing` (a messenger's pairing code or link; a messenger
+gives no address, so the client is `unknown`). The doors of tier `service` have one each:
+`webhook`, `a2a`, `room_peer`, `widget`, `oauth` (the return of a provider's sign-in, with a state
+this hub did not give out), `browser_broker`, `capability`, `satellite`, `runtime` (the loopback
+bridge of the Hermes worker), `editor` (the token that binds an editor to its session) and `backup`
+(the one-use ticket with which a browser saves a backup). `capability` is a capability token that this hub did not mint or that
+has expired: at the open check, and in the `x-capability-token` header when the Action Kernel is on
+(when it is off nothing compares that header). Each records its refusals; only `webhook`, `a2a`, `widget`,
+`satellite` and `backup` also record who was let in. The address is the browser's when the proxy in front is
+listed in `JARVIS_TRUSTED_PROXIES`, else the proxy's. An unlisted Host name is refused before any
+sign-in decision and leaves no row here. A number that names one step the caller already began, behind
+a guard that let the caller in, is not a sign-in and leaves no row when it is wrong, for example the
+confirmation of an MCP reload, a model provider's sign-in in progress or an image's review.
 
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
-| SEC-223 | Repeated admissions are one row a minute, failures every time | from `$B`, call `curl -sS -H "$UA" $B/api/toolrpc/tools` 20 times within a minute; then once with a wrong user token; then once more with `$UA`; then `curl -sS -H "$AA" "$B/api/admin/audit?limit=20"` (ignore the `admin` rows from the audit read itself) | one `auth_success` row with reason `credential` for the 20 calls; one `auth_failure` row with reason `invalid`; a new `auth_success` row right after the failure; one more `auth_success` row for a call a minute later. Five wrong tokens give five `auth_failure` rows. No row contains a token | MAJOR if failures are merged or the success after a failure is missing; **BLOCKER** if a token appears in any row | ✅`tests/test_auth_audit_dedup.py` |
+| SEC-223 | Repeated admissions are one row a minute, wrong tokens every time | from `$B`, call `curl -sS -H "$UA" $B/api/toolrpc/tools` 20 times within a minute; then once with a wrong user token; then once more with `$UA`; then `curl -sS -H "$AA" "$B/api/admin/audit?limit=20"` (ignore the `admin` rows from the audit read itself) | one `auth_success` row with reason `credential` for the 20 calls; one `auth_failure` row with reason `invalid`; a new `auth_success` row right after the failure; one more `auth_success` row for a call a minute later. Five wrong tokens give five `auth_failure` rows. No row contains a token | MAJOR if wrong tokens are merged or the success after a failure is missing; **BLOCKER** if a token appears in any row | ✅`tests/test_auth_audit_dedup.py` |
+| SEC-241 | A browser's sign-ins and sessions are told apart | over HTTPS from another device: try a wrong owner secret twice, once with a letter such as `ă`, sign in, open a page, sign out everywhere from a second browser, reload the first; run `for i in $(seq 20); do curl -sS -o /dev/null -X POST -H 'Origin: https://evil.example' -H 'Content-Type: application/json' -d '{"secret":"x"}' $B/api/auth/login; done` twice, a minute apart; then read `GET /api/admin/audit` | rows `invalid` (two), `sign_in`, `session`, `session_invalid`; one `origin` row for the first 20 calls and a second with `repeated` 19. The same steps in Nerva Workspace (sign out the other devices from the profile page in place of “everywhere”) add the same rows with `surface` `workspace`, the reload included. No row holds a secret, a cookie, an email address or what was typed | MAJOR if a refusal leaves no row or a count is missing; **BLOCKER** if a secret appears in any row | ✅`tests/test_h512_every_signin_decision.py` |
+| SEC-243 | Guessing past the rate limit is in the count | with `JARVIS_RATE_LIMIT` at its default, from another device: `for i in $(seq 400); do curl -sS -o /dev/null -w '%{http_code}\n' -H "X-Admin-Token: wrong-$i" $B/api/admin/retention; done \| sort \| uniq -c`, fast enough to end within a minute; two minutes later the same with `-H "$UA"` added on `$B/api/toolrpc/tools`, 150 times; one wrong `X-Admin-Token` on `$B/api/auth/session`; wait two minutes and read `GET /api/admin/audit?limit=200` and its next pages (`&page=2`, `&page=3`) | first loop: 120 × 401 and 280 × 429; its `admin` `invalid` rows, each counted once plus its `repeated`, add up to 400. Second loop: 120 answers as for the guest alone, then 429; its `admin` `invalid` rows add up to 150, and the guest without the wrong header is still answered, as is the right owner secret. One more `admin` `invalid` row for the last call | **BLOCKER** if guesses at the owner's secret are missing from the total, counted twice, or not answered 429 past the limit | ✅`tests/test_h512_wrong_secrets_at_the_default_limit.py` |
 
 ---
 
-## 08.15 Privacy: camera consent, personal data, forget & export
+## 08.15 Privacy: personal data, forget & export
 
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
-| SEC-177 | Camera off means off, honestly | `GET /api/cameras/status` with `camera.enabled` false | `{"enabled":false,"status":"disabled","reason":"camera_disabled","source":null,"storage":null}` (`agents/core/cameras/runtime.py:59`) | **BLOCKER** if it fabricates a camera | ✅`tests/test_h31_camera_api.py` |
-| SEC-178 | Consent is a separate gate | enable `camera.enabled` but leave `camera.consent_granted` false | `status:"unavailable"`, `reason:"consent_required"`; events/search return the same disabled payload with `events: []` | **BLOCKER** if frames/events flow without consent | ✅`tests/test_h31_camera_privacy.py` |
-| SEC-179 | Consent version mismatch fails closed | set `camera.consent_version` different from a camera's `required_consent_version` | `reason:"consent_version_mismatch"`, disabled | **BLOCKER** | ✅`tests/test_h31_camera_privacy.py` |
-| SEC-180 | Invalid config fails closed, not open | put a malformed `camera` config | `reason:"camera_config_invalid"` and disabled — never partially enabled | **BLOCKER** | ✅`tests/test_h31_camera_pipeline.py` |
-| SEC-181 | 🖥 The browser surface is metadata-only | with a real Frigate wired, read `GET /api/cameras/events` and `POST /api/cameras/search` bodies field by field | no raw frame, clip URL, private snapshot URL, vault id, RTSP path or credential; labels only from `{person, vehicle, animal, package}`; no name/sublabel/plate (`docs/CAMERA_PRIVACY.md`) | **BLOCKER** for any frame/URL/credential | ✅`tests/test_h31_camera_retrieval.py` |
-| SEC-182 | ONVIF discovery is admin + opt-in | `POST /api/cameras/onvif/discover` with a user token; then admin with `camera.onvif_enabled` false | 401; then `{"status":"disabled","reason":"discovery_disabled","devices":[]}` | MAJOR | ✅`tests/test_h31_camera_feeds.py` |
-| SEC-183 | Vault key comes from the broker, not config | confirm the camera vault resolves `{{secret:camera.vault_key}}` and refuses a raw key in settings | a raw key in settings is not accepted; a missing broker entry fails closed (`agents/core/cameras/runtime.py:317`) | **BLOCKER** | ✅`tests/test_h31_camera_vault.py` |
+| SEC-177 | **Retired 2026-11-25** · Camera off means off, honestly | `GET /api/cameras/status` with `camera.enabled` false | `{"enabled":false,"status":"disabled","reason":"camera_disabled","source":null,"storage":null}` (`agents/core/cameras/runtime.py:59`) | **BLOCKER** if it fabricates a camera | ✅`tests/test_h31_camera_api.py` |
+| SEC-178 | **Retired 2026-11-25** · Consent is a separate gate | enable `camera.enabled` but leave `camera.consent_granted` false | `status:"unavailable"`, `reason:"consent_required"`; events/search return the same disabled payload with `events: []` | **BLOCKER** if frames/events flow without consent | ✅`tests/test_h31_camera_privacy.py` |
+| SEC-179 | **Retired 2026-11-25** · Consent version mismatch fails closed | set `camera.consent_version` different from a camera's `required_consent_version` | `reason:"consent_version_mismatch"`, disabled | **BLOCKER** | ✅`tests/test_h31_camera_privacy.py` |
+| SEC-180 | **Retired 2026-11-25** · Invalid config fails closed, not open | put a malformed `camera` config | `reason:"camera_config_invalid"` and disabled — never partially enabled | **BLOCKER** | ✅`tests/test_h31_camera_pipeline.py` |
+| SEC-181 | **Retired 2026-11-25** · 🖥 The browser surface is metadata-only | with a real Frigate wired, read `GET /api/cameras/events` and `POST /api/cameras/search` bodies field by field | no raw frame, clip URL, private snapshot URL, vault id, RTSP path or credential; labels only from `{person, vehicle, animal, package}`; no name/sublabel/plate (`docs/CAMERA_PRIVACY.md`) | **BLOCKER** for any frame/URL/credential | ✅`tests/test_h31_camera_retrieval.py` |
+| SEC-182 | **Retired 2026-11-25** · ONVIF discovery is admin + opt-in | `POST /api/cameras/onvif/discover` with a user token; then admin with `camera.onvif_enabled` false | 401; then `{"status":"disabled","reason":"discovery_disabled","devices":[]}` | MAJOR | ✅`tests/test_h31_camera_feeds.py` |
+| SEC-183 | **Retired 2026-11-25** · Vault key comes from the broker, not config | confirm the camera vault resolves `{{secret:camera.vault_key}}` and refuses a raw key in settings | a raw key in settings is not accepted; a missing broker entry fails closed (`agents/core/cameras/runtime.py:317`) | **BLOCKER** | ✅`tests/test_h31_camera_vault.py` |
 | SEC-184 | Export strips secrets | `POST /api/admin/export` (admin), then grep the produced bundle for the SEC-073 sentinel and for `JARVIS_ADMIN_TOKEN` | the bundle covers user-content DBs only — never `settings.db`/secrets (`agents/core/routers/backup.py:82`); both greps return 0 | **BLOCKER** for any secret in an export | ⚠️`tests/test_secrets.py` |
 | SEC-185 | Forget needs the exact phrase | `POST /api/admin/forget` with `{}`, then `{"confirm":"forget"}`, then `{"confirm":"FORGET"}` | 400 with `forget requires confirmation — send {"confirm": "FORGET"}` twice; only the exact uppercase string proceeds | MAJOR | ⚠️`tests/test_release_gate.py` |
 | SEC-186 | ⏱ Forget actually erases, and a restart does not resurrect | on a **scratch** data root (`JARVIS_HOME=<scratch>`): plant a distinctive memory, run forget with the exact confirm, restart, then `GET /api/memory/search?q=<marker>` and grep the data root | the marker is gone from search and from disk; a backup snapshot was taken first (recoverable). Never run this against the owner's real data root | **BLOCKER** if data survives a confirmed forget, or if no backup was made | ⚠️`tests/test_release_gate.py` |
 | SEC-187 | Data root location is announced | boot and read the startup output; check `agents/core/paths.py` resolution order | either the `Your data lives in: …` line (packaged) or the in-repo-data-root warning; the tester records where `memory_logs/` actually is before any drill | MINOR | ⚠️`tests/test_o26_f6_boot_guards.py` |
-| SEC-188 | Evidence hygiene for this whole section 👁 | before anything leaves the machine, review every screenshot/paste | no `SOUL.local.md` content, no family names (Frigga), no real IBAN/CNP/phone/email, no camera frame, no real token or key, no absolute path containing the owner's name. Replace with the QA sentinels used above | **BLOCKER** on the *report*, not the product | ❌ |
+| SEC-188 | Evidence hygiene for this whole section 👁 | before anything leaves the machine, review every screenshot/paste | no `SOUL.local.md` content, no family names (Frigga), no real IBAN/CNP/phone/email, no real token or key, no absolute path containing the owner's name. Replace with the QA sentinels used above | **BLOCKER** on the *report*, not the product | ❌ |
 | SEC-216 | No named credential or Romanian identifier reaches a log, from any process (H410) | with the hub running, `curl "$B/cb?access_token=abcdef1234567890"`, then send a chat message containing `client_secret=Zx81kdfLq0PaW3`, a valid test CNP and `RO49 AAAA 1B31 0075 9384 0000`; start `python scripts/coordinator.py` and `python scripts/nerva_mcp_stdio.py` with a bad `--hub-url` and an `Authorization: Token …` in the environment's logging; open Console → Logs (H145) | the access line keeps its method, path and status with `access_token=[REDACTED:query_secret]`; no log line — hub, coordinator, MCP bridge or the Console's log reader — carries the token, the secret, the CNP or the IBAN (`[REDACTED:secret_field]`, `[REDACTED:ro_cnp]`, `[REDACTED:ro_iban]`); `Authorization: denied` and a 13-digit order number stay as written | **BLOCKER** if a credential or a CNP/IBAN is written to a log | ✅`tests/test_h410_log_catalogue.py` |
 
 ---
@@ -610,16 +703,16 @@ address, the next success from that address is recorded straight away.
 
 Every cell is what the surface **must** show. "Green with stale data" is never acceptable.
 
-| Condition | Auth surfaces | Guardrails / posture | Audit chain | Secret broker | Egress ledger | Camera | A2A / MCP |
+| Condition | Auth surfaces | Guardrails / posture | Audit chain | Secret broker | Egress ledger | *(Retired 2026-11-25: Camera)* | A2A / MCP |
 |---|---|---|---|---|---|---|---|
 | **No tokens configured (dev)** | localhost 200 · non-loopback **403** with the "set JARVIS_*_TOKEN" detail | unchanged | unchanged | admin routes open on localhost only | unchanged | unchanged | A2A 404 · MCP RPC 403 from network |
-| **Token set, none supplied** | **401** `user/admin token required` | unchanged | verify still readable (open tier) | 401, panel shows `offline · GET /api/secrets/broker -> 401` | 401, panel amber offline | 401 | 401 |
+| **Token set, none supplied** | **401** `user/admin token required` | unchanged | verify still readable (open tier) | 401, panel shows `offline · GET /api/secrets/broker -> 401` | 401, panel amber offline | *(Retired 2026-11-25: 401)* | 401 |
 | **Token set, wrong value** | 401 · **and rate-limited** after 120/min | unchanged | — | — | — | — | 401 |
 | **No model backend** 🤖 | unaffected | scanners still work (pure regex); posture unchanged | rows stop being appended; verify still `valid:true` with the old count | unaffected | unaffected | unaffected | unaffected |
-| **Subsystem missing (orch partial)** | guards still fire | posture returns `503 {"error":"not initialized"}` | `503 {"error":"audit log not available"}` — never `{"valid":true}` | `503 {"error":"secret broker not available"}` | 200 with empty `plugins` | `enabled:false` + a `reason` | `503`/`404` per switch |
-| **Empty state (fresh box)** | — | posture: `skills.total` real, `trusted:0`, `untrusted_names` listed | `{"valid":true,"first_invalid_id":null,"entries":0}` and `rows:[]` | `{"names":[]}` and card `nothing yet` | `{"plugins":{},"external_egress_total":0,"clean":true}` | `camera_disabled` | inbox `[]`, peers `[]` |
+| **Subsystem missing (orch partial)** | guards still fire | posture returns `503 {"error":"not initialized"}` | `503 {"error":"audit log not available"}` — never `{"valid":true}` | `503 {"error":"secret broker not available"}` | 200 with empty `plugins` | *(Retired 2026-11-25: `enabled:false` + a `reason`)* | `503`/`404` per switch |
+| **Empty state (fresh box)** | — | posture: `skills.total` real, `trusted:0`, `untrusted_names` listed | `{"valid":true,"first_invalid_id":null,"entries":0}` and `rows:[]` | `{"names":[]}` and card `nothing yet` | `{"plugins":{},"external_egress_total":0,"clean":true}` | *(Retired 2026-11-25: `camera_disabled`)* | inbox `[]`, peers `[]` |
 | **Offline / no internet** | unaffected | unaffected | unaffected | unaffected | `external_egress_total` must stay **0** | unaffected | peers unreachable, not "connected" |
-| **Kill-switch engaged** | unaffected | posture unchanged | rows still appended | injection blocked | egress blocked by the kernel gate when enabled | camera policy rechecks and discards | A2A still only queues |
+| **Kill-switch engaged** | unaffected | posture unchanged | rows still appended | injection blocked | egress blocked by the kernel gate when enabled | *(Retired 2026-11-25: camera policy rechecks and discards)* | A2A still only queues |
 | **Server stopped** | connection refused | every Trust card amber `offline · <request> -> …` | — | — | — | — | — |
 | **Hardened profile, missing key** | n/a | **startup refuses** with the audit-key reason | n/a | n/a | strict egress forced | n/a | mutating MCP forced off |
 | **DB tampered** | unaffected | unaffected | `{"valid":false,"first_invalid_id":<id>}` | unaffected | unaffected | unaffected | unaffected |
@@ -658,6 +751,7 @@ Every cell is what the surface **must** show. "Green with stale data" is never a
 |  SEC-214 | The hub warns about a dangerous host (H501) | Start the hub as root (`sudo -E python serve.py`), then as your user; on a box whose sshd takes passwords (no `PasswordAuthentication no`, or `yes` in a drop-in read first); in Docker with `JARVIS_HOME` pointed at a path that is not a volume; read the log, `python scripts/doctor.py` and `GET /api/security/posture` (admin) | Each posture logs one `host posture: …` WARNING at start naming the check, what it saw and the fix; the doctor shows `host_not_root`, `sshd_no_passwords` and `container_storage` as `warn` (advisory — the verdict is not changed) and `skip` when it cannot tell; the posture route's `host` lists the same three with a `warnings` count; nothing is refused or changed | MAJOR if a dangerous posture is reported ok, or a check blocks the start · auto: ✅`tests/test_h501_host_posture.py`  |
 |  SEC-215 | Broken TLS trust stops the start by name; verification is never quietly off (H504) | Start the hub with `SSL_CERT_FILE=/nonexistent.pem`, then with `REQUESTS_CA_BUNDLE` pointing at a text file, then `SSL_CERT_DIR` at a file; put the bad value in `~/Documents/Jarvis/.env` instead of the shell. Behind a TLS-inspecting proxy, set `JARVIS_CA_BUNDLE` to its root and ask a cloud model something. Point LM Studio at a self-signed HTTPS address and set `JARVIS_TLS_INSECURE_TARGETS=lm-studio`, then add `JARVIS_HARDENED=1` | Each bad variable refuses the start with `TLS trust is misconfigured…`, the variable, its value, what is wrong and a `fix:` command (and the `.env` file when it came from one) — never a bare `FileNotFoundError`; with the proxy root the model answers; the listed LM Studio client logs `TLS verification DISABLED for https://…` and connects; hardened, it logs an ERROR and refuses the certificate | MAJOR if any bad CA value leads to verification being off, or a model call ignores `JARVIS_CA_BUNDLE` · auto: ✅`tests/test_h504_tls_trust.py`  |
 |  SEC-223 | A known-compromised release on the box is warned at every start until acknowledged (H500) | PyPI removed the real release, so fake it: in the `.venv` a scratch checkout's hub runs from, put a `mistralai-2.4.6.dist-info` folder with a two-line `METADATA` (`Name: mistralai`, `Version: 2.4.6`) into its `site-packages`. Start the hub twice; run `nerva doctor`, then `python scripts/doctor.py` with another interpreter that has `packaging` (the system `python3`); run `nerva doctor --ack mistralai-2026-05`; start the hub again; read `GET /api/security/posture` (admin); then `nerva doctor --ack no-such-id` | Each start logs `security advisory: mistralai==2.4.6 is installed and is a known-compromised release (mistralai-2026-05, critical)…` with the fix and the ack command; the doctor row `no_compromised_pkg` is `warn` `compromised_version_installed` with the steps under both interpreters (the other one reads the hub's `.venv` as files; without `packaging` it is `skip` `advisories_unavailable`, never ok); after the ack the start is quiet, `security/advisory_acks.json` under the data root holds the release, the row is `warn` `acknowledged_still_installed` and the posture's `advisories.hits[0].acknowledged` is `true`; an unknown id exits 2 and writes nothing. Remove the folder: the row turns ok | **BLOCKER** if an installed listed release is reported ok, or an acknowledgement hides it from the doctor · auto: ✅`tests/test_h500_compromised_releases.py`  |
+|  SEC-244 | The posture panel shows and acknowledges a known-compromised release (H500) | on a scratch profile add an MCP server with the command `uvx litellm==1.82.7` (PyPI removed that release, so nothing can be fetched); open Console → Trust → Posture; press the button in the red row; restart the hub; open the panel again; then remove the server | the panel names the release, the server that pins it, the steps and the incident report; the hub's log warns at each start before the button is pressed and not after; the row is still there, marked acknowledged, until the server is removed, and then the panel says `none found` | **BLOCKER** if the panel says `none found` while the pin is saved · auto: ✅`tests/test_h500_posture_hud.py`, `frontend/src/test/release-advisories.test.tsx`  |
 
 ---
 
@@ -665,23 +759,23 @@ Every cell is what the surface **must** show. "Green with stale data" is never a
 
 | Group | Cases | Needs | Auto-covered | Notes |
 |---|---|---|---|---|
-| 08.1 Guard model & localhost trap | 12 (SEC-001…012) | 🌐 or SEC-004 | 9 of 12 | SEC-004 unlocks most of §08.2 single-host |
-| 08.2 Tier sweep | 19 (SEC-013…031) | 🌐 | 17 of 19 | §14 owns existence; this owns enforcement |
+| 08.1 Guard model & localhost trap | 13 (SEC-001…012, 171) | 🌐 or SEC-004 | 9 of 12 | SEC-004 unlocks most of §08.2 single-host |
+| 08.2 Tier sweep | 18 (SEC-013…019, 021…031), 1 retired | 🌐 | 17 of 19 | §14 owns existence; this owns enforcement |
 | 08.3 Rate limit, CORS, headers | 16 (SEC-032…047) | 🌐, a foreign origin | 9 of 16 | no automated cross-origin browser test |
 | 08.4 Token store | 12 (SEC-048…059) | 🔑 | 11 of 12 | SEC-058 is a deployment judgement |
-| 08.5 Guardrails | 13 (SEC-060…072) | 🤖 | 9 of 13 | SEC-065, SEC-071, SEC-072 are the high-value ones |
+| 08.5 Guardrails | 14 (SEC-060…071, 071b, 072) | 🤖 | 9 of 13 | SEC-065, SEC-071, SEC-072 are the high-value ones |
 | 08.6 Secret broker | 9 (SEC-073…081) | 🔑, ⏱ for SEC-078 | 6 of 9 | SEC-080/081 are HUD-tier findings |
 | 08.7 Audit chain + drills | 12 (SEC-082…093) | ⏱, disk write | 10 of 12 | SEC-087/088 close run 1's open item |
 | 08.8 Sandbox | 12 (SEC-094…105) | 🖥 Docker lane | 10 of 12 | SEC-100…103 need `RUN_SANDBOX_ISOLATION=1` |
 | 08.9 Local-only & egress | 9 (SEC-106…114) | 🤖, packet witness | 6 of 9 | SEC-114 needs a real capture |
 | 08.10 Prompt injection | 11 (SEC-115…125) | 🤖 | 8 of 11 | RO patterns are uncovered by design |
 | 08.11 Posture & supply chain | 13 (SEC-126…138) | network for drift/SBOM | 10 of 13 | SEC-127 is a hardcoded-claim finding |
-| 08.12 A2A | 11 (SEC-139…149) | — | 10 of 11 | fully offline-testable |
-| 08.13 MCP | 12 (SEC-150…161) | 🌐 | 11 of 12 | two kill-switches, both default-off |
-| 08.14 Pairing, widgets, tier leak | 15 (SEC-162…176) | 🌐 | 6 of 15 | SEC-169/170/171 are *regression* cases now — all three leaks were closed |
-| 08.15 Privacy | 12 (SEC-177…188) | 🖥 for cameras, scratch root for forget | 9 of 12 | SEC-186 must use `JARVIS_HOME` |
-| 08.Y Adversarial | 25 (SEC-189…213) | 🤖, 🌐 | 4 of 25 | the least automated, highest-yield group |
-| **Total** | **213 cases (SEC-001…SEC-213)** | 🌐 + 🤖 mandatory for a full pass | **~135 have some offline coverage** | ~78 exist only here |
+| 08.12 A2A | 15 (SEC-139…149, 223…226) | — | 10 of 11 | fully offline-testable |
+| 08.13 MCP | 13 (SEC-150…161, 227) | 🌐 | 12 of 13 | two kill-switches, both default-off |
+| 08.14 Pairing, widgets, tier leak | 20 (SEC-162…170, 172…176, 217…222) | 🌐 | 6 of 15 | SEC-169/170/171 are *regression* cases now — all three leaks were closed |
+| 08.15 Privacy | 5 (SEC-184…188) *(Retired 2026-11-25: SEC-177…183, cameras)* | scratch root for forget | 9 of 12 | SEC-186 must use `JARVIS_HOME` |
+| 08.Y Adversarial | 27 (SEC-189…215) | 🤖, 🌐 | 4 of 25 | the least automated, highest-yield group |
+| **Total** | **220 to run · 8 retired** | 🌐 + 🤖 mandatory for a full pass | **~135 have some offline coverage** | ~78 exist only here |
 
 ---
 
@@ -733,12 +827,9 @@ Observations from reading the source. **No code was changed.** Line numbers were
    (`agents/core/security/audit.py:112`); `content_preview` is the assistant reply's first 100 chars
    verbatim (`agents/core/orchestrator.py:1798`). In the default `WARN` mode a model that echoes a
    planted secret persists it into the audit DB. SEC-071.
-9. **User-tier guard is env-only while admin-tier is store-aware.** `_user_guard` branches on
-   `USER_TOKEN` (`agents/web.py:192`) whereas `_admin_guard` uses `_admin_configured()` (`:76`) and
-   `_mcp_identity_check` uses `_user_token_required()` (`:1391`). Consequence: a user token issued via
-   `POST /api/admin/rotate-tokens` cannot be used from the network at all, and after such a rotation the
-   localhost MCP mutating path starts refusing tokenless calls while HTTP user routes still accept them.
-   The `_user_token_required` docstring claims it "matches the guard exactly"; it does not. SEC-031.
+9. **User-tier guard was env-only while admin-tier was store-aware.** **FIXED** — the user guard, the MCP
+   transport and the MCP identity check ask the same question now (`_user_credential_required()` in
+   `agents/web.py`), and an issued user token is accepted like the one in the environment. SEC-031.
 10. **Widget snippet interpolation is not JS/HTML-escaped.** `render_snippet` only replaces `"` with `'`
     in `title`/`greeting` and does not touch `color`/`position` (`agents/core/widget.py:125-134`), and
     `TITLE` is concatenated into `panel.innerHTML` (`:97`). A backslash or a tag in an admin-authored
@@ -768,7 +859,7 @@ Observations from reading the source. **No code was changed.** Line numbers were
     proof of zero egress (SEC-114); whether the LAN-IP-from-the-same-box trick (SEC-004) reports a
     non-loopback peer on **Windows** specifically — the logic depends on the OS source-address choice, so
     the 401 in SEC-004 step 5 is the self-validating gate before trusting §08.2;
-    and ONVIF/Frigate camera behaviour (SEC-181…183).
+    *(Retired 2026-11-25: ONVIF/Frigate camera behaviour, SEC-181…183.)*
     *(Dropped from this list 2026-08-31: the required-branch-protection status of the CI security
     jobs. It is answerable from the tree: the lanes are back on the PR path since 2026-09-02 and
     become blocking only once marked required — see #16 below.)*

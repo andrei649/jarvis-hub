@@ -19,6 +19,7 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -27,11 +28,31 @@ from urllib.parse import quote, urlencode
 from agents.core import profile_endpoint
 from agents.core.extensions.manifest import MAX_DECLARATIONS
 
-from . import service_install, skill_sources
-from .client import HubClient, HubError, HubUnavailable, hub_url, is_loopback_url
+# settings a running hub does not pick up (review-H667 nit 6); the routes report the same list (H268)
+from agents.core.owner_config import RESTART_SETTINGS as _RESTART_SETTINGS  # noqa: F401
+from agents.core.owner_config import typed as _coerce
+
+from . import (
+    service_install,
+    skill_documents,
+    skill_learn,
+    skill_projects,
+    skill_publish,
+    skill_sources,
+)
+from .client import (
+    HubClient,
+    HubError,
+    HubUnavailable,
+    ProfileHubNotFound,
+    hub_url,
+    is_loopback_url,
+)
 from .custom_endpoints import run as cmd_custom_provider
 from .mcp_catalog import run as cmd_mcp
 from .model_picker import run as cmd_model
+from .outside import run as cmd_outside
+from .peers import run as cmd_peers
 from .rooms import run as cmd_rooms
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -73,11 +94,66 @@ class Context:
     #: ``None`` is ``getpass``. Tests inject a reader.
     secret_reader: Callable[[str], str] | None = None
     _client: HubClient | None = None
+    _said_profile: bool = False
 
     def client(self) -> HubClient:
         if self._client is None:
             self._client = self.client_factory(self.environ)
+            if isinstance(self._client, HubClient):
+                self._client.before_edit = self._say_hub_profile
         return self._client
+
+    def _say_scope(self, line: str) -> None:
+        if not self._said_profile:
+            self._said_profile = True
+            self.err.write(line + "\n")
+
+    def say_profile(self) -> str | None:
+        """H203 — name the profile an edit on this computer writes to, before it writes, once
+        this installation has more than one. On stderr: the command's own output is unchanged."""
+        from agents.core.local_profiles import list_profiles
+
+        try:
+            found = list_profiles(self.environ)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._say_scope(f"applies to: the selected profile (the others could not be listed: {exc})")
+            return None
+        if len(found["profiles"]) > 1:
+            self._say_scope(f"applies to profile: {found['active']}")
+        return found["active"]
+
+    def _say_hub_profile(self) -> str | None:
+        """The same before an edit that goes to a hub. A selected profile is the hub's, which
+        the client checks on every request. Without one the hub that answers is asked: it may
+        run another profile than this shell would, or be on another computer."""
+        client = self.client()
+        from agents.core.env_config import resolve_spellings
+
+        if (resolve_spellings(self.environ, "JARVIS_PROFILE")[0] or "").strip():
+            return self.say_profile()
+        if not (self.environ.get("NERVA_HUB_URL") or "").strip():
+            from agents.core.local_profiles import list_profiles
+
+            try:
+                if len(list_profiles(self.environ)["profiles"]) == 1:
+                    return None
+            except (OSError, RuntimeError, ValueError):
+                pass                                   # not one for certain: ask
+        try:
+            found = client.get("/api/profile-scope")
+            name, others = found["profile"], found["others"]
+        except HubUnavailable:
+            return None                                # nothing will be written either
+        except (HubError, KeyError, TypeError) as exc:
+            why = exc.reason if isinstance(exc, HubError) else "its answer was not understood"
+            self._say_scope(f"applies to: the profile of the hub at {client.base_url} (it did not say which: {why})")
+            return None
+        if not isinstance(name, str) or not name:
+            self._say_scope(f"applies to: the profile of the hub at {client.base_url} (it did not say which)")
+            return None
+        if others is not False:
+            self._say_scope(f"applies to profile: {name}")
+        return name
 
     def say(self, text: str = "") -> None:
         self.out.write(text + "\n")
@@ -106,9 +182,14 @@ def _selection_body(ns: argparse.Namespace, body: dict) -> dict:
 def _audit_log():
     """The hub's audit log, opened from this process: a consent row a choice made here needs."""
     try:
-        from agents.core.security.audit import AuditLogger
+        from agents.core.security.audit import AuditKeyMissing, open_offline
 
-        return AuditLogger()
+        log = open_offline()
+        if log.needs_key():
+            log.close()
+            print(f"This is not on the audit log: {AuditKeyMissing()}.", file=sys.stderr)
+            return None
+        return log
     except Exception:  # noqa: BLE001 — no audit log, no consent, no choice
         return None
 
@@ -184,6 +265,33 @@ def _apply_profile_early(raw: list[str]) -> None:
         os.environ.update({PROFILE_ENV: name})
 
 
+def _unusable_profile() -> str | None:
+    """Why the selected profile has no data root to work on (deleted, renamed or linked).
+    Asked before the parser is built, whose verb modules resolve paths in that root. A
+    malformed name is left for argparse and the verbs to refuse in their own words."""
+    from agents.core.paths import (
+        data_root,
+        install_root,
+        profile_error,
+        profile_name,
+        profile_retired,
+        profiles_root,
+    )
+
+    if profile_error():
+        return None
+    try:
+        data_root()
+    except RuntimeError as exc:
+        name = profile_name()
+        if name and profile_retired(profiles_root(install_root()) / name):
+            # `nerva profile ...` typed as it stands would select the closed name again.
+            return (f"{exc}. This command selects {name!r} with -p, JARVIS_PROFILE or NERVA_PROFILE: "
+                    "run `nerva profile` commands without them")
+        return str(exc)
+    return None
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="nerva",
@@ -201,14 +309,15 @@ def build_parser() -> argparse.ArgumentParser:
                              "(an explicit NERVA_HUB_URL must match)")
     verbs = parser.add_subparsers(dest="verb", required=True, metavar="verb")
 
-    profile_cmd = verbs.add_parser("profile", help="create, inspect, and start isolated local profiles")
+    profile_cmd = verbs.add_parser("profile", help="create, inspect, start, rename, move and delete isolated local profiles")
     profile_verbs = profile_cmd.add_subparsers(dest="action", required=True, metavar="action")
     profile_verbs.add_parser("list", help="list local named profiles").add_argument("--json", action="store_true")
     profile_verbs.add_parser("status", help="show the profile selected for this command").add_argument("--json", action="store_true")
     profile_create = profile_verbs.add_parser("create", help="create an empty named profile")
     profile_create.add_argument("name", type=_profile_arg)
     profile_create.add_argument("--json", action="store_true")
-    from .profiles import valid_port
+    from .profiles import register_management, valid_port
+    register_management(profile_verbs, _profile_arg)
     profile_start = profile_verbs.add_parser("start", help="run an existing named profile on loopback")
     profile_start.add_argument("name", type=_profile_arg)
     profile_start.add_argument("--port", type=valid_port, required=True)
@@ -221,24 +330,49 @@ def build_parser() -> argparse.ArgumentParser:
     configure_secrets(verbs)
     from .custom_endpoints import register_parser as configure_custom_endpoints
     configure_custom_endpoints(verbs)
-    model = verbs.add_parser("model", help="list local, custom and installed signed choices on the running hub")
+    model = verbs.add_parser("model", help="list local, custom, signed and built-in cloud choices on the running hub")
     mode = model.add_mutually_exclusive_group()
     mode.add_argument("--pick", action="store_true", help="review and select one model interactively")
     mode.add_argument("--json", action="store_true", help="list choices as JSON without changing anything")
+    mode.add_argument("--find", metavar="NAME", help="search the hub's model list: which providers serve a model, with "
+                      "its limits and list price; start with a provider to search only there, as in openrouter:glm")
+    mode.add_argument("--refresh-catalog", action="store_true",
+                      help="let the hub read the public list at models.dev once; the list that came with Nerva is used until then")
+    mode.add_argument("--measure", metavar="MODEL", help="measure an installed local model on the hub's computer: the "
+                      "context that works, memory and speed (minutes; it loads the model). Write ollama:NAME or "
+                      "lm-studio:NAME when both servers have it")
+    mode.add_argument("--try", dest="try_model", nargs=2, metavar=("PROVIDER", "MODEL"),
+                      help="show whose chats a cloud provider and model would answer, without choosing them")
+    model.add_argument("--send", action="store_true",
+                       help="with --try: send one short fixed test message through it (billed like any message)")
     from .mcp_catalog import register_parser as configure_mcp_catalog
     configure_mcp_catalog(verbs)
     from .rooms import register_parser as configure_rooms
     configure_rooms(verbs)
+    from .peers import register_parser as configure_peers
+    configure_peers(verbs)
+    from .outside import register_parser as configure_outside
+    configure_outside(verbs)
     from .moa import register_parser as configure_moa
     configure_moa(verbs)
     from .sync_cmd import register_parser as configure_sync
     configure_sync(verbs)
+    from .processes_cmd import register_parser as configure_processes
+    configure_processes(verbs)
+    from .usage_cmd import register_parser as configure_usage
+    configure_usage(verbs)
+    from .insights_cmd import register_parser as configure_insights
+    configure_insights(verbs)
+    from .browser_cmd import register_parser as configure_browser
+    configure_browser(verbs)
     from .pets import register_parser as configure_pets
     configure_pets(verbs)
     from .skins import register_parser as configure_skins
     configure_skins(verbs)
     from .import_cmd import register_parser as configure_import
     configure_import(verbs)
+    from .trial import register_parser as configure_trial
+    configure_trial(verbs)
 
     from agents.core.kanban.cli_parser import build_parser as configure_kanban
     configure_kanban(verbs)
@@ -251,6 +385,9 @@ def build_parser() -> argparse.ArgumentParser:
     doctor_mode.add_argument("--smoke", action="store_true", help="also run the install smoke (~30 s)")
     doctor_mode.add_argument("--local-pilot", action="store_true",
                              help="read-only local model and MCP memory prerequisite check")
+    doctor_mode.add_argument("--providers", action="store_true",
+                             help="also ask each configured provider, through the running hub, whether its key "
+                                  "works: one free request per key, nothing generated")
     doctor_mode.add_argument("--fix-acl", action="store_true",
                              help="restrict the runtime-data root DACL on Windows (directory only)")
     doctor_mode.add_argument("--ack", metavar="ADVISORY_ID",
@@ -337,15 +474,22 @@ def build_parser() -> argparse.ArgumentParser:
                             help="H248: the value in effect and every plane that has a say (default, store, "
                                  "environment, posture, managed pin), the one in effect marked")
     config_get.add_argument("--json", action="store_true", help="with --explain: the view as JSON")
-    config_set = config_verbs.add_parser("set", help="change one setting: category.key[.path] value")
-    config_set.add_argument("name", help=path_help)
-    config_set.add_argument("value")
+    config_set = config_verbs.add_parser(
+        "set", help="change one value by name: a setting, a provider key, a channel's setting, a .env variable")
+    config_set.add_argument("name", help=path_help + "; or a variable's name (EXA_API_KEY, NERVA_PORT): a secret "
+                            "goes to the encrypted store, a plain one to the .env file (H268)")
+    config_set.add_argument("value", nargs="?",
+                            help="leave it out for a secret to be asked without echo; - reads a variable or a secret from "
+                                 "stdin; put -- before a list that starts with a minus sign")
+    config_set.add_argument("--same-key", action="store_true",
+                            help="for a key several providers read: it is the same key for all of them")
     config_set.add_argument("--force", action="store_true",
                             help="replace a whole section (an object) with a value that is not one")
     _selection_flags(config_set)
     config_unset = config_verbs.add_parser(
-        "unset", help="put a setting back to its declared value, or remove one key inside a json setting")
-    config_unset.add_argument("name", help=path_help)
+        "unset", help="put a setting back to its declared value, remove one key inside a json setting, or take "
+                      "a variable out of the store and the .env file")
+    config_unset.add_argument("name", help=path_help + "; or a variable's name")
     _selection_flags(config_unset)
     config_verbs.add_parser("check", help="validate every stored value against its declared schema")
     task_models = config_verbs.add_parser(
@@ -353,21 +497,28 @@ def build_parser() -> argparse.ArgumentParser:
     task_mode = task_models.add_mutually_exclusive_group()
     task_mode.add_argument("--json", action="store_true")
     task_mode.add_argument("--edit", action="store_true", help="choose a task and enter or clear its local model ID")
-    fallbacks = config_verbs.add_parser("fallbacks", help="ordered, opt-in local model fallbacks for this profile")
+    fallbacks = config_verbs.add_parser("fallbacks", help="ordered, opt-in fallback models for this profile, local or cloud")
+    fallbacks.add_argument("--task", default="", metavar="TASK",
+                           help="the list of one background task (see task-models) instead of the conversation's")
     fallback_verbs = fallbacks.add_subparsers(dest="fallback_action", required=True, metavar="action")
     fallback_list = fallback_verbs.add_parser("list", help="show fallback order and eligibility limits")
     fallback_list.add_argument("--json", action="store_true")
-    fallback_add = fallback_verbs.add_parser("add", help="append one local fallback (maximum 4)")
-    fallback_add.add_argument("provider", choices=["lm-studio", "ollama"])
-    fallback_add.add_argument("origin", help="canonical loopback HTTP(S) origin")
-    fallback_add.add_argument("model", help="local model ID")
+    fallback_add = fallback_verbs.add_parser("add", help="append one fallback (maximum 4)")
+    fallback_add.add_argument("provider", help="lm-studio, ollama or a cloud provider ID such as anthropic")
+    fallback_add.add_argument("target", nargs="+", metavar="[ORIGIN] MODEL",
+                              help="the model ID; a local model takes its loopback HTTP(S) origin first")
+    fallback_add.add_argument("--accept-cloud", action="store_true",
+                              help="accept that this cloud provider can receive the conversation and tool results")
+    _selection_flags(fallback_add)
+    fallback_verbs.add_parser("edit", help="reorder, add and remove fallbacks in one reviewed change")
     fallback_remove = fallback_verbs.add_parser("remove", help="remove a fallback by its 1-based position")
     fallback_remove.add_argument("position", type=int)
     fallback_move = fallback_verbs.add_parser("move", help="move a fallback to a 1-based final position")
     fallback_move.add_argument("from_position", type=int, metavar="FROM")
     fallback_move.add_argument("to_position", type=int, metavar="TO")
     fallback_move.add_argument("--dry-run", action="store_true", help="preview the new order without saving")
-    fallback_verbs.add_parser("clear", help="disable all configured local fallbacks")
+    fallback_verbs.add_parser("clear", help="disable all configured fallbacks")
+    fallback_verbs.add_parser("retry", help="ask every model again now, those resting after a failure too")
     # H006 — the rest of `hermes config`: an editor over the declared settings, the files,
     # and a migration an operator can read before a boot applies it.
     config_edit = config_verbs.add_parser(
@@ -389,7 +540,7 @@ def build_parser() -> argparse.ArgumentParser:
         "env", help="every environment variable the hub reads: set or unset, where from, what it is for")
     config_env.add_argument("--set", action="store_true", help="only the variables that are set")
     config_env.add_argument("--credentials", action="store_true",
-                            help="offline credential sources and affected integrations, names only")
+                            help="offline: each credential, what stops without it, its source and how to set it (names only)")
     config_env.add_argument("--json", action="store_true")
     # H258 review m6 — the values a migration step could not carry, kept aside (masked).
     config_retired = config_verbs.add_parser(
@@ -400,6 +551,17 @@ def build_parser() -> argparse.ArgumentParser:
     config_retired.add_argument("--purge", action="store_true", help="delete the kept-aside values")
     config_retired.add_argument("--yes", action="store_true", help="confirm --purge")
     config_retired.add_argument("--json", action="store_true")
+    config_reload = config_verbs.add_parser(
+        "reload", help="have the running hub take the keys and .env values written since it started")
+    config_reload.add_argument("--json", action="store_true")
+    # H632 — the reader's page, and what is in force in this profile.
+    config_map_verb = config_verbs.add_parser(
+        "map", help="where every setting, secret, persona and memory file lives, which source wins, when it is read")
+    config_map_verb.add_argument("--json", action="store_true")
+    config_effective = config_verbs.add_parser(
+        "effective", help="what differs from the defaults in this profile, and the source of each value (secrets never "
+                          "shown)")
+    config_effective.add_argument("--json", action="store_true")
     # G1 (H249/H267/H629) — what an administrator pinned, and whether writes are refused.
     config_managed = config_verbs.add_parser(
         "managed", help="the settings and environment values your administrator pinned (names, never a value)")
@@ -411,7 +573,9 @@ def build_parser() -> argparse.ArgumentParser:
     approvals_list.add_argument("--json", action="store_true")
     for decision in ("accept", "reject", "defer", "edit"):
         decide = approvals_verbs.add_parser(decision, help=f"{decision} one pending task")
-        decide.add_argument("task_id", type=int)
+        # H487: a tool card (an MCP server's question, a client's request) is named by its
+        # twelve-character id; accept and reject answer it, defer and edit are for tasks.
+        decide.add_argument("task_id", type=_approval_ref if decision in ("accept", "reject") else int)
         decide.add_argument("--payload", help="JSON object attached to the decision")
         decide.add_argument("--reason", help="optional human decision reason (at most 280 characters)")
         decide.add_argument("--json", action="store_true")
@@ -427,13 +591,36 @@ def build_parser() -> argparse.ArgumentParser:
         "mode", help="show or set how much runs without asking: auto|ask|off (owner)")
     approvals_mode.add_argument("value", nargs="?", metavar="auto|ask|off")
     approvals_mode.add_argument("--json", action="store_true")
+    # H482 — terminal commands that run without asking, one narrow class at a time.
+    approvals_suggest = approvals_verbs.add_parser(
+        "suggest", help="command rules your own approvals suggest; --apply files cards for you to answer (owner)")
+    approvals_suggest.add_argument("--apply", metavar="N[,M]", help="file a card for these suggestions; nothing is "
+                                                                    "allowed until you accept the card")
+    approvals_suggest.add_argument("--json", action="store_true")
+    approvals_rules = approvals_verbs.add_parser(
+        "rules", help="terminal commands that run without asking, and the ones waiting for your answer (owner)")
+    approvals_rules.add_argument("--json", action="store_true")
+    approvals_allow = approvals_verbs.add_parser(
+        "allow", help="file a card for one command rule, for example 'cargo test *' (owner)")
+    approvals_allow.add_argument("pattern", metavar="COMMAND", help="one plain command; a last * stands for further "
+                                                                    "words that are not options")
+    approvals_allow.add_argument("--target", default="local-host", metavar="NAME")
+    approvals_allow.add_argument("--agent", default="jarvis", metavar="NAME")
+    approvals_allow.add_argument("--folder", default="", metavar="PATH", help="on that target; without it, the "
+                                                                              "terminal's first folder")
+    approvals_allow.add_argument("--json", action="store_true")
+    approvals_revoke = approvals_verbs.add_parser("revoke", help="end a command rule now (owner)")
+    approvals_revoke.add_argument("rule_id", metavar="RULE_ID", help="from approvals rules; its first characters do")
+    approvals_revoke.add_argument("--json", action="store_true")
 
     curator = verbs.add_parser("curator", help="review and request owner-governed skill curation")
     curator_verbs = curator.add_subparsers(dest="action", required=True, metavar="action")
-    for action in ("status", "usage", "list-unmanaged", "list-archived", "ledger"):
+    for action in ("status", "usage", "list-unmanaged", "list-archived", "ledger", "reports"):
         read = curator_verbs.add_parser(action, help=f"read curator {action}")
         read.add_argument("--json", action="store_true")
-        if action in {"usage", "list-unmanaged", "list-archived", "ledger"}:
+        if action == "reports":
+            read.add_argument("report_id", nargs="?", metavar="ID", help="read one pass's report")
+        if action in {"usage", "list-unmanaged", "list-archived", "ledger", "reports"}:
             read.add_argument("--limit", type=int, metavar="N")
         if action == "usage":
             read.add_argument("--origin", choices=("agent", "import", "bundled", "unknown"))
@@ -451,6 +638,8 @@ def build_parser() -> argparse.ArgumentParser:
                             help="acknowledge the request; owner approval and kernel checks still apply")
         if action in {"pin", "unpin", "archive", "restore"}:
             change.add_argument("name" if action != "restore" else "archive_id")
+            if action == "archive":
+                change.add_argument("--reason", metavar="TEXT", help="why, kept in the journal and the archive")
         elif action == "adopt":
             change.add_argument("name", nargs="?")
             change.add_argument("--all-unmanaged", action="store_true")
@@ -507,8 +696,12 @@ def build_parser() -> argparse.ArgumentParser:
     backup_create = backup_verbs.add_parser("create", help="snapshot the data root (offline, same data root)")
     backup_create.add_argument("--quick", action="store_true",
                                help="only the state DBs: a small, fast rollback point")
-    backup_create.add_argument("--encrypt", action="store_true",
-                               help="encrypt at rest ($JARVIS_BACKUP_KEY, else a generated key in $JARVIS_KEY_DIR)")
+    backup_how = backup_create.add_mutually_exclusive_group()
+    backup_how.add_argument("--encrypt", action="store_true",
+                            help="encrypt at rest, the default ($JARVIS_BACKUP_KEY, else $JARVIS_SECRET_KEY, "
+                                 "else a generated key in $JARVIS_KEY_DIR)")
+    backup_how.add_argument("--plain", action="store_true",
+                            help="write a readable .tar.gz: whoever holds the file can read every stored credential")
     backup_create.add_argument("--label", default="")
     backup_create.add_argument("--json", action="store_true")
     backup_list = backup_verbs.add_parser("list", help="snapshots, a staged restore and the last one applied (offline)")
@@ -521,7 +714,18 @@ def build_parser() -> argparse.ArgumentParser:
     backup_restore.add_argument("name", help="backup file name (see `nerva backup list`)")
     backup_restore.add_argument("--confirm", metavar="RESTORE", default="",
                                 help="with no hub running: type RESTORE to restore in place now")
+    backup_restore.add_argument("--exact", action="store_true",
+                                help="also remove the files made since the snapshot, such as imported skills and facts "
+                                     "(they stay in the rollback point; needs a full snapshot)")
     backup_restore.add_argument("--json", action="store_true")
+    backup_clone = backup_verbs.add_parser(
+        "restore-clone", help="unpack a snapshot as a new profile to try things on, with every job paused (offline)",
+        description="The profile the snapshot was made from is not changed. In the new one every job is paused, "
+                    "and the channels' keys and the owner's chat are left out. The command says what it left out.")
+    backup_clone.add_argument("name", metavar="ARCHIVE", help="backup file name, or the path of an encrypted one")
+    backup_clone.add_argument("--profile", dest="clone", metavar="NAME", type=_profile_arg, required=True,
+                              help="the new profile's name")
+    backup_clone.add_argument("--json", action="store_true")
     backup_cancel = backup_verbs.add_parser(
         "cancel", help="withdraw a staged restore before it is applied (offline, same data root)")
     backup_cancel.add_argument("--json", action="store_true")
@@ -537,9 +741,15 @@ def build_parser() -> argparse.ArgumentParser:
     explain.add_argument("--payload", help="JSON object: target, amount, url, …")
     explain.add_argument("--tier", type=int, help="explicit risk tier 0-3 (else classified)")
     explain.add_argument("--command", metavar="TEXT",
-                         help="terminal.exec: the shell command to screen, as in "
-                              "--payload '{\"command\": TEXT}' (never run)")
+                         help="terminal.exec, or toolrpc.terminal_run as a chat asks for it: the shell "
+                              "command to screen (never run)")
     explain.add_argument("--json", action="store_true")
+    evidence = kernel_verbs.add_parser(
+        "evidence", help="the days that count towards making the kernel the default, and every denial (offline)")
+    evidence.add_argument("--json", action="store_true")
+    mark = kernel_verbs.add_parser("mark", help="say whether a denial of the evidence was right (offline)")
+    mark.add_argument("mark", choices=("expected", "wrong"))
+    mark.add_argument("ids", nargs="+", type=int, metavar="ID", help="the number in `nerva kernel evidence`")
 
     tools = verbs.add_parser("tools", help="what the tool loop just did (admin)")
     tools.add_argument("-n", "--lines", type=int, default=20, help="how many events")
@@ -634,16 +844,18 @@ def build_parser() -> argparse.ArgumentParser:
     catalog.add_argument("--search", "-q", default="", help="text in the slug, name, category, description or tags")
     catalog.add_argument("--category", "-c", default="", help="only this category (mlops, creative, ...)")
     catalog.add_argument("--kind", choices=("instruction", "upstream_only", "excluded"), default="",
-                         help="instruction (installable), upstream_only (carries code) or excluded")
+                         help="instruction (text only), upstream_only (carries code) or excluded (not offered)")
+    catalog.add_argument("--recommended", action="store_true", help="only what Nerva recommends (H337)")
     catalog.add_argument("--limit", "-n", type=int, default=100, help="at most this many rows (1-100)")
     catalog.add_argument("--json", action="store_true")
     catalog_verbs = catalog.add_subparsers(dest="catalog_action", required=False, metavar="action")
     catalog_install = catalog_verbs.add_parser(
-        "install", help="install one instruction skill from the catalog; works without DEV_MODE (admin)")
+        "install", help="install one skill from the catalog; one that carries code is fetched, scanned and waits "
+                        "for your review (admin)")
     catalog_install.add_argument("skill", help="<category>/<skill>, official/<category>/<skill> or the slug")
     catalog_install.add_argument("--json", action="store_true")
     catalog_repair = catalog_verbs.add_parser(
-        "repair", help="restore an installed catalog skill's deleted or edited files from the vendored "
+        "repair", help="restore an installed catalog skill's deleted or edited files to the catalog's "
                        "bytes (admin)")
     catalog_repair.add_argument("skill", help="<category>/<skill> or the slug")
     catalog_repair.add_argument("--force", "-f", action="store_true",
@@ -654,9 +866,24 @@ def build_parser() -> argparse.ArgumentParser:
         "verify", help="run the reality harness's case for one loaded skill on the hub, now (admin)")
     verify.add_argument("name", help="the skill's name as `nerva skills list` shows it")
     verify.add_argument("--json", action="store_true")
+    # H346 — what every change to a skill replaced, and undoing one of them.
+    skill_history = skills_verbs.add_parser(
+        "history", help="every recorded change to an installed skill, newest first (admin)")
+    skill_history.add_argument("name", nargs="?", default="", help="only this skill's, by its name or folder")
+    skill_history.add_argument("--limit", "-n", type=int, default=20, help="at most this many entries (1-200)")
+    skill_history.add_argument("--json", action="store_true")
+    skill_restore = skills_verbs.add_parser(
+        "restore", help="undo one recorded change: put back the files as they were before it (admin)")
+    skill_restore.add_argument("entry", help="the entry's id, as `nerva skills history` shows it")
+    skill_restore.add_argument("--yes", "-y", action="store_true", help="skip the typed confirmation")
+    skill_restore.add_argument("--json", action="store_true")
     # H025 — extra skill sources (taps), a portable skill set (snapshot), and the diff of an
     # edited stock skill against its stock copy.
     skill_sources.register(skills_verbs)
+    skill_projects.register(skills_verbs)     # H343
+    skill_publish.register(skills_verbs)      # H352
+    skill_documents.register(skills_verbs)    # H619
+    skill_learn.register(skills_verbs)        # H417
 
     estop = verbs.add_parser("estop", help="the global emergency stop")
     estop_verbs = estop.add_subparsers(dest="action", required=True, metavar="action")
@@ -680,6 +907,16 @@ def build_parser() -> argparse.ArgumentParser:
     update_apply.add_argument("--ref", default=None)
     update_apply.add_argument("--stash", action="store_true",
                               help="stash uncommitted changes first instead of refusing (never discards them)")
+    update_apply.add_argument("--offline", action="store_true",
+                              help="update here, with no hub running, to the newest commit of the branch this "
+                                   "checkout follows (what UPDATE.bat does)")
+    update_apply.add_argument("--yes", action="store_true", help="confirm an --offline update")
+    update_repair = update_verbs.add_parser(
+        "repair", help="find what an update that was cut off left damaged (git, pip, packages, code) and put it "
+                       "right; your data is not touched (the hub is not running)")
+    update_repair.add_argument("--check", action="store_true", help="only name what is damaged")
+    update_repair.add_argument("--files", action="store_true", help="also put back code files that are missing")
+    update_repair.add_argument("--json", action="store_true")
     update_rollback = update_verbs.add_parser(
         "rollback", help="queue a card to roll the last update back (--offline: the hub is not running)")
     update_rollback.add_argument("--restore-data", choices=("yes", "no"), default=None,
@@ -747,6 +984,9 @@ def build_parser() -> argparse.ArgumentParser:
     goal_subgoal.add_argument("criterion", nargs="+")
     goal_subgoal.add_argument("--json", action="store_true")
 
+    from .channels import register as register_channels
+    register_channels(verbs)
+
     pairing = verbs.add_parser("pairing", help="who may talk to the agent over a DM channel (admin, H051)")
     pairing_verbs = pairing.add_subparsers(dest="action", required=True, metavar="action")
     pairing_list = pairing_verbs.add_parser("list", help="every sender the pairing store knows, and its status")
@@ -800,6 +1040,8 @@ def build_parser() -> argparse.ArgumentParser:
     hooks_test.add_argument("--payload-file", help="a JSON object used as the synthetic tool_input")
     hooks_test.add_argument("--json", action="store_true")
     hooks_verbs.add_parser("doctor", help="check every hook: files unchanged since approval, and the blockers")
+    hooks_verbs.add_parser("review", help="go through the hooks that wait for approval: each is shown whole and "
+                                          "gets its own answer (H021)")
 
     memory = verbs.add_parser(
         "memory", help="the long-term memory every prompt carries: what it holds, reset it, switch it off (H422)")
@@ -819,9 +1061,41 @@ def build_parser() -> argparse.ArgumentParser:
     memory_on = memory_verbs.add_parser(
         "on", help="bring the curated memory back into the prompt after `nerva memory off` (admin)")
     memory_on.add_argument("--json", action="store_true")
+    memory_pending = memory_verbs.add_parser(
+        "pending", help="the memory writes that wait for your decision, in full (admin, H488)")
+    memory_pending.add_argument("--json", action="store_true")
+    for verb, does in (("approve", "write one held memory change now"),
+                       ("reject", "drop one held memory change; nothing is written")):
+        decide = memory_verbs.add_parser(verb, help=f"{does} (admin, H488)")
+        decide.add_argument("proposal", help="the id `nerva memory pending` shows")
+        decide.add_argument("--json", action="store_true")
+    memory_approval = memory_verbs.add_parser(
+        "approval", help="whether every memory write waits for you; on or off changes it (admin, H424)")
+    memory_approval.add_argument("value", nargs="?", choices=("on", "off"), help="omit to read it")
+    memory_approval.add_argument("--json", action="store_true")
+    memory_provider = memory_verbs.add_parser(
+        "provider", help="which store search memory uses now and after a restart; name one to check and save it, "
+                         "off to use none (H045)")
+    memory_provider.add_argument("choice", nargs="?", choices=("environment", "memory", "sqlite", "qdrant", "off"),
+                                 help="omit to read it")
+    memory_provider.add_argument("--force", action="store_true", help="save it although the check failed")
+    memory_provider.add_argument("--allow", metavar="HOST:PORT",
+                                 help="agree that a service on another computer gets the texts, by its address (H600)")
+    memory_provider.add_argument("--revoke", action="store_true",
+                                 help="take that yes back: a running hub sends nothing more there, at once (H600)")
+    memory_provider.add_argument("--json", action="store_true")
+    memory_move = memory_verbs.add_parser(
+        "move", help="take search memory to another store now: copy it, check that it answers the same, use it and "
+                     "erase the old one (admin, H432)")
+    memory_move.add_argument("to", choices=("sqlite", "qdrant"))
+    memory_move.add_argument("--allow", metavar="HOST:PORT",
+                             help="agree that a service on another computer gets the texts, by its address")
+    memory_move.add_argument("--yes", action="store_true", help="do not ask")
+    memory_move.add_argument("--json", action="store_true")
 
     agents = verbs.add_parser(
-        "agents", help="the owner's roster: create, rename, retire and restore agents (admin, H202)")
+        "agents", help="the owner's roster: create, rename, retire and restore agents, and set one's "
+                       "model or turn it off (admin, H202, H260)")
     agent_verbs = agents.add_subparsers(dest="action", metavar="action")
     agents_list = agent_verbs.add_parser(
         "list", help="every agent, active and retired, and what the owner changed (the default)")
@@ -848,6 +1122,21 @@ def build_parser() -> argparse.ArgumentParser:
     agents_restore = agent_verbs.add_parser("restore", help="bring a retired agent back as it was")
     agents_restore.add_argument("agent_id")
     agents_restore.add_argument("--json", action="store_true")
+    agents_config = agent_verbs.add_parser(
+        "config", help="what an agent runs with on every surface and who set it; with a flag, change it (H260)")
+    agents_config.add_argument("agent_id")
+    agents_config.add_argument("--surface", default="",
+                               help="change this surface only (web, telegram, job, ...); default: every surface")
+    agents_config.add_argument("--model", default=None, metavar="PROVIDER:MODEL",
+                               help="the model this agent answers with, or 'inherit' to take its own away")
+    agents_switch = agents_config.add_mutually_exclusive_group()
+    agents_switch.add_argument("--enable", action="store_const", const=True, dest="enabled", default=None,
+                               help="turn the agent on")
+    agents_switch.add_argument("--disable", action="store_const", const=False, dest="enabled",
+                               help="turn the agent off: messages and jobs that name it are refused")
+    agents_switch.add_argument("--inherit-enabled", action="store_true",
+                               help="take the switch away, so the wider value applies again")
+    agents_config.add_argument("--json", action="store_true")
 
 
     # H046 — Hermes's `hermes journey` (aliases `learning`, `memory-graph`): the learning
@@ -898,13 +1187,18 @@ def build_parser() -> argparse.ArgumentParser:
     webhook_subscribe.add_argument("--type", dest="target_type", choices=("agent", "workflow"), default="agent")
     webhook_subscribe.add_argument("--name", default="", help="a label for the hook (default: the target)")
     webhook_subscribe.add_argument("--signed", action="store_true",
-                                   help="HMAC-signed deliveries (X-Signature-256 over the raw body) instead of a token")
+                                   help="HMAC-signed deliveries (X-Signature-256, or GitHub's X-Hub-Signature-256, over the raw body) "
+                                        "instead of a token")
     webhook_subscribe.add_argument("--events", default="",
                                    help="comma-separated event names the hook runs, e.g. push,issues (empty: every event)")
     webhook_subscribe.add_argument("--prompt", default="",
-                                   help="prompt template over the payload, e.g. '{event} on {repository.full_name}'")
+                                   help="prompt template over the payload, e.g. '{event} on {repository.full_name}'; "
+                                        "with github_review, what the reviewer should look at, sent as written")
     webhook_subscribe.add_argument("--deliver", choices=_WEBHOOK_DESTINATIONS, default="log",
-                                   help="where the reply goes: the log, or one of your own channels")
+                                   help="where the reply goes: the log, one of your own channels, or github_review: "
+                                        "a review of each pull request, drafted for your approval (needs --signed and --repo)")
+    webhook_subscribe.add_argument("--repo", default="", metavar="OWNER/NAME",
+                                   help="the GitHub repository a github_review hook reviews")
     webhook_subscribe.add_argument("--deliver-only", action="store_true",
                                    help="skip the agent: the rendered text goes straight to the channel")
     webhook_subscribe.add_argument("--description", default="")
@@ -929,6 +1223,10 @@ def build_parser() -> argparse.ArgumentParser:
     jobs_list = jobs_verbs.add_parser("list", help="every job and whether the scheduler is alive")
     jobs_list.add_argument("--json", action="store_true")
     jobs_verbs.add_parser("blueprints", help="one-tap job templates")
+    jobs_suggestions = jobs_verbs.add_parser(
+        "suggestions", help="automations Nerva suggests: list them, accept one or dismiss it for good")
+    jobs_suggestions.add_argument("decision", nargs="?", choices=("accept", "dismiss"))
+    jobs_suggestions.add_argument("key", nargs="?", metavar="NAME")
     jobs_create = jobs_verbs.add_parser("create", help="arm a job from a blueprint or from parts")
     jobs_create.add_argument("--blueprint", help="blueprint id (see `nerva jobs blueprints`)")
     jobs_create.add_argument("--param", action="append", default=[], metavar="KEY=VALUE", help="blueprint parameter")
@@ -946,6 +1244,10 @@ def build_parser() -> argparse.ArgumentParser:
     jobs_create.add_argument("--workdir", help="script-only cwd; requires complete --options with script and no_agent true")
     jobs_create.add_argument("--media-id", action="append", help="opaque artifact ID for an explicit reminder action; repeat up to 8 times")
     jobs_create.add_argument("--options", help='JSON options: repeat, deliver ([] disables delivery); ask jobs accept model/provider pins (configured route only; deterministic compression, no embedding recall)')
+    jobs_create.add_argument("--deliver", metavar="CHANNELS",
+                             help="where results go: channel names or '#names' from jobs doctor separated by commas, "
+                                  "origin (the Telegram chat it was scheduled from), all (every connected channel), "
+                                  "none (run history only) or default (your owner channel)")
     create_continuity = jobs_create.add_mutually_exclusive_group()
     create_continuity.add_argument("--continuity", dest="continuity", action="store_true", default=None,
                                    help="include previous model output on later runs")
@@ -966,6 +1268,10 @@ def build_parser() -> argparse.ArgumentParser:
     jobs_edit.add_argument("--workdir", help="script-only cwd; requires complete --options; empty clears the field")
     jobs_edit.add_argument("--media-id", action="append", help="replace reminder attachments; requires --action and explicitly reauthorizes content/owner")
     jobs_edit.add_argument("--options", help="replace advanced options as JSON; model/provider pins use deterministic compression and omit embedding recall")
+    jobs_edit.add_argument("--deliver", metavar="CHANNELS",
+                           help="replace where results go and keep the other options: channel names or '#names' from jobs "
+                                "doctor separated by commas, origin (the Telegram chat it was scheduled from), "
+                                "all (every connected channel), none (run history only) or default (your owner channel)")
     edit_continuity = jobs_edit.add_mutually_exclusive_group()
     edit_continuity.add_argument("--continuity", dest="continuity", action="store_true", default=None,
                                  help="include previous model output on later runs")
@@ -981,6 +1287,10 @@ def build_parser() -> argparse.ArgumentParser:
                             ("tick", "run one scheduler pass now")):
         sub = jobs_verbs.add_parser(verb, help=help_text)
         sub.add_argument("--json", action="store_true")
+    wake = jobs_verbs.add_parser("wake", help="start the hub for the job that is due, and let it end when the jobs are done "
+                                              "(what the setting jobs.wake has the computer run)")
+    wake.add_argument("--file", default="", help="the wake.json to go by (default: this data folder's)")
+    wake.add_argument("--now", action="store_true", help="also when nothing is due yet")
     incidents = jobs_verbs.add_parser("incidents", help="list or acknowledge durable job failures")
     incidents.add_argument("operation", nargs="?", choices=("list", "ack"), default="list")
     incidents.add_argument("incident_id", nargs="?", type=int)
@@ -1046,13 +1356,20 @@ def build_parser() -> argparse.ArgumentParser:
     session_verbs = sessions.add_subparsers(dest="session_action")
     from .session_branch import register as register_session_branch
     register_session_branch(session_verbs)
+    from .session_prune import register as register_session_prune
+    register_session_prune(session_verbs)
+    from .session_list import register as register_session_list
+    from .session_list import register_bulk_archive
+    register_session_list(session_verbs)
     history = session_verbs.add_parser(
-        "history", help="scan paginated owner history with client-side metadata filters",
+        "history", aliases=["browse"], help="scan paginated owner history with client-side metadata filters; "
+        "browse is the same as history --interactive",
         description="Read a bounded scan of owner session metadata, filtered client-side. "
                     "This is not a fixed snapshot or a completeness claim. Age uses started_at "
                     "and one UTC time per run; naive timestamps are interpreted as UTC.",
         epilog="Resume with --cursor TOKEN and repeat the same filters. The raw server cursor "
-               "is not bound to filters; the age anchor advances on the next invocation.")
+               "is bound to --archived and --telegram, which the hub applies, and not to the other "
+               "filters; the age anchor advances on the next invocation.")
     history.add_argument("--archived", dest="history_archived", action="store_true")
     history.add_argument("--limit", type=int, default=100, help="matching result cap, 1..1000 (default 100)")
     history.add_argument("--max-pages", type=int, default=10, help="scan page cap, 1..100 (default 10)")
@@ -1064,10 +1381,15 @@ def build_parser() -> argparse.ArgumentParser:
     history.add_argument("--query", help="literal case-insensitive metadata text, 1..256 characters")
     history.add_argument("--source", choices=("native", "hermes", "claude", "codex", "nerva", "unknown"),
                          help="exact recorded session source")
+    history.add_argument("--telegram", choices=("only", "hide"),
+                         help="show only chats that hold a message sent from Telegram, or hide them; "
+                              "the hub filters before paging")
     history.add_argument("--min-tool-calls", type=int, help="minimum retained assistant tool calls (inclusive)")
     history.add_argument("--max-tool-calls", type=int, help="maximum retained assistant tool calls (inclusive)")
     history.add_argument("--interactive", action="store_true", help="browse pages and inspect a selected recap")
     history.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    from .session_search import register as register_session_search
+    register_session_search(session_verbs)
     renamed = session_verbs.add_parser("rename", help="set a human conversation title")
     renamed.add_argument("session_id")
     renamed.add_argument("title", help="one line of 1 to 100 characters")
@@ -1079,7 +1401,12 @@ def build_parser() -> argparse.ArgumentParser:
         ("unarchive", "restore the whole conversation lineage to the active list"),
     ):
         stamp = session_verbs.add_parser(action, help=explanation, description=explanation)
-        stamp.add_argument("session_id")
+        if action == "archive":
+            # H438: without an ID, the conversations a filter means, after a review.
+            stamp.add_argument("session_id", nargs="?")
+            register_bulk_archive(stamp)
+        else:
+            stamp.add_argument("session_id")
         stamp.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     continuation = session_verbs.add_parser("continue", help="create a new session carrying retained context; does not switch default")
     continuation.add_argument("source_session_id")
@@ -1108,6 +1435,8 @@ def build_parser() -> argparse.ArgumentParser:
     transcript.add_argument("session_id")
     transcript.add_argument("-o", "--out", default="-", help="create-only JSON output path ('-' = stdout)")
     transcript.add_argument("--transfer", action="store_true", help="include title, archive and pin placement for another profile")
+    transcript.add_argument("--all", dest="whole", action="store_true",
+                            help="every message, not only the newest 100; such a file is for reading, not for restore")
     transcript.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output (already the default)")
     restored = session_verbs.add_parser("restore", help="preview or restore one retained conversation JSON into this local profile")
     restored.add_argument("file", help="regular UTF-8 transcript file")
@@ -1159,6 +1488,12 @@ def build_parser() -> argparse.ArgumentParser:
     # Keep CLI help/completion stdlib-only; test parity with the runtime ladder.
     chat.add_argument("--reasoning", choices=("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
                       help="reasoning effort for this invocation only")
+    chat.add_argument("--model", metavar="MODEL",
+                      help="the model for this invocation only, as in qwen3:8b or gemini:gemini-2.5-pro; nothing "
+                           "is saved. If it cannot answer, the message is refused and no other model answers")
+    chat.add_argument("--provider", metavar="NAME",
+                      help="the provider for this invocation only: lm-studio, ollama, gemini, anthropic or the hub's "
+                           "own cloud provider. Without --model, the model the hub uses there")
     selection = chat.add_mutually_exclusive_group()
     selection.add_argument("--session", help="explicit existing conversation session")
     selection.add_argument("-r", "--resume", metavar="SELECTOR", help="exact ID, unique prefix, title, latest, or @claude/@codex")
@@ -1174,6 +1509,9 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--no-prompts", action="store_true",
                       help="do not answer the turn's questions, secret requests or approvals here, "
                            "even on a terminal")
+    chat.add_argument("--save-files", metavar="DIR", default=None,
+                      help="save the files the reply hands over in this folder (an existing file is never "
+                           "written over); without it they are only named")
     chat.add_argument("--image", action="append", metavar="PATH",
                       help="ask the vision model about this PNG/JPEG/GIF/WebP file (up to 8, 4 MiB "
                            "each); the turn goes to the hub's vision model only, never to an agent")
@@ -1214,13 +1552,21 @@ def build_parser() -> argparse.ArgumentParser:
         description="Send one message with no model call. The body is the MESSAGE argument, else "
                     "--file PATH (- reads stdin), else whatever is piped on stdin; a terminal is "
                     "never read, with or without -f -. Bodies are text of up to 4,000 characters as "
-                    "delivered (the subject counts where it becomes the first line); native "
-                    "attachments (MEDIA:) are not carried yet. Exit 0 sent · 1 not delivered (the "
-                    "hub refused, or the transport failed) · 2 usage · 3 no hub · 4 not authorised.",
+                    "delivered (the subject counts where it becomes the first line). --attach sends "
+                    "files after the words, to your own private Telegram chat only. The hub reads "
+                    "them, so a file must be on the hub's machine, in its outputs/ folder or a folder "
+                    "listed in NERVA_MEDIA_DELIVERY_DIRS; when one may not leave, nothing is sent. "
+                    "The answer names the chat and Telegram's number of the message. "
+                    "Exit 0 sent, or waiting for your approval (the output says which) · 1 not "
+                    "delivered (the hub refused, or the transport failed), not all of it, or not "
+                    "confirmed (it may have arrived; the text says so) · 2 usage · 3 no hub · "
+                    "4 not authorised.",
         epilog="examples:\n"
                "  nerva send --channel telegram \"deploy finished\"\n"
                "  echo \"RAM 92%\" | nerva send --channel telegram\n"
                "  nerva send --channel telegram -s \"[CI]\" -f build.log\n"
+               "  nerva send --channel telegram --key backup-2026-12-24 \"backup finished\"\n"
+               "  nerva send --channel telegram -a outputs/report.pdf \"the report\"\n"
                "  nerva send --list telegram",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     target = send.add_mutually_exclusive_group(required=True)
@@ -1233,8 +1579,15 @@ def build_parser() -> argparse.ArgumentParser:
                       help="the message (up to 4,000 characters); omit it to read --file or stdin")
     send.add_argument("-f", "--file", metavar="PATH",
                       help="read the body from PATH, or from stdin when PATH is -")
+    send.add_argument("-a", "--attach", metavar="PATH", action="append", default=[],
+                      help="send this file too (up to 4 times); a 'MEDIA: PATH' line in the MESSAGE "
+                           "argument does the same, one in --file or stdin is text")
     send.add_argument("-s", "--subject", metavar="LINE",
                       help="one printable subject line (≤200), sent as the first line of the message")
+    send.add_argument("--key", metavar="KEY",
+                      help="names this delivery, so that a script may run again: within 24 hours the same key is not "
+                           "sent twice to the same --channel while an earlier try arrived or may have. For words only, "
+                           "not with --attach")
     send.add_argument("-q", "--quiet", action="store_true", help="print nothing on success")
     send.add_argument("--json", action="store_true")
 
@@ -1391,6 +1744,12 @@ def cmd_desktop(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK
 
 
+def cmd_trial(ns: argparse.Namespace, ctx: Context) -> int:
+    from .trial import run
+
+    return run(ns, ctx)
+
+
 def cmd_support(ns: argparse.Namespace, ctx: Context) -> int:
     """H009 — the report a support thread asks for. Online it is the hub's own
     ``/api/support/bundle`` (what the HUD Support panel copies); ``--offline`` builds the
@@ -1439,11 +1798,29 @@ def cmd_doctor(ns: argparse.Namespace, ctx: Context) -> int:
         argv.append("--smoke")
     if ns.local_pilot:
         argv.append("--local-pilot")
+    if getattr(ns, "providers", False):
+        argv.append("--providers")
     if getattr(ns, "fix_acl", False):
         argv.append("--fix-acl")
     if getattr(ns, "ack", None) is not None:
         argv += ["--ack", ns.ack]
-    return int(doctor.main(argv, env=ctx.environ))
+    return int(doctor.main(argv, env=_doctor_environ(ctx, doctor.PROFILE_HUB)))
+
+
+def _doctor_environ(ctx: Context, key: str) -> Mapping[str, str]:
+    """The doctor's environment with the address of the selected named profile's hub under *key*,
+    so that it checks the hub ``nerva status`` reads. The client asks for the profile's own run
+    first: a stale record never sends the doctor, or a token, to another program. When no hub of
+    the profile answers, the address is empty and the doctor asks none."""
+    if not any(name != "default" for name in profile_endpoint.selections(ctx.environ)) or (
+            ctx.environ.get("NERVA_HUB_URL") or "").strip():
+        return ctx.environ
+    try:
+        client = ctx.client()
+        client.get("/healthz")
+    except HubError:
+        return {**ctx.environ, key: ""}
+    return {**ctx.environ, key: client.base_url}
 
 
 def _extension_descriptor(path, ctx):
@@ -1839,17 +2216,6 @@ def _named(value: Any) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-#: Settings read once, at start: a running hub does not pick them up (review-H667 nit 6).
-_RESTART_SETTINGS = frozenset({("security", "sandbox_temp_dir"), ("memory", "vector_backend")})
-
-
-def _applies_at_restart(category: str, key: str, kind: str) -> bool:
-    """A setting a running hub does not pick up. The H285 load set, and the plugin
-    switches it counts, are read at boot only (review-H285 F7)."""
-    return ((category, key) in _RESTART_SETTINGS or category == "loadset"
-            or (category == "plugins" and kind == "toggle"))
-
-
 def _withheld_admin(client: Any) -> bool:
     """The admin token is set and this client keeps it back: plain http off this machine
     would carry it in clear text (review-H273f m2)."""
@@ -1999,6 +2365,18 @@ def _service_line(block: Any) -> str:
     return f"{head} · pid {pid if pid is not None else 'unknown'} · up {_uptime_words(block.get('uptime_s'))}"
 
 
+def _second_service_line(block: Any) -> str | None:
+    """RB-3 — the hub is installed as a service under more than one name (the current and the
+    future one): each can start a hub on the same data folder. None when it is not."""
+    others = block.get("other_units") if isinstance(block, dict) else None
+    names = [name for name in map(_printable, others if isinstance(others, list) else []) if name]
+    if not names:
+        return None
+    head = (f"{' and '.join(names)} are both installed" if len(names) > 1
+            else f"{names[0]} is installed too")
+    return f"{head}: two hub services can start two hubs on one data folder; remove one of them"
+
+
 def _in_use(running: Any, cap: Any) -> str:
     held, limit = _count_value(running), _count_value(cap)
     text = f"{held if held is not None else '?'}/{limit if limit is not None else '?'} in use"
@@ -2075,7 +2453,8 @@ def _estop_banner(estop: Any) -> str | None:
 
 def _local_service_line() -> str | None:
     """H019 — no hub answered on this machine: the unit Nerva ships, as this box sees it
-    (Hermes' "stopped" / "installed but stopped"). None where no unit is shipped."""
+    (Hermes' "stopped" / "installed but stopped"), and a second one beside it (RB-3). None
+    where no unit is shipped."""
     from agents.core import service_status
 
     try:
@@ -2084,6 +2463,11 @@ def _local_service_line() -> str | None:
         return None
     if not isinstance(unit, dict) or not unit.get("applicable"):
         return None
+    second = _second_service_line(unit)
+    return _shipped_unit_words(unit) + (f"\n{_STATUS_INDENT}{second}" if second else "")
+
+
+def _shipped_unit_words(unit: Mapping[str, Any]) -> str:
     name = _printable(unit.get("unit")) or "the service unit"
     installed, active = unit.get("installed"), unit.get("active")
     if installed is None:
@@ -2097,17 +2481,55 @@ def _local_service_line() -> str | None:
     return f"{name} is installed; its state is unknown"
 
 
-def cmd_status(ns: argparse.Namespace, ctx: Context) -> int:
-    client = ctx.client()
+def _scheduler_line(ctx: Context) -> str | None:
+    """SW-06 — no hub answered: whether the process that last ran this profile's jobs has ended.
+
+    A hub without its address record, or on another port, still runs them, and so can the runtime
+    coordinator. None where no scheduler ever ran, or where the selection has no data root."""
+    from agents.core.autonomy.jobs_owner import SchedulerOwner
+    from agents.core.env_alias import normalized
+    from agents.core.paths import data_root
+
     try:
+        root = data_root(normalized(ctx.environ))
+    except (OSError, RuntimeError, ValueError):       # the error that follows is about the selection
+        return None
+    owner = SchedulerOwner(root / "autonomy" / "jobs.db").read()
+    if owner["state"] == "unowned" and not owner["recorded"]:
+        return None
+    if owner["state"] == "unverified":
+        return owner["summary"] + ". Do not take it for stopped"
+    if owner["state"] != "unowned":
+        return owner["summary"] + ". It is still running: stop it before the jobs run anywhere else"
+    return owner["summary"] + (". That process has not ended yet" if owner["process"] == "verified" else "")
+
+
+def cmd_status(ns: argparse.Namespace, ctx: Context) -> int:
+    client = None
+    try:
+        client = ctx.client()
         status = client.get("/status")
+    except ProfileHubNotFound:
+        scheduler = None if ns.json else _scheduler_line(ctx)
+        if scheduler:
+            ctx.say("nerva — no hub of the selected profile was found")
+            ctx.say(f"  scheduler:   {scheduler}")
+        raise
     except HubUnavailable:
+        here = not ns.json and is_loopback_url(str(getattr(client, "base_url", "")))
         # H019: say what this box's service unit is doing; the no-hub error follows (exit 3).
-        line = (None if ns.json or not is_loopback_url(str(getattr(client, "base_url", "")))
-                else _local_service_line())
-        if line:
+        line = _local_service_line() if here else None
+        # H082: and why the last run ended, from this machine's own data root.
+        last = service_install.run_lines(1) if here else []
+        scheduler = _scheduler_line(ctx) if here else None
+        if line or last or scheduler:
             ctx.say(f"nerva — no hub answered at {client.base_url}")
+        if line:
             ctx.say(f"  service:     {line}")
+        for run_line in last:
+            ctx.say(f"  last run:    {run_line}")
+        if scheduler:
+            ctx.say(f"  scheduler:   {scheduler}")
         raise
     if not isinstance(status, dict):
         raise HubError(0, "malformed /status reply")
@@ -2154,6 +2576,9 @@ def cmd_status(ns: argparse.Namespace, ctx: Context) -> int:
     )
     ctx.say(f"  channels:    {names or '—'}")
     ctx.say(f"  service:     {_service_line(status.get('service'))}")
+    second = _second_service_line(status.get("service"))
+    if second:
+        ctx.say(f"{_STATUS_INDENT}{second}")
     slots = status.get("slots")
     ctx.say(f"  slots:       {_slots_line(slots)}")
     for row in _holder_rows(slot_holders):
@@ -2197,6 +2622,19 @@ def _shown(row: Mapping[str, Any], *, reveal: bool) -> Any:
     return _settings().masked_leaves(row.get("value"))
 
 
+def _reads_masked(settings: Any, spec: Mapping[str, Any], category: str, key: str, path: list[Any],
+                  value: Any) -> bool:
+    """Whether a view shows what a write of *value* reaches (the setting, or the leaf at
+    *path* inside it) as the mask."""
+    if _is_secret({"category": category, "key": key, "kind": spec.get("kind", "")}):
+        return True
+    from agents.core import settings_path
+
+    # A placeholder in the leaf's place: is it masked because of where it is, not what it holds?
+    probe = settings_path.set_in(value, path, "placeholder") if path else value
+    return bool(path) and settings_path.get_in(settings.masked_leaves(probe), path) == settings.MASK
+
+
 def _resolve_name(settings: Any, name: str, *, stored: bool = False) -> tuple[str, str, list[Any]] | None:
     """H688 — ``(category, key, path below the key)`` for a setting name, or None when no
     declared setting matches. Keys whose name contains a dot are matched greedily; a
@@ -2219,25 +2657,6 @@ def _resolve_name(settings: Any, name: str, *, stored: bool = False) -> tuple[st
         raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
-def _coerce(value: str, kind: str) -> Any:
-    from agents.core.env_config import is_recognized_bool, truthy
-
-    if kind == "toggle":
-        if not is_recognized_bool(value):
-            raise ValueError(f"a toggle takes on/off (true/false, 1/0), got {value!r}")
-        return truthy(value)
-    if kind in ("number", "slider"):
-        try:
-            return int(value)
-        except ValueError:
-            return float(value)
-    if kind == "tags":
-        return [part.strip() for part in value.split(",") if part.strip()]
-    if kind == "json":
-        return json.loads(value)
-    return value
-
-
 def _coerce_inner(value: str) -> Any:
     """H688 — a value written inside a json setting: JSON when it parses (a number, true,
     an object), else the text as typed."""
@@ -2245,6 +2664,16 @@ def _coerce_inner(value: str) -> Any:
         return json.loads(value)
     except ValueError:
         return value
+
+
+def _edits_config(ns: argparse.Namespace) -> bool:
+    if ns.action == "task-models":
+        return bool(ns.edit)
+    if ns.action == "fallbacks":
+        return ns.fallback_action != "list"
+    if ns.action == "retired":
+        return bool(ns.restore or ns.purge)
+    return ns.action in ("set", "unset", "edit", "migrate")
 
 
 def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
@@ -2257,7 +2686,11 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
         return _config_fallbacks(ns, ctx, settings)
     if ns.action == "task-models":
         from agents.core.env_provenance import hub_value
-        from agents.core.llm.auxiliary_text import AuxiliaryConfigError, auxiliary_choices
+        from agents.core.llm.auxiliary_text import (
+            TASK_SERVERS,
+            AuxiliaryConfigError,
+            auxiliary_choices,
+        )
 
         try:
             choices = auxiliary_choices(lookup=lambda name: hub_value(name, ctx.environ) or "")
@@ -2269,7 +2702,8 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
         else:
             ctx.say("Local task models for the next hub launch. Model availability is unchecked.")
             for number, item in enumerate(choices, 1):
-                choice = (f"{item['model']} ({item['source']})" if item["model"] is not None
+                server = f" on {TASK_SERVERS[item['provider']]}" if item["provider"] else ""
+                choice = (f"{item['model']}{server} ({item['source']})" if item["model"] is not None
                           else f"active model (fallback {item['fallback']})")
                 ctx.say(f"{number}. {item['task']:<24} {choice}  [{item['env_name']}]")
             if ns.edit:
@@ -2288,11 +2722,23 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
                 model = ctx.inp.readline().strip()
                 if not model:
                     return EXIT_OK
+                if model != "-":
+                    ctx.say("Enter lm-studio or ollama to keep this task on that server, "
+                            "or press Enter to follow the chat's local server.")
+                    server = ctx.inp.readline().strip()
+                    if server and server not in TASK_SERVERS:
+                        ctx.err.write(f"Choose {' or '.join(TASK_SERVERS)}. Nothing was saved.\n")
+                        return EXIT_USAGE
+                    if server:
+                        model = json.dumps({"provider": server, "model": model}, ensure_ascii=False)
                 return cmd_config(argparse.Namespace(action="unset" if model == "-" else "set",
                                                      name=f"llm.auxiliary_models.{task}", value=model), ctx)
             ctx.say("Open the menu with nerva config task-models --edit")
             ctx.say("Choose with nerva config set llm.auxiliary_models.TASK MODEL")
+            ctx.say("Choose the server too: nerva config set llm.auxiliary_models.TASK "
+                    """'{"provider": "ollama", "model": "MODEL"}'""")
             ctx.say("Remove with nerva config unset llm.auxiliary_models.TASK")
+            ctx.say("Models to ask when that one fails: nerva config fallbacks --task TASK list")
         return EXIT_OK
     if ns.action == "list":
         groups = settings.get_all()
@@ -2316,6 +2762,15 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
         return EXIT_OK
     if ns.action == "get" and getattr(ns, "explain", False):
         return _config_explain(ns, ctx, settings)
+    if ns.action == "reload":
+        return _config_reload(ns, ctx)
+    if ns.action in ("map", "effective"):
+        return _config_view(ns, ctx)
+    if ns.action in ("set", "unset"):
+        from agents.core.owner_config import is_variable
+
+        if is_variable(ns.name):
+            return _config_variable(ns, ctx)
     if ns.action == "get":
         from agents.core import settings_path
 
@@ -2328,8 +2783,9 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.err.write(f"no setting {ns.name}{_did_you_mean(settings, ns.name)}\n")
             return EXIT_FAILED
         try:
-            # A secret stays masked whole, wherever inside it the name points.
-            value = settings_path.get_in(row.get("value"), path)
+            # A secret stays masked whole, wherever inside it the name points. What a selected
+            # posture forces is the value in effect (H248); --explain names the saved one too.
+            value = settings_path.get_in(row.get("in_effect") if row.get("overlay") else row.get("value"), path)
         except settings_path.PathError as exc:
             ctx.err.write(f"{ns.name}: {exc}\n")
             return EXIT_FAILED
@@ -2345,6 +2801,17 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
                           "(see `nerva config list`)\n")
             return EXIT_FAILED
         category, key, path = resolved
+        if ns.action == "set" and getattr(ns, "value", None) is None:
+            if path or not settings.secret_for_view(category, key, str(spec.get("kind", ""))):
+                ctx.err.write(f"{ns.name}: give the new value after the name\n")
+                return EXIT_USAGE
+            ns.value = _typed_secret(ns.name, ctx)
+            if not ns.value:
+                ctx.err.write(f"{ns.name}: nothing was typed; not changed\n")
+                return EXIT_USAGE
+        elif (ns.action == "set" and ns.value == "-" and not path
+              and settings.secret_for_view(category, key, str(spec.get("kind", "")))):
+            ns.value = ctx.inp.readline().rstrip("\r\n")
         if (category, key) in settings.ROUTE_ONLY:
             # review-H329 F1: a route-only row has one writer (the skill switches, which record a
             # switch-on; H613 the voice command providers, which ask for approval).
@@ -2367,8 +2834,12 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
                 if ns.action == "unset":
                     value = settings_path.unset_in(current, path)
                 else:
-                    # A numeric model ID is still text.
-                    inner = ns.value if (category, key) == ("llm", "auxiliary_models") else _coerce_inner(ns.value)
+                    # A numeric model ID is still text; an object names the server too (H261).
+                    task_model = (category, key) == ("llm", "auxiliary_models")
+                    inner = (ns.value if task_model and not ns.value.lstrip().startswith("{")
+                             else _coerce_inner(ns.value))
+                    if task_model and inner is ns.value and inner.lstrip().startswith("{"):
+                        raise ValueError("that is not valid JSON")
                     value = settings_path.set_in(current, path, inner)
             elif ns.action == "unset":
                 value = copy.deepcopy(spec.get("value"))
@@ -2377,7 +2848,8 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
             if ns.action == "set" and not getattr(ns, "force", False):
                 # H257 — Hermes's `config set` guard: a whole section (an object) is not
                 # replaced by a value that is not one unless the owner says --force.
-                section = _section_replaced(settings.get_value(category, key, spec.get("value")), path, value)
+                section = (None if path and (category, key) == ("llm", "auxiliary_models")   # one model choice
+                           else _section_replaced(settings.get_value(category, key, spec.get("value")), path, value))
                 if section is not None:
                     ctx.err.write(f"{ns.name}: not changed — it holds a section of {section} key(s) and "
                                   "the new value is not an object; rerun with --force to replace the "
@@ -2386,6 +2858,11 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
         except ValueError as exc:  # settings_path.PathError is a ValueError
             ctx.err.write(f"{ns.name}: {exc}\n")
             return EXIT_FAILED
+        if ns.action == "set" and ns.value == settings.MASK and _reads_masked(settings, spec, category, key, path, value):
+            # H253: the mask `config get` shows, sent back, is not a new credential.
+            ctx.say(f"{ns.name} unchanged — {settings.MASK} is what a view shows instead of a credential; "
+                    "nothing was written")
+            return EXIT_OK
         errors = settings.validate_category(category, {key: value})
         if errors:
             ctx.err.write(f"{ns.name}: rejected — {'; '.join(errors)}\n")
@@ -2401,10 +2878,22 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
         if ns.action == "unset":
             what = "removed" if path else "back to its declared value"
             ctx.say(f"{ns.name} {what}  ({when})")
+            _say_channel_look(ctx, category, key, path)
             return EXIT_OK
         written = settings_path.get_in(value, path) if path else value
         shown = _shown({"key": key, "kind": spec.get("kind", ""), "value": written}, reveal=False)
         ctx.say(f"{ns.name} = {json.dumps(shown, ensure_ascii=False)}  ({when})")
+        row = next((r for r in settings.get_category(category) if r["key"] == key), {})
+        if row.get("overlay"):
+            ctx.say(f"  not in effect now: the selected posture forces {json.dumps(row['in_effect'])}; the saved value "
+                    "counts once the posture is off (product.posture)")
+        from agents.core.owner_config import outranked_by
+
+        winner = outranked_by(category, key, ctx.environ)
+        if winner:
+            ctx.say(f"  {winner} is set and wins over this setting; take it out for the saved value to count "
+                    f"(nerva config get {winner} --explain)")
+        _say_channel_look(ctx, category, key, path)
         return EXIT_OK
     if ns.action == "edit":
         return _config_edit(ns, ctx, settings)
@@ -2438,60 +2927,199 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_USAGE
 
 
+_FALLBACK_LIMITS = (
+    "After a rate limit, an overload, a refused key or a failed connection, the next model continues "
+    "the same reply and can see earlier tool results. A cloud model is used only when the agent, the "
+    "cloud fallback setting, the approved models and the daily spend cap allow it. Agents that only "
+    "use local models never reach one. Pinned requests keep their original route.")
+_CLOUD_CONSENT = ("{provider} at {host} can then receive this profile's conversations and tool results "
+                  "when an earlier model fails, and may charge for them.")
+_TASK_FALLBACK_LIMITS = (
+    "When the model of this task fails without an answer, the next one is asked. The conversation's list is "
+    "not used here, nor this one there. {terms}")
+
+
+class _FallbackList:
+    """The list a ``config fallbacks`` command is about: the conversation's, or one task's (H635)."""
+
+    def __init__(self, task: str) -> None:
+        self.task = task
+        self.key = "auxiliary_fallbacks" if task else "local_fallbacks"
+        self.name = f"llm.{self.key}" + (f".{task}" if task else "")
+
+    def read(self) -> list:
+        from agents.core.llm.fallback_settings import read_auxiliary_fallbacks, read_local_fallbacks
+
+        return read_auxiliary_fallbacks().get(self.task, []) if self.task else read_local_fallbacks()
+
+    def problem(self, rows: list) -> str | None:
+        from agents.core.llm.fallback_settings import fallback_problem, task_list_problem
+
+        return task_list_problem(self.task, rows) if self.task else fallback_problem(rows)
+
+    def value(self, rows: list) -> Any:
+        """The whole setting with this list in it."""
+        from agents.core.llm.fallback_settings import read_auxiliary_fallbacks
+
+        if not self.task:
+            return rows
+        try:
+            lists = {task: kept for task, kept in read_auxiliary_fallbacks().items() if task != self.task}
+        except ValueError:
+            if rows:
+                raise
+            lists = {}      # clearing repairs a stored value nothing can read
+        return {**lists, **({self.task: rows} if rows else {})}
+
+    def refusal(self) -> str:
+        from agents.core.llm.fallback_settings import task_pinned
+
+        if self.task and not task_pinned(self.key, self.task):
+            return ""
+        return _managed_refusal(self.name, "llm", self.key)
+
+    def consent(self, row: dict) -> str:
+        from agents.core.llm.auxiliary_routes import SENDS
+
+        if not self.task:
+            return _CLOUD_CONSENT.format(**row)
+        return (f"{row['provider']} at {row['host']} can then receive this when an earlier model fails, "
+                f"and may charge for it. {SENDS.get(self.task, '')}")
+
+    def limits(self) -> str:
+        from agents.core.llm.auxiliary_routes import LOCAL_ONLY
+
+        if not self.task:
+            return _FALLBACK_LIMITS
+        return _TASK_FALLBACK_LIMITS.format(terms=LOCAL_ONLY.get(self.task) or (
+            "A cloud model gets the text only when every agent of the conversation, the hub's cloud settings "
+            "and the provider's data terms you accepted allow it."))
+
+
+def _fallback_line(number: int, row: dict) -> str:
+    if "host" in row:
+        return f"{number}. {row['provider']} {row['model']} (cloud, {row['host']})"
+    return f"{number}. {row['provider']} {row['origin']} {row['model']}"
+
+
+def _fallback_row(provider: str, target: list[str]) -> dict[str, str] | str:
+    """The row a typed ``PROVIDER [ORIGIN] MODEL`` names, or what is wrong with it."""
+    from agents.core.llm.fallback_settings import cloud_fallback_providers, cloud_row
+
+    if provider in ("lm-studio", "ollama"):
+        if len(target) != 2:
+            return f"{provider} needs a loopback origin and a model ID"
+        return {"provider": provider, "origin": target[0], "model": target[1]}
+    if provider not in cloud_fallback_providers():
+        return "unknown provider; choose lm-studio, ollama or one of " + ", ".join(cloud_fallback_providers())
+    if len(target) != 1:
+        return f"{provider} needs a model ID"
+    return cloud_row(provider, target[0])
+
+
+def _change_fallbacks(ns: argparse.Namespace, ctx: Context, rows: list) -> str | None:
+    """Apply one add, remove or move to *rows* in place; the reason when it is refused."""
+    where = f"choose a position from 1 to {len(rows)}"
+    if ns.fallback_action == "add":
+        row = _fallback_row(ns.provider, ns.target)
+        if isinstance(row, str):
+            return row
+        rows.append(row)
+    elif ns.fallback_action == "remove":
+        if not 1 <= ns.position <= len(rows):
+            return where
+        rows.pop(ns.position - 1)
+    elif ns.fallback_action == "move":
+        if not 1 <= ns.from_position <= len(rows) or not 1 <= ns.to_position <= len(rows):
+            return where
+        rows.insert(ns.to_position - 1, rows.pop(ns.from_position - 1))
+    return None
+
+
+def _resting_models() -> list[dict]:
+    """The models passed over for now (H606), read from the profile's quota file if there is one."""
+    from agents.core.llm.model_rests import Rests
+    from agents.core.paths import data_path
+
+    return Rests().listed() if data_path("provider_quota.db").exists() else []
+
+
 def _config_fallbacks(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
     from agents.core.autonomy import mode
-    from agents.core.llm.fallback_settings import fallback_problem, read_local_fallbacks
+    from agents.core.llm.auxiliary_text import _TASKS
+    from agents.core.llm.fallback_settings import is_cloud_row
     from agents.core.settings_lock import SettingsLockBusy
 
-    name = "llm.local_fallbacks"
-    limits = ("Text and eligible tool rounds on the active local provider and loopback origin. "
-              "Alternatives can see earlier tool results. Pinned requests keep their original route.")
+    if ns.task and ns.task not in _TASKS:
+        ctx.err.write(f"unknown task {ns.task}; choose one of {', '.join(_TASKS)}\n")
+        return EXIT_USAGE
+    listed = _FallbackList(ns.task)
+    name = listed.name
+    if ns.fallback_action == "retry":
+        from agents.core.llm.model_rests import end
+
+        if not end():
+            ctx.err.write("The rests of failed models could not be ended.\n")
+            return EXIT_FAILED
+        ctx.say("Every model is asked again from the next message on.")
+        return EXIT_OK
     if ns.fallback_action == "list":
         try:
-            rows = read_local_fallbacks()
+            rows = listed.read()
         except (OSError, ValueError, RuntimeError) as exc:
             ctx.err.write(f"{name}: {exc}\n")
             return EXIT_FAILED
         if ns.json:
-            ctx.dump({"enabled": bool(rows), "fallbacks": rows, "max_entries": 4, "eligibility": limits})
+            ctx.dump({"enabled": bool(rows), "fallbacks": rows, "max_entries": 4, "eligibility": listed.limits(),
+                      "task": ns.task or None, "resting": _resting_models()})
         else:
-            ctx.say(f"Local fallback {'enabled' if rows else 'disabled'} ({len(rows)}/4 entries)")
+            of = f" for {ns.task}" if ns.task else ""
+            ctx.say(f"Model fallback{of} {'enabled' if rows else 'disabled'} ({len(rows)}/4 entries)")
             for number, item in enumerate(rows, 1):
-                ctx.say(f"{number}. {item['provider']} {item['origin']} {item['model']}")
-            ctx.say(limits)
+                ctx.say(_fallback_line(number, item))
+            for rest in _resting_models():
+                ctx.say(f"{rest['provider']}/{rest['model'] or '*'} is {rest['text']}. "
+                        "Ask it now: nerva config fallbacks retry")
+            ctx.say(listed.limits())
         return EXIT_OK
+    before = None
+    if ns.fallback_action == "edit":
+        reviewed = _edit_fallback_order(ns, ctx, listed)
+        if isinstance(reviewed, int):
+            return reviewed
+        before, edited = reviewed
     try:
         with mode._write_lock:
-            refusal = _managed_refusal(name, "llm", "local_fallbacks")
+            refusal = listed.refusal()
             if refusal:
                 ctx.err.write(refusal + "\n")
                 return EXIT_FAILED
-            rows = [] if ns.fallback_action == "clear" else read_local_fallbacks()
-            if ns.fallback_action == "add":
-                rows.append({"provider": ns.provider, "origin": ns.origin, "model": ns.model})
-            elif ns.fallback_action == "remove":
-                if not 1 <= ns.position <= len(rows):
-                    ctx.err.write(f"{name}: choose a position from 1 to {len(rows)}\n")
+            rows = [] if ns.fallback_action == "clear" else listed.read()
+            if before is not None:
+                if rows != before:
+                    ctx.err.write(f"{name}: changed while you were editing; not saved\n")
                     return EXIT_FAILED
-                rows.pop(ns.position - 1)
-            elif ns.fallback_action == "move":
-                if not 1 <= ns.from_position <= len(rows) or not 1 <= ns.to_position <= len(rows):
-                    ctx.err.write(f"{name}: choose a position from 1 to {len(rows)}\n")
-                    return EXIT_FAILED
-                if ns.from_position == ns.to_position:
-                    ctx.say(f"{name}: unchanged")
-                    return EXIT_OK
-                rows.insert(ns.to_position - 1, rows.pop(ns.from_position - 1))
-            problem = fallback_problem(rows)
+                rows = edited
+            elif refusal := _change_fallbacks(ns, ctx, rows):
+                ctx.err.write(f"{name}: {refusal}\n")
+                return EXIT_FAILED
+            if ns.fallback_action == "move" and ns.from_position == ns.to_position:
+                ctx.say(f"{name}: unchanged")
+                return EXIT_OK
+            problem = listed.problem(rows)
             if problem:
                 ctx.err.write(problem + "\n")
+                return EXIT_FAILED
+            if ns.fallback_action == "add" and is_cloud_row(rows[-1]) and not ns.accept_cloud:
+                ctx.err.write(f"{name}: not changed — " + listed.consent(rows[-1])
+                              + " Rerun with --accept-cloud to accept that.\n")
                 return EXIT_FAILED
             if ns.fallback_action == "move" and ns.dry_run:
                 ctx.say(f"{name}: would move {ns.from_position} to {ns.to_position}; no changes saved")
                 for number, item in enumerate(rows, 1):
-                    ctx.say(f"{number}. {item['provider']} {item['origin']} {item['model']}")
+                    ctx.say(_fallback_line(number, item))
                 return EXIT_OK
-            refusal = _write_setting(settings, name, "llm", "local_fallbacks", rows, ns)
+            refusal = _write_setting(settings, name, "llm", listed.key, listed.value(rows), ns)
             if refusal:
                 ctx.err.write("".join(line + "\n" for line in refusal))
                 return EXIT_FAILED
@@ -2502,11 +3130,80 @@ def _config_fallbacks(ns: argparse.Namespace, ctx: Context, settings: Any) -> in
     return EXIT_OK
 
 
+def _edit_fallback_order(ns: argparse.Namespace, ctx: Context, listed: _FallbackList) -> int | tuple[list, list]:
+    """Collect changes to the whole order, then one confirmation (H031): ``(before, after)``,
+    or the exit code when nothing is to be saved."""
+    from agents.core.llm import selection_guards as guards
+    from agents.core.llm.fallback_settings import is_cloud_row
+
+    name = listed.name
+
+    if ctx.inp is None:
+        ctx.err.write(f"{name}: edit requires input\n")
+        return EXIT_FAILED
+    refusal = listed.refusal()
+    if refusal:
+        ctx.err.write(refusal + "\n")
+        return EXIT_FAILED
+    try:
+        before = listed.read()
+    except (OSError, ValueError, RuntimeError) as exc:
+        ctx.err.write(f"{name}: {exc}\n")
+        return EXIT_FAILED
+    rows = [dict(row) for row in before]
+    while True:
+        ctx.say(f"Fallback order ({len(rows)}/4)")
+        for number, row in enumerate(rows, 1):
+            ctx.say(_fallback_line(number, row))
+        ctx.say("add PROVIDER [ORIGIN] MODEL, remove N, move FROM TO, save, or Enter to cancel")
+        words = ctx.inp.readline().split()
+        if not words:
+            ctx.say("Cancelled.")
+            return EXIT_OK
+        if words == ["save"]:
+            break
+        step = argparse.Namespace(fallback_action=words[0])
+        try:
+            if words[0] == "add" and len(words) >= 3:
+                step.provider, step.target = words[1], words[2:]
+            elif words[0] == "remove" and len(words) == 2:
+                step.position = int(words[1])
+            elif words[0] == "move" and len(words) == 3:
+                step.from_position, step.to_position = int(words[1]), int(words[2])
+            else:
+                raise ValueError
+        except ValueError:
+            ctx.say("Not understood.")
+            continue
+        changed = list(rows)
+        problem = _change_fallbacks(step, ctx, changed) or listed.problem(changed)
+        if problem:
+            ctx.say(problem)
+        else:
+            rows = changed
+    if rows == before:
+        ctx.say(f"{name}: unchanged")
+        return EXIT_OK
+    added = [row for row in rows if is_cloud_row(row) and row not in before]
+    if added:
+        for row in added:
+            ctx.say(listed.consent(row))
+        for finding in guards.evaluate(guards.choices_from_settings(
+                "llm", {listed.key: listed.value(rows)}, lambda key: listed.value(before))):
+            ctx.say(finding.message)
+        ctx.say("Type accept to accept this and save. Anything else cancels.")
+        if ctx.inp.readline().strip() != "accept":
+            ctx.say("Cancelled.")
+            return EXIT_OK
+        ns.confirm_expensive = ns.acknowledge_training = True
+    return before, rows
+
+
 def _config_explain(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
     """H248 — ``nerva config get NAME --explain``: the value in effect and the plane that
     supplied it, then every plane that has a say. Secrets stay masked (``--reveal`` does not
     apply here); an environment variable is reported set/unset per layer, never a value."""
-    from agents.core import config_resolve
+    from agents.core import config_resolve, env_registry
 
     name = ns.name
     if not name.startswith(("agents.", "NERVA_", "JARVIS_")) and "." in name:
@@ -2531,7 +3228,11 @@ def _config_explain(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
         ctx.say(f"{view['name']}: {state}  (supplied by: {view['supplied_by']})"
                 + ("" if view["known"] else "  — nothing in this build reads it"))
         if view.get("purpose"):
-            ctx.say(f"  → {_plain(view['purpose'], 200)}")
+            ctx.say(f"  → {_plain(view['purpose'], 240)}")
+        if view.get("default_rule") and not view["set"]:
+            ctx.say(f"  unset: {_plain(view['default_rule'], 200)}")
+        if applies := env_registry.applies_text(view):
+            ctx.say(f"  {_plain(view['type'], 20)} · {_plain(applies, 400)}")
     else:
         ctx.say(f"{view['name']} = {json.dumps(view['value'], ensure_ascii=False)}  "
                 f"(supplied by: {view['supplied_by']})")
@@ -2554,9 +3255,15 @@ def _config_explain(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
             ctx.say(f"      {layer['note']}")
     if view.get("expands"):
         ctx.say("  readers get its environment references expanded (the value is not shown here)")
-    if view.get("runtime"):
-        ctx.say(f"  in the hub's runtime settings: {json.dumps(view['runtime']['value'], ensure_ascii=False)} "
-                f"(the selected posture forces it)")
+    if "saved" in view:
+        ctx.say(f"  saved: {json.dumps(view['saved'], ensure_ascii=False)}, not in effect while the selected posture "
+                "forces the value")
+    if "safe_mode" in view:
+        inside = view["safe_mode"]
+        ctx.say("  a hub started in safe mode "
+                + ("leaves it out and uses what the code does without it" if inside.get("left_out") else
+                   f"uses {json.dumps(inside['value'], ensure_ascii=False)}" if "value" in inside else
+                   "uses a stricter value"))
     if view.get("note"):
         ctx.say(f"  note: {view['note']}")
     return EXIT_OK
@@ -2599,6 +3306,21 @@ def _stamped(category: str, key: str, value: Any) -> Any:
     if (category, key) == ("appearance", "preferences") and isinstance(value, dict):
         return {**value, "_revision": uuid.uuid4().hex}
     return value
+
+
+def _say_channel_look(ctx: Context, category: str, key: str, path: list[Any]) -> None:
+    """H030 — after a change to one channel's tools: where to see what it is offered now and
+    what its tools still need. The running hub answers that, not this offline write."""
+    if (category, key) != ("llm", "channel_tools") or not path:
+        return
+    from agents.core.action_origin import OPERATOR_TURN_CHANNELS
+    from agents.core.tool_profiles import valid_channel
+
+    channel = path[0].text
+    if valid_channel(channel):
+        view = "owner" if channel in OPERATOR_TURN_CHANNELS else "inbound-owner"
+        ctx.say(f"See its tools and what they still need: nerva inspect --as {view} "
+                f"--channel {channel} --section tools")
 
 
 def _write_setting(settings: Any, name: str, category: str, key: str, value: Any,
@@ -2656,11 +3378,16 @@ def _write_setting_locked(settings: Any, name: str, category: str, key: str, val
 
     choices = guards.choices_from_settings(category, {key: value}, current)
     if choices:
+        from agents.core.llm.local_fitness import prepare_sync
+
+        prepare_sync(choices)
         try:
             findings = guards.enforce(choices, confirm_expensive=getattr(ns, "confirm_expensive", False),
                                       acknowledge_training=getattr(ns, "acknowledge_training", False))
         except guards.SelectionRefused as refused:
             lines = [f"{name}: {finding.message}" for finding in refused.findings]
+            if not refused.missing:                 # H634: nothing to confirm
+                return [*lines, f"{name}: not changed"]
             flags = " ".join("--" + need.replace("_", "-") for need in refused.missing)
             lines.append(f"{name}: not changed — rerun with {flags} to choose it anyway")
             return lines
@@ -2668,7 +3395,7 @@ def _write_setting_locked(settings: Any, name: str, category: str, key: str, val
             guards.record(findings, "cli", _audit_log())
         except guards.ConsentNotRecorded as exc:
             return [f"{name}: {exc}"]
-    approval_key = category == "autonomy" and key in ("mode", "agent_modes")
+    approval_key = category == "autonomy" and key in ("mode", "agent_modes", "mode_floor", "room_modes")
     before = settings.get_value(category, key) if approval_key else None
     # H257 — the write itself goes through ``locked_settings_write`` as the route's does
     # (re-entering the lock the caller holds; there is no live policy here to sync).
@@ -2705,6 +3432,137 @@ def _write_setting_locked(settings: Any, name: str, category: str, key: str, val
     return []
 
 
+def _typed_secret(name: str, ctx: Context) -> str:
+    """A secret typed without echo, or one line from a pipe."""
+    if ctx.secret_reader is not None:
+        return str(ctx.secret_reader(f"{name}: ")).strip()
+    if ctx.inp is sys.stdin and sys.stdin.isatty():
+        import getpass
+
+        return getpass.getpass(f"{name}: ").strip()
+    return ctx.inp.readline().rstrip("\r\n").strip()
+
+
+def _config_variable(ns: argparse.Namespace, ctx: Context) -> int:
+    """H268 — ``nerva config set|unset NAME`` for a variable: ``owner_config`` says where the
+    name belongs (the encrypted store, the channels' settings, the ``.env`` file) and checks
+    it there, exactly as the HUD's route does. A secret is never printed back."""
+    from agents.core import owner_config
+    from agents.core.managed_scope import ManagedRefused
+
+    shown = ns.name
+    try:
+        target = owner_config.resolve(ns.name)
+        shown = target.shown
+        if ns.action == "unset":
+            out = owner_config.unset_value(target, environ=ctx.environ, audit=_audit_log(), surface="cli")
+        else:
+            value = ns.value
+            if value is None and not target.secret:
+                ctx.err.write(f"{shown}: give the new value after the name\n")
+                return EXIT_USAGE
+            if value is None:
+                value = _typed_secret(shown, ctx)
+            elif value == "-":
+                value = ctx.inp.readline().rstrip("\r\n")
+            elif target.secret:
+                ctx.err.write(f"note: this shell may keep the typed value of {shown} in its history; leave the "
+                              "value out to be asked for it\n")
+            out = owner_config.set_value(
+                target, value, environ=ctx.environ, audit=_audit_log(), surface="cli",
+                acknowledge_training=ns.acknowledge_training, confirm_expensive=ns.confirm_expensive,
+                same_key=ns.same_key)
+    except owner_config.Refused as exc:
+        text = str(exc)
+        ctx.err.write((text if shown in text else f"{shown}: {text}") + "\n")
+        if exc.needs:
+            flags = " ".join("--" + need.replace("_", "-") for need in exc.needs)
+            ctx.err.write(f"{shown}: not changed — rerun with {flags} to go ahead\n")
+        return EXIT_FAILED
+    except ManagedRefused as exc:
+        ctx.err.write(f"{exc}\n")
+        return EXIT_FAILED
+    except RuntimeError as exc:         # a refused JARVIS_PROFILE
+        ctx.err.write(f"{exc}\n")
+        return EXIT_USAGE
+    where = out["stored_in"] + (f" ({out['path']})" if out.get("path") else "")
+    if ns.action == "unset":
+        ctx.say(f"{shown} taken out of {where}  ({out['applies']})" if out["changed"]
+                else f"{shown} was not set in any file or store; nothing was changed")
+        return EXIT_OK
+    written = "set" if out["secret"] else f"= {out['value']}"
+    if not out["changed"]:
+        ctx.say(f"{shown} {written} already, in {where}; nothing was changed")
+        return EXIT_OK
+    ctx.say(f"{shown} {written} in {where}  ({out['applies']})")
+    return EXIT_OK
+
+
+def _config_view(ns: argparse.Namespace, ctx: Context) -> int:
+    """H632 — ``nerva config map`` (the page in docs/CONFIGURATION.md) and ``nerva config
+    effective`` (this profile). Both read; neither prints a secret or where a source is on this machine."""
+    from agents.core import config_map
+
+    if ns.action == "map":
+        if ns.json:
+            ctx.dump(config_map.the_map())
+        else:
+            ctx.out.write(config_map.markdown())
+        return EXIT_OK
+    try:
+        view = config_map.effective(ctx.environ)
+    except RuntimeError as exc:          # a refused JARVIS_PROFILE
+        ctx.err.write(f"{exc}\n")
+        return EXIT_USAGE
+    if ns.json:
+        ctx.dump(view)
+        return EXIT_OK
+    ctx.say(f"profile: {view['profile']}")
+    if view["managed"]["active"]:
+        ctx.say(f"managed by your administrator: {view['managed']['writes']}")
+    ctx.say(f"\nsettings that differ from their default: {len(view['settings'])}")
+    for row in view["settings"]:
+        shown = _plain(json.dumps(row["value"], ensure_ascii=False), 120)
+        ctx.say(f"  {row['name']} = {shown}  [{row['supplied_by']}]"
+                + (f"  — {row['outranked_by']} is set and wins" if row.get("outranked_by") else ""))
+    ctx.say(f"\nvariables that are set: {len(view['variables'])}")
+    for row in view["variables"]:
+        ctx.say(f"  {row['name']}" + (f" = {_plain(row['value'], 120)}" if row.get("value") else "")
+                + f"  [{row['supplied_by']}]"
+                + (f"  also in {', '.join(row['also_set_in'])}" if row["also_set_in"] else "")
+                + (f"  — wins over {row['wins_over']}" if row.get("wins_over") else "")
+                + (f"  — {row['note']}" if row.get("note") else ""))
+    if view["unread"]:
+        ctx.say("\nin a .env file, but not names this build declares: " + ", ".join(view["unread"]))
+    if view["unread_files"]:
+        ctx.say("\nnot looked into (a link, a pipe or unreadable), though a start reads it and it can win over what is "
+                "shown here: " + ", ".join(view["unread_files"]))
+    ctx.say("\nfiles the agents are given:")
+    for row in view["files"]:
+        ctx.say(f"  {row['name']}: {row['in_use'] or 'none'}")
+    ctx.say("\nEvery source and when it is read: nerva config map. Folders: nerva config path, nerva config env-path")
+    return EXIT_OK
+
+
+def _config_reload(ns: argparse.Namespace, ctx: Context) -> int:
+    """H268 — ``nerva config reload``: the running hub re-reads the keys and plain variables
+    this command writes, and says what changed. It needs the hub and its admin token."""
+    out = ctx.client().post("/api/admin/config/reload", {})
+    if ns.json:
+        ctx.dump(out)
+        return EXIT_OK
+    changed, removed = out.get("changed") or [], out.get("removed") or []
+    ctx.say(f"{out.get('count', 0)} value(s) reloaded"
+            + (f"; changed: {', '.join(_plain(n, 128) for n in changed)}" if changed else "")
+            + (f"; removed: {', '.join(_plain(n, 128) for n in removed)}" if removed else ""))
+    if out.get("unread"):
+        ctx.say("not read again (a link, a pipe or unreadable), so what the start took from it stays: "
+                + ", ".join(_plain(n, 128) for n in out["unread"]))
+    if out.get("needs_restart"):
+        ctx.say("restart the hub to apply: " + ", ".join(_plain(n, 128) for n in out["needs_restart"]))
+    return EXIT_OK
+
+
 def _managed_note(row: Mapping[str, Any]) -> str:
     """G1 — ``; managed by your administrator (file)`` for a pinned row, else ``""``."""
     managed = row.get("managed")
@@ -2712,7 +3570,8 @@ def _managed_note(row: Mapping[str, Any]) -> str:
         return ""
     leaves = managed.get("leaves") or []
     where = f" at {', '.join(str(leaf) for leaf in leaves)}" if leaves else ""
-    invalid = "; the pinned value is invalid and not applied" if managed.get("invalid") else ""
+    invalid = ("; the file gives no valid pin now, the last valid one applies" if managed.get("kept") else
+               "; the pinned value is invalid and not applied" if managed.get("invalid") else "")
     return f"; managed by your administrator{where} ({managed.get('source')}){invalid}"
 
 
@@ -2751,8 +3610,9 @@ def _unread_lines(names: list[str]) -> list[str]:
 
 def _config_env(ns: argparse.Namespace, ctx: Context) -> int:
     """``nerva config env`` — Hermes's ``config check`` environment half: every variable the
-    registry declares, ✓ set (and the layer that supplies it) or ○ unset, with what it is
-    for; then the names that look like Nerva configuration but that nothing reads."""
+    registry declares, ✓ set (and the layer that supplies it) or ○ unset (and what holds
+    then), with what it is for, its type and what it applies to; then the names that look
+    like Nerva configuration but that nothing reads."""
     from agents.core import env_provenance as ep
     from agents.core import env_registry
 
@@ -2772,15 +3632,15 @@ def _config_env(ns: argparse.Namespace, ctx: Context) -> int:
             line = f"  ✓ {row['name']}  ({ep.LABELS.get(row['layer'], row['layer'])})"
         else:
             line = f"  ○ {row['name']}"
-            if row.get("default") == "(computed)":
-                line += "  (default computed at run time)"
-            elif "default" in row:
-                line += f"  (default {_plain(json.dumps(row['default'], ensure_ascii=False), 60)})"
+            if shipped := env_registry.default_text(row):
+                line += f"  ({_plain(shipped, 200)})"
         if row["purpose"]:
-            line += f" → {_plain(row['purpose'], 160)}"
+            line += f" → {_plain(row['purpose'], 240)}"
         if row["required_when"] and not row["set"]:
             line += f"  [{_plain(row['required_when'], 80)}]"
         ctx.say(line)
+        if applies := env_registry.applies_text(row):
+            ctx.say(f"      {_plain(row['type'], 20)} · {_plain(applies, 400)}")
     ctx.say(f"{sum(1 for row in every if row['set'])} of {len(every)} declared variables set")
     for line in _unread_lines(names):
         ctx.say(line)
@@ -2985,12 +3845,15 @@ def _migration_report_lines(settings: Any) -> list[str]:
         lines.append(f"  {len(news)} new setting(s): {shown} (`nerva config list` shows them)")
     entries = env_registry.entries()
     new_env = report.get("new_env")
-    for name in (new_env if isinstance(new_env, list) else [])[:40]:
+    new_env = new_env if isinstance(new_env, list) else []
+    for name in new_env[:40]:
         if not isinstance(name, str):
             damaged += 1
             continue
         purpose = (entries.get(name) or {}).get("purpose") or ""
         lines.append(f"  new environment variable {_plain(name, 128)}" + (f" → {_plain(purpose, 120)}" if purpose else ""))
+    if len(new_env) > 40:
+        lines.append(f"  … and {len(new_env) - 40} more new environment variables (`nerva config env` lists them all)")
     if report.get("refused"):
         lines.append(f"  ✗ {_report_text(report.get('detail') or report['refused'], 300)}")
     if damaged:
@@ -3097,13 +3960,9 @@ def _busy(exc: sqlite3.Error) -> str:
 
 
 def _when_applied(category: str, key: str, spec: Mapping[str, Any]) -> str:
-    if (category, key) == ("llm", "auxiliary_models"):
-        return "next local task unless overridden. Check nerva config task-models"
-    if _applies_at_restart(category, key, str(spec.get("kind", ""))):
-        return "restart the hub to apply it"
-    if category == "autonomy" and key in ("mode", "agent_modes"):     # H484: synced per tick
-        return "a running hub picks it up at its next autonomy tick (60 s by default)"
-    return "a running hub picks it up within 30 s"
+    from agents.core import owner_config
+
+    return owner_config.APPLIES_TEXT[owner_config.setting_applies(category, key, str(spec.get("kind", "")))]
 
 
 # ── H006: config edit / path / env-path / migrate ────────────────────────────
@@ -3584,11 +4443,20 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
             + f" · context budget {status.get('context_tokens') or '75% of the model window'}"
             + f" · tool loop {'on' if status.get('tool_loop') else 'off'}"
             + (" · SAFE MODE" if status.get("safe_mode") else ""))
+        runtime = status.get("runtime")
+        if isinstance(runtime, Mapping):   # H076: what the next message would run with
+            lines.append(
+                f"runtime  {runtime.get('problem') or str(runtime.get('model')) + ' via ' + str(runtime.get('route'))}"
+                f" · chosen by {runtime.get('source')} · reasoning {runtime.get('reasoning') or 'default'}"
+                f" · personality {runtime.get('personality') or 'none'}"
+                + (" · channel instructions" if runtime.get("channel_instructions") else ""))
     tools = payload.get("tools")
     if isinstance(tools, Mapping):
         offered = list(tools.get("offered") or [])
         withheld = list(tools.get("withheld") or [])
         head = f"tools    {len(offered)} offered of {tools.get('registry', 0)}"
+        if tools.get("offer_tokens"):
+            head += f", about {tools['offer_tokens']} tokens"
         if not tools.get("wired", True):
             head += " — the tool runtime is not wired"
         elif tools.get("error"):
@@ -3603,7 +4471,8 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
             description = str(row.get("description") or "")
             if len(description) > 60:
                 description = description[:59] + "…"
-            lines.append(f"  {row.get('name', '?'):22s} {', '.join(marks):24s} {description}".rstrip())
+            cost = f"{row['tokens']:>5}" if row.get("tokens") else " " * 5
+            lines.append(f"  {row.get('name', '?'):22s} {cost} {', '.join(marks):24s} {description}".rstrip())
         if withheld:
             lines.append(f"  withheld ({len(withheld)}): {', '.join(withheld)}")
             lines.extend(_inspector_reason_lines(tools, withheld))
@@ -3688,14 +4557,18 @@ def _inspector_reason_lines(tools: Mapping[str, Any], withheld: list) -> list[st
 
 
 def _inspector_setup_lines(tools: Mapping[str, Any]) -> list[str]:
-    """H030 — offered tools whose backend still needs setting up, one line per note."""
+    """H030 — offered tools whose backend still needs setting up, one line per note, then
+    the MCP servers this turn could use and cannot, one line each."""
+    lines = ["  setup: could not be checked; the hub's log has the reason"] if tools.get("setup_error") else []
     setup = tools.get("setup")
-    if not isinstance(setup, Mapping) or not setup:
-        return []
     groups: dict[str, list[str]] = {}
-    for name, note in setup.items():
+    for name, note in (setup.items() if isinstance(setup, Mapping) else ()):
         groups.setdefault(str(note), []).append(str(name))
-    return [f"  setup: {', '.join(names)} — {note}" for note, names in groups.items()]
+    lines += [f"  setup: {', '.join(names)} — {note}" for note, names in groups.items()]
+    servers = tools.get("setup_servers")
+    lines += [f"  setup: MCP server {_plain(name, 64)} — {_plain(note, 400)}"
+              for name, note in (servers.items() if isinstance(servers, Mapping) else ())]
+    return lines
 
 
 def _valid_consent_offer(offer: Any) -> bool:
@@ -3719,6 +4592,9 @@ def _valid_consent_offer(offer: Any) -> bool:
 
 
 _APPROVAL_MODES = ("auto", "ask", "off")
+#: What sets a mode above the global dial (``autonomy.mode.InForce``), as a card names it.
+_MODE_SOURCES = {"agent": "agent override", "floor": "hub floor", "managed": "administrator's policy",
+                 "room": "room policy", "unreadable": "the stored mode could not be read"}
 
 
 def _approval_mode_note(shown: Any, asked: Any = None) -> str:
@@ -3727,8 +4603,8 @@ def _approval_mode_note(shown: Any, asked: Any = None) -> str:
     (an older hub) or something that is not a mode."""
     if isinstance(asked, Mapping) and asked.get("mode") in _APPROVAL_MODES:
         mode, overall = asked["mode"], asked.get("global")
-        where = (f"agent override; global {overall}"
-                 if asked.get("source") == "agent" and overall in _APPROVAL_MODES else "global")
+        source = _MODE_SOURCES.get(str(asked.get("source")))
+        where = f"{source}; global {overall}" if source and overall in _APPROVAL_MODES else "global"
         why = "the mode is why it waits" if asked.get("by_mode") is True else "the mode is not why it waits"
         return f"asked under mode {mode} ({where}; {why})"
     if not isinstance(shown, Mapping):
@@ -3736,8 +4612,9 @@ def _approval_mode_note(shown: Any, asked: Any = None) -> str:
     effective, overall = shown.get("effective"), shown.get("global")
     if effective not in _APPROVAL_MODES:
         return ""
-    if shown.get("source") == "agent" and overall in _APPROVAL_MODES:
-        return f"mode now {effective} (agent override; global {overall})"
+    source = _MODE_SOURCES.get(str(shown.get("source")))
+    if source and overall in _APPROVAL_MODES:
+        return f"mode now {effective} ({source}; global {overall})"
     return f"mode now {effective} (global)"
 
 
@@ -3770,6 +4647,13 @@ def _cmd_approvals_mode(ns: argparse.Namespace, ctx: Context) -> int:
             if mode in _APPROVAL_MODES:
                 ctx.say(f"  {agent}: {mode}" + ("  (ignored while the global mode is off)"
                                                 if overall == "off" else ""))
+        floor = reply.get("floor")
+        if isinstance(floor, Mapping) and floor.get("mode") in ("ask", "off"):
+            ctx.say(f"  never less than {floor['mode']} ({_MODE_SOURCES.get(str(floor.get('source')), 'floor')})")
+        rooms = reply.get("rooms")
+        for room, mode in sorted(rooms.items()) if isinstance(rooms, Mapping) else ():
+            if mode in _APPROVAL_MODES:
+                ctx.say(f"  room {_printable(room) or '?'}: at least {mode}")
         _say_looser_overrides(ctx, reply)
         return EXIT_OK
     wanted = parse_requested(ns.value)
@@ -3811,19 +4695,201 @@ def _cmd_approvals_mode(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK
 
 
+def _approval_ref(text: str) -> int | str:
+    """A task's number, or a tool card's twelve-character id."""
+    if re.fullmatch(r"[0-9a-fA-F]{12}", text):
+        return text.lower()
+    try:
+        return int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a task number or a tool card id: {text!r}") from None
+
+
+def _say_tool_card(ctx: Context, card: Mapping[str, Any]) -> None:
+    from .chat_prompts import card_safe
+
+    ctx.say(f"{card_safe(card.get('ref', '?'))[:20]}  tier {card_safe(card.get('tier', '?'))[:8]}  "
+            f"{card_safe(card.get('tool', '?'))[:80]}  — {card_safe(card.get('title', ''))[:400]}")
+    for line in card.get("scope") or []:
+        ctx.say(f"    {card_safe(line)}")
+    if card.get("scope_partial"):
+        ctx.say(f"  not all of it is shown: {card_safe(card['scope_partial'])[:200]}; "
+                "the Decision Inbox shows it whole")
+    if card.get("review_elsewhere"):
+        ctx.say(f"  to approve it, {card_safe(card['review_elsewhere'])[:200]}")
+    ctx.say(f"  expires {card_safe(card['expires_at'])[:40]}; unanswered, it does not run"
+            if card.get("expires_at") else "  no time limit; it does not run until you answer")
+
+
+def _decide_tool_card(ns: argparse.Namespace, ctx: Context, reason: str | None, payload: Any) -> int:
+    if payload:
+        ctx.err.write("a tool card takes no --payload: approve or reject it as it is\n")
+        return EXIT_USAGE
+    body: dict[str, Any] = {"approved": ns.action == "accept"}
+    if reason is not None:
+        body["reason"] = reason
+    reply = ctx.client().post(f"/api/actions/{ns.task_id}/decide", body)
+    if ns.json:
+        ctx.dump(reply)
+    status = ((reply or {}).get("action") or {}).get("status") if isinstance(reply, Mapping) else None
+    if status != ("approved" if ns.action == "accept" else "rejected"):
+        # The first answer stands: an expired or already answered card is not decided again.
+        ctx.err.write(f"{ns.task_id} was not {ns.action}ed: it is {status or 'unknown'}\n")
+        return EXIT_FAILED
+    if not ns.json:
+        ctx.say(f"{ns.task_id} {ns.action}ed → {status}")
+    return EXIT_OK
+
+
+_COMMAND_RULES = "/api/permissions/command-rules"
+
+
+def _rule_place(item: Mapping[str, Any]) -> str:
+    from .chat_prompts import card_safe
+
+    where = card_safe(item.get("folder")) or "its default folder"
+    return f"for {card_safe(item.get('agent'))} on {card_safe(item.get('target'))}, in {where}"
+
+
+def _file_command_rule(ctx: Context, item: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Ask the hub to file one card. ``(exit code, reply)``; the refusal is said here."""
+    from .chat_prompts import card_safe
+
+    try:
+        reply = ctx.client().post(_COMMAND_RULES, {
+            name: str(item.get(name) or "") for name in ("pattern", "target", "agent", "folder")})
+    except HubError as exc:
+        if exc.status != 409:
+            raise
+        said = card_safe(exc.message) or "refused by the hub"
+        ctx.err.write(f"not asked for: {card_safe(item.get('pattern'))}: {said}\n")
+        return EXIT_FAILED, {"ok": False, "pattern": item.get("pattern"), "message": said}
+    task_id = reply.get("task_id") if isinstance(reply, Mapping) else None
+    if type(task_id) is not int:
+        ctx.err.write("the hub did not say which card it filed; look at `nerva approvals list`\n")
+        return EXIT_FAILED, {"ok": False, "pattern": item.get("pattern")}
+    return EXIT_OK, dict(reply)
+
+
+def _say_filed_rule(ctx: Context, reply: Mapping[str, Any]) -> None:
+    from .chat_prompts import card_safe
+
+    ctx.say(f"#{reply['task_id']}  {card_safe(reply.get('title'))}")
+    ctx.say(f"  Waiting for you. Until you accept it, the command asks: nerva approvals accept {reply['task_id']}")
+
+
+def _cmd_approvals_suggest(ns: argparse.Namespace, ctx: Context) -> int:
+    from .chat_prompts import card_safe
+
+    reply = ctx.client().get(_COMMAND_RULES)
+    found = reply.get("suggestions") if isinstance(reply, Mapping) else None
+    if not isinstance(found, Mapping) or not isinstance(found.get("items"), list):
+        ctx.err.write("the hub did not report any suggestions\n")
+        return EXIT_FAILED
+    items = [item for item in found["items"] if isinstance(item, Mapping)]
+    if ns.apply is not None:
+        numbers = [int(part) for part in ns.apply.split(",") if part.strip().isdecimal()]
+        if (not numbers or len(numbers) != len(ns.apply.split(","))
+                or not all(1 <= number <= len(items) for number in numbers)):
+            ctx.err.write(f"--apply takes numbers from the list, 1 to {len(items)}, separated by commas\n" if items
+                          else "there is nothing to apply: no rule is suggested now\n")
+            return EXIT_USAGE
+        done = [_file_command_rule(ctx, items[number - 1]) for number in dict.fromkeys(numbers)]
+        if ns.json:
+            ctx.dump({"filed": [said for _code, said in done]})
+        else:
+            for code, said in done:
+                if code == EXIT_OK:
+                    _say_filed_rule(ctx, said)
+        return max(code for code, _said in done)
+    if ns.json:
+        ctx.dump(found)
+        return EXIT_OK
+    if found.get("audited") is not True:
+        ctx.err.write("the audit log is missing or does not verify, so nothing is suggested from it\n")
+        return EXIT_FAILED
+    if not items:
+        ctx.say("no command rule is suggested: no safe terminal command was approved often enough")
+        return EXIT_OK
+    for number, item in enumerate(items, start=1):
+        ctx.say(f"{number}. {card_safe(item.get('pattern'))}  (you approved it {item.get('times')} times)")
+        ctx.say(f"   {_rule_place(item)}")
+        for example in item.get("examples") or []:
+            ctx.say(f"   e.g. {card_safe(example)[:200]}")
+    ctx.say("Nothing has changed. `nerva approvals suggest --apply 1` files a card for number 1; "
+            "it takes effect when you accept the card.")
+    return EXIT_OK
+
+
+def _cmd_approvals_rules(ns: argparse.Namespace, ctx: Context) -> int:
+    from .chat_prompts import card_safe
+
+    reply = ctx.client().get(_COMMAND_RULES)
+    rules, waiting = (reply.get("rules"), reply.get("waiting")) if isinstance(reply, Mapping) else (None, None)
+    if not isinstance(rules, list) or not isinstance(waiting, list):
+        ctx.err.write("the hub did not report its command rules\n")
+        return EXIT_FAILED
+    if ns.action == "revoke":
+        named = [rule for rule in rules if len(ns.rule_id) >= 4 and str(rule.get("id", "")).startswith(ns.rule_id)]
+        if len(named) != 1:
+            ctx.err.write("more than one rule starts with that; give more of it\n" if named else
+                          "no rule in force has that id; see `nerva approvals rules`\n")
+            return EXIT_USAGE
+        ended = ctx.client().post(f"/api/permissions/{named[0]['id']}/revoke", {})
+        if ns.json:
+            ctx.dump(ended)
+        else:
+            ctx.say(f"ended: {card_safe(named[0].get('pattern'))}. It asks again from now on.")
+        return EXIT_OK
+    if ns.json:
+        ctx.dump({"rules": rules, "waiting": waiting})
+        return EXIT_OK
+    if not rules and not waiting:
+        ctx.say("no command rules: every terminal command asks")
+    for rule in rules:
+        ctx.say(f"{card_safe(rule.get('id'))[:8]}  {card_safe(rule.get('pattern'))}")
+        ctx.say(f"  runs without asking {_rule_place(rule)}")
+        if rule.get("paused"):
+            ctx.say(f"  not used now, so it asks: {card_safe(rule['paused'])}")
+    for card in waiting:
+        ctx.say(f"#{card.get('task_id')}  {card_safe(card.get('pattern'))}")
+        ctx.say(f"  {card_safe(card.get('status'))}, not in force: {_rule_place(card)}")
+    return EXIT_OK
+
+
 def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
     if ns.action == "mode":
         return _cmd_approvals_mode(ns, ctx)
+    if ns.action == "suggest":
+        return _cmd_approvals_suggest(ns, ctx)
+    if ns.action in {"rules", "revoke"}:
+        return _cmd_approvals_rules(ns, ctx)
+    if ns.action == "allow":
+        code, reply = _file_command_rule(ctx, vars(ns))
+        if ns.json:
+            ctx.dump(reply)
+        elif code == EXIT_OK:
+            _say_filed_rule(ctx, reply)
+        return code
     if ns.action == "list":
         reply = ctx.client().get("/autonomy/approvals")
         if ns.json:
             ctx.dump(reply)
             return EXIT_OK
         pending = (reply or {}).get("pending") or []
-        if not pending:
+        cards = [card for card in (reply or {}).get("tool_cards") or [] if isinstance(card, Mapping)]
+        if not pending and not cards:
             ctx.say("no pending approvals")
             return EXIT_OK
-        from .chat_prompts import card_safe
+        from .chat_prompts import (
+            agent_lines,
+            card_safe,
+            hook_lines,
+            message_lines,
+            privacy_lines,
+            risk_lines,
+            script_lines,
+        )
 
         for task in pending:
             flag = "reversible" if task.get("reversible") else "IRREVERSIBLE"
@@ -3833,6 +4899,9 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
                 f"#{card_safe(task.get('id', '?'))[:20]}  tier {card_safe(task.get('risk_tier', '?'))[:8]}  "
                 f"{flag:12s}  {card_safe(task.get('kind', '?'))[:80]}  — {card_safe(task.get('title', ''))[:400]}"
             )
+            for line in (*risk_lines(task), *message_lines(task), *script_lines(task), *agent_lines(task), *hook_lines(task),
+                         *privacy_lines(task)):
+                ctx.say(f"  {line}")
             note = _approval_mode_note(task.get("approval_mode"), task.get("asked_under"))
             if note:
                 ctx.say(f"  {note}")
@@ -3847,7 +4916,9 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
                     ctx.say(f"    {category['description']}{scope}")
                 ctx.say(f"  nerva approvals consent {task_id} --choice session "
                         f"--revision {offer['revision']}")
-        ctx.say(f"{len(pending)} pending — `nerva approvals accept|reject|defer <id>`")
+        for card in cards:
+            _say_tool_card(ctx, card)
+        ctx.say(f"{len(pending) + len(cards)} pending — `nerva approvals accept|reject|defer <id>`")
         return EXIT_OK
     if ns.action == "consent":
         if ns.task_id <= 0:
@@ -3891,6 +4962,8 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
     except ValueError as exc:
         ctx.err.write(f"{exc}\n")
         return EXIT_USAGE
+    if isinstance(ns.task_id, str):
+        return _decide_tool_card(ns, ctx, reason, payload)
     body: dict[str, Any] = {"action": ns.action}
     if reason is not None:
         body["reason"] = reason
@@ -3908,7 +4981,7 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK
 
 
-_CURATOR_READS = frozenset({"status", "usage", "list-unmanaged", "list-archived", "ledger"})
+_CURATOR_READS = frozenset({"status", "usage", "list-unmanaged", "list-archived", "ledger", "reports"})
 _CURATOR_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
 
@@ -3923,8 +4996,30 @@ def _curator_id(value: Any) -> bool:
             and all(char.isprintable() for char in value))
 
 
+def _curator_preview_lines(action: str, preview: Mapping[str, Any]) -> list[str]:
+    """What a pass or an undo would do, for a person: each skill with its reason, then what a
+    pass leaves alone."""
+    targets = [row for row in preview.get("targets") or [] if isinstance(row, Mapping)]
+    if action == "rollback":
+        changes = [row for target in targets for row in target.get("changes") or [] if isinstance(row, Mapping)]
+        stay = [row for row in preview.get("kept") or [] if isinstance(row, Mapping)]
+        return [f"rollback would make {len(changes)} change(s)"] + [
+            f"  {_curator_label(row.get('name'))} {_curator_label(row.get('reason'))}" for row in changes] + (
+            [f"leaves {len(stay)} alone"] if stay else []) + [
+            f"  {_curator_label(row.get('name'))} {_curator_label(row.get('reason'))}" for row in stay[:50]]
+    lines = [f"{action} would change {len(targets)} skill(s); a snapshot of the library is taken first"]
+    for row in targets:
+        verb = "mark stale" if row.get("action") == "stale" else "retire"
+        lines.append(f"  {verb}  {_curator_label(row.get('name'))} — {_curator_label(row.get('reason'))}")
+    kept = [row for row in preview.get("kept") or [] if isinstance(row, Mapping)]
+    if kept:
+        lines.append(f"leaves {len(kept)} alone")
+        lines += [f"  keep  {_curator_label(row.get('name'))} — {_curator_label(row.get('reason'))}" for row in kept[:50]]
+    return lines
+
+
 def cmd_curator(ns: argparse.Namespace, ctx: Context) -> int:
-    """One CLI for the 17 frozen operations; all writes create owner review cards."""
+    """One CLI for the curator's operations and reports; all writes create owner review cards."""
     action = ns.action
     if action in _CURATOR_READS or (action == "rollback" and ns.list):
         view = "backups" if action == "rollback" else action
@@ -3940,12 +5035,21 @@ def cmd_curator(ns: argparse.Namespace, ctx: Context) -> int:
                     return EXIT_USAGE
                 filters[key] = str(value)
         path = f"/api/curator/{view}"
+        report_id = getattr(ns, "report_id", None)
+        if report_id is not None:
+            if not _curator_id(report_id):
+                ctx.err.write("report ID must be a bounded identifier\n")
+                return EXIT_USAGE
+            path, filters = f"{path}/{quote(report_id, safe='')}", {}
         if filters:
             path += "?" + urlencode(filters)
         reply = ctx.client().get(path)
         if not isinstance(reply, Mapping):
             ctx.err.write("curator read unavailable: malformed hub reply\n")
             return EXIT_FAILED
+        if report_id is not None and not ns.json and isinstance(reply.get("markdown"), str):
+            ctx.say("".join(char if char.isprintable() or char == "\n" else "?" for char in reply["markdown"]))
+            return EXIT_OK
         ctx.dump(reply)
         return EXIT_OK
 
@@ -3955,6 +5059,11 @@ def cmd_curator(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.err.write("skill name must be a bounded identifier\n")
             return EXIT_USAGE
         args["name"] = ns.name
+        if action == "archive" and ns.reason is not None:
+            if len(ns.reason) > 280 or not all(char.isprintable() for char in ns.reason):
+                ctx.err.write("archive reason must be at most 280 printable characters\n")
+                return EXIT_USAGE
+            args["reason"] = ns.reason
     elif action == "adopt":
         if bool(ns.name) == bool(ns.all_unmanaged) or (ns.name and not _curator_id(ns.name)):
             ctx.err.write("choose one bounded skill name or --all-unmanaged\n")
@@ -4011,7 +5120,11 @@ def cmd_curator(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.err.write("curator preview changed; review the current targets before requesting\n")
         return EXIT_FAILED
     if ns.dry_run:
-        ctx.dump(preview)
+        if action in {"run", "prune", "rollback"} and not ns.json:
+            for line in _curator_preview_lines(action, preview):
+                ctx.say(line)
+        else:
+            ctx.dump(preview)
         return EXIT_OK
     outcome = ctx.client().post("/api/curator/request", {**body, "preview_fingerprint": fingerprint})
     if not isinstance(outcome, Mapping) or outcome.get("ok") is not True or outcome.get("status") != "pending":
@@ -4022,7 +5135,10 @@ def cmd_curator(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.dump(outcome)
     else:
         targets = preview.get("targets")
-        if isinstance(targets, list):
+        if action in {"run", "prune", "rollback"}:
+            for line in _curator_preview_lines(action, preview):
+                ctx.say(line)
+        elif isinstance(targets, list):
             labels = [_curator_label(item.get("id", item.get("name", "?")) if isinstance(item, Mapping) else item)
                       for item in targets[:20]]
             ctx.say(f"{action}: reviewed {len(targets)} target(s)" + (f" — {', '.join(labels)}" if labels else ""))
@@ -4270,24 +5386,39 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
     irreversible tier: with a hub running it is a ``backup.restore`` approval card the
     hub applies by restarting itself, and with none running it needs RESTORE typed."""
     from agents.core import backup as bk
+    from agents.core.env_alias import normalized
     from agents.core.paths import data_root
 
-    root = data_root(ctx.environ)
+    # The hub's keys may live only in its .env; a shell does not have them (H253).
+    for problem in bk.load_hub_keys():
+        ctx.err.write(f"{problem}\n")
+    if ns.action == "restore-clone":
+        return _backup_clone(ns, ctx)
+    root = data_root(normalized(ctx.environ))      # the profile the client selects, in either spelling
     out = bk.default_backup_dir(root)
     if ns.action == "create":
-        made = bk.create_backup(source_root=str(root), out_dir=str(out), label=ns.label,
-                                encrypt=True if ns.encrypt else None, quick=ns.quick)
+        try:
+            made = bk.create_backup(source_root=str(root), out_dir=str(out), label=ns.label,
+                                    encrypt=not ns.plain, quick=ns.quick)
+        except bk.BackupKeyUnwritable as exc:
+            ctx.err.write(f"{exc.strerror}\n")
+            return EXIT_FAILED
+        except sqlite3.Error as exc:
+            ctx.err.write(f"no backup was made: a database could not be copied ({exc})\n")
+            return EXIT_FAILED
         if ns.json:
             ctx.dump(made)
         else:
             ctx.say(f"{made['mode']} backup {Path(made['archive']).name}: {made['file_count']} file(s), "
                     f"{len(made['dbs'])} DB(s), {made['bytes']:,d} B"
                     + (" (encrypted)" if made["encrypted"] else ""))
+            ctx.say(made["key_note"] or bk.plain_note(root))
         return EXIT_OK
     if ns.action == "list":
         payload = {"backups": bk.list_backups(str(out)), "pending_restore": bk.staged_restore_view(root),
                    "last_restore": bk.last_restore(root),
                    "refused_restore": bk.last_refused_restore(root)}
+        payload["key_note"] = bk.listing_key_note(payload["backups"])
         if ns.json:
             ctx.dump(payload)
             return EXIT_OK
@@ -4295,6 +5426,8 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.say("no backup has ever been made — `nerva backup create`")
         for row in payload["backups"]:
             ctx.say(_backup_row(row))
+        if payload["key_note"]:
+            ctx.say(payload["key_note"])
         staged = payload["pending_restore"]
         if staged:
             if staged.get("state") == "deferred":
@@ -4312,6 +5445,8 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
         if payload["last_restore"]:
             last = payload["last_restore"]
             ctx.say(f"last restore: {last.get('name')} {last.get('status')} at {last.get('applied_at')}")
+            if note := bk.made_since_note(last, ctx.out):
+                ctx.say(f"  {note}")
         if payload["refused_restore"]:
             # H010 review r7: an accept the apply refused staged nothing; it must be asked again.
             refused = payload["refused_restore"]
@@ -4332,6 +5467,9 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
             return EXIT_FAILED
         try:
             report = bk.verify_backup(str(path))
+        except bk.SecretStoreError as exc:
+            ctx.err.write(bk.undecryptable_note(path.name, exc) + "; nothing was checked\n")
+            return EXIT_FAILED
         except (ValueError, OSError) as exc:   # ArchiveRejected is a ValueError
             ctx.err.write(f"archive rejected: {exc}\n")
             return EXIT_FAILED
@@ -4356,11 +5494,81 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
     return _backup_restore(ns, ctx, bk, root)
 
 
-def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -> int:
+def _profile_in_use(ctx: Context, name: str) -> str:
+    return (f"not restored: the {name} profile is in use, usually by its hub, and no hub of that "
+            f"profile answered the request for an approval. Stop it, then run this again"
+            + (". Or correct NERVA_HUB_URL, which is set" if (ctx.environ.get("NERVA_HUB_URL") or "").strip()
+               else "") + "\n")
+
+
+def _not_a_stopped_profile(ctx: Context, name: str, root: Path) -> str | None:
+    """Why the named profile at *root*, for which no hub was found, still cannot be taken for a
+    stopped one; None when it can. A hub that ends well removes its address record, so without
+    the record and with the lock free no hub runs. The lock decides, not the number in it: a
+    stopped hub leaves its number, and another program may have it now."""
+    from agents.core import install_identity
+
+    if install_identity.hub_lock_taken(root):
+        return _profile_in_use(ctx, name)
+    record = root / profile_endpoint.FILE
+    if os.path.lexists(record):
+        return (f"not restored: the address record of the {name} profile leads to no running hub of that "
+                f"profile, as after a crash or in a copied folder: {record}\n"
+                f"If no hub runs on this profile, delete that file and run this again\n")
+    return None
+
+
+def _backup_clone(ns: argparse.Namespace, ctx: Context) -> int:
+    """SW-05 — a copy to try schedules on, made beside the profile it came from."""
+    from agents.core import paused_clone
+
+    from .profile_bundles import _rows
+    from .profiles import ProfileError, _say_old_paths
+
     try:
-        reply = ctx.client().post("/api/admin/backup/restore", {"name": ns.name})
-    except HubUnavailable:
+        done = paused_clone.restore(ctx.environ, ns.name, ns.clone)
+    except ProfileError as exc:
+        ctx.err.write(f"{exc}\n")
+        return EXIT_USAGE
+    except (OSError, RuntimeError) as exc:
+        ctx.err.write(f"no copy was made: {exc}\n")
+        return EXIT_FAILED
+    if ns.json:
+        ctx.dump(done)
+        return EXIT_OK
+    ctx.say(f"made profile {done['name']} from {done['archive']}: {done['data_root']} ({done['files']} files)")
+    _rows(ctx, f'paused, with the reason "{done["reason"]}"', done["paused"])
+    _rows(ctx, "left out", done["left_out"])
+    _rows(ctx, "pointed into the original's folder, and now into the copy's", done["moved"])
+    _rows(ctx, "still there, because the administrator's file sets it for every profile", done["still_there"])
+    ctx.say("The rest of the original's folder is as it was: saved model keys, approvals, MCP servers and links to "
+            "folders outside it.")
+    if done["env_outside"]:
+        ctx.say("But the .env of the default profile is not in the copy, because it is not in that folder. Put what a "
+                f"job needs from it, such as a model key, in {Path(done['data_root']) / '.env'}. If it sets "
+                "JARVIS_SECRET_KEY or JARVIS_AUDIT_KEY, copy those too: without them the copy cannot open its saved "
+                "keys or continue its audit log. Leave the channels' keys out.")
+    _say_old_paths(ctx, done)
+    ctx.say(f"start it with: nerva profile start {done['name']} --port PORT")
+    ctx.say(f"then try one job: nerva -p {done['name']} jobs resume ID")
+    return EXIT_OK
+
+
+def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -> int:
+    from agents.core.env_alias import normalized
+    from agents.core.paths import profile_name
+
+    profile = profile_name(normalized(ctx.environ))
+    try:
+        reply = ctx.client().post("/api/admin/backup/restore", {"name": ns.name, **({"exact": True} if ns.exact else {})})
+    except (HubUnavailable, ProfileHubNotFound) as exc:
+        if profile is None and isinstance(exc, ProfileHubNotFound):
+            raise                     # -p default, and another profile's hub is at its address
         reply = None
+        refused = _not_a_stopped_profile(ctx, profile, root) if profile else None
+        if refused:
+            ctx.err.write(refused)
+            return EXIT_FAILED
     if reply is not None:
         task_id = (reply or {}).get("pending") if isinstance(reply, Mapping) else None
         if type(task_id) is not int:
@@ -4368,8 +5576,13 @@ def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -
             return EXIT_FAILED
         if ns.json:
             ctx.dump(reply)
+        if ns.exact and reply.get("exact") is not True:
+            ctx.err.write("this hub is older than --exact: the restore it queued keeps the files made since the "
+                          f"snapshot. Decline approval #{task_id}, restart the hub and ask again\n")
+            return EXIT_FAILED
+        if ns.json:
             return EXIT_OK
-        queued = (f"restore of {ns.name} queued at the irreversible tier as approval #{task_id}"
+        queued = (f"{'exact ' if ns.exact else ''}restore of {ns.name} queued at the irreversible tier as approval #{task_id}"
                   + (" (already waiting)" if reply.get("existing") else "")
                   + f". Accept it with `nerva approvals accept {task_id}`: the hub stages it")
         if reply.get("restart") == "self":
@@ -4385,21 +5598,48 @@ def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -
         return EXIT_OK
     # No hub: nothing holds the DBs open, so the restore can run now — but the approval
     # queue that would ask a human is not running either, so the human is asked here.
+    ctx.say_profile()
     tier = f"tier 3 ({_TIER_NAMES[3]})"
     if ns.confirm != _RESTORE_WORD:
         typed = ""
         if _is_tty(ctx.inp):
-            ctx.err.write(f"backup.restore is {tier}: it overwrites the live data root at {root}. "
+            ctx.err.write(f"backup.restore is {tier}: it overwrites the live data root at {root}"
+                          f"{' and removes every file made since the snapshot' if ns.exact else ''}. "
                           f"Type {_RESTORE_WORD} to continue: ")
             typed = (ctx.inp.readline() or "").strip()
         if typed != _RESTORE_WORD:
             ctx.err.write(f"not restored: backup.restore is {tier} — no hub is running to queue it for "
                           f"approval, so rerun with --confirm {_RESTORE_WORD} to restore in place now\n")
             return EXIT_USAGE
+    if profile is None or not root.is_dir():       # without a folder there is no archive in it either
+        return _restore_in_place(ns, ctx, bk, root, "python serve.py")
+    from agents.core import install_identity
+
+    # Held until the restore is done: a hub that starts meanwhile is refused.
+    with ExitStack() as held:
+        try:
+            held.enter_context(install_identity.exclusive_root(root))
+        except install_identity.HubAlreadyRunning:
+            ctx.err.write(_profile_in_use(ctx, profile))
+            return EXIT_FAILED
+        except (OSError, RuntimeError) as exc:
+            ctx.err.write(f"not restored: the {profile} profile could not be locked ({exc})\n")
+            return EXIT_FAILED
+        return _restore_in_place(ns, ctx, bk, root, f"nerva profile start {profile} --port PORT")
+
+
+def _restore_in_place(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path, start: str) -> int:
+    """Restore over *root* now, with no hub on it. *start* is how its hub is started."""
     try:
-        staged = bk.stage_restore(ns.name, source_root=str(root), requested_by="nerva-cli")
+        staged = bk.stage_restore(ns.name, source_root=str(root), requested_by="nerva-cli", exact=ns.exact)
     except FileNotFoundError:
         ctx.err.write(f"no such backup: {ns.name}\n")
+        return EXIT_FAILED
+    except bk.SecretStoreError as exc:
+        ctx.err.write(bk.undecryptable_note(ns.name, exc) + "; nothing was restored\n")
+        return EXIT_FAILED
+    if staged.get("reason") == "exact_needs_full":
+        ctx.err.write(f"not restored: {staged['problem']}\n")
         return EXIT_FAILED
     if not staged["ok"]:
         ctx.err.write(f"not restored: {staged['name']} failed its restore drill: {staged['problem']}\n")
@@ -4411,17 +5651,31 @@ def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -
         ctx.say(f"restored {result['name']} in place: {result['file_count']} file(s); "
                 f"rollback point {result.get('rollback')}"
                 + ("" if result.get("ok") else f"; the drill found a problem: {result.get('problem')}"))
+        if note := bk.made_since_note(result, ctx.out):
+            ctx.say(note)
     elif result.get("status") == "deferred":
         ctx.say(f"staged {staged['name']}, deferred: {result['reason']} — it is applied at the next "
-                f"hub start (python serve.py) once no other process has the data root open, unless "
+                f"hub start ({start}) once no other process has the data root open, unless "
                 f"it expires first ({staged.get('expires_at')}); `nerva backup cancel` withdraws it")
     else:
         ctx.err.write(f"restore of {ns.name} failed ({result.get('reason')}): {result.get('detail', '')}\n")
     return EXIT_OK if result.get("status") in ("restored", "deferred") and result.get("ok", True) else EXIT_FAILED
 
 
+#: The kinds that carry a shell command: the runner's own, and the request a chat files.
+_TERMINAL_KINDS = ("terminal.exec", "toolrpc.terminal_run")
+
+
+def _terminal_request(kind: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """The part of *payload* that names the command: a chat's request keeps it in ``args``."""
+    if kind != "toolrpc.terminal_run":
+        return payload
+    args = payload.get("args")
+    return args if isinstance(args, dict) else {} if "args" in payload else payload
+
+
 def _terminal_floor(payload: Mapping[str, Any]) -> tuple[bool, str | None]:
-    """H483 — what the terminal floor does to the command a ``terminal.exec`` payload names.
+    """H483 — what the terminal floor does to the command a terminal payload names.
 
     ``(screened, refusal)``: whether the payload names a ``command`` or an ``argv``, and the
     reason the enforcement path itself returns before any target policy or approval is
@@ -4430,7 +5684,7 @@ def _terminal_floor(payload: Mapping[str, Any]) -> tuple[bool, str | None]:
     accepts, then ``hardline_match``); an argv as the ``terminal.exec`` contract and the
     local transport screen it (its shape, then ``hardline_match``). So every spelling the
     floor reads through — a path, a wrapper and its options, an assignment, a ``sh -c``
-    payload, intra-word quoting — previews the refusal of the plain command, and a
+    payload, quoting, a literal substitution — previews the refusal of the plain command, and a
     spelling the floor does not read previews no refusal, because none is made. Nothing
     here runs the command.
     """
@@ -4474,32 +5728,39 @@ def explain_action(
     anything. What it cannot see: the running hub's live state — per-agent modes, money
     spent today, capability tokens — so the verdict is the *floor*, never a promise.
 
-    For ``terminal.exec`` the command in the payload (``command`` text or an ``argv``
-    list) crosses the terminal floor first, as it does in the runner, ahead of its target
+    For ``terminal.exec``, and for ``toolrpc.terminal_run`` as a chat files it, the command
+    in the payload (``command`` text or an ``argv`` list) crosses the terminal floor first, as it does in the runner, ahead of its target
     policy and approval (H483), so a command refused whoever approves it previews DENY in
     every spelling the floor reads. That refusal is reported ahead of an engaged e-stop:
-    both are DENY, and the floor's outlasts the e-stop's.
+    both are DENY, and the floor's outlasts the e-stop's. What the approval card will say
+    about the command (H481) is in ``command_risk``; it names the risk and decides nothing.
     """
     from agents.core import estop
     from agents.core.autonomy.dry_run import preview_task
     from agents.core.autonomy.policy import AutonomyPolicy
-    from agents.core.environments.terminal_contract import TERMINAL_EXEC_KIND
+    from agents.core.autonomy.terminal_risk import classify as command_risk
     from agents.core.kernel.registry import classify
 
     task: dict[str, Any] = {"kind": kind, "title": title, "payload": dict(payload or {})}
-    terminal = kind == TERMINAL_EXEC_KIND
-    screened, floor_refusal = _terminal_floor(task["payload"]) if terminal else (False, None)
+    terminal = kind in _TERMINAL_KINDS
+    request = _terminal_request(kind, task["payload"]) if terminal else {}
+    screened, floor_refusal = _terminal_floor(request) if terminal else (False, None)
+    risk = None
+    if screened and (floor_refusal is None or floor_refusal.startswith("hardline_denied:")):
+        risk = command_risk(request["command"] if "command" in request else request["argv"])
     if tier is not None:
         task["risk_tier"] = tier
     policy = AutonomyPolicy()
     classified = int(policy.classify({**task, **task["payload"]}))
     preview = preview_task({**task, "risk_tier": tier if tier is not None else classified})
-    mediation = classify(kind)
+    # A chat's tool request goes through the ToolRPC broker, whatever tool it names.
+    mediation = classify("tool.rpc" if kind == "toolrpc.terminal_run" else kind)
     estop_state = estop.get_state()
-    from agents.core.autonomy.mode import read_mode
+    from agents.core.autonomy.mode import read_dial, resolve_dial
 
-    # H484: the stored value as the policy reads it (unknown → ask, boolean False → off).
-    mode = read_mode(_settings().get_value("autonomy", "mode", "auto"))
+    # H484: the stored value as the policy reads it (unknown → ask, boolean False → off),
+    # raised to the hub's and the administrator's floor.
+    mode = resolve_dial(read_dial()).overall
     # The policy's modes: "auto" — per-tier outcomes; "ask" — anything with a side effect
     # waits (pure reads still act); "off" — everything waits.
     if mode == "off":
@@ -4542,6 +5803,8 @@ def explain_action(
         path.insert(0, {"gate": "terminal floor", "result": (
             f"refused: {floor_refusal}" if floor_refusal is not None else "clear" if screened
             else "not screened: no command or argv in the payload")})
+        if risk is not None:
+            path.insert(1, {"gate": "command risk", "result": risk["summary"]})
     result = {
         "kind": kind,
         "title": title,
@@ -4558,10 +5821,67 @@ def explain_action(
     }
     if terminal:
         result["floor_refusal"] = floor_refusal
+        result["command_risk"] = risk
     return result
 
 
+_KERNEL_MARKS = {"": "not reviewed", "expected": "expected", "wrong": "a false denial"}
+
+
+def _kernel_evidence(ns: argparse.Namespace, ctx: Context) -> int:
+    from datetime import datetime
+
+    from agents.core.kernel.dogfood import KernelEvidence
+
+    store = KernelEvidence()
+    try:
+        found = store.mark(ns.ids, ns.mark) if ns.action == "mark" else []
+        report = store.report()
+    except (OSError, sqlite3.Error) as exc:
+        ctx.err.write(f"cannot use {store.path}: {exc}\n")
+        return EXIT_FAILED
+    if ns.action == "mark":
+        unknown = sorted(set(ns.ids) - set(found))
+        if unknown:
+            ctx.err.write(f"no denial {', '.join(map(str, unknown))} in the evidence\n")
+            return EXIT_USAGE
+        ctx.say(f"marked: {_KERNEL_MARKS[ns.mark]}")
+        return EXIT_OK
+    if ns.json:
+        ctx.dump(report)
+        return EXIT_OK
+    if report is None:
+        ctx.say("No evidence yet. It begins when the hub runs with JARVIS_ACTION_KERNEL=1 and "
+                "JARVIS_UNIFIED_ACTION_API=1.")
+        return EXIT_OK
+    since = f", since {report['since']}" if report["since"] else ""
+    ctx.say(f"Days in a row that count: {report['run']} of {report['needed']}{since}")
+    ctx.say("day         hub ran  switches  granted  queued  denied  around the kernel")
+    for row in report["days"]:
+        if row["switches"] == "no data":
+            ctx.say(f"{row['day']}  no data: the hub did not run")
+            continue
+        ctx.say(f"{row['day']}  {row['hours']:5.1f} h  {'both on' if row['switches'] == 'on' else 'one off':8}"
+                f"  {row['grant']:7}  {row['queue']:6}  {row['deny']:6}  {row['ungoverned']:6}")
+    for kind, count in report["around_the_kernel"].items():
+        ctx.say(f"Around the kernel: {_plain(kind)} ({count})")
+    for row in report["denials"]:
+        when = datetime.fromtimestamp(row["first"]).strftime("%Y-%m-%d %H:%M")
+        times = f" ({row['count']} times that day)" if row["count"] > 1 else ""
+        ctx.say(f"#{row['id']}  {when}  {_plain(row['kind'])}  {_KERNEL_MARKS[row['mark']]}{times}")
+        ctx.say(f"    {_plain(row['reason'], width=len(row['reason']) + 1)}")
+    if report["unreviewed"]:
+        first = next(row["id"] for row in report["denials"] if not row["mark"])
+        ctx.say(f"{report['unreviewed']} not reviewed: `nerva kernel mark expected {first}`, or `wrong` when "
+                "the action should have run")
+    ctx.say("A day counts with both switches on, nothing around the kernel and no false denial. The decision "
+            "also needs one 72 hour soak: the soak workflow with its `kernel` input on.")
+    return EXIT_OK
+
+
 def cmd_kernel(ns: argparse.Namespace, ctx: Context) -> int:
+    if ns.action != "explain":
+        return _kernel_evidence(ns, ctx)
     try:
         payload = _payload(ns.payload)
     except ValueError as exc:
@@ -4569,10 +5889,21 @@ def cmd_kernel(ns: argparse.Namespace, ctx: Context) -> int:
         return EXIT_USAGE
     if ns.command is not None:
         # One command per preview: two different ones would answer a question nobody asked.
-        if "command" in payload and payload["command"] != ns.command:
+        if ns.kind == "toolrpc.terminal_run":
+            args = payload.setdefault("args", {})
+            if not isinstance(args, dict):
+                ctx.err.write("the payload's \"args\" must be an object\n")
+                return EXIT_USAGE
+            if "command" in payload and payload["command"] != ns.command:
+                args = payload
+            else:
+                payload = {**{k: v for k, v in payload.items() if k != "command"}, "args": args}
+        else:
+            args = payload
+        if "command" in args and args["command"] != ns.command:
             ctx.err.write("--command and the payload's \"command\" differ; give the command once\n")
             return EXIT_USAGE
-        payload["command"] = ns.command
+        args["command"] = ns.command
     result = explain_action(ns.kind, title=ns.title, payload=payload, tier=ns.tier, environ=ctx.environ)
     if ns.json:
         ctx.dump(result)
@@ -4580,6 +5911,8 @@ def cmd_kernel(ns: argparse.Namespace, ctx: Context) -> int:
     ctx.say(f"kernel explain: {ns.kind}")
     for step in result["path"]:
         ctx.say(f"  {step['gate']:14s} {step['result']}")
+    if ns.kind == "toolrpc.terminal_run" and ns.command is not None:
+        ctx.say("  command:       " + _plain(ns.command, width=len(ns.command)))
     if result["effects"]:
         # A previewed command is often one a model proposed: no control character of it
         # reaches the terminal, where it could repaint the verdict below, and none of it is
@@ -4637,14 +5970,31 @@ def cmd_skills(ns: argparse.Namespace, ctx: Context) -> int:
     H349 — ``nerva skills pin | unpin``: the owner's pin, and where each skill came from
     in ``nerva skills list``.
     H336 — ``nerva skills catalog [install|repair]``: the vendored Hermes skill catalog.
+    H346 — ``nerva skills history | restore``: the skill ledger, and undoing one change.
     H025 — ``nerva skills tap | snapshot | diff`` and H024 — ``search | check | update |
-    list-modified | reset`` (``agents/cli/skill_sources.py``)."""
+    list-modified | reset`` (``agents/cli/skill_sources.py``).
+    H343 — ``nerva skills project``: the skills of a trusted project.
+    H352 — ``nerva skills publish | published | publish-target``: a skill on GitHub.
+    H619 — ``nerva skills document``: a skill made from a document.
+    H417 — ``nerva skills learn``: a draft by the local model, edited by the owner."""
+    if ns.action == skill_learn.VERB:
+        return skill_learn.run(ns, ctx)
+    if ns.action == "document":
+        return skill_documents.run(ns, ctx)
+    if ns.action == "project":
+        return skill_projects.run(ns, ctx)
+    if ns.action in skill_publish.VERBS:
+        return skill_publish.run(ns, ctx)
     if ns.action in skill_sources.VERBS:
         return skill_sources.run(ns, ctx)
     if ns.action in ("list", "off", "on", "config"):
         return _skill_switches(ns, ctx)
     if ns.action in ("pin", "unpin"):
         return _skill_pin(ns, ctx)
+    if ns.action == "history":
+        return _skill_ledger(ns, ctx)
+    if ns.action == "restore":
+        return _skill_restore(ns, ctx)
     if ns.action == "verify":
         return _skill_verify(ns, ctx)
     if ns.action == "bundles":
@@ -4837,6 +6187,96 @@ def _skill_pin(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK
 
 
+def _skill_ledger(ns: argparse.Namespace, ctx: Context) -> int:
+    """H346 — ``nerva skills history [NAME]``: the hub's ``GET /api/skills/ledger``."""
+    from urllib.parse import urlencode
+
+    query = {"limit": max(1, min(ns.limit, 200)), **({"name": ns.name} if ns.name else {})}
+    reply = ctx.client().get(f"/api/skills/ledger?{urlencode(query)}")
+    entries = reply.get("entries") if isinstance(reply, dict) else None
+    if not isinstance(entries, list):
+        ctx.err.write("unexpected reply from the hub: no entries in it\n")
+        return EXIT_FAILED
+    chain = reply.get("chain") if isinstance(reply.get("chain"), dict) else {}
+    if ns.json:
+        ctx.dump(reply)
+        return EXIT_OK if chain.get("ok") is True else EXIT_FAILED
+    for entry in entries:
+        what = (f"all {entry.get('skills')} skills" if entry.get("type") == "snapshot"
+                else _plain(entry.get("skill"), 80))
+        status = "" if entry.get("status") == "applied" else f" [{_plain(entry.get('status'), 20)}]"
+        if entry.get("confirmed") is False and chain.get("audit_read") is True:
+            status += " [unconfirmed]"
+        ctx.say(f"{_plain(entry.get('id'), 32)}  {_plain(entry.get('at'), 19)}  "
+                f"{_plain(entry.get('operation'), 32)}  {what}  by {_plain(entry.get('actor'), 40)}{status}")
+    if not entries:
+        ctx.say("no recorded change")
+    if chain.get("ok") is not True:
+        ctx.err.write("the record of skill changes is not the one Nerva wrote: "
+                      f"{chain.get('missing', '?')} line(s) in the audit log are changed or missing here, "
+                      f"{chain.get('broken', '?')} do not follow the one before, {chain.get('unreadable', '?')} are "
+                      f"unreadable or contradict an earlier one, and {chain.get('unconfirmed', '?')} have no audit "
+                      "row. The file was changed outside Nerva, or an older backup was restored\n")
+        return EXIT_FAILED
+    if chain.get("unconfirmed") or chain.get("audit_read") is not True:
+        why = ("the audit log could not be read, so nothing confirms this record" if chain.get("audit_read") is not True
+               else f"the audit log has no row for {chain.get('unconfirmed')} line(s) written to this record. "
+                    "They were added outside Nerva, or their audit rows were not written or have been removed")
+        ctx.err.write(f"note: {why}\n")
+    return EXIT_OK
+
+
+def _skill_restore(ns: argparse.Namespace, ctx: Context) -> int:
+    """H346 — ``nerva skills restore ENTRY``: shows what would change, asks, and sends the
+    state it showed back, so a skill that changed meanwhile is refused by the hub."""
+    from urllib.parse import quote
+
+    path = f"/api/skills/ledger/{quote(ns.entry, safe='')}"
+    client = ctx.client()
+    detail = client.get(path)
+    if not isinstance(detail, dict) or not isinstance(detail.get("skills"), list):
+        ctx.err.write("unexpected reply from the hub: no detail of this entry\n")
+        return EXIT_FAILED
+    if detail.get("restorable") is not True:
+        ctx.err.write(f"this change cannot be undone now: {_plain(detail.get('reason'), 80)}\n")
+        return EXIT_FAILED
+    ask = ctx.err if ns.json else ctx.out
+    if (detail.get("entry") or {}).get("confirmed") is False:
+        ask.write("The audit log does not confirm this entry, or the earlier line it starts from, so what it "
+                  "brings back may not be Nerva's. Check the files.\n")
+    for skill in detail["skills"]:
+        name = _plain(skill.get("folder"), 80)
+        note = (": the whole folder goes" if skill.get("removes_skill")
+                else ": it will wait for your review" if skill.get("needs_review") else "")
+        ask.write(f"{name}{note}\n")
+        for row in skill.get("changes") or []:
+            ask.write(f"  {_plain(row.get('change'), 10):8} {_plain(row.get('path'), 200)}\n")
+    if detail.get("later_changes"):
+        ask.write(f"{int(detail['later_changes'])} later change(s) are undone with it.\n")
+    if not ns.yes:
+        ask.write("Type 'yes' to confirm: ")
+        if callable(getattr(ask, "flush", None)):
+            ask.flush()
+        try:
+            answer = ctx.inp.readline() if ctx.inp is not None else ""
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if (answer or "").strip().lower() != "yes":
+            ask.write("\nCancelled: nothing was changed.\n")
+            return EXIT_FAILED
+    reply = client.post(f"{path}/restore", {"expected_current": detail.get("current")})
+    done = isinstance(reply, dict) and reply.get("ok") is True
+    if ns.json:
+        ctx.dump(reply)
+        return EXIT_OK if done else EXIT_FAILED
+    if not done:
+        ctx.err.write("the hub did not confirm the restore; run `nerva skills history` to see what is there\n")
+        return EXIT_FAILED
+    ctx.say(f"restored {len(reply.get('skills') or [])} skill(s); the restore is in `nerva skills history` and can "
+            "be undone the same way")
+    return EXIT_OK
+
+
 def _skill_verify(ns: argparse.Namespace, ctx: Context) -> int:
     """H354 — ``nerva skills verify <name>``: the hub runs the reality harness's case for
     that skill now; a green probe marks its capability record VERIFIED until the hub's
@@ -4862,23 +6302,41 @@ def _skill_verify(ns: argparse.Namespace, ctx: Context) -> int:
 _CATALOG_INSTALL_PATH = "/api/skills/catalog/install"
 
 
+def _say_package_waits(reply: Mapping[str, Any], ctx: Context) -> None:
+    """What the hub just placed of a skill that carries code, and what the owner does next."""
+    code = [str(path) for path in reply.get("code_files") or []]
+    if code:
+        ctx.say(f"  it carries code: {_plain(', '.join(code), 300)}")
+    scan = reply.get("scan") if isinstance(reply.get("scan"), Mapping) else {}
+    for found in [row for row in scan.get("findings") or [] if isinstance(row, Mapping)][:10]:
+        ctx.say(f"  the package check found: {_plain(found.get('path'), 120)}:{_plain(found.get('line'), 8)} "
+                f"{_plain(found.get('message'), 200)}")
+    ctx.say("  nothing of it runs, and no model is offered it, until you read and approve its files: "
+            "PENDING SKILLS on the Skills page")
+
+
 def _skill_catalog(ns: argparse.Namespace, ctx: Context) -> int:
     """H336 — ``nerva skills catalog``: Hermes's ``skills browse --source official`` (the
     catalog rows of ``GET /skills/imported``, filtered here and capped at 100 like Hermes),
     ``install`` and ``repair`` (``POST /api/skills/catalog/install``, admin, no DEV_MODE: the
-    vendored catalog is pinned, byte-verified and instruction-only). A skill that carries
-    code is listed with its code files and refused by the hub."""
+    catalog is pinned and byte-verified). The files of a skill that carries code are fetched
+    and scanned by the hub, and wait for the owner's review."""
     from agents.core.skills import hermes_catalog
 
     action = getattr(ns, "catalog_action", None)
     if action in ("install", "repair"):
         body = {"skill": ns.skill, "repair": action == "repair", "force": bool(getattr(ns, "force", False))}
         try:
-            reply = ctx.client().post(_CATALOG_INSTALL_PATH, body)
+            # The hub fetches a skill with code file by file before it answers.
+            reply = ctx.client().post(_CATALOG_INSTALL_PATH, body, timeout=600.0)
         except HubError as exc:
             if exc.status == 409 and "edited" in str(exc.reason):
                 ctx.err.write(f"{_plain(exc.reason, 400)}\nrerun with --force to replace them; a copy of each "
                               "edited file is kept on the hub\n")
+                return EXIT_FAILED
+            if exc.code in ("scan_dangerous", "kernel_denied", "install_denied", "egress_denied"):
+                # A 403 about this package, not about the token that was sent.
+                ctx.err.write(f"{_plain(exc.reason, 600)}\n")
                 return EXIT_FAILED
             raise
         if not isinstance(reply, Mapping) or reply.get("ok") is not True:
@@ -4894,15 +6352,19 @@ def _skill_catalog(ns: argparse.Namespace, ctx: Context) -> int:
             return EXIT_OK
         if reply.get("action") == "install":
             ctx.say(f"installed {name} from the Hermes catalog @{commit} ({_plain(reply.get('path'), 160)})")
-            ctx.say("  it is an imported skill: its text is read as data until you vouch for it")
+            if not reply.get("quarantined"):
+                ctx.say("  it is an imported skill: its text is read as data until you vouch for it")
         else:
-            ctx.say(f"{'updated' if status == 'updated' else 'repaired'} {name} from the Hermes catalog @{commit}")
+            moved = status == "updated" or reply.get("previous_commit", reply.get("commit")) != reply.get("commit")
+            ctx.say(f"{'updated' if moved else 'repaired'} {name} from the Hermes catalog @{commit}")
             for key, word in (("restored", "restored"), ("replaced", "replaced your edit of"),
                               ("backed_up", "kept a copy of")):
                 for rel in reply.get(key) or []:
                     ctx.say(f"  {word} {_plain(rel, 200)}")
             if reply.get("backup_dir"):
                 ctx.say(f"  copies in {_plain(reply.get('backup_dir'), 300, keep_tail=True)}")
+        if reply.get("quarantined"):
+            _say_package_waits(reply, ctx)
         if not reply.get("audited"):
             ctx.say("note: the intent log could not record this change")
         return EXIT_OK
@@ -4918,24 +6380,26 @@ def _skill_catalog(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.err.write(f"the Hermes catalog is unavailable on the hub: {_plain(catalog.get('error'), 300)}\n")
         return EXIT_FAILED
     rows = catalog.get("skills") if isinstance(catalog.get("skills"), list) else []
-    shown, matched = hermes_catalog.browse(rows, search=ns.search, category=ns.category, kind=ns.kind,
-                                           limit=ns.limit)
+    shown, matched = hermes_catalog.browse(rows, search=ns.search, category=ns.category, kind=ns.kind, limit=ns.limit,
+                                           decided=hermes_catalog.RECOMMENDED if ns.recommended else "")
     if ns.json:
         ctx.dump({"commit": catalog.get("commit"), "counts": catalog.get("counts"), "matched": matched,
                   "shown": len(shown), "truncated": matched > len(shown), "skills": shown})
         return EXIT_OK
-    counts = catalog.get("counts") if isinstance(catalog.get("counts"), Mapping) else {}
+    kinds = [hermes_catalog.shown_kind(row) for row in rows if isinstance(row, dict)]
     ctx.say(f"Hermes catalog @{_plain(str(catalog.get('commit') or '')[:8], 8)}: "
-            f"{_count_value(counts.get('instruction')) or 0} installable, "
-            f"{_count_value(counts.get('upstream_only')) or 0} carry code, "
-            f"{_count_value(counts.get('excluded')) or 0} excluded")
+            f"{kinds.count(hermes_catalog.KIND_INSTRUCTION)} installable, "
+            f"{kinds.count(hermes_catalog.KIND_UPSTREAM_ONLY)} with code that waits for your review, "
+            f"{kinds.count(hermes_catalog.KIND_EXCLUDED)} not offered")
     for row in shown:
         kind = row.get("kind")
-        mark = ("installed" if row.get("installed_commit") else "install") if kind == "instruction" \
-            else ("code" if kind == "upstream_only" else "excluded")
+        mark = "installed" if row.get("installed_commit") else "excluded" if row.get("installable") is False \
+            else "code" if kind == "upstream_only" else "install"
         where = f"{row.get('category')}/{row.get('slug')}" if row.get("category") else row.get("slug")
         line = f"  {mark:<9} {_plain(where, 70):<40} {_plain(row.get('description'), 90)}"
         ctx.say(line.rstrip())
+        if row.get("why"):
+            ctx.say(f"            {'recommended: ' if row.get('decision') == 'recommended' else ''}{_plain(row['why'], 160)}")
         needs = [str(k) for k in row.get("required_env") or []]
         if needs:
             ctx.say(f"            needs {_plain(', '.join(needs), 160)}")
@@ -5119,6 +6583,9 @@ def _skill_switches(ns: argparse.Namespace, ctx: Context) -> int:
                      "off on " + ", ".join(row["disabled_channels"]) if row.get("disabled_channels") else "on")
             ctx.say(f"{name}: {where}{' (essential)' if row.get('essential') else ''}"
                     f"{_skill_usage_suffix(row.get('usage'))}{_skill_origin_suffix(row.get('usage'))}")
+        for folder in reply.get("missing_shipped") or []:
+            ctx.say(f"{_plain(str(folder), 130)}: missing — ships with Nerva, but skills/{_plain(str(folder), 130)} "
+                    "holds no SKILL.md")
         return EXIT_OK
     bundle = getattr(ns, "bundle", None)
     if sum(1 for target in (ns.name, ns.category, bundle) if target) != 1:
@@ -5256,8 +6723,59 @@ def cmd_estop(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK
 
 
+def _update_here(ns: argparse.Namespace, ctx: Context) -> int:
+    """H695: repair or update this install with no hub running."""
+    from agents.core import hub_update_apply, hub_update_repair
+
+    try:
+        if ns.action == "apply":
+            if ns.ref:
+                ctx.say("--offline updates to the newest commit of the branch this checkout follows: leave out --ref")
+                return EXIT_USAGE
+            if not ns.yes:
+                ctx.say("an offline update replaces the code of this install: add --yes")
+                return EXIT_USAGE
+            done = hub_update_repair.apply_offline(ctx.say, stash=ns.stash)
+            receipt = done["receipt"] or {}
+            if done["status"] == "up_to_date":
+                ctx.say(f"already on the newest version ({done['plan']['from_version']}, {str(done['plan']['from'])[:12]})")
+            elif done["status"] == "updated":
+                ctx.say(f"updated to {receipt.get('to_version')} ({str(receipt.get('to'))[:12]}): start Nerva")
+                if receipt.get("stash"):
+                    ctx.say(f"your changes to the code are set aside in git: `git stash apply {receipt['stash'][:12]}`")
+            else:
+                why = receipt.get("rollback_reason") or receipt.get("reason") or "see the lines above"
+                ctx.say(f"not updated ({receipt.get('result')}): {hub_update_apply.STOP_WORDS.get(why, why)}")
+                if receipt.get("action_needed"):
+                    ctx.say(f"  action needed: {receipt['action_needed']}")
+            return EXIT_OK if done["status"] != "failed" else EXIT_FAILED
+        body = hub_update_repair.diagnose() if ns.check else hub_update_repair.repair(
+            (lambda line: None) if ns.json else ctx.say, files=ns.files)
+    except hub_update_apply.UpdateRefused as exc:
+        ctx.say(f"refused: {exc.code}{' — ' + exc.detail if exc.detail else ''}")
+        return EXIT_FAILED
+    if ns.json:
+        ctx.dump(body)
+        return EXIT_OK if body["ok"] else EXIT_FAILED
+    receipt = body.get("receipt") or {}
+    if receipt:
+        ctx.say(f"the {receipt.get('kind')} that was cut off while {receipt.get('interrupted_at')}: "
+                f"{str(receipt.get('result') or receipt.get('phase')).replace('_', ' ')}")
+        if receipt.get("action_needed"):
+            ctx.say(f"  action needed: {receipt['action_needed']}")
+    for part in body["parts"]:
+        ctx.say(f"  {'ok     ' if part['ok'] else 'DAMAGED'} {part['part']:<9} {part['problem'] or part['detail']}")
+        if not part["ok"] and part["fix"]:
+            ctx.say(f"            {part['fix']}")
+    ctx.say("nothing is damaged" if body["ok"] else
+            "run `nerva update repair` with Nerva stopped" if ns.check else "not everything could be put right")
+    return EXIT_OK if body["ok"] else EXIT_FAILED
+
+
 def cmd_update(ns: argparse.Namespace, ctx: Context) -> int:
     """H624: update the install to a trusted commit, through the hub's approval queue."""
+    if ns.action == "repair" or (ns.action == "apply" and ns.offline):
+        return _update_here(ns, ctx)
     if ns.action == "rollback" and ns.offline:
         from agents.core import hub_update_apply
 
@@ -5273,7 +6791,9 @@ def cmd_update(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.say(f"checkout moved back to {str(done.get('to') if done.get('kind') == 'rollback' else done.get('from'))[:12]}"
                 + ("; the pre-update backup is staged for the next start" if done.get("data_restored") else "")
                 + " — start Nerva again")
-        return EXIT_OK if done.get("phase") == "rolled_back_restarting" else EXIT_FAILED
+        if done.get("action_needed"):
+            ctx.say(f"  action needed: {done['action_needed']}")
+        return EXIT_OK if done.get("phase") in ("rolled_back_restarting", "rolled_back") else EXIT_FAILED
     client = ctx.client()
     if ns.action == "status":
         body = client.get("/api/admin/ops/update/receipts") or {}
@@ -5290,10 +6810,20 @@ def cmd_update(ns: argparse.Namespace, ctx: Context) -> int:
         if flight:
             ctx.say(f"in progress: {flight.get('kind')} {str(flight.get('from'))[:12]} → "
                     f"{str(flight.get('to'))[:12]} ({flight.get('phase')})")
-        for row in (body.get("receipts") or [])[-10:]:
+            if flight.get("action_needed"):
+                ctx.say(f"  action needed: {flight['action_needed']}")
+            elif flight.get("interrupted_at"):
+                ctx.say(f"  cut off while {flight['interrupted_at']}")
+        rows = (body.get("receipts") or [])[-10:]
+        for row in rows:
             ctx.say(f"  {row.get('id')} {row.get('kind'):<8} {str(row.get('from'))[:12]} → "
                     f"{str(row.get('to'))[:12]} {row.get('result') or row.get('phase')}"
-                    + (f" ({row.get('reason')})" if row.get("reason") else ""))
+                    + (f" ({row.get('reason')})" if row.get("reason") else "")
+                    + (f", cut off while {row['interrupted_at']}" if row.get("interrupted_at") else ""))
+        if not flight and rows and rows[-1].get("action_needed"):
+            ctx.say(f"  action needed: {rows[-1]['action_needed']}")
+        if not flight and not rows:
+            ctx.say("no update is recorded on this install")
         return EXIT_OK
     if ns.action == "plan":
         query = urlencode({"ref": ns.ref}) if ns.ref else ""
@@ -5532,8 +7062,14 @@ def cmd_goal(ns: argparse.Namespace, ctx: Context) -> int:
 _PAIRING_STATUSES = ("allowed", "pending", "blocked")
 #: Where a hook may deliver (agents/core/webhooks.py DELIVER_CHOICES), spelled here so the
 #: parser builds without importing the hub.
-_WEBHOOK_DESTINATIONS = ("log", "telegram", "voice")
+_WEBHOOK_DESTINATIONS = ("log", "telegram", "voice", "github_review")
 _WEBHOOK_PATH = "/api/webhooks"
+
+
+def cmd_channels(ns: argparse.Namespace, ctx: Context) -> int:
+    from .channels import cmd_channels as run
+
+    return run(ns, ctx)
 
 
 def cmd_pairing(ns: argparse.Namespace, ctx: Context) -> int:
@@ -5686,6 +7222,255 @@ def _memory_switch(client: Any, ctx: Context, on: bool, as_json: bool) -> int:
     return EXIT_FAILED
 
 
+#: One held row on the terminal; ``--json`` prints whatever is longer.
+_MEMORY_HELD_CHARS = 4000
+
+
+def _memory_held_lines(record: Mapping[str, Any]) -> list[str]:
+    """A held proposal as the owner decides it: who, why, and every change in full."""
+    def said(key: str) -> str:
+        return _plain(record.get(key) or "unknown")
+
+    lines = [f"{said('id')} · {said('origin')} · {said('status')} · {said('reason')}"
+             + (" · from content you did not write" if record.get("tainted") else "")]
+    # In full: the file is what tells the owner whose words these are.
+    lines += [f"  from {_plain(item.get('source'))}: {_plain(item.get('file'), _MEMORY_HELD_CHARS)}"
+              for item in record.get("imported") or [] if isinstance(item, Mapping)]
+    for op in record.get("operations") or []:
+        if not isinstance(op, Mapping):
+            continue
+        shown = {key: value for key, value in op.items() if key not in ("target", "action", "text", "outcome")}
+        text = _plain(op.get("text") or "", _MEMORY_HELD_CHARS)
+        cut = len(str(op.get("text") or "")) > _MEMORY_HELD_CHARS
+        lines.append(f"  {_plain(op.get('target'))}{' ' + _plain(op['action']) if op.get('action') else ''}: {text}"
+                     + (" (cut; --json shows all of it)" if cut else ""))
+        for key, value in shown.items():
+            raw = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            lines.append(f"    {_plain(key)}: {_plain(raw, _MEMORY_HELD_CHARS)}"
+                         + (" (cut; --json shows all of it)" if len(raw) > _MEMORY_HELD_CHARS else ""))
+        if op.get("outcome"):
+            lines.append(f"    outcome: {_plain(op['outcome'])}")
+    return lines
+
+
+def _memory_review(ns: argparse.Namespace, client: Any, ctx: Context, as_json: bool) -> int:
+    """H488 — ``nerva memory pending | approve | reject | approval``: the admin routes the
+    Long-Term Memory panel uses, so a change held from any surface is decided from the
+    terminal too. What is printed is what the hub answered, never what was asked for."""
+    if ns.action == "approval" and ns.value:
+        reply = client.post("/api/memory/approval", {"enabled": ns.value == "on"})
+        if as_json:
+            ctx.dump(reply)
+        now = reply.get("write_approval") if isinstance(reply, dict) else None
+        if now is not (ns.value == "on"):
+            ctx.err.write("memory write approval was not changed; run `nerva memory approval` to read it\n")
+            return EXIT_FAILED
+        if not as_json:
+            ctx.say(f"memory write approval is now {ns.value}")
+        return EXIT_OK
+    if ns.action in ("approve", "reject"):
+        from urllib.parse import quote
+
+        approved = ns.action == "approve"
+        # An approved change is written before the hub answers; a store may be slow.
+        reply = client.post(f"/api/memory/proposals/{quote(ns.proposal, safe='')}/decide",
+                            {"approved": approved}, timeout=130.0)
+        reply = reply if isinstance(reply, dict) else {}
+        done = reply.get("applied") is True if approved else reply.get("status") == "rejected"
+        if as_json:
+            ctx.dump(reply)
+            return EXIT_OK if done else EXIT_FAILED
+        proposal = reply.get("proposal") if isinstance(reply.get("proposal"), Mapping) else {}
+        outcomes = [_plain(op.get("outcome")) for op in proposal.get("operations") or []
+                    if isinstance(op, Mapping) and op.get("outcome")]
+        told = f" ({', '.join(outcomes)})" if outcomes else ""
+        if done:
+            ctx.say(f"{_plain(ns.proposal)}: approved{told}" if approved
+                    else f"{_plain(ns.proposal)}: rejected; nothing was written")
+            return EXIT_OK
+        why = told or f": {_plain(reply.get('reason') or reply.get('status') or 'unknown')}"
+        if proposal.get("imported") and outcomes and set(outcomes) <= {"memory_off", "refused"}:
+            why += "; the fact still waits under a new ID (nerva memory pending)"
+        ctx.err.write(f"{_plain(ns.proposal)}: {ns.action} did not take effect{why}\n")
+        return EXIT_FAILED
+    body = client.get("/api/memory/proposals")
+    if not isinstance(body, dict) or not isinstance(body.get("pending"), list):
+        ctx.err.write("unexpected reply from the hub: no held memory writes in it\n")
+        return EXIT_FAILED
+    if as_json:
+        ctx.dump(body)
+        return EXIT_OK
+    gate = body.get("write_approval")
+    ctx.say(f"memory write approval: {'on' if gate is True else 'off' if gate is False else 'unknown'}")
+    if ns.action == "approval":
+        return EXIT_OK
+    if body.get("available") is False:
+        ctx.err.write("held memory writes are not available on this hub\n")
+        return EXIT_FAILED
+    if not body["pending"]:
+        ctx.say("no memory writes are waiting for you")
+    for record in body["pending"]:
+        for line in _memory_held_lines(record) if isinstance(record, Mapping) else ():
+            ctx.say(line)
+    imports = body.get("imports") if isinstance(body.get("imports"), Mapping) else {}
+    if imports.get("error"):
+        ctx.say("what `nerva import` queued could not be read now (imports/imports.db in this profile's data folder)")
+    elif imports.get("waiting"):
+        ctx.say(f"{_plain(imports['waiting'])} more imported fact(s) wait; they are listed as you decide these")
+    if body["pending"]:
+        ctx.say("decide with: nerva memory approve <id> | nerva memory reject <id>")
+    return EXIT_OK
+
+
+_PROVIDER_SOURCES = {"setting": "chosen in the settings", "VECTOR_BACKEND": "from VECTOR_BACKEND",
+                     "default": "the default", "unreadable": "the saved choice cannot be read, so none"}
+
+
+def _memory_provider(ns: argparse.Namespace, ctx: Context) -> int:
+    """H045 — the store behind search memory: what the running hub uses, what its next start
+    will use, and a checked change of it. Works on this machine's settings, like ``nerva
+    config set``, so a store can be switched off while the hub is down too."""
+    from agents.core.env_provenance import load_hub_env
+    from agents.core.memory import provider_check
+
+    load_hub_env()                          # QDRANT_URL and EMBED_* may be only in .env
+    if ns.revoke:
+        if ns.choice or ns.allow:
+            ctx.err.write("--revoke stands alone: nerva memory provider --revoke\n")
+            return EXIT_USAGE
+        return _memory_revoke(ctx)
+    if ns.allow and ns.choice != "qdrant":
+        ctx.err.write("--allow names the address of a service: use it with qdrant\n")
+        return EXIT_USAGE
+    if ns.choice:
+        from agents.core.memory import providers
+        from agents.core.settings_db import get_value, put_category
+
+        before = get_value(*providers.CONSENT, "")
+        if ns.allow:
+            host = providers.host_of(providers.address(ns.choice))
+            if ns.allow.strip().lower() != host:
+                ctx.err.write(f"QDRANT_URL points at {host}, not at {ns.allow}. Nothing was changed.\n")
+                return EXIT_FAILED
+            put_category("memory", {"provider_consent": host})
+        problem = provider_check.why_not(ns.choice)
+        if problem and not ns.force:
+            if ns.allow:
+                providers.put_back(before, host)
+            ctx.err.write(f"{problem}\nNothing was changed. --force saves it anyway.\n")
+            return EXIT_FAILED
+        code = cmd_config(argparse.Namespace(action="set", name=provider_check.SETTING, value=ns.choice,
+                                             force=False, json=False), ctx)
+        if code != EXIT_OK:
+            return code
+        if problem:
+            ctx.say(f"Warning: {problem}")
+        ctx.say("Nothing was erased. Search memory finds nothing until you choose a store again."
+                if ns.choice == "off" else
+                "What is stored in another place is not moved: it is found again when you go back to it. "
+                "To take it along while the hub runs: nerva memory move " + (ns.choice if ns.choice == "qdrant" else "sqlite"))
+        return EXIT_OK
+    saved, source = provider_check.next_start()
+    problem = provider_check.why_not("environment" if source == "VECTOR_BACKEND" and saved == "qdrant" else saved)
+    try:
+        status = ctx.client().get("/api/memory")
+    except HubError as exc:
+        status, why = None, exc.reason
+    status = status if isinstance(status, Mapping) else None
+    used = status.get("vector_backend") if status is not None else None
+    if ns.json:
+        ctx.dump({"running": used, "hub": status is not None, "next_start": saved, "source": source,
+                  "restart_needed": status is not None and used != saved, "problem": problem})
+        return EXIT_OK
+    if status is None:
+        ctx.say(f"in use now: unknown ({why})")
+    else:
+        where = status.get("vector_destination")
+        ctx.say(f"in use now: {used or 'none, it could not be opened'}"
+                + (f" · {where['store']}" if isinstance(where, Mapping) and isinstance(where.get("store"), str) else "")
+                + (f" · {status['vector_problem']}" if status.get("vector_problem") else ""))
+    ctx.say(f"next start: {saved} ({_PROVIDER_SOURCES[source]})"
+            + (". Restart the hub to apply it" if status is not None and used != saved else ""))
+    if problem:
+        ctx.say(f"check: {problem}")
+    return EXIT_OK
+
+
+def _memory_revoke(ctx: Context) -> int:
+    """H600 — ``nerva memory provider --revoke``: the running hub reads the yes before each request. It is
+    asked whether it was started with one of its own, which this terminal cannot see."""
+    from agents.core.managed_scope import ManagedRefused
+    from agents.core.memory import providers
+
+    try:
+        was, environment = providers.withdraw()
+    except ManagedRefused as exc:
+        ctx.err.write(f"memory.provider_consent was not changed: {exc}\n")
+        return EXIT_FAILED
+    unasked = ""
+    try:
+        listed = ctx.client().get("/api/memory/providers")
+        environment |= any(row.get("agreed") == "environment" for row in listed.get("providers", ()))
+    except HubError as exc:
+        unasked = (f"The hub was not asked ({exc.reason}). One that was started with VECTOR_BACKEND=qdrant in its own "
+                   "environment has a yes there too, and goes on sending.")
+    if environment:
+        ctx.err.write("VECTOR_BACKEND in the hub's own environment names the service, and that is a yes too. To stop: "
+                      "nerva memory move sqlite, or take that line out and restart the hub.\n")
+        return EXIT_FAILED
+    ctx.say(f"Nothing more is sent to {was}. What it already holds stays there and is not searched. To bring it back "
+            "and erase it there: nerva memory move sqlite" if was else "You had agreed to no address. Nothing was changed.")
+    if unasked:
+        ctx.say(unasked)
+    return EXIT_OK
+
+
+def _typed_yes(ctx: Context) -> bool:
+    ctx.out.write("Type 'yes' to confirm: ")
+    if callable(getattr(ctx.out, "flush", None)):
+        ctx.out.flush()
+    try:
+        answer = ctx.inp.readline() if ctx.inp is not None else ""
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    return (answer or "").strip().lower() == "yes"
+
+
+def _memory_move(ns: argparse.Namespace, ctx: Context) -> int:
+    """H432 — ``nerva memory move``: the hub does it live and says what it checked."""
+    client = ctx.client()
+    listed = client.get("/api/memory/providers")
+    used = listed.get("in_use") if isinstance(listed, dict) else None
+    if used == ns.to:
+        ctx.err.write(f"Search memory is already in {ns.to}.\n")
+        return EXIT_FAILED
+    if not ns.yes:
+        ctx.say(f"This copies every text of search memory from {used or 'where it is'} to {ns.to}, checks that it answers "
+                "the same there, and erases the old copy.")
+        if not _typed_yes(ctx):
+            ctx.say("\nCancelled — nothing was moved.")
+            return EXIT_FAILED
+    try:
+        done = client.post("/api/memory/provider/move", {"provider": ns.to, "allow": ns.allow or ""})
+    except HubError as exc:
+        if exc.status in (401, 403):
+            raise
+        ctx.err.write(f"{exc.reason}\n")
+        return EXIT_FAILED
+    if ns.json:
+        ctx.dump(done)
+        return EXIT_OK if done.get("erased") else EXIT_FAILED
+    ctx.say(f"moved from {done.get('from')} to {done['to']}: {done['copied']} texts"
+            + (f", {done['same']} of {done['asked']} searches answered the same" if done["asked"] else "")
+            + (f"; {done['without_vector']} are found by their words until the embedding model reads them"
+               if done["without_vector"] else ""))
+    if not done["erased"]:
+        ctx.err.write(f"The old copy is not gone yet: {done['still_there']}\n")
+        return EXIT_FAILED
+    ctx.say("The old copy is erased. No restart is needed.")
+    return EXIT_OK
+
+
 def cmd_memory(ns: argparse.Namespace, ctx: Context) -> int:
     """H422 — the long-term memory every prompt carries (the agent notes and the user
     profile: LivingMemory's core rings), over the hub's routes.
@@ -5699,11 +7484,17 @@ def cmd_memory(ns: argparse.Namespace, ctx: Context) -> int:
     erased. Each then rereads ``GET /api/memory`` and says what the hub really does: it
     fails when memory is not in the state asked for.
     """
+    if ns.action == "provider":
+        return _memory_provider(ns, ctx)
+    if ns.action == "move":
+        return _memory_move(ns, ctx)
     client = ctx.client()
     action = ns.action or "status"
     as_json = bool(getattr(ns, "json", False))
     if action in ("off", "on"):
         return _memory_switch(client, ctx, action == "on", as_json)
+    if action in ("pending", "approve", "reject", "approval"):
+        return _memory_review(ns, client, ctx, as_json)
     status = client.get("/api/memory")
     stores = status.get("stores") if isinstance(status, dict) else None
     if not isinstance(stores, dict):
@@ -5730,6 +7521,13 @@ def cmd_memory(ns: argparse.Namespace, ctx: Context) -> int:
                 ctx.say(line)
             else:
                 ctx.say("vector recall: unavailable")
+        turns = status.get("turn_indexing")
+        if isinstance(turns, Mapping) and turns.get("held") is True:
+            ctx.say("turn indexing: held back while memory write approval is on "
+                    f"({int(turns.get('withheld') or 0)} turn(s) not indexed since the hub started)")
+        if isinstance(turns, Mapping) and turns.get("untrusted"):
+            ctx.say(f"turn indexing: {int(turns['untrusted'])} turn(s) from outside, or in a conversation "
+                    "that is not clean, left out since the hub started")
         if not status.get("available"):
             ctx.say("memory: not available on this hub (no cognition module)")
             return EXIT_OK
@@ -5758,17 +7556,9 @@ def cmd_memory(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.say("This will permanently erase:")
         for target in holding:
             ctx.say(_memory_erases(target, stores[target]))
-    if not ns.yes:
-        ctx.out.write("Type 'yes' to confirm: ")
-        if callable(getattr(ctx.out, "flush", None)):
-            ctx.out.flush()
-        try:
-            answer = ctx.inp.readline() if ctx.inp is not None else ""
-        except (EOFError, KeyboardInterrupt):
-            answer = ""
-        if (answer or "").strip().lower() != "yes":
-            ctx.say("\nCancelled — nothing was erased.")
-            return EXIT_FAILED
+    if not ns.yes and not _typed_yes(ctx):
+        ctx.say("\nCancelled — nothing was erased.")
+        return EXIT_FAILED
     # The hub waits up to 30 s for each ring's lock (CoreMemory.clear) before it answers.
     reply = client.post("/api/memory/reset", {"target": ns.target, "confirm": "RESET"},
                         timeout=_MEMORY_RESET_TIMEOUT_S)
@@ -5806,7 +7596,59 @@ def _agent_line(agent: Mapping[str, Any]) -> str:
         tags.append("protected")
     if agent.get("revision"):
         tags.append(f"rev {agent['revision']}")
-    return f"{agent.get('id')}  {agent.get('name')}" + (f"  ({', '.join(tags)})" if tags else "")
+    line = f"{agent.get('id')}  {agent.get('name')}" + (f"  ({', '.join(tags)})" if tags else "")
+    count = agent.get("skill_count")                                       # H244
+    about = [part for part in (agent.get("description"),
+                               f"{count} skill{'' if count == 1 else 's'}" if type(count) is int else "",
+                               agent.get("path")) if part]
+    return line + ("\n    " + " · ".join(about) if about else "")
+
+
+def _agent_config(ns: argparse.Namespace, ctx: Context) -> int:
+    """H260 — ``nerva agents config``: one agent's settings on every surface, and a change to
+    its model or switch (``GET``/``PUT /api/admin/agents/{id}[/config]``)."""
+    path = f"/api/admin/agents/{quote(ns.agent_id.strip().lower(), safe='')}"
+    updates: dict[str, Any] = {}
+    if ns.model is not None:
+        updates["model"] = None if ns.model.strip().lower() == "inherit" else ns.model
+    if ns.enabled is not None or ns.inherit_enabled:
+        updates["enabled"] = ns.enabled
+    if ns.surface and not updates:
+        ctx.err.write("--surface says where a change applies: add --model, --enable, --disable or "
+                      "--inherit-enabled\n")
+        return EXIT_USAGE
+    client = ctx.client()
+    if updates:
+        reply = client.request("PUT", path, {"updates": updates, "channel": ns.surface})
+        view = reply.get("settings") if isinstance(reply, dict) else None
+    else:
+        view = client.get(path + "/config")
+    if not isinstance(view, dict) or not isinstance(view.get("surfaces"), list):
+        ctx.err.write("unexpected reply from the hub: no settings in it\n")
+        return EXIT_FAILED
+    if ns.json:
+        ctx.dump(view)
+        return EXIT_OK
+    words = view.get("sources") or {}
+
+    def who(row: Mapping, field: str) -> str:
+        inherited = row.get(f"{field}_inherited") and row.get(f"{field}_source") not in ("default", "policy")
+        return _plain(words.get(row.get(f"{field}_source"), "unknown"), 60) + (", inherited" if inherited else "")
+
+    if updates:
+        ctx.say("saved: " + ", ".join(updates) + f" for {ns.surface or 'every surface'}")
+    if view.get("problem"):
+        ctx.say(f"note: {_plain(view['problem'], 300)}")
+    if view.get("approved_models"):
+        ctx.say("approved models: " + ", ".join(_plain(name) for name in view["approved_models"]))
+    for row in view["surfaces"]:
+        line = f"  {_plain(row.get('surface'), 32):<12} {'on ' if row.get('enabled') else 'off'} ({who(row, 'enabled')})"
+        if row.get("takes_model"):
+            line += f"  model {_plain(row.get('chosen') or row.get('model') or 'none', 160)} ({who(row, 'model')})"
+        ctx.say(line)
+        if row.get("problem"):
+            ctx.say(f"      {_plain(row['problem'], 400)}")
+    return EXIT_OK
 
 
 def cmd_agents(ns: argparse.Namespace, ctx: Context) -> int:
@@ -5818,8 +7660,11 @@ def cmd_agents(ns: argparse.Namespace, ctx: Context) -> int:
     once and at every boot, no plugins or heartbeat granted. ``rename`` changes the display
     name for good; the id stays. ``retire`` shows what stops and what is kept, asks for the
     agent's id typed back unless ``--yes``, and posts the id as the hub's confirmation;
-    nothing is deleted, and ``restore`` brings the agent back as it was.
+    nothing is deleted, and ``restore`` brings the agent back as it was. ``config`` shows or
+    changes the agent's own model and switch (:func:`_agent_config`).
     """
+    if ns.action == "config":
+        return _agent_config(ns, ctx)
     client = ctx.client()
     action = ns.action or "list"
     as_json = bool(getattr(ns, "json", False))
@@ -5998,8 +7843,12 @@ def _journey_list(ns: argparse.Namespace, ctx: Context, client: HubClient, as_js
                                       for name in _JOURNEY_STORES))
     if reply.get("drift"):
         ctx.say(f"note: {_plain(reply['drift'], 300)}")
+    missing = reply.get("missing") if isinstance(reply.get("missing"), list) else []
+    if missing:
+        ctx.say("could not be read, so not listed: " + ", ".join(_plain(name, 40) for name in missing))
     if not entries:
-        ctx.say("No learning yet.")
+        if not missing and not reply.get("drift"):
+            ctx.say("No learning yet.")
         return EXIT_OK
     for item in entries:
         if not isinstance(item, Mapping):
@@ -6238,7 +8087,7 @@ def _webhook_line(hook: dict) -> str:
              f"{hook.get('target_type')}:{hook.get('target')}", kind, "on" if hook.get("enabled") else "off"]
     deliver = hook.get("deliver") or "log"
     if deliver != "log":
-        parts.append(f"-> {deliver}")
+        parts.append(f"-> {deliver}" + (f" {hook['repo']}" if deliver == "github_review" and hook.get("repo") else ""))
     if hook.get("deliver_only") is True:
         parts.append("deliver only")
     if hook.get("events_unreadable"):
@@ -6288,6 +8137,8 @@ def cmd_webhook(ns: argparse.Namespace, ctx: Context) -> int:
         }
         if ns.filter is not None:
             body["filter"] = _json_option("--filter", ns.filter)
+        if ns.repo:
+            body["repo"] = ns.repo
         reply = client.post(_WEBHOOK_PATH, body)
         reply = reply if isinstance(reply, dict) else {}
         if ns.json:
@@ -6299,10 +8150,14 @@ def cmd_webhook(ns: argparse.Namespace, ctx: Context) -> int:
         if reply.get("signed"):
             ctx.say(f"signing secret: {reply.get('signing_secret')}")
             ctx.say("The sender signs each raw body: X-Signature-256: sha256=<HMAC-SHA256 with this secret>.")
+            ctx.say("GitHub does this itself: put the secret in the webhook's Secret field, content type application/json.")
             ctx.say("Save it now: the signing secret is shown once and never again.")
         else:
             ctx.say(f"X-Webhook-Token: {reply.get('token')}")
             ctx.say("Save it now: the token is shown once and never again.")
+        if reply.get("deliver") == "github_review":
+            ctx.say(f"Each pull request of {reply.get('repo')} gets a review drafted for your approval. "
+                    "Nothing is posted until you approve it.")
         return EXIT_OK
     path = f"{_WEBHOOK_PATH}/{quote(ns.hook_id, safe='')}"
     if ns.action == "remove":
@@ -6343,7 +8198,10 @@ def cmd_webhook(ns: argparse.Namespace, ctx: Context) -> int:
             f"· hook {'on' if test.get('enabled') else 'off'}")
     outcome, reason = test.get("outcome"), test.get("reason") or ""
     if outcome == "run":
-        ctx.say(f"would run {test.get('target')}, reply to {test.get('deliver')}")
+        if test.get("deliver") == "github_review":
+            ctx.say(f"would run {test.get('target')}, its review waits for your approval")
+        else:
+            ctx.say(f"would run {test.get('target')}, reply to {test.get('deliver')}")
     elif outcome == "deliver_only":
         ctx.say(f"would deliver only to {test.get('deliver')}: no turn")
     elif outcome in ("skipped", "filtered"):
@@ -6361,8 +8219,115 @@ def _params(pairs: list[str]) -> dict[str, str]:
         key, sep, value = pair.partition("=")
         if not sep or not key.strip():
             raise ValueError(f"--param takes KEY=VALUE, got {pair!r}")
+        if key.strip() in out:
+            raise ValueError(f"{key.strip()} is given twice")
         out[key.strip()] = value
     return out
+
+
+def _suggested_work(action: dict) -> str:
+    if action.get("type") == "ask":
+        return f"asks {action.get('agent') or 'jarvis'}: {action.get('prompt', '')}"
+    if action.get("type") == "remind":
+        return f"sends you: {action.get('message', '')}"
+    return f"prepares the {action.get('kind') or 'daily'} brief"
+
+
+def _jobs_suggestions(ns: argparse.Namespace, ctx: Context, client: Any) -> int:
+    """List the suggested automations, or accept or dismiss one (H458)."""
+    if ns.decision and not ns.key:
+        ctx.err.write(f"name the suggestion: nerva jobs suggestions {ns.decision} NAME\n")
+        return EXIT_USAGE
+    key = (ns.key or "").strip().lower().replace("-", "_")
+    path = f"/api/jobs/suggestions/{quote(key, safe='')}"
+    if ns.decision == "dismiss":
+        client.post(path, {"decision": "dismiss"})
+        ctx.say(f"dismissed {key}; it will not be suggested again")
+        return EXIT_OK
+    rows = (client.get("/api/jobs/suggestions") or {}).get("suggestions") or []
+    if ns.decision == "accept":
+        row = next((item for item in rows if item["key"] == key), None)
+        # Not listed: decided before, or never there. The hub says which.
+        reply = client.post(path, {"decision": "accept", "revision": row["revision"] if row else "not listed"})
+        job = reply.get("job") or {}
+        ctx.say(f"{'kept' if reply.get('replayed') else 'armed'} {job.get('id')}  {job.get('name')}  "
+                f"{reply.get('confirmation')}")
+        ctx.say(f"  {_suggested_work(job.get('action') or {})}")
+        return EXIT_OK
+    for row in rows:
+        ctx.say(f"{row['key']:16s} {row['name']} — {row['schedule_text']} ({row['timezone']})")
+        ctx.say(f"{'':16s} {_suggested_work(row['action'])}")
+        for place in row.get("delivery") or []:
+            ctx.say(f"{'':16s} result: {place['label']}"
+                    + ("" if place.get("ready") else f" (not ready: {place.get('reason')})"))
+    ctx.say("accept or dismiss one: nerva jobs suggestions accept NAME" if rows else "no suggestions are waiting")
+    return EXIT_OK
+
+
+def _delivery_route(row: dict) -> str:
+    """The destination of one delivery: what was asked for and, when the hub kept it, the place."""
+    asked = _log_display(row.get("requested") or row.get("target"), 100)
+    if row.get("target") not in str(row.get("requested") or row.get("target")).split(", "):
+        asked = f"{_log_display(row.get('target'), 100)} ({asked})"
+    route = row.get("route")
+    return f"{asked} -> {_log_display(route, 240)}" if route else f"{asked} (route not recorded)"
+
+
+def _job_cli_deliver(options: dict, choice: str) -> None:
+    """Default, none and names stay three different things: an empty choice never becomes one."""
+    names = [name.strip() for name in choice.split(",")]
+    if not all(names):
+        raise ValueError("--deliver takes channel names separated by commas, none or default")
+    if names == ["default"]:
+        options.pop("deliver", None)
+    elif names == ["none"]:
+        options["deliver"] = []
+    elif {"none", "default"} & set(names):
+        raise ValueError("--deliver none and default cannot be combined with channel names")
+    else:
+        options["deliver"] = names
+
+
+def _saved_job(client: Any, job_id: str) -> dict:
+    return (client.get(f"/api/jobs/{quote(job_id, safe='')}") or {}).get("job") or {}
+
+
+def _default_job_target(action: Any) -> str:
+    """What ``--deliver default`` stands for: the channel the job's reminder names, else
+    Telegram. Empty for an action that sends no result."""
+    if not isinstance(action, dict):
+        return "telegram"
+    if action.get("type") == "task" or (action.get("type") == "ask" and action.get("deliver") is False):
+        return ""
+    channel = action.get("channel") if action.get("type") == "remind" else None
+    return (channel.strip().lower() if isinstance(channel, str) else "") or "telegram"
+
+
+def _warn_unready_targets(ctx: Context, client: Any, body: dict, default: str = "") -> None:
+    """Name a destination that could not receive a result now. The job is still saved: a
+    channel is resolved when the job runs, so it may be connected by then."""
+    options = body.get("options")
+    names = options.get("deliver") if isinstance(options, dict) else None
+    if names is None and default:
+        names = [default]
+    if not isinstance(names, list) or not names:
+        return
+    try:
+        report = client.get("/api/jobs/doctor")
+    except HubError:
+        report = None
+    rows = report.get("delivery_targets") if isinstance(report, dict) else None
+    if not isinstance(rows, list):
+        ctx.err.write("warning: delivery channels could not be checked\n")
+        return
+    rows = [*rows, *(report.get("delivery_routes") or [])]       # origin and all (H455)
+    known = {row.get("id"): row for row in rows if isinstance(row, dict)}
+    for name in names:
+        row = known.get(name) if isinstance(name, str) else None
+        if row is None or row.get("ready") is not True:
+            reason = (row or {}).get("reason") or "no channel with this name is connected"
+            ctx.err.write(f"warning: {_log_display(name, 40)} cannot receive results now: "
+                          f"{_log_display(reason, 160)}\n")
 
 
 def _job_cli_options(ns):
@@ -6390,6 +8355,8 @@ def _job_cli_options(ns):
             value.pop('reasoning_effort', None)
         else:
             value['reasoning_effort'] = ns.reasoning_effort
+    if ns.deliver is not None:
+        _job_cli_deliver(value, ns.deliver)
     if ns.continuity is not None:
         value['continuity'] = ns.continuity
     if getattr(ns, 'clear_context_from', False):
@@ -6400,6 +8367,10 @@ def _job_cli_options(ns):
 
 
 def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
+    if ns.action == "wake":
+        from .jobs_wake_cmd import run as wake_the_hub
+
+        return wake_the_hub(ns, ctx)
     client = ctx.client()
     def machine(payload: Any) -> None:
         ctx.out.write(json.dumps(payload, indent=2, ensure_ascii=True, default=str) + "\n")
@@ -6424,7 +8395,7 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
                     run = ("legacy hold" if isinstance(row.get("run_id"), int) and row["run_id"] < 0
                            else f"run #{row.get('run_id')}")
                     ctx.say(f"#{row.get('id')}  job {_log_display(row.get('job_id'), 80)}  "
-                            f"{run}  {_log_display(row.get('target'), 100)}  "
+                            f"{run}  {_delivery_route(row)}  "
                             f"{_log_display(row.get('status'), 20)}  attempts {row.get('attempts')}  "
                             f"revision {_log_display(row.get('revision'), 100)}  {available or 'no action'}")
                 if not reply.get("deliveries"):
@@ -6575,6 +8546,11 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
             proof = (f"PID {pulse['pid']} at {pulse['last_at']} ({pulse['age_s']}s ago)"
                      if pulse.get("pid") is not None else "no callback confirmed in this process")
             ctx.say(f"  checked {pulse['observed_at']} · {proof}")
+        owner = scheduler.get("owner") or {}
+        if owner.get("summary"):
+            ctx.say(f"  {_log_display(owner['summary'], 300)}")
+            if owner.get("advice"):
+                ctx.say(f"  warning: {_log_display(owner['advice'], 400)}.")
         recovery = scheduler.get("recovery") or {}
         if recovery:
             ctx.say(f"  missed-slot scan {recovery['scan']} · {recovery.get('checked_at') or 'no timestamp'}"
@@ -6602,12 +8578,18 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
         for blueprint in (client.get("/api/jobs/blueprints") or {}).get("blueprints") or []:
             ctx.say(f"{blueprint['id']:14s} {blueprint['title']} — {blueprint['description']}")
             ctx.say(f"{'':14s} default: {blueprint['schedule_text']}; params: {', '.join(blueprint.get('params') or [])}")
+            if blueprint.get("slash"):
+                ctx.say(f"{'':14s} in chat: {blueprint['slash']}")
+            if blueprint.get("link"):
+                ctx.say(f"{'':14s} as a form: {getattr(client, 'base_url', '')}{blueprint['link']}")
         return EXIT_OK
+    if ns.action == "suggestions":
+        return _jobs_suggestions(ns, ctx, client)
     if ns.action == "create":
         body: dict[str, Any] = {}
         try:
             if (ns.options is not None or ns.workdir is not None or ns.toolsets is not None
-                    or ns.reasoning_effort is not None
+                    or ns.reasoning_effort is not None or ns.deliver is not None
                     or ns.continuity is not None or ns.context_from is not None):
                 body["options"] = _job_cli_options(ns)
             if ns.media_id and ns.blueprint:
@@ -6628,13 +8610,15 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
                     body["action"]["media_ids"] = ns.media_id
             if ns.name:
                 body["name"] = ns.name
-            if ns.when:
+            if ns.when is not None:
                 body["schedule_text"] = ns.when
             if ns.first_run is not None:
                 body["first_run"] = ns.first_run
         except ValueError as exc:
             ctx.err.write(f"{exc}\n")
             return EXIT_USAGE
+        asked_default = (ns.deliver or "").strip() == "default"
+        _warn_unready_targets(ctx, client, body, _default_job_target(body.get("action")) if asked_default else "")
         reply = _guarded_job_call(ctx, lambda: client.post("/api/jobs", _selection_body(ns, body)))
         if reply is None:
             return EXIT_FAILED
@@ -6651,6 +8635,7 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.err.write("--media-id requires --action to explicitly reauthorize the reminder\n")
             return EXIT_USAGE
         body = {}
+        saved: dict[str, Any] | None = None
         if (ns.options is not None or ns.workdir is not None or ns.toolsets is not None
                 or ns.reasoning_effort is not None):
             try:
@@ -6665,6 +8650,23 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
                 body["context_from"] = ns.context_from
             elif ns.clear_context_from:
                 body["context_from"] = []
+            if ns.deliver is not None:
+                # The route replaces options as a whole, so start from the saved ones.
+                try:
+                    choice: dict[str, Any] = {}
+                    _job_cli_deliver(choice, ns.deliver)
+                except ValueError as exc:
+                    ctx.err.write(f"{exc}\n")
+                    return EXIT_USAGE
+                saved = _saved_job(client, ns.job_id)
+                if not isinstance(saved.get("options"), dict):
+                    ctx.err.write("the hub did not return this job's saved options; nothing was changed\n")
+                    return EXIT_FAILED
+                options = {key: value for key, value in saved["options"].items() if key != "deliver"}
+                for key in ("continuity", "context_from"):
+                    if key in body:
+                        options[key] = body.pop(key)
+                body["options"] = {**options, **choice}
         if ns.name:
             body["name"] = ns.name
         if ns.when:
@@ -6682,6 +8684,11 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
         if not body:
             ctx.err.write("nothing to change — pass --name, --when or --action\n")
             return EXIT_USAGE
+        default = ""
+        if (ns.deliver or "").strip() == "default":
+            action = body.get("action") or (_saved_job(client, ns.job_id) if saved is None else saved).get("action")
+            default = _default_job_target(action)
+        _warn_unready_targets(ctx, client, body, default)
         reply = _guarded_job_call(ctx, lambda: client.request("PATCH", f"/api/jobs/{ns.job_id}", _selection_body(ns, body)))
         if reply is None:
             return EXIT_FAILED
@@ -6746,14 +8753,30 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
 
 
 def cmd_sessions(ns: argparse.Namespace, ctx: Context) -> int:
+    from agents.core import session_words
+
     if getattr(ns, "archived", False) and getattr(ns, "session_action", None) is not None:
         ctx.err.write("--archived is only available when listing sessions.\n")
         return EXIT_USAGE
-    if getattr(ns, "session_action", None) == "history":
+    if getattr(ns, "session_action", None) in {"history", "browse"}:
+        ns.interactive = ns.interactive or ns.session_action == "browse"
         return _session_history(ns, ctx)
+    if getattr(ns, "session_action", None) == "search":
+        from .session_search import run as run_session_search
+        return run_session_search(ns, ctx)
     if getattr(ns, "session_action", None) in {"branch", "move"}:
         from .session_branch import run as run_session_branch
         return run_session_branch(ns, ctx)
+    if getattr(ns, "session_action", None) in {"prune", "delete", "undelete"}:
+        from .session_prune import run as run_session_prune
+        return run_session_prune(ns, ctx)
+    if (getattr(ns, "session_action", None) in {"list", "pinned", "stats"}
+            or getattr(ns, "session_action", None) == "archive" and ns.session_id is None):
+        from .session_list import run as run_session_list
+        return run_session_list(ns, ctx)
+    if getattr(ns, "session_action", None) == "archive" and (ns.prune_apply or ns.visitors or session_words.fields(ns)):
+        ctx.err.write("Give a conversation id or a filter, not both.\n")
+        return EXIT_USAGE
     if getattr(ns, "session_action", None) in {"rename", "pin", "unpin", "archive", "unarchive"}:
         return _organize_session(ns, ctx)
     if getattr(ns, "session_action", None) == "transcript":
@@ -6766,6 +8789,8 @@ def cmd_sessions(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.dump(reply)
         else:
             ctx.say(f"Created {reply['session_id']}; continue with nerva chat --session {reply['session_id']} MESSAGE")
+            if type(reply.get("earlier_turns")) is int and reply["earlier_turns"] > 0:
+                ctx.say(f"It starts from the newest messages; {reply['earlier_turns']} earlier ones stay in {ns.source_session_id}.")
         return EXIT_OK
     if getattr(ns, "session_action", None) == "import":
         from .client import is_loopback_url
@@ -6808,18 +8833,31 @@ def cmd_sessions(ns: argparse.Namespace, ctx: Context) -> int:
                 if isinstance(more, int) and not isinstance(more, bool) and more > 0 else "")
         if row.get("earlier_part") is True:
             note += "  (earlier part, still in use)"
+        holder = row.get("holder")       # D13: the process a chat on this session runs in
+        if isinstance(holder, dict) and _count_value(holder.get("pid")):
+            note += (f"  ({'answering' if holder.get('answering') is True else 'open'} in hub process "
+                     f"{holder['pid']})")
         ctx.say(f"{sid}  {started}  {title}".rstrip() + note)
     return EXIT_OK
 
 
+_NO_TELEGRAM_FILTER = "This hub cannot filter by Telegram; update it or leave out --telegram.\n"
+
+
 def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
-    from .session_history import collect_history, display_text, encode_history, validate_options
+    from .session_history import (
+        FilterUnsupported,
+        collect_history,
+        display_text,
+        encode_history,
+        validate_options,
+    )
 
     options = {"archived": ns.history_archived, "limit": ns.limit, "max_pages": ns.max_pages,
                "cursor": ns.cursor, "agent": ns.agent, "unassigned": ns.unassigned,
                "older_than_days": ns.older_than_days, "query": ns.query,
                "source": ns.source, "min_tool_calls": ns.min_tool_calls,
-               "max_tool_calls": ns.max_tool_calls}
+               "max_tool_calls": ns.max_tool_calls, "telegram": ns.telegram}
     if ns.interactive and (ns.json or not (_is_tty(ctx.inp) and _is_tty(ctx.out))):
         ctx.err.write("Interactive history needs a terminal on stdin and stdout and cannot use --json.\n")
         return EXIT_USAGE
@@ -6839,6 +8877,9 @@ def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
     except HubError as exc:
         ctx.err.write("Session history request refused.\n")
         return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+    except FilterUnsupported:
+        ctx.err.write(_NO_TELEGRAM_FILTER)
+        return EXIT_FAILED
     except (ValueError, TypeError, RecursionError, UnicodeError, OverflowError):
         ctx.err.write("Could not read session history.\n")
         return EXIT_FAILED
@@ -6853,6 +8894,8 @@ def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
             if "source" in row:
                 fields += (row["source"],
                            row["tool_calls"] if row["tool_calls"] is not None else "unknown")
+            if row.get("delivery_channel") == "telegram":
+                fields += ("[telegram]",)
             lines.append("  ".join(display_text(value) for value in fields).rstrip())
         ctx.say("\n".join(lines) if lines else "No matching sessions in this scan.")
         ctx.err.write(f"Bounded client-side metadata scan: {document['scanned_pages']} pages, "
@@ -6864,7 +8907,7 @@ def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
 
 
 def _browse_session_history(ctx: Context, options: dict) -> int:
-    from .session_history import collect_history, display_text
+    from .session_history import FilterUnsupported, collect_history, display_text
 
     try:
         client = ctx.client()
@@ -6882,6 +8925,9 @@ def _browse_session_history(ctx: Context, options: dict) -> int:
         except HubError as exc:
             ctx.err.write("Session history request refused.\n")
             return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+        except FilterUnsupported:
+            ctx.err.write(_NO_TELEGRAM_FILTER)
+            return EXIT_FAILED
         except (ValueError, TypeError, RecursionError, UnicodeError, OverflowError):
             ctx.err.write("Could not read session history.\n")
             return EXIT_FAILED
@@ -6891,7 +8937,8 @@ def _browse_session_history(ctx: Context, options: dict) -> int:
             title = display_text(row.get("title") or row.get("summary"))[:120]
             calls = row["tool_calls"] if row["tool_calls"] is not None else "unknown"
             ctx.say(f"{number}. {sid}  {display_text(row.get('started_at'))[:32]}  "
-                    f"{title}  [{row['source']} · {calls} retained tool call{'s' if calls != 1 else ''}]")
+                    f"{title}  [{row['source']} · {calls} retained tool call{'s' if calls != 1 else ''}"
+                    f"{' · telegram' if row.get('delivery_channel') == 'telegram' else ''}]")
         if not rows:
             ctx.say("No matching sessions in this scan.")
         pages = document["scanned_pages"]
@@ -6977,15 +9024,31 @@ def _organize_session(ns: argparse.Namespace, ctx: Context) -> int:
 
 
 def _export_session_transcript(ns: argparse.Namespace, ctx: Context) -> int:
-    from .session_transcript import encode_transcript, valid_session_id, write_transcript_file
+    from .session_transcript import (
+        encode_transcript,
+        valid_session_id,
+        whole_transcript,
+        write_transcript_file,
+    )
 
     if not valid_session_id(ns.session_id):
         ctx.err.write("Invalid session identifier for retained transcript.\n")
         return EXIT_USAGE
+    if ns.whole and ns.transfer:
+        ctx.err.write("--all writes a file for reading; use it without --transfer.\n")
+        return EXIT_USAGE
     try:
-        reply = ctx.client().get(f"/sessions/{ns.session_id}/transcript"
-                                 + ("?transfer=true" if ns.transfer else ""))
-        data = encode_transcript(reply, ns.session_id, transfer=ns.transfer)
+        if ns.whole:
+            data = whole_transcript(ctx.client(), ns.session_id)
+        else:
+            reply = ctx.client().get(f"/sessions/{ns.session_id}/transcript"
+                                     + ("?transfer=true" if ns.transfer else ""))
+            data = encode_transcript(reply, ns.session_id, transfer=ns.transfer)
+            if ns.transfer:     # its format has no place to say it
+                reply = ctx.client().get(f"/sessions/{ns.session_id}/transcript")
+            if type(reply.get("earlier_turns")) is int and reply["earlier_turns"] > 0:
+                ctx.err.write(f"{reply['earlier_turns']} earlier messages are not included; "
+                              f"`nerva sessions transcript {ns.session_id} --all` writes every message.\n")
         if ns.out == "-":
             ctx.out.write(data.decode("utf-8") + "\n")
         else:
@@ -7217,6 +9280,14 @@ _NOT_AN_ANSWER: dict[str, str] = {
     # agents.core.orchestrator.TURN_BUSY_REPLY
     "I'm still working on your previous message — send that again in a moment.":
         "the session was busy with the previous turn",
+    # agents.core.turn_runtime.TURN_CAPACITY_REPLY
+    "I'm already working on as many conversations as I can handle at once — "
+    "send that again in a moment.":
+        "the hub was already running as many turns as it may",
+    # agents.core.turn_runtime.TURN_STALLED_REPLY
+    "I stopped working on that message: it had made no progress for too long. A step that "
+    "was already running may still finish, so check what changed before you send it again.":
+        "the hub ended the turn: it had made no progress for too long",
     # agents.core.conversation_clock.CONTEXT_REFUSED_REPLY
     "I stopped this turn because its context could not be safely prepared. Please retry; if this persists, reduce the context size.":
         "the turn was refused: its context could not be safely prepared",
@@ -7229,6 +9300,17 @@ _NOT_AN_ANSWER: dict[str, str] = {
     # agents.core.llm.base.LOCAL_SELECTION_UNAVAILABLE_REPLY
     "\u26a0\ufe0f No local language model is available. Start LM Studio or Ollama and try again.":
         "no local model is available",
+    # agents.core.llm.base.BANK_FIGURES_LOCAL_REPLY
+    "\u26a0\ufe0f Bank figures are answered by a model on this computer only, and none can take this turn. "
+    "Start LM Studio or Ollama and ask Gecko, or turn on "
+    "\"Let a cloud model read bank balances and spending\" in Settings, LLM.":
+        "no local model could take the turn that read bank figures",
+    # agents.core.llm.base.BANK_FIGURES_ELSEWHERE_REPLY
+    "\u26a0\ufe0f Bank figures are answered by a model on this computer only, and your model server is on another "
+    "computer or behind a proxy. Start LM Studio or Ollama here, set its address in Settings, LLM, and restart "
+    "Nerva, or turn on \"Let a cloud model read bank balances and spending\" there, which also lets the other "
+    "computer answer.":
+        "the model server that would read bank figures is not on this computer",
     # agents.core.llm.base.CLOUD_SELECTION_UNAVAILABLE_REPLY
     "\u26a0\ufe0f Athena requires a cloud route. "
     "Choose an available cloud provider or switch to Frigga for a local answer.":
@@ -7237,6 +9319,17 @@ _NOT_AN_ANSWER: dict[str, str] = {
     "\u26a0\ufe0f The model spent its whole answer budget thinking and produced no visible "
     "answer. Ask again more narrowly, or raise llm.max_tokens (or load a larger-context model).":
         "the model exhausted its answer budget without a visible answer",
+    # agents.core.llm.base.OUTPUT_LIMIT_REPLY
+    "\u26a0\ufe0f The model reached its output limit without an answer to show. Ask again more narrowly, "
+    "or raise llm.max_tokens (or load a larger-context model).":
+        "the model reached its output limit without a visible answer",
+    # agents.core.llm.base.NO_VISIBLE_ANSWER_REPLY
+    "\u26a0\ufe0f The model finished without a visible answer. Ask again more narrowly.":
+        "the model finished without a visible answer",
+    # agents.core.channels.outbound_safety.EMPTY_TURN_REPLY
+    "I finished that turn without an answer to send. Send the message again, "
+    "or check /status if this keeps happening.":
+        "the model answered with nothing",
     # agents/web.py — the chat route's own two failure replies
     "Internal error.": "the hub failed while handling the turn",
     "Jarvis not initialized.": "the hub has no orchestrator",
@@ -7368,6 +9461,35 @@ def _recall_lines(reply: Any) -> list[str]:
     return describe_recalls(outcome.get("recall"))
 
 
+def _failure_lines(reply: Any) -> list[str]:
+    """H394 — why the model gave no answer and what to do about it, from the
+    ``outcome.failure`` of a turn that failed. Nothing for a turn that was answered."""
+    outcome = reply.get("outcome") if isinstance(reply, dict) else None
+    if not isinstance(outcome, dict):
+        return []
+    from agents.core.failure_surface import failure_line
+
+    line = failure_line(outcome.get("failure"))
+    return [line] if line else []
+
+
+def _context_lines(reply: Any) -> list[str]:
+    """H390 — why this turn was refused for its context, or what stood in for the model's summary of
+    the older messages. A script reads it on stderr."""
+    notices = reply.get("notices") if isinstance(reply, dict) else None
+    return [_plain(notice.get("text"), 400) for notice in (notices if isinstance(notices, list) else [])
+            if isinstance(notice, Mapping) and notice.get("code") in ("context_refused", "context_digest")]
+
+
+def _no_model_answer(reply: Any) -> str | None:
+    """Why no model answered at all (H394), for a script: a failed call's fixed text is not an
+    answer. None when some of the turn was answered, and for a hub that does not say."""
+    outcome = reply.get("outcome") if isinstance(reply, dict) else None
+    completion = outcome.get("completion") if isinstance(outcome, dict) else None
+    kind = completion.get("kind") if isinstance(completion, dict) else None
+    return next(iter(_failure_lines(reply)), None) if kind in ("failed", "timeout", "unavailable") else None
+
+
 def _utc_now() -> str:
     """This run's clock. The hub has its own; these timestamps date the CLI's attempt."""
     from datetime import UTC, datetime
@@ -7418,7 +9540,7 @@ def _validated_turn_usage(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict) or value.get("schema") != "nerva.turn.usage.v1":
         return None
     usage_bases = {"measured_zero", "provider_complete", "unknown"}
-    cost_bases = {"measured_zero", "local_zero", "price_table", "unknown"}
+    cost_bases = {"measured_zero", "local_zero", "price_table", "owner_price", "unknown"}
 
     def count(item: Any, limit: int) -> bool:
         return item is None or (type(item) is int and 0 <= item <= limit)
@@ -7432,6 +9554,11 @@ def _validated_turn_usage(value: Any) -> dict[str, Any] | None:
                                 and re.fullmatch(r"[A-Za-z0-9._/+:-]+", item) is not None
                                 and "://" not in item)
 
+    def model_name(item: Any) -> bool:
+        # The hub's rule: turn_usage.shown_model.
+        return item is None or (isinstance(item, str) and "//" not in item
+                                and re.fullmatch(r"[\x21-\x7e]{1,256}", item) is not None)
+
     def row(item: Any) -> bool:
         if not isinstance(item, dict):
             return False
@@ -7443,7 +9570,7 @@ def _validated_turn_usage(value: Any) -> dict[str, Any] | None:
         usage, basis = item.get("usage_basis"), item.get("cost_basis")
         if not (count(calls, 1_000_000) and count(inp, 1_000_000_000_000)
                 and count(out, 1_000_000_000_000) and cost(amount)
-                and identity(item.get("model"), 120) and identity(item.get("provider"), 64)
+                and model_name(item.get("model")) and identity(item.get("provider"), 71)
                 and isinstance(usage, str) and usage in usage_bases
                 and isinstance(basis, str) and basis in cost_bases):
             return False
@@ -7458,7 +9585,7 @@ def _validated_turn_usage(value: Any) -> dict[str, Any] | None:
             return amount is None
         if basis == "local_zero":
             return usage == "provider_complete" and amount == 0
-        if basis == "price_table":
+        if basis in {"price_table", "owner_price"}:
             return usage == "provider_complete" and amount is not None
         return False
 
@@ -7648,6 +9775,15 @@ def _preload_skills(raw: list[str] | None) -> list[str]:
     return names
 
 
+def _no_message_model(exc: HubError, body: Mapping[str, Any]) -> str:
+    """H364: what a hub from before ``--model`` means by its 422, or ""."""
+    if exc.status == 422 and exc.reason.startswith(("model: Extra", "provider: Extra")) and (
+            "model" in body or "provider" in body):
+        return ("this hub does not take a model for one message, so nothing was sent; update the hub, "
+                "or send /model first")
+    return ""
+
+
 def _interactive_chat(ns: argparse.Namespace, ctx: Context) -> int:
     """H224 — `nerva chat -i`: the interactive terminal chat (agents/cli/repl.py)."""
     # H223: MESSAGE, --image and --clipboard-image are the chat's first message.
@@ -7662,7 +9798,8 @@ def _interactive_chat(ns: argparse.Namespace, ctx: Context) -> int:
     conflicts = [flag for flag, given in (
         ("--file", ns.file), ("-z", getattr(ns, "oneshot", False)),
         ("--json", ns.json), ("--usage-file", getattr(ns, "usage_file", None)),
-        ("--no-prompts", getattr(ns, "no_prompts", False))) if given]
+        ("--no-prompts", getattr(ns, "no_prompts", False)),
+        ("--save-files", getattr(ns, "save_files", None))) if given]
     if conflicts:
         ctx.err.write(f"-i is the interactive chat; {', '.join(conflicts)} belong to a scripted turn\n")
         return EXIT_USAGE
@@ -7691,6 +9828,7 @@ def _interactive_chat(ns: argparse.Namespace, ctx: Context) -> int:
 
     repl = Repl(ctx, session_id=session if isinstance(session, str) and session else None,
                 agent=ns.agent or None, reasoning=getattr(ns, "reasoning", None),
+                model=getattr(ns, "model", None), provider=getattr(ns, "provider", None),
                 history=not getattr(ns, "no_history", False), readline_module=load_readline(),
                 skills=skills)
     if not repl.start_with(first, getattr(ns, "image", None) or (),
@@ -7761,6 +9899,11 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
         if oneshot and ns.json:
             ctx.err.write("-z and --json both own stdout; pick one\n")
             return finish(EXIT_USAGE, status="usage", reason="-z and --json are mutually exclusive")
+        folder = getattr(ns, "save_files", None)
+        if folder is not None and not Path(folder).expanduser().is_dir():     # before the message is sent
+            why = f"--save-files: {_plain(folder, 300)} is not a folder"
+            ctx.err.write(f"{why}\n")
+            return finish(EXIT_USAGE, status="usage", reason=why)
         message, why = _send_body(ns, ctx, verb="nerva chat", bound=CHAT_MAX_CHARS)
         if message is None:
             ctx.err.write(f"{why}\n")
@@ -7841,6 +9984,9 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
             body["agent"] = ns.agent
         if getattr(ns, "reasoning", None) is not None:
             body["reasoning"] = ns.reasoning
+        for name in ("model", "provider"):               # H364: for this message alone
+            if getattr(ns, name, None) is not None:
+                body[name] = getattr(ns, name)
         if selected_session:
             body["session_id"] = selected_session
         # H226: on a terminal, the turn's clarify and secret prompts are answered here,
@@ -7848,6 +9994,8 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
         # never read, so nothing changes for it.
         interactive = (_is_tty(ctx.inp) and not ns.json
                        and not getattr(ns, "no_prompts", False))
+        if isinstance(ctx.client(), HubClient):
+            ctx.client().shows_text = not ns.json
         try:
             if interactive:
                 from .chat_prompts import run_turn
@@ -7859,6 +10007,8 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
             finish(EXIT_NO_HUB, status="no_hub", reason="no hub is reachable")
             raise
         except HubError as exc:
+            if why := _no_message_model(exc, body):
+                exc.reason, exc.args = why, (f"HTTP {exc.status}: {why}",)
             observed_usage = _validated_turn_usage(getattr(exc, "usage", None))
             if getattr(exc, "runtime_stops", None) is not None:
                 parsed_stops = _validated_runtime_stops(exc.runtime_stops)
@@ -7891,13 +10041,17 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
         pending, pending_unreadable = _pending_ids(
             (reply or {}).get("pending_approvals") if isinstance(reply, dict) else None)
         observed_pending = list(pending)
-        refusal = _not_an_answer(answer)
+        refusal = _not_an_answer(answer) or _no_model_answer(reply)
+        if refusal is None and isinstance(reply, dict) and isinstance(reply.get("held"), dict):
+            # H060: the hub's receipt for a message it did not run, not the model's answer.
+            refusal = "the message was not run: " + _plain(answer, 300)
         queued = bool(pending or pending_unreadable or "approval_required" in observed_stops
                       or (refusal and "approval" in refusal))
         incomplete = bool(refusal or queued or not answer.strip() or observed_stops or stops_unreadable)
         stop_reason = ("the hub returned invalid runtime-stop metadata" if stops_unreadable else
                        f"model turn stopped: {', '.join(observed_stops)}" if observed_stops else None)
 
+        unsaved = _reply_files(ns, ctx, reply)               # H580
         if not oneshot:
             # The interactive shape is unchanged: print whatever came back, exit 0. Scripts
             # that need the verdict use -z; changing this would break every existing caller.
@@ -7910,17 +10064,27 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
                 for line in _recall_lines(reply):
                     _write_answer(ctx, line, stream=ctx.err)
                 ctx.say(str(raw))
+                for line in [*_failure_lines(reply), *_context_lines(reply)]:      # H394: on stderr, like the notices
+                    _write_answer(ctx, line, stream=ctx.err)
+                # H064: /retry moved the conversation; a script that goes on with the old id would not know.
+                for notice in reply.get("notices") or [] if isinstance(reply, dict) else []:
+                    if isinstance(notice, Mapping) and notice.get("code") == "session.retry":
+                        ctx.err.write(f"{notice.get('text')}\n")
             if interactive and pending:
                 from .chat_prompts import decide_queued
 
                 decide_queued(ctx, pending)
             status = "queued_for_approval" if queued else "refused" if incomplete else "completed"
+            if unsaved:
+                return finish(EXIT_FAILED, status="failed", reason=unsaved, pending=pending)
             return finish(EXIT_OK, status=status, reason=stop_reason or refusal, pending=pending,
                           completed=not incomplete)
 
         if incomplete:
             reason = stop_reason or refusal or ("the turn queued an action for approval and was not executed"
                                  if queued else "the hub returned an empty answer")
+            if (why := _no_model_answer(reply)) and why not in reason:
+                reason = f"{reason}: {why}"
             decided: dict[int, str] = {}
             if interactive and pending:
                 from .chat_prompts import decide_queued
@@ -7942,10 +10106,16 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
                 ctx.err.write(f"{reason}; this hub did not report the id — run `nerva approvals` to find it\n")
             else:
                 ctx.err.write(f"{reason}\n")
+            for line in _context_lines(reply):
+                ctx.err.write(f"{line}\n")
             status = "queued_for_approval" if queued else "refused"
             return finish(EXIT_FAILED, status=status, reason=reason, pending=pending)
 
         _write_answer(ctx, answer)
+        for line in _context_lines(reply):
+            ctx.err.write(f"{line}\n")
+        if unsaved:
+            return finish(EXIT_FAILED, status="failed", reason=unsaved, pending=pending)
         return finish(EXIT_OK, status="completed", pending=pending)
 
     try:
@@ -7953,6 +10123,29 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
     except KeyboardInterrupt:
         finish(EXIT_INTERRUPTED, status="interrupted", reason="interrupted", pending=observed_pending)
         raise
+
+
+def _reply_files(ns: argparse.Namespace, ctx: Context, reply: Any) -> str | None:
+    """H580: name on stderr the files a reply handed over and what could not be, and save them when
+    ``--save-files`` asks for it. The reason when one that was to be saved was not."""
+    from . import reply_files
+
+    where, failed = getattr(ns, "save_files", None), None
+    for line in reply_files.refusals(reply):
+        _write_answer(ctx, line, stream=ctx.err)
+    for file in reply_files.listed(reply):
+        named = f"{file['name']} ({reply_files.size_words(file['size'])})"
+        if where is None:
+            _write_answer(ctx, f"attached: {named}; --save-files DIR saves it", stream=ctx.err)
+            continue
+        try:
+            path = reply_files.save(ctx.client(), file, Path(where).expanduser())
+        except (HubError, OSError, ValueError) as exc:
+            failed = f"{file['name']} was not saved: {_plain(exc, 400)}"
+            _write_answer(ctx, failed, stream=ctx.err)
+        else:
+            _write_answer(ctx, f"saved {path}", stream=ctx.err)
+    return failed
 
 
 #: What one vision turn carries (agents/core/routers/composer_vision.py, the HUD's
@@ -8252,7 +10445,8 @@ def _vision_turn(ns: argparse.Namespace, ctx: Context, message: str, *,
         return finish(EXIT_FAILED, status="failed", reason=why)
 
     for flag, given in (("--agent", ns.agent), ("--session", getattr(ns, "session", None)),
-                        ("--reasoning", getattr(ns, "reasoning", None))):
+                        ("--reasoning", getattr(ns, "reasoning", None)),
+                        ("--model", getattr(ns, "model", None)), ("--provider", getattr(ns, "provider", None))):
         if given:
             return usage(f"{flag} does not apply to an image turn: it goes to the vision model "
                          "only, never to an agent or a conversation")
@@ -8380,6 +10574,8 @@ def _vision_turn(ns: argparse.Namespace, ctx: Context, message: str, *,
 
 #: What one send carries, subject included — the outbound seam's own bound.
 SEND_MAX_CHARS = 4_000
+#: A send with files waits for their uploads, up to 50 MB each.
+SEND_FILES_SECONDS = 600.0
 #: What one chat turn carries: `ChatRequest.message` is `max_length=4096` (agents/web.py).
 #: Checked here so an over-long prompt is a usage error before the request, not an
 #: HTTP 422 that a script would read as "the turn failed".
@@ -8445,6 +10641,58 @@ def _send_body(ns: argparse.Namespace, ctx: Context, *, verb: str = "nerva send"
     return None, _NO_BODY
 
 
+def _hub_path(path: str) -> str:
+    """*path* for a hub on this machine, which has another working directory. ``outputs/…``
+    stays as it is when there is no such file here: the hub knows its own folders by name."""
+    from agents.core.channels.media_delivery import HUB_FOLDERS
+
+    here = os.path.expanduser(path)
+    if os.path.isabs(here) or (path.startswith(tuple(f"{name}/" for name in HUB_FOLDERS)) and not os.path.lexists(here)):
+        return here
+    return os.path.abspath(here)
+
+
+def _take_send_files(ns: argparse.Namespace) -> tuple[list[str], str]:
+    """``(the files of this send, "")``, or ``([], reason)`` for a usage error.
+
+    ``MEDIA:`` lines are taken out of the MESSAGE argument only. Whoever runs the command wrote
+    that; a file or a pipe may carry a program's output, and output must not pick a file.
+    """
+    from agents.core.channels.media_delivery import MAX_FILES_PER_REPLY, extract_directives
+
+    named: list[str] = []
+    if isinstance(ns.message, str):
+        ns.message, named = extract_directives(ns.message)
+    given = [*ns.attach, *named]
+    if not given:
+        return [], ""
+    if not ns.channel:
+        return [], "--attach goes with --channel; a reply to a thread (--to) carries text only"
+    files = list(dict.fromkeys(_hub_path(path) if path.strip() else "" for path in given))
+    if not all(0 < len(path) <= 1_024 for path in files):
+        return [], "--attach takes a path of up to 1,024 characters"
+    if len(files) > MAX_FILES_PER_REPLY:
+        return [], f"at most {MAX_FILES_PER_REPLY} files go with one message"
+    return files, ""
+
+
+def _say_sent(ns: argparse.Namespace, ctx: Context, reply: dict, *, words: bool) -> None:
+    """What became of a message the hub accepted: files may still wait for the owner."""
+    count, waiting = reply.get("files") or 0, reply.get("waiting") or []
+    receipt = reply.get("receipt")
+    silent = isinstance(receipt, dict) and receipt.get("state") == "silent"
+    if words and not (silent and count):
+        said = _sent_words(ns.channel, receipt)
+    else:
+        said = f"sent to {ns.channel}" if count or not waiting else "nothing was sent yet"
+    if count:
+        said += f" with {count} file{'' if count == 1 else 's'}"
+    if waiting:
+        said += (f"; {len(waiting)} file{' waits' if len(waiting) == 1 else 's wait'} for your approval as request "
+                 f"{', '.join(_plain(task, 20) for task in waiting)} (see nerva approvals list)")
+    ctx.say(said + ("" if reply.get("audited") else "  (WARNING: not recorded in the audit log)"))
+
+
 def _read_body(stream: Any, label: str, *, verb: str = "nerva send",
                bound: int = SEND_MAX_CHARS) -> tuple[str | None, str]:
     """At most the bound plus one character is read: a runaway file is refused, not loaded."""
@@ -8460,7 +10708,8 @@ def _read_body(stream: Any, label: str, *, verb: str = "nerva send",
         if label == "stdin":
             return None, f"stdin is not UTF-8 text; {verb} carries text bodies only"
         return None, (f"{label} is not a text file. --file reads the message body (logs, reports, "
-                      f"markdown); native attachments are not carried by {verb} yet")
+                      "markdown); " + ("--attach PATH sends the file itself; attachments follow the words"
+                                       if verb == "nerva send" else f"attachments are not carried by {verb}"))
     except OSError as exc:
         return None, f"cannot read {label}: {exc.strerror or type(exc).__name__}"
     if isinstance(text, bytes):
@@ -8488,23 +10737,87 @@ def _read_body(stream: Any, label: str, *, verb: str = "nerva send",
     return text, ""
 
 
+def _say_send_names(ctx: Context, named: list[dict]) -> None:
+    """H062 — the owner's channel names. Quoted: a shell reads a bare ``#`` as a comment."""
+    for row in named:
+        mark = "ready " if row.get("ready") else "not ok"
+        ctx.say(f"--channel '{_plain(row.get('name', '?'), 32)}' {mark}  {_send_row_note(row)}")
+
+
+def _send_row_note(row: dict) -> str:
+    return _plain(row.get("reason", "")) or ("takes files" if row.get("files") is True else "")
+
+
+def _send_list_name(ns: argparse.Namespace, ctx: Context, only: str, named: list[dict]) -> int:
+    found = [row for row in named if row.get("name") == only]
+    if not found:
+        known = ", ".join(sorted(_plain(row.get("name", ""), 32) for row in named))
+        ctx.err.write(f"no channel is named '{only[:32]}'. Named: {known or '(none)'}\n")
+        return EXIT_FAILED
+    if ns.json:
+        ctx.dump({"names": found})
+    else:
+        _say_send_names(ctx, found)
+    return EXIT_OK
+
+
+#: A send can wait on Telegram: its answer, two more tries, a pause it asks for.
+SEND_SECONDS = 90.0
+
+
+def _post_send(ctx: Context, payload: dict) -> Any:
+    """H018 — the hub's answer to one send. A hub that went away with the message already in its
+    hands is an answer too: the message may have been sent, so this is never "no hub, try again"."""
+    files = payload.get("attachments")
+    try:
+        return ctx.client().post("/api/channels/send", payload,
+                                 timeout=SEND_FILES_SECONDS if files else SEND_SECONDS)
+    except HubUnavailable as exc:
+        if not exc.reached:
+            raise
+        what = "did not answer in time" if exc.timed_out else "went away before it answered"
+        return {"ok": False, "error": f"the hub {what}: the message "
+                                      f"{'and its files may still be on their way' if files else 'may have arrived'}. "
+                                      "Look in the chat before you "
+                                      "send it again" + (", or send it again with the same --key"
+                                                         if payload.get("key") else ""),
+                "receipt": {"state": "unknown", "message_ids": [], "chat": ""}}
+    except HubError as exc:
+        if exc.status != 422:
+            raise
+        return {"ok": False, "error": exc.reason, **({"receipt": exc.receipt} if exc.receipt else {})}
+
+
+def _sent_words(channel: str, receipt: Any) -> str:
+    receipt = receipt if isinstance(receipt, dict) else {}
+    if receipt.get("state") == "already_sent":
+        return f"already sent to {channel} with this key; nothing was sent now"
+    if receipt.get("state") == "silent":
+        return "nothing was sent: this text is how an agent says that it has nothing to say"
+    numbers = [str(n) for n in receipt.get("message_ids") or [] if type(n) is int]
+    facts = ([f"chat {_plain(receipt['chat'], 32)}"] if receipt.get("chat") else [])
+    if numbers:
+        facts.append(f"message {', '.join(numbers)}")
+    return f"sent to {channel}" + (f" ({', '.join(facts)})" if facts else "")
+
+
 def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
     """One message, no model call. Queue acceptance is never delivery confirmation.
 
-    H480: the body comes from the argument, a file or stdin; a subject rides as the
-    first line; exit codes are 0 sent · 1 not delivered ·
+    H480: the body comes from the argument, a file or stdin; a subject rides as the first
+    line; a file is named and the hub reads it; exit codes are 0 sent · 1 not delivered ·
     2 usage, plus Nerva's own 3 (no hub) and 4 (not authorised).
     """
     if ns.list:
-        if ns.file or ns.subject:
-            ctx.err.write("--list takes no body or subject; a MESSAGE argument filters by channel\n")
+        if ns.file or ns.subject or ns.key or ns.attach:
+            ctx.err.write("--list takes no body, subject, key or attachment; a MESSAGE argument filters by channel\n")
             return EXIT_USAGE
         only = (ns.message or "").strip().lower()
         if only:
             from agents.core.channels.outbound import DIRECT_SEND_CHANNELS
 
-            if only not in DIRECT_SEND_CHANNELS:
-                ctx.err.write(f"--list filters by a direct-send channel: "
+            if only not in DIRECT_SEND_CHANNELS and not only.startswith("#"):
+                ctx.err.write(f"--list filters by a direct-send channel or a #name: "
                               f"{', '.join(DIRECT_SEND_CHANNELS)}; not '{only[:32]}'\n")
                 return EXIT_USAGE
         client = ctx.client()
@@ -8515,6 +10828,10 @@ def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
         except HubError:
             targets = None
         rows_t = targets.get("targets") if isinstance(targets, dict) else None
+        named = [row for row in (targets.get("names") or [] if isinstance(targets, dict) else [])
+                 if isinstance(row, dict)]
+        if only.startswith("#"):
+            return _send_list_name(ns, ctx, only, named)
         if only and isinstance(rows_t, list):
             known = sorted(_plain(r.get("channel", ""), 32) for r in rows_t if isinstance(r, dict))
             rows_t = [r for r in rows_t if isinstance(r, dict) and r.get("channel") == only]
@@ -8528,7 +10845,9 @@ def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.say("configured destinations (no inbox thread needed):")
             for row in rows_t:
                 mark = "ready " if row.get("ready") else "not ok"
-                ctx.say(f"--channel {_plain(row.get('channel', '?'), 32):<9} {mark}  {_plain(row.get('reason', ''))}")
+                ctx.say(f"--channel {_plain(row.get('channel', '?'), 32):<9} {mark}  {_send_row_note(row)}")
+            if not only:
+                _say_send_names(ctx, named)
             if rows_t and not any(row.get("ready") for row in rows_t):
                 # Spark S-003: the first empty state a stranger meets on the way to their
                 # first automation deserves one honest, human line. Delete freely.
@@ -8547,7 +10866,9 @@ def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
                 ctx.err.write(f"no targets found for channel '{only}' on this hub\n")
                 return EXIT_FAILED
         if ns.json:
-            ctx.dump({"targets": rows_t, "threads": rows})
+            ctx.dump({"targets": rows_t, "names": named, "threads": rows})
+        elif not rows and reply.get("owner_only") is True:
+            ctx.say("the inbox holds the owner's chats: sign in with the owner credential to list them")
         elif not rows:
             ctx.say("no inbox targets — receive a message in a configured channel first")
         else:
@@ -8558,24 +10879,48 @@ def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
         return EXIT_OK
 
     # The target id is checked before anything is read, so a bad id costs no stdin.
-    if ns.channel and not re.fullmatch(r"[a-z0-9_-]{1,32}", ns.channel):
-        ctx.err.write("--channel takes a channel id from `nerva send --list`\n")
+    if ns.channel is not None and not re.fullmatch(r"[a-z0-9_-]{1,32}|#[A-Za-z0-9][A-Za-z0-9_-]{0,30}", ns.channel):
+        ctx.err.write("--channel takes a channel id or a '#name' from `nerva send --list`\n")
         return EXIT_USAGE
     # An id is a single path segment, never a URL, a display name or a guessed recipient.
     if not ns.channel and not re.fullmatch(r"[A-Za-z0-9_:-]{1,200}", ns.to or ""):
         ctx.err.write("--to requires an exact thread id from `nerva send --list`\n")
         return EXIT_USAGE
-    from agents.core.channels.outbound import carried_length, subject_problem
+    from agents.core.channels.media_delivery import extract_directives
+    from agents.core.channels.outbound import (
+        KEY_RULE,
+        KEY_WORDS_ONLY,
+        carried_length,
+        subject_problem,
+        valid_key,
+    )
 
+    if ns.key is not None and not ns.channel:
+        ctx.err.write("--key goes with --channel; a reply with --to is one request in the approval queue\n")
+        return EXIT_USAGE
+    if ns.key is not None and not valid_key(ns.key):
+        ctx.err.write(f"--key: {KEY_RULE}\n")
+        return EXIT_USAGE
     subject = (ns.subject or "").strip()
     problem = subject_problem(ns.channel or "", subject)
     if problem:
         ctx.err.write(f"--subject: {problem}\n")
         return EXIT_USAGE
+    files, reason = _take_send_files(ns)
+    if reason:
+        ctx.err.write(f"{reason}\n")
+        return EXIT_USAGE
+    if files and ns.key is not None:
+        ctx.err.write(f"--key: {KEY_WORDS_ONLY}\n")
+        return EXIT_USAGE
     body, reason = _send_body(ns, ctx)
+    if body is None and reason == _NO_BODY and files:
+        body = ""
     if body is None:
         ctx.err.write(f"{reason}\n")
         return EXIT_USAGE
+    if body and not ns.message and not ns.quiet and extract_directives(body)[1]:
+        ctx.err.write("a MEDIA: line in a piped or --file body is sent as text; use --attach PATH to send the file\n")
     carried = carried_length(ns.channel or "", body, subject)
     if carried > SEND_MAX_CHARS:
         ctx.err.write(f"the message is {carried:,} characters as delivered (subject included); nerva send "
@@ -8589,16 +10934,25 @@ def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
         payload = {"channel": ns.channel, "text": body, "source": "nerva.cli.send"}
         if subject:
             payload["subject"] = subject
-        reply = ctx.client().post("/api/channels/send", payload)
+        if ns.key:
+            payload["key"] = ns.key
+        if files:
+            payload["attachments"] = files
+        reply = _post_send(ctx, payload)
         sent = isinstance(reply, dict) and reply.get("ok") is True
+        if sent and files and "files" not in reply:
+            ctx.err.write("this hub is older than --attach: it sent the words and no file. Update and restart the hub\n")
+            return EXIT_FAILED
         if ns.json:
             ctx.dump(reply)
         elif sent and not ns.quiet:
-            note = "" if reply.get("audited") else "  (WARNING: not recorded in the audit log)"
-            ctx.say(f"sent to {ns.channel}{note}")
+            _say_sent(ns, ctx, reply, words=bool(body or subject))
         elif not sent:
             reason = reply.get("error") or reply.get("reason") if isinstance(reply, dict) else None
-            ctx.err.write(f"not sent: {_plain(reason) or 'the hub refused the message'}\n")
+            receipt = reply.get("receipt") if isinstance(reply, dict) else None
+            state = receipt.get("state") if isinstance(receipt, dict) else ""
+            opening = {"unknown": "not confirmed", "partial": "sent in part"}.get(state, "not sent")
+            ctx.err.write(f"{opening}: {_plain(reason, 400) or 'the hub refused the message'}\n")
         return EXIT_OK if sent else EXIT_FAILED
 
     # A thread reply has no title anywhere, so the subject is Hermes' first line.
@@ -8776,6 +11130,8 @@ def cmd_security(ns: argparse.Namespace, ctx: Context) -> int:
 def cmd_profile(ns: argparse.Namespace, ctx: Context) -> int:
     from . import profiles
 
+    if ns.action in profiles.MANAGEMENT:
+        return profiles.manage(ns, ctx)
     try:
         if ns.action == "start":
             if (ns.name == "default" or (ns.profile is not None and ns.profile != ns.name)
@@ -8794,7 +11150,7 @@ def cmd_profile(ns: argparse.Namespace, ctx: Context) -> int:
         if ns.action == "create":
             result = profiles.create(ctx.environ, ns.name)
         elif ns.action == "list":
-            result = profiles.list_profiles(ctx.environ)
+            result = profiles.overview(ctx.environ)
         else:
             result = profiles.status(ctx.environ)
     except (profiles.ProfileError, ValueError) as exc:
@@ -8807,7 +11163,11 @@ def cmd_profile(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.dump(result)
     elif ns.action == "list":
         for row in result["profiles"]:
-            ctx.say(f"{'*' if row['active'] else ' '} {row['name']}  {row['data_root']}")
+            ctx.say(f"{'*' if row['active'] else ' '} {row['name']}  {row['data_root']}"
+                    + ("  running" if row["running"] else "")
+                    + (f"  {row['description']}" if row["description"] else ""))
+        for why in result["unfinished"].values():
+            ctx.say(f"! {why}")
     elif ns.action == "status":
         ctx.say(f"active profile: {result['active']}")
         ctx.say(f"data root: {result['data_root']}")
@@ -8819,7 +11179,10 @@ def cmd_profile(ns: argparse.Namespace, ctx: Context) -> int:
 
 
 def cmd_auth(ns: argparse.Namespace, ctx: Context) -> int:
-    from .nous_auth import run
+    if ns.auth_provider == "nous":
+        from .nous_auth import run
+    else:
+        from .auth_pools import run
     return run(ns, ctx)
 
 
@@ -8829,7 +11192,14 @@ def cmd_secrets(ns: argparse.Namespace, ctx: Context) -> int:
 
 
 def cmd_kanban(ns: argparse.Namespace, ctx: Context) -> int:
-    result = ctx.client().post("/api/kanban/command", {"argv": ns._kanban_argv})
+    # H323: a goal card is handed in through a judge, a local model that may be slow.
+    # H469: so does a card that a local model writes out or splits, up to ten of them with --all.
+    action, waits = getattr(ns, "kanban_action", None), 0.0
+    if action in ("complete", "request-review"):
+        waits = 360.0 * len(getattr(ns, "task_ids", None) or [""])
+    elif action in ("specify", "decompose"):
+        waits = 180.0 * (10 if ns.all_triage else 1)
+    result = ctx.client().post("/api/kanban/command", {"argv": ns._kanban_argv}, **({"timeout": waits} if waits else {}))
     if not isinstance(result, dict) or type(result.get("exit_code")) is not int:
         ctx.err.write("Kanban returned an invalid command result\n")
         return EXIT_FAILED
@@ -8854,6 +11224,10 @@ def cmd_hooks(ns: argparse.Namespace, ctx: Context) -> int:
     """G17 — the owner's event hooks, over the same admin routes as the HUD's Hooks panel
     (agents/core/routers/hooks.py). ``add`` and ``enable`` only queue an approval card;
     ``disable`` and ``remove`` narrow what runs and apply at once."""
+    if ns.action == "review":
+        from .hook_review import run as review_hooks
+
+        return review_hooks(ns, ctx)
     client = ctx.client()
     action = {"ls": "list", "rm": "remove"}.get(ns.action, ns.action)
     if action in ("list", "doctor"):
@@ -8876,6 +11250,8 @@ def cmd_hooks(ns: argparse.Namespace, ctx: Context) -> int:
             if not isinstance(hook, dict):
                 continue
             flags = [hook.get("status") or "?"]
+            if hook.get("status") == "pending" and hook.get("pending_card") is False:
+                flags.append("its files changed after the card was made, so it was not switched on: remove it and add it again")
             if hook.get("guard"):
                 flags.append("guard")
             if hook.get("matcher"):
@@ -8923,7 +11299,7 @@ def cmd_hooks(ns: argparse.Namespace, ctx: Context) -> int:
         return EXIT_OK
     if action in ("add", "enable"):
         ctx.say(f"approval card {reply.get('task_id')} queued for hook {(reply.get('hook') or {}).get('id')}; "
-                "it runs only after you accept it (nerva approvals)")
+                "it runs only after you accept it (nerva hooks review)")
     elif action == "test":
         run = reply.get("run") if isinstance(reply.get("run"), dict) else {}
         ctx.say(f"{run.get('outcome')}" + (" · would block" if run.get("blocked") else "")
@@ -8946,6 +11322,30 @@ def cmd_sync(ns: argparse.Namespace, ctx: Context) -> int:
     from .sync_cmd import run as run_sync
 
     return run_sync(ns, ctx)
+
+
+def cmd_processes(ns: argparse.Namespace, ctx: Context) -> int:
+    from .processes_cmd import run as run_processes
+
+    return run_processes(ns, ctx)
+
+
+def cmd_usage(ns: argparse.Namespace, ctx: Context) -> int:
+    from .usage_cmd import run as run_usage
+
+    return run_usage(ns, ctx)
+
+
+def cmd_insights(ns: argparse.Namespace, ctx: Context) -> int:
+    from .insights_cmd import run as run_insights
+
+    return run_insights(ns, ctx)
+
+
+def cmd_browser(ns: argparse.Namespace, ctx: Context) -> int:
+    from .browser_cmd import run as run_browser
+
+    return run_browser(ns, ctx)
 
 
 def cmd_pets(ns: argparse.Namespace, ctx: Context) -> int:
@@ -8991,8 +11391,13 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     "update": cmd_update,
     "company": cmd_company,
     "goal": cmd_goal,
+    "channels": cmd_channels,
     "pairing": cmd_pairing,
     "hooks": cmd_hooks,
+    "processes": cmd_processes,
+    "usage": cmd_usage,
+    "insights": cmd_insights,
+    "browser": cmd_browser,
     "memory": cmd_memory,
     "agents": cmd_agents,
     # argparse names the verb as typed, so each alias dispatches too.
@@ -9005,6 +11410,8 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     "skin": cmd_skin,
     "import": cmd_import,
     "rooms": cmd_rooms,
+    "peers": cmd_peers,
+    "outside": cmd_outside,
     "mcp": cmd_mcp,
     "webhook": cmd_webhook,
     "jobs": cmd_jobs,
@@ -9015,10 +11422,53 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     "send": cmd_send,
     "desktop": cmd_desktop,
     "support": cmd_support,
+    "trial": cmd_trial,
     "service": cmd_service,
     "uninstall": cmd_uninstall,
     "security": cmd_security,
     "completion": cmd_completion,
+}
+
+
+def _imports_here(ns: argparse.Namespace) -> bool:
+    if ns.operation == "transfer-hermes":
+        return ns.action in ("apply", "undo") or (ns.action == "repair-project" and bool(ns.confirm))
+    return ns.operation == "apply"
+
+
+def _edits_secrets(ns: argparse.Namespace) -> bool:
+    if ns.provider == "list":                # it has no action
+        return ns.check                      # a request to a vault is recorded in the profile's egress ledger
+    if ns.provider == "move":
+        return bool(ns.names or ns.all)
+    if ns.provider == "keychain":
+        return ns.action in ("on", "off", "recover")
+    if ns.action == "sync":
+        return ns.provider in ("vault", "openbao")            # the same; the other sources are programs
+    return ns.action in ("setup", "token", "disable", "set", "remove", "revoke", "install",
+                         "approve-extension", "remove-extension")
+
+
+#: H203 — the commands that write to a profile's own folder in this process, and when they do.
+#: An edit through a hub needs no row: ``HubClient`` announces those itself. ``profile`` takes
+#: the name of the profile it changes; ``pets`` and ``backup restore`` write here only when no
+#: hub answers and say so there. tests/test_h203_profile_scope.py runs the writing form of every
+#: command and compares the folders, so one that is missing here fails there.
+_LOCAL_EDITS: dict[str, Callable[[argparse.Namespace], bool]] = {
+    "config": _edits_config,
+    "secrets": _edits_secrets,
+    "skin": lambda ns: ns.operation in ("use", "set", "reset"),
+    "browser": lambda ns: ns.action == "attach" and not ns.folder and not ns.cdp,     # its profile folder
+    "import": _imports_here,
+    "moa": lambda ns: ns.moa_action in ("set", "delete", "activate") and ns.offline,
+    "backup": lambda ns: ns.action in ("create", "cancel"),
+    "kernel": lambda ns: ns.action == "mark",
+    "memory": lambda ns: ns.action == "provider" and (ns.choice is not None or ns.revoke),
+    "doctor": lambda ns: ns.ack is not None or ns.fix_acl,
+    "update": lambda ns: (ns.action in ("rollback", "apply") and ns.offline and ns.yes)
+    or (ns.action == "repair" and not ns.check and not ns.json),
+    "uninstall": lambda ns: ns.purge_data,
+    "trial": lambda ns: ns.action in ("record", "return-path", "remove"),
 }
 
 
@@ -9028,6 +11478,10 @@ def main(argv: list[str] | None = None, *, context: Context | None = None) -> in
     ambient_profiles = profile_endpoint.selections(ambient)
     if context is None:
         _apply_profile_early(raw)
+        gone = _unusable_profile()
+        if gone:
+            sys.stderr.write(gone + "\n")
+            return EXIT_USAGE
     parser = build_parser()
     try:
         ns = parser.parse_args(raw)
@@ -9048,6 +11502,8 @@ def main(argv: list[str] | None = None, *, context: Context | None = None) -> in
     elif ns.verb == "project":
         ns._project_argv = raw[verb_at:]
     try:
+        if _LOCAL_EDITS.get(ns.verb, lambda ns: False)(ns):
+            ctx.say_profile()
         return _VERBS[ns.verb](ns, ctx)
     except HubUnavailable as exc:
         ctx.err.write(

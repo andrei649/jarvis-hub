@@ -200,3 +200,181 @@ async def test_handle_dispatches_free():
 
 def test_free_is_registered_command():
     assert "free" in cal.get_commands()
+
+
+# --------------------------------------------------------------------------- #
+# after signing in from the HUD — the real plugin, with only Google a fake
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def google(monkeypatch, tmp_path):
+    from agents.core.plugins import oauth
+    from tests.google_side import connect_fake_google
+
+    side = connect_fake_google(monkeypatch, tmp_path / "sign-ins")
+    (tmp_path / "sign-ins").mkdir()
+    side.sign_in = lambda scope: oauth.save_token("google", side.mint(scope))
+    return side
+
+
+async def test_today_free_and_add_event_ask_google_with_the_stored_sign_in(google):
+    from tests.google_side import BOTH
+
+    assert "nu e conectat" in await cal.today() and google.asked == []
+    google.sign_in(BOTH)
+    assert await cal.today() == "Nimic în agenda de azi."
+    assert (await cal.free("tomorrow at 3pm")).startswith("Da")
+    assert "Eveniment creat" in await cal.add_event("Dentist|2026-06-01T10:00:00|2026-06-01T11:00:00")
+    assert [method for host, method, _path, _ in google.asked] == ["GET", "GET", "POST"]
+    assert google.used() == ["at-1"] * 3 and google.made[0]["summary"] == "Dentist"
+
+
+@pytest.fixture
+def morning(monkeypatch):
+    """07:00 on a day in winter, at the owner's place, for the skill."""
+    now = datetime(2026, 1, 20, 7, 0, tzinfo=ZONE)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(cal, "datetime", Clock)
+    return now
+
+
+async def test_today_prints_when_each_event_starts_and_leaves_tomorrow_out(google, morning):
+    from tests.google_side import BOTH, event
+
+    google.sign_in(BOTH)
+    at = lambda day, hour: datetime(2026, 1, day, hour, 30, tzinfo=ZONE)  # noqa: E731
+    google.events = [
+        event("Conference", at(19, 9), 3 * 24 * 60), event("Birthday", at(20, 0), all_day=True),
+        event("nerva check", at(20, 10)),
+        event("Call from New York", at(20, 17).astimezone(ZoneInfo("America/New_York"))),
+        event("Tomorrow's standup", at(21, 6)), event("Tomorrow, all day", at(21, 0), all_day=True)]
+    assert await cal.today() == ("Agenda de azi (4):\n- din 19.01 09:30 Conference\n- toată ziua Birthday\n"
+                                 "- 10:30 nerva check\n- 17:30 Call from New York")
+    google.events = google.events[-2:]
+    assert await cal.today() == "Nimic în agenda de azi."
+
+
+async def test_a_long_day_says_how_many_events_are_not_listed(google, morning):
+    from tests.google_side import BOTH, event
+
+    google.sign_in(BOTH)
+    google.events = [event(f"n{i}", morning + timedelta(minutes=10 * i)) for i in range(14)]
+    said = await cal.today()
+    assert said.startswith("Agenda de azi (14):") and said.endswith("- … și încă 4") and "n9" in said and "n10" not in said
+
+
+@pytest.mark.parametrize("command", ["today", "free"])
+async def test_a_403_from_google_is_not_an_empty_day(google, command):
+    import httpx
+
+    from tests.google_side import BOTH, MAIL
+
+    google.sign_in(BOTH)
+    google.answer = httpx.Response(403, json={"error": {"code": 403, "errors": [{"reason": "forbidden"}]}})
+    said = await getattr(cal, command)()
+    assert "Google Calendar nu permite" in said and "Nimic" not in said and "liber" not in said
+    # Nor is a sign-in whose calendar box was left unticked, or one that has ended since.
+    google.answer = None
+    google.sign_in(MAIL)
+    assert "nu are permisiunea" in await getattr(cal, command)()
+    from agents.core.plugins import oauth
+
+    google.sign_in(BOTH)
+    assert "Google" not in await getattr(cal, command)()
+    oauth.forget_token("google")
+    assert "nu e conectat" in await getattr(cal, command)()
+
+
+# --------------------------------------------------------------------------- #
+# the heartbeat, through the skills as the hub installs and loads them
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+async def installed(monkeypatch, tmp_path, google):
+    """The optional skills in the owner's folder, installed and approved as from the HUD."""
+    from types import SimpleNamespace
+
+    from agents.core.skills import loader as loader_mod
+    from agents.core.skills.approval import SkillApprovalStore
+    from agents.core.skills.importer import SkillImporter
+    from agents.core.skills.signing import source_snapshot
+
+    target, names = tmp_path / "skills", ("calendar", "email_triage", "health")
+    for name in names:
+        source = repo_root / "optional-skills" / name
+        assert await SkillImporter(str(target)).import_repo_optional(source, name, source_snapshot(source).fingerprint)
+    monkeypatch.setattr(loader_mod, "SKILLS_DIR", target)
+    monkeypatch.setattr(loader_mod, "_user_skills_dir", lambda: None)
+    loader = loader_mod.SkillLoader(approval_store=SkillApprovalStore(tmp_path / "approvals.json"))
+    loader.kernel_gate = lambda payload: "grant"
+    loader.discover()
+    for name in names:
+        assert loader.approve_generated_skill(name, loader.pending_skill_fingerprint(name))
+    return SimpleNamespace(skills=loader)
+
+
+def _agent(agent_id, *checklist):
+    from agents.core.agent import Agent
+
+    agent = Agent(agent_id, {"name": agent_id, "heartbeat": "1h"})
+    agent._heartbeat_config = {"checklist": list(checklist)}
+    return agent
+
+
+async def test_the_heartbeat_reads_the_calendar_and_the_inbox_and_keeps_them_out_of_the_log(installed, google, caplog):
+    from tests.google_side import BOTH, event
+
+    google.sign_in(BOTH)
+    google.events = [event("nerva check", datetime.now(ZONE))]
+    google.mails = [{"id": "m1", "From": "someone@example.test", "Subject": "the subject line"}]
+    caplog.set_level("DEBUG")
+    said = await _agent("jarvis", "Fetch today calendar agenda", "Perform email triage").run_heartbeat(installed)
+    assert "Agenda de azi (1)" in said and "nerva check" in said and "the subject line" in said
+    assert "necunoscută" not in said and "not found" not in said and "[FAIL]" not in said
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "[OK] Fetch today calendar agenda" in logged
+    assert "nerva check" not in logged and "the subject line" not in logged and "someone@example.test" not in logged
+
+
+async def test_the_scheduler_does_not_log_what_the_heartbeat_read(tmp_path, caplog):
+    from types import SimpleNamespace
+
+    from agents.core.heartbeat import HeartbeatScheduler
+
+    async def run(_agent_id):
+        return "Jarvis heartbeat: [OK] Fetch today calendar agenda: - 10:30 a private title"
+
+    caplog.set_level("DEBUG")
+    await HeartbeatScheduler(str(tmp_path))._run_heartbeat("jarvis", SimpleNamespace(run_heartbeat=run))
+    assert "private title" not in caplog.text and "jarvis" in caplog.text
+
+
+async def test_the_health_check_of_a_heartbeat_runs_its_summary(installed, monkeypatch):
+    from types import SimpleNamespace
+
+    async def get_summary(days):
+        return {"steps": 4200}
+
+    module = installed.skills.skills["Health"].module
+    monkeypatch.setattr(module, "_plugin", SimpleNamespace(get_summary=get_summary, answered=True))
+    assert "steps: 4200" in await _agent("jarvis", "Check health metrics").run_heartbeat(installed)
+    # The health of a database or a business (steve's and athena's shipped lists) is not the owner's.
+    said = await _agent("steve", "Check vector store and database health",
+                        "Check consultancy pipeline health and recent inbound trends").run_heartbeat(installed)
+    assert "steps" not in said and said.count("not run") == 2
+
+
+@pytest.mark.parametrize("agent_id", ["frigga", "ultron", "howard"])
+async def test_an_agent_that_stays_on_this_computer_asks_google_nothing(installed, google, agent_id):
+    from tests.google_side import BOTH
+
+    google.sign_in(BOTH)
+    said = await _agent(agent_id, "Check unsynced family calendar items for today", "Check inbox").run_heartbeat(installed)
+    assert google.asked == [] and said.count("works only on this computer") == 2

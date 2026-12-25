@@ -18,9 +18,24 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--nerva-workspace-extract-worke
     _worker(sys.argv[2:])
     raise SystemExit(0)
 
+if __name__ == "__main__" and sys.argv[1:2] == ["--nerva-profile-import-worker"]:
+    from agents.core.profile_bundle_import import worker_main
+
+    raise SystemExit(worker_main())
+
+# H332: the same for the process that scores a skill package.
+if __name__ == "__main__" and sys.argv[1:2] == ["--nerva-skill-scan-worker"]:
+    from agents.core.skills.package_scan import _worker as _score_skill_package
+
+    _score_skill_package()
+    raise SystemExit(0)
+
 sys.path.insert(0, str(Path(__file__).parent / "agents"))
 
 SAFE_MODE_SWITCH = "--safe-mode"
+#: H695: the way out of a damaged install, which works while the hub cannot start.
+REPAIR_HINT = ("Run UPDATE.bat, or: python scripts\\update_repair.py" if os.name == "nt" else
+               "Run: python3 scripts/update_repair.py")
 
 
 def _first_party_import_name(exc: ImportError) -> str | None:
@@ -39,10 +54,32 @@ def _report_first_party_import(exc: ImportError) -> None:
     print(
         f"Nerva: first-party startup import failed: {module}: {exc}. This may indicate "
         "a mismatched or incomplete install, or a code defect. Check that the checkout "
-        "and Python environment match; `nerva doctor` checks the environment and locks. "
+        f"and Python environment match; `nerva doctor` checks the environment and locks. {REPAIR_HINT} --files "
+        "puts back files that are cut short or missing. "
         "The traceback below contains the original error.",
         file=sys.stderr,
     )
+
+
+def _name_damaged_file(shown):
+    """H695: a file git or a crash cut short does not parse. Say which one and what puts it back,
+    before the traceback; an error in anything else is shown as it is."""
+    def show(kind, exc, trace) -> None:
+        name = getattr(exc, "filename", None) if isinstance(exc, SyntaxError) else None
+        try:
+            ours = bool(name) and Path(name).resolve().is_relative_to(Path(__file__).resolve().parent)
+        except (OSError, ValueError):
+            ours = False
+        if ours:
+            print(f"Nerva: {name} cannot be read as code (line {exc.lineno}). If you did not edit it, an update "
+                  f"was cut off there. {REPAIR_HINT} --files puts back files that are cut short or missing.",
+                  file=sys.stderr)
+        shown(kind, exc, trace)
+    return show
+
+
+if __name__ == "__main__":
+    sys.excepthook = _name_damaged_file(sys.excepthook)
 
 
 def apply_safe_mode_switch(argv=None) -> bool:
@@ -58,6 +95,56 @@ def apply_safe_mode_switch(argv=None) -> bool:
 
 apply_safe_mode_switch()
 
+
+def keep_run_record():
+    """H082: open this run's record, say how the last one ended, and stop here when this
+    start is one more turn of a crash cycle (``agents.core.lifecycle_ledger``). It comes
+    before the dependency check and every import that can fail, so those endings are kept
+    too. Returns the ledger, or None when the install is too broken to import it: the next
+    import names what is missing."""
+    try:
+        from agents.core import lifecycle_ledger as ledger
+    except ImportError:
+        return None
+    found = ledger.begin()
+    if found.previous:
+        print(f"Nerva: the previous run {found.previous}", file=sys.stderr)
+    if not found.refused:
+        ledger.install_hooks()
+        if found.wait_s:
+            print(f"Nerva: the last starts ended abnormally, so this one waits {found.wait_s:g} s before it "
+                  "goes on", file=sys.stderr, flush=True)
+            ledger.wait_before_going_on(found.wait_s)
+        return ledger
+    print(f"Nerva: the last {len(found.cycle)} starts all ended abnormally, so this one stops here "
+          "instead of crashing again:", file=sys.stderr)
+    for line in found.cycle:
+        print(f"  - {line}", file=sys.stderr)
+    print("Nothing was deleted, and approved work that had not started waits in its queue. `nerva doctor` checks the install "
+          "and `python serve.py --safe-mode` starts without your customizations. The next start is let "
+          "through.", file=sys.stderr, flush=True)
+    ledger.ended(ledger.HELD, f"did not start: the {len(found.cycle)} runs before it all ended abnormally")
+    if found.holds:
+        _hold()
+    # 78: the systemd and NSSM units do not start the hub again on it. launchd only has "0".
+    raise SystemExit(0 if found.manager == "launchd" else 78)
+
+
+def _hold() -> None:
+    """In a container every exit is answered by another start: stay, serving nothing (its
+    health check fails), until the container is stopped or restarted."""
+    import signal
+    import time
+
+    for signum in (signal.SIGTERM, signal.SIGINT):   # no Event: a handler that sets one can deadlock
+        signal.signal(signum, lambda *_args: sys.exit(0))
+    print("Staying stopped: restart the container to try again.", file=sys.stderr, flush=True)
+    while True:
+        time.sleep(3600)
+
+
+LEDGER = keep_run_record() if __name__ == "__main__" else None
+
 import importlib.util
 
 # Dependency availability probes (find_spec checks without importing the module).
@@ -69,33 +156,37 @@ missing = [pkg for mod, pkg in (
     ("cryptography", "cryptography"),
 ) if importlib.util.find_spec(mod) is None]
 
-if missing:
-    print(f"Missing dependencies: {', '.join(missing)}")
-    print("Run: pip install -r requirements-beta.txt")
-    sys.exit(1)
-
 if importlib.util.find_spec("numpy") is None:
     warnings.warn("numpy not installed — vector store will be slower")
 
 # H010 review r2: an image a self-restart exec'd is still in systemd's reload state with the
 # watchdog armed; keep it fed from here (before the app's slow imports) until READY=1.
-try:
-    from agents.core.sd_notify import continue_restart_keepalive  # noqa: E402
-except ImportError as exc:
-    _report_first_party_import(exc)
-    raise
+if not missing:   # it needs uvicorn, and a start without its packages ends below (H695)
+    try:
+        from agents.core.sd_notify import continue_restart_keepalive  # noqa: E402
+    except ImportError as exc:
+        _report_first_party_import(exc)
+        raise
 
-continue_restart_keepalive()
+    continue_restart_keepalive()
 
 # H689: a refused JARVIS_PROFILE stops the start here, named, before the hub is imported
 # (its stores open under the data root at import, and data_root() refuses the name).
 try:
+    from agents.core.paths import data_root as _data_root  # noqa: E402
     from agents.core.paths import profile_error  # noqa: E402
 except ImportError as exc:
     _report_first_party_import(exc)
     raise
 
-if profile_error():
+_profile_refusal = profile_error()
+if not _profile_refusal:
+    try:
+        _data_root()
+    except RuntimeError as exc:   # a deleted, renamed or linked profile (H250)
+        _profile_refusal = str(exc)
+
+if _profile_refusal:
     # H089: a refused profile name is a permanent configuration failure (78): the service
     # units do not restart on it — no restart can rename the profile.
     try:
@@ -105,8 +196,9 @@ if profile_error():
         _report_first_party_import(exc)
         raise
 
-    print(profile_error(), file=sys.stderr)
-    sys.exit(_refusal_status(ConfigurationRefused(profile_error(), permanent=True)))
+    print(_profile_refusal, file=sys.stderr)
+    # H082: no record of this one: a refused or retired profile has no data root to keep it in.
+    sys.exit(_refusal_status(ConfigurationRefused(_profile_refusal, permanent=True)))
 
 
 #: H010 (Windows): the env var a hub sets for the successor it spawns — its own pid. The
@@ -185,6 +277,8 @@ def apply_staged_restore():
         print(f"Restored backup {result['name']} in place"
               + ("" if result.get("ok") else f" — the drill found a problem: {result.get('problem')}")
               + f" (rollback point: {result.get('rollback')})")
+        if note := backup.made_since_note(result, sys.stdout):
+            print(f"  {note}")
     elif result["status"] == "deferred":
         print(f"Staged restore of {result['name']} deferred: {result['reason']} "
               f"(recorded in backups/last-restore.json)")
@@ -211,7 +305,10 @@ def _leave_refused(refused) -> None:
     from agents.core.boot_refusal import exit_status
 
     print(refused, file=sys.stderr)
-    raise SystemExit(exit_status(refused)) from None
+    status = exit_status(refused)
+    if LEDGER:   # the reason stays in the log: a refusal quotes the owner's settings
+        LEDGER.ended(LEDGER.REFUSED, "the configuration was refused; the log says why", status=status)
+    raise SystemExit(status) from None
 
 
 def update_boot_guard() -> bool:
@@ -226,26 +323,130 @@ def update_boot_guard() -> bool:
     try:
         from agents.core import hub_update_apply
 
-        moved = hub_update_apply.boot_guard()
+        with _kept_alive("putting an update right"):
+            moved = hub_update_apply.boot_guard(tuple(missing))
     except Exception as exc:  # noqa: BLE001 — the new code is broken: fall back, never crash here
         moved = _update_guard_fallback(exc)
     if not moved:
         return False
-    print("Nerva: the updated code did not start; rolled back to the previous commit", file=sys.stderr)
+    print("Nerva: the update did not go through; rolled back to the previous commit", file=sys.stderr)
+    if LEDGER:
+        LEDGER.ended(LEDGER.RESTART, "rolled the update back to the previous commit")
     if os.name != "nt":
         os.execv(sys.executable, list(sys.orig_argv))  # nosec B606 - this process's own argv
-    return True
+    # H695: this process has loaded part of the code that is gone. Windows has no exec that keeps
+    # the process its console or service waits for, so this one stays and passes the end on.
+    raise SystemExit(_run_previous_code())
+
+
+def _kept_alive(what: str):
+    """systemd's start timeout and watchdog are fed while packages are installed again. Without
+    the module (a damaged release, a missing package) the work goes on unfed: what a timeout cuts
+    off, the next start takes up."""
+    import contextlib
+
+    try:
+        from agents.core.sd_notify import keepalive
+
+        return keepalive(what)
+    except Exception:  # noqa: BLE001
+        return contextlib.nullcontext()
+
+
+def _run_previous_code() -> int:
+    import subprocess  # nosec B404 - this process's own command line, nothing from a request
+
+    child = subprocess.Popen([sys.executable, *list(sys.orig_argv)[1:]])  # nosec B603
+    while True:
+        try:
+            return child.wait()
+        except KeyboardInterrupt:      # Ctrl-C reaches the child too, and it ends in order
+            continue
+
+
+def _mend_cut_off_update() -> bool:
+    """H695: an update cut off while git wrote the files leaves modules that do not import, and
+    the ones that would put it right are among them. ``scripts/update_repair.py`` loads alone and
+    puts the files back; the code that is back then finishes the rest. At most three times, and
+    not while a stop is engaged (H084)."""
+    import json
+
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "_nerva_update_repair", Path(__file__).resolve().parent / "scripts" / "update_repair.py")
+        repair = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(repair)
+        path = repair.record_path()
+        record = json.loads(path.read_text(encoding="utf-8"))
+        tries = int(record.get("mended") or 0)
+        if record.get("phase") not in repair.CUT_OFF.get(str(record.get("kind")), ()) or tries >= 3 or _fallback_stop():
+            return False
+        record["mended"] = tries + 1
+        tmp = path.with_name(f".{path.name}.tries")
+        tmp.write_text(json.dumps(record, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)          # the record is the only way back: never half written
+        said = repair.mend_checkout(path=path, say=lambda line: print(
+            f"Nerva: an update was cut off. {line}", file=sys.stderr))
+    except FileNotFoundError:
+        return False
+    except Exception as exc:  # noqa: BLE001 — the start goes on, and its own error says what is wrong
+        print(f"Nerva: an update that was cut off could not be put right ({type(exc).__name__}). "
+              f"{REPAIR_HINT}", file=sys.stderr)
+        return False
+    if said:
+        print(f"Nerva: an update was {said}", file=sys.stderr)
+    return said is not None
+
+
+def _report_missing() -> None:
+    """Name the damaged step and what puts it right, and leave (H695)."""
+    print(f"Missing dependencies: {', '.join(missing)}")
+    print("Damaged step: the packages of this Python environment "
+          f"({sys.prefix if sys.prefix != sys.base_prefix else 'not the .venv of this install'}).")
+    print(f"{REPAIR_HINT} It installs the pinned packages again; your data is not touched.")
+    if LEDGER:
+        LEDGER.ended(LEDGER.EXIT, f"missing dependencies: {', '.join(missing)}", status=1)
+    sys.exit(1)
+
+
+def _fallback_stop() -> "str | None":
+    """H084: which stop holds the fallback's rollback, or None. The rule of
+    ``hub_update.restart_halt``, with the standard library and ``agents.core.paths`` only
+    (the modules of the release that does not start are not trusted to load): a stop that
+    cannot be read counts as engaged."""
+    import json
+
+    from agents.core import paths
+
+    try:
+        root = paths.install_root()
+        profiles = paths.profiles_root(root)
+        homes = [root, *(profiles.iterdir() if profiles.is_dir() else ())]
+        if any((home / "ESTOP").exists() for home in homes):
+            return "estop_engaged"
+    except Exception:  # noqa: BLE001 — a stop that cannot be read counts as engaged
+        return "estop_engaged"
+    try:
+        halts = json.loads((paths.data_root() / "kill_switch.json").read_bytes().decode("utf-8"))
+    except FileNotFoundError:
+        return None
+    except Exception:  # noqa: BLE001 — as above
+        return "kill_switch_engaged"
+    return "kill_switch_engaged" if not isinstance(halts, dict) or "global" in halts or "owner" in halts else None
 
 
 def _update_guard_fallback(exc: BaseException) -> bool:
     """The update's boot guard could not load: count this boot in the receipt with the
     standard library only, and past JARVIS_UPDATE_MAX_BOOTS (default 3) run ``git reset
     --keep <from>`` (fixed argv, hooks and fsmonitor off). No data restore and no dependency
-    reinstall happen here; the receipt says so and names what to run."""
+    reinstall happen here; the receipt says so and names what to run. While a stop is engaged
+    (:func:`_fallback_stop`) the checkout is not moved; the first start after it is lifted does."""
     import json
     import re
     import subprocess  # nosec B404 - fixed argv, no shell
 
+    if _mend_cut_off_update():
+        return True
     try:
         from agents.core.paths import data_root
 
@@ -268,7 +469,14 @@ def _update_guard_fallback(exc: BaseException) -> bool:
         limit = 3
     moved = False
     src = str(receipt.get("from") or "")
-    if receipt["boots"] > limit and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", src):
+    due = receipt["boots"] > limit and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", src) is not None
+    held = _fallback_stop() if due else None
+    if held:
+        if receipt.get("rollback_held") != held:
+            log.append(f"automatic rollback held ({held})")
+        receipt["rollback_held"] = held
+    elif due:
+        receipt.pop("rollback_held", None)
         done = subprocess.run(  # nosec B603 B607 - fixed argv
             ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "reset", "--keep", src],
             cwd=str(Path(__file__).resolve().parent), capture_output=True, text=True, timeout=120, check=False,
@@ -288,18 +496,23 @@ def _update_guard_fallback(exc: BaseException) -> bool:
     tmp.write_text(json.dumps(receipt, indent=2, sort_keys=True, default=str), encoding="utf-8")
     os.replace(tmp, path)
     print(f"Nerva: the update guard did not load ({exc!r}); boot {receipt['boots']} of an unverified "
-          "update" + (" — moved back to the previous commit" if moved else
+          "update" + (f" — its rollback is held ({held}: the emergency stop or the kill switch)" if held else "")
+          + (" — moved back to the previous commit" if moved else
                       f"; if Nerva keeps failing, stop it and run `git reset --keep {src}` in the checkout"),
           file=sys.stderr)
     return moved
 
 
 update_boot_guard()
+if missing:   # H695: after the guard, which may put back the packages an update took away
+    _report_missing()
 try:
     apply_staged_restore()
 except ImportError as exc:
     _report_first_party_import(exc)
     raise
+if LEDGER:   # after the restore, which must not find a file open under the data root
+    LEDGER.watch_faults()
 
 # O26-P0.6 (F6): the boot guards moved to agents/core/boot_guards.py so the
 # raw-uvicorn entry (`python -m uvicorn agents.web:app`) enforces the same
@@ -508,7 +721,13 @@ def main():
 
         try:
             install_identity.acquire_hub_lock()
+        except install_identity.ProfileRetired as exc:
+            if LEDGER:
+                LEDGER.ended(LEDGER.BLOCKED, "its profile was deleted or renamed", status=1)
+            raise SystemExit(f"Nerva did not start: {exc}") from None
         except install_identity.HubAlreadyRunning as exc:
+            if LEDGER:
+                LEDGER.ended(LEDGER.BLOCKED, "another hub already runs on this data root", status=1)
             raise SystemExit(f"Nerva is already running on this data root: {exc}") from None
         from agents.core import boot_refusal
 
@@ -557,6 +776,12 @@ RESTART_EXIT_CODE = 75
 #: own STARTUP_FAILURE). A ``server.run()`` that returns before startup used to leave 0.
 STARTUP_FAILED_EXIT = 3
 SERVICE_WRAPPER_ENV = "NERVA_SERVICE_WRAPPER"
+#: H082: what a run record says about this launcher's own exit statuses.
+_EXIT_WORDS = {
+    EXIT_PORT_IN_USE: "its port was already in use",
+    EXIT_PORT_DENIED: "the system refused it its port",
+    STARTUP_FAILED_EXIT: "the application failed to start; the log says why",
+}
 _OS_NAME = os.name
 
 
@@ -657,7 +882,15 @@ def run_server(server) -> None:
     path = _restart_path()
     if path is not None:
         hub_restart.install(lambda: setattr(server, "should_exit", True))
-    server.run()
+    from agents.core import hub_idle
+
+    if hub_idle.SWITCH in sys.argv[1:]:       # H459: started for the scheduled jobs, by `nerva jobs wake`
+        hub_idle.install(lambda: setattr(server, "should_exit", True))
+    try:
+        server.run()
+    except SystemExit:   # uvicorn leaves by itself, with its own status, when a start fails
+        if getattr(server, "started", True):
+            raise
     if getattr(server, "started", True) is False:
         # H089: the app refused to start. A boot guard in the lifespan refused the
         # configuration (uvicorn caught it): leave with that refusal's status. Any other
@@ -709,6 +942,14 @@ if __name__ == "__main__":
         main()
     except ConfigurationRefused as refused:
         _leave_refused(refused)
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as stopped:
+        if LEDGER:
+            LEDGER.ended_by_exception(stopped)
         print("Nerva interrupted.", file=sys.stderr)
         raise SystemExit(130) from None
+    except SystemExit as leaving:
+        if LEDGER:
+            status = leaving.code if type(leaving.code) is int else 1 if leaving.code else 0
+            held = status in (EXIT_PORT_IN_USE, EXIT_PORT_DENIED)
+            LEDGER.ended(LEDGER.BLOCKED if held else LEDGER.EXIT, _EXIT_WORDS.get(status, "left; the log says why"), status=status)
+        raise

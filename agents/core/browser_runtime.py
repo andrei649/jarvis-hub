@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import importlib.util
 import json
+import logging
 import os
 import re
 import secrets
@@ -15,11 +16,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import browser_attached, browser_recording
 from .env_config import env_str
+
+logger = logging.getLogger('jarvis.browser.runtime')
 
 MAX_STEPS = 20
 MAX_PLAN_BYTES = 60_000
 CLOSE_WAIT_SECONDS = 15.0
+#: Sites named to the model; the rest of a longer allow-list is counted.
+MAX_DOMAINS_SHOWN = 20
 TOOL = 'browser_run'
 KIND = 'toolrpc.browser_run'
 TITLE = 'Run approved browser plan'
@@ -27,7 +33,12 @@ INPUT_SCHEMA = {
     'type': 'object',
     'properties': {'mode': {'type': 'string'}, 'session_id': {'type': 'string'},
                    'steps': {'type': 'array', 'minItems': 1, 'maxItems': MAX_STEPS,
-                             'items': {'type': 'object'}}},
+                             'items': {'type': 'object'}},
+                   'record': {'type': 'boolean', 'description': (
+                       'true only when the person asked for a video of a one-shot run; '
+                       'the approval card then shows a privacy note')},
+                   'browser': {'type': 'string', 'description': (
+                       'the name of a browser the owner attached, to use the accounts it is signed in to')}},
     'additionalProperties': False,
 }
 
@@ -40,6 +51,14 @@ class BrowserPlanRefused(ValueError):
 class BrowserPlan:
     steps: tuple[dict, ...]
     sha256: str
+    video: bool = False
+    browser: str = ''
+
+    def args(self) -> dict:
+        """The canonical request. ``record`` is there only when a video was asked for, and
+        ``browser`` only for a browser the owner attached."""
+        return {'steps': list(self.steps), **({'record': True} if self.video else {}),
+                **({'browser': self.browser} if self.browser else {})}
 
 
 @dataclass(frozen=True)
@@ -71,8 +90,15 @@ def _valid_url(value):
 
 def validate_browser_plan(args: dict) -> BrowserPlan:
     """Reject any field that could alter an approved action or server authority."""
-    if type(args) is not dict or set(args) != {'steps'}:
+    if (type(args) is not dict or set(args) - {'record', 'browser'} != {'steps'}
+            or type(args.get('record', False)) is not bool):
         raise BrowserPlanRefused('invalid_browser_plan')
+    record = args.get('record', False)
+    browser = args.get('browser', '')
+    if 'browser' in args and not browser_attached.valid_name(browser):
+        raise BrowserPlanRefused('attached_browser_unavailable')
+    if browser and record:
+        raise BrowserPlanRefused('attached_browser_no_recording')
     steps = args['steps']
     if type(steps) is not list or not 1 <= len(steps) <= MAX_STEPS:
         raise BrowserPlanRefused('invalid_browser_plan')
@@ -103,13 +129,16 @@ def validate_browser_plan(args: dict) -> BrowserPlan:
                                  or not 1 <= step['timeout_ms'] <= 30_000):
             raise BrowserPlanRefused('invalid_browser_wait')
         canonical.append({key: step[key] for key in sorted(step)})
-    if canonical[0]['action'] != 'navigate':
+    if canonical[0]['action'] != 'navigate' and not browser:     # an attached one keeps its page
         raise BrowserPlanRefused('browser_navigation_required')
     encoded = json.dumps(canonical, ensure_ascii=False, allow_nan=False,
                          sort_keys=True, separators=(',', ':')).encode('utf-8')
     if len(encoded) > MAX_PLAN_BYTES:
         raise BrowserPlanRefused('browser_plan_too_large')
-    return BrowserPlan(tuple(canonical), hashlib.sha256(encoded).hexdigest())
+    # A recorded plan is another plan: its approval never covers the same steps without a
+    # video, nor the other way round. So is one in a browser of the owner's.
+    prefix = b'record:' if record else f'browser:{browser}:'.encode() if browser else b''
+    return BrowserPlan(tuple(canonical), hashlib.sha256(prefix + encoded).hexdigest(), record, browser)
 
 
 _SESSION_KEYS = frozenset({'Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown',
@@ -121,6 +150,9 @@ def validate_browser_request(args: dict) -> BrowserRequest:
     if type(args) is not dict or args.get('mode') not in {'start', 'act', 'close'}:
         raise BrowserPlanRefused('invalid_browser_session')
     mode = args['mode']
+    if args.get('record', False) is not False:
+        raise BrowserPlanRefused('browser_recording_one_run_only')
+    args = {key: value for key, value in args.items() if key != 'record'}
     expected = {'mode', 'steps'} if mode == 'start' else (
         {'mode', 'session_id', 'steps'} if mode == 'act' else {'mode', 'session_id'})
     if set(args) != expected:
@@ -187,7 +219,7 @@ def _trace_bytes(trace: list) -> int:
     return len(json.dumps(trace, ensure_ascii=False, default=str).encode())
 
 
-def _append_within_budget(trace: list, outcome: dict) -> None:
+def _append_within_budget(trace: list, outcome: dict, budget: int = _TRACE_BYTES) -> None:
     """Append one step outcome inside the tool's result budget.
 
     The driver keeps 20,000 characters of page text and up to 500 snapshot elements, so
@@ -197,7 +229,7 @@ def _append_within_budget(trace: list, outcome: dict) -> None:
     refs and every other output are kept whole, and anything else over budget refuses.
     """
     trace.append(outcome)
-    if _trace_bytes(trace) <= _TRACE_BYTES:
+    if _trace_bytes(trace) <= budget:
         return
     key = _FITTED_FIELDS.get(outcome.get('action'))
     result = outcome.get('result')
@@ -210,7 +242,7 @@ def _append_within_budget(trace: list, outcome: dict) -> None:
         result[key] = full[:size]
         if key == 'elements':
             result['count'] = size
-        return _trace_bytes(trace) <= _TRACE_BYTES
+        return _trace_bytes(trace) <= budget
 
     if not fits(0):
         raise BrowserPlanRefused('browser_output_too_large')
@@ -296,13 +328,21 @@ def local_browser_ready(*, kernel=None, queue=None, fixture_origin=None) -> bool
         return False
 
 
+def _fixture_allowed() -> bool:
+    """A test, or the reality harness's own child process, which holds no hub data."""
+    from .observability.local_live_reality import fixture_page_allowed
+
+    return bool(env_str('PYTEST_CURRENT_TEST')) or fixture_page_allowed()
+
+
 class BrowserRuntime:
     """One owner-approved plan, one ephemeral Chromium profile, one cleanup owner."""
 
     def __init__(self, *, queue, approved_task, authorizer, enqueue,
                  execution_check, registration=None, fixture_origin=None,
-                 driver_factory=None, control_current=None, revalidator=None):
-        if fixture_origin is not None and not env_str('PYTEST_CURRENT_TEST'):
+                 driver_factory=None, control_current=None, revalidator=None,
+                 attached_browsers=None, emergency_stopped=None):
+        if fixture_origin is not None and not _fixture_allowed():
             raise ValueError('browser fixture is test-only')
         self.queue, self.approved_task = queue, approved_task
         self.authorizer, self.enqueue = authorizer, enqueue
@@ -312,6 +352,9 @@ class BrowserRuntime:
         self.driver_factory = driver_factory
         self.control_current = control_current or (lambda _task: True)
         self.revalidator = revalidator
+        #: H246: the broker the owner's attached browsers register with, or None.
+        self.attached_browsers = attached_browsers or (lambda: None)
+        self.emergency_stopped = emergency_stopped or (lambda: False)
         self.last_profile = None
         self.last_browser_identity = None
         self._uncertain_drivers = []
@@ -338,12 +381,56 @@ class BrowserRuntime:
                 and local_browser_ready(kernel=self.authorizer, queue=self.queue,
                                         fixture_origin=self.fixture_origin))
 
+    def schema_overrides(self):
+        """H296 — the sites a plan may open here, and whether a run can be filmed now."""
+        if not self.ready():
+            return {'description': 'The browser cannot run on this hub now, so every call is refused.',
+                    'omit': list(INPUT_SCHEMA['properties'])}
+        domains = (self.fixture_origin,) if self.fixture_origin else _server_domains()
+        attached = sorted(self._attached())
+        shown = ', '.join(domains[:MAX_DOMAINS_SHOWN])
+        if len(domains) > MAX_DOMAINS_SHOWN:
+            shown += f' and {len(domains) - MAX_DOMAINS_SHOWN} more'
+        return {
+            'description': f'Propose one bounded browser plan. It opens only these sites and their subdomains: {shown}. '
+                           'The owner approves each plan.',
+            'properties': {
+                'mode': {'enum': ['start', 'act', 'close'], 'description': (
+                    'Leave out for one run. start keeps the page open and answers a session_id; act and close '
+                    'take it.')},
+                'steps': {'description': (
+                    'The first one navigates. A run or start: navigate (url), extract (selector), snapshot, wait '
+                    '(timeout_ms), click (selector), type (selector, text), submit (selector). In act, click, type '
+                    'and submit take the ref of the last snapshot, and there are scroll, press, back, console and '
+                    'get_images.')},
+                **({'browser': {'enum': attached, 'description': (
+                    'A browser the owner attached, signed in to the owner\'s accounts. Name it only for a page '
+                    'that needs such a sign-in. It takes one run without mode or record, keeps its page between '
+                    'runs (so navigate need not come first), and the owner can take it over in between.')}}
+                   if attached else {}),
+            },
+            'omit': [*(['record'] if browser_recording.unavailable_reason() else []),
+                     *([] if attached else ['browser'])],
+        }
+
+    def _attached(self) -> dict[str, str]:
+        broker = self.attached_browsers()
+        return broker.attached() if broker is not None else {}
+
+    def _attachment(self, name: str) -> str:
+        """The id of this attachment of the owner's browser *name*."""
+        found = self._attached().get(name)
+        if found is None:
+            raise BrowserPlanRefused('attached_browser_unavailable')
+        return found
+
     def _head(self):
         domains = ('fixture:' + self.fixture_origin,) if self.fixture_origin else _server_domains()
         source = []
         files = ('browser_runtime.py', 'browser_agent.py', 'browser_transport.py',
                  'browser_playwright.py', 'browser_kernel.py', 'browser_session.py',
-                 'browser_profile.py')
+                 'browser_profile.py', 'browser_recording.py', 'browser_attached.py',
+                 'browser_broker.py')
         if os.name == 'nt':
             files += ('browser_windows_journal.py', 'checkpoint_windows_fs.py', 'persistence/private_file.py')
         for name in files:
@@ -403,6 +490,8 @@ class BrowserRuntime:
             self._ready()
             task = self.approved_task()
             if type(args) is dict and 'mode' in args:
+                if 'browser' in args:
+                    raise BrowserPlanRefused('attached_browser_one_run_only')
                 if task is None:
                     request = validate_browser_request(args)
                     session = self.sessions.get(request.session_id) if request.session_id else None
@@ -419,7 +508,7 @@ class BrowserRuntime:
                     spec = self.registration() if callable(self.registration) else None
                     if spec is None:
                         raise BrowserPlanRefused('browser_registration_unavailable')
-                    bound = dict(args)
+                    bound = {key: value for key, value in args.items() if key != 'record'}
                     if request.mode != 'close':
                         bound['steps'] = list(request.steps)
                     bound['_binding'] = {
@@ -453,31 +542,49 @@ class BrowserRuntime:
                 return args
             if task is None:
                 plan = validate_browser_plan(args)
+                self._recording_ready(plan)
                 spec = self.registration() if callable(self.registration) else None
                 if spec is None:
                     raise BrowserPlanRefused('browser_registration_unavailable')
-                return {'steps': list(plan.steps), '_binding': {
+                return {**plan.args(), '_binding': {
                     'nonce': secrets.token_hex(16), 'head': self._head(),
                     'plan_sha256': plan.sha256,
                     'registration_key': spec.get('_consent_registration_key'),
                     'registration_epoch': spec.get('_grouping_epoch'),
+                    **({'attachment': self._attachment(plan.browser)} if plan.browser else {}),
                 }}
-            if type(args) is not dict or set(args) != {'steps', '_binding'}:
+            if type(args) is not dict or set(args) - {'record', 'browser'} != {'steps', '_binding'}:
                 raise BrowserPlanRefused('approved_payload_changed')
-            plan = validate_browser_plan({'steps': args['steps']})
+            plan = self._approved_plan(args)
             binding = args['_binding']
             if (type(binding) is not dict or set(binding) != {
-                    'nonce', 'head', 'plan_sha256', 'registration_key', 'registration_epoch'}
+                    'nonce', 'head', 'plan_sha256', 'registration_key', 'registration_epoch',
+                    *({'attachment'} if plan.browser else ())}
                     or not re.fullmatch('[0-9a-f]{32}', str(binding['nonce']))
                     or binding['head'] != self._head() or binding['plan_sha256'] != plan.sha256
-                    or args['steps'] != list(plan.steps)
+                    or {key: value for key, value in args.items() if key != '_binding'} != plan.args()
                     or not self._registration_current(args)):
                 raise BrowserPlanRefused('approved_payload_changed')
+            self._recording_ready(plan)
+            if plan.browser and self._attachment(plan.browser) != binding['attachment']:
+                raise BrowserPlanRefused('attached_browser_changed')
             return args
         except BrowserPlanRefused as exc:
-            raise ToolRPCValidationError(str(exc)) from None
+            details = {**browser_recording.DETAILS, **browser_attached.DETAILS}
+            raise ToolRPCValidationError(str(exc), detail=details.get(str(exc), '')) from None
         except OSError:
             raise ToolRPCValidationError('browser_unavailable') from None
+
+    @staticmethod
+    def _approved_plan(args) -> BrowserPlan:
+        return validate_browser_plan({key: value for key, value in args.items() if key != '_binding'})
+
+    @staticmethod
+    def _recording_ready(plan) -> None:
+        """Refuse a video that cannot be made before the owner is asked, and again before it runs."""
+        reason = browser_recording.unavailable_reason() if plan.video else ''
+        if reason:
+            raise BrowserPlanRefused(reason)
 
     def intake(self, agent, args):
         from .action_origin import current_action_origin
@@ -486,6 +593,7 @@ class BrowserRuntime:
         from .autonomy.consent_registration import trusted_registration_key
         from .kernel import Action, Decision, Verdict
         from .security.taint import mark_if_untrusted
+        from .subagents import delegated_title
         from .tool_rpc import ToolRPCValidationError
 
         self._ready()
@@ -497,8 +605,16 @@ class BrowserRuntime:
         if spec is None or self.queue is None:
             raise ToolRPCValidationError('browser_registration_unavailable')
         origin = current_action_origin()
-        payload = mark_if_untrusted({'tool': TOOL, 'args': args, 'target': TOOL}, origin)
-        action = Action(kind=KIND, agent=agent, title=TITLE, payload=payload, origin=origin)
+        request, title = {'tool': TOOL, 'args': args, 'target': TOOL}, TITLE
+        if args.get('record') is True:
+            request['privacy_note'] = browser_recording.PRIVACY_NOTE
+            title = browser_recording.TITLE
+        elif args.get('browser'):
+            request['privacy_note'] = browser_attached.card_note(args['browser'])
+            title = browser_attached.TITLE.format(name=args['browser'])
+        payload = mark_if_untrusted(request, origin)
+        title = delegated_title(title)
+        action = Action(kind=KIND, agent=agent, title=title, payload=payload, origin=origin)
         decision = self.authorizer(action)
         if not isinstance(decision, Decision) or decision.verdict not in {Verdict.GRANT, Verdict.QUEUE}:
             raise ToolRPCValidationError('kernel_denied')
@@ -509,7 +625,7 @@ class BrowserRuntime:
             registration_key_is_live=lambda candidate: (
                 self.registration() is spec and trusted_registration_key(TOOL, spec) == candidate),
         ):
-            task_id = self.enqueue(agent, KIND, TITLE, payload=payload, risk_tier=3,
+            task_id = self.enqueue(agent, KIND, title, payload=payload, risk_tier=3,
                                    autonomy_level='ask', origin=origin)
         task = self.queue.get(task_id)
         if (task is None or task.kind != KIND or task.payload != payload
@@ -560,11 +676,17 @@ class BrowserRuntime:
 
         task = self.approved_task()
         deadline = asyncio.get_running_loop().time() + 120
+        part, filming = None, False     # where the recorder saves, until its file is kept or dropped
+        video = {}
         try:
             self.preflight(args)
             if not self._current(task, args):
                 raise BrowserPlanRefused('browser_approval_invalid')
-            plan = validate_browser_plan({'steps': args['steps']})
+            plan = self._approved_plan(args)
+            if plan.video and task.payload.get('privacy_note') != browser_recording.PRIVACY_NOTE:
+                raise BrowserPlanRefused('browser_approval_invalid')    # its card did not show it
+            if plan.browser:
+                return await self._execute_attached(task, args, plan)
             if self.fixture_origin:
                 from .browser_agent import FixtureBrowserPolicy
                 policy = FixtureBrowserPolicy(self.fixture_origin)
@@ -608,27 +730,48 @@ class BrowserRuntime:
                 self._bind_journal(driver, sid)
                 self._active_plans.add(sid)
             try:
-                async with asyncio.timeout_at(deadline):
-                    for index, step in enumerate(plan.steps):
-                        if not self._current(task, args):
-                            raise BrowserPlanRefused('browser_approval_invalid')
-                        with approved_step_scope(task, plan.sha256, index, step,
-                                                 lambda: self._current(task, args)):
-                            async with asyncio.timeout(15 if step['action'] != 'wait' else 31):
-                                if (getattr(driver, 'requires_kernel', False) is True
-                                        and step['action'] in {'navigate', 'extract', 'snapshot', 'wait'}):
-                                    read_gate = await executor.check_read(step)
-                                    if read_gate.status != 'completed':
-                                        raise BrowserPlanRefused('browser_kernel_refused')
-                                if step['action'] == 'snapshot':
-                                    result = await driver.observe_snapshot(selector=step.get('selector', 'body'))
-                                    outcome = {'action': 'snapshot', 'status': 'done', 'result': result}
-                                else:
-                                    outcome = await browser.run_step(step)
-                        if outcome.get('status') != 'done':
-                            raise BrowserPlanRefused('browser_step_refused')
-                        _append_within_budget(trace, outcome)
-                return {'ok': True, 'plan_sha256': plan.sha256, 'trace': trace}
+                refused = None
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        if plan.video:
+                            part = await asyncio.to_thread(browser_recording.reserve, task.id)
+                            await self._start_recording(driver, part)
+                            filming = True
+                        for index, step in enumerate(plan.steps):
+                            if not self._current(task, args):
+                                raise BrowserPlanRefused('browser_approval_invalid')
+                            with approved_step_scope(task, plan.sha256, index, step,
+                                                     lambda: self._current(task, args)):
+                                async with asyncio.timeout(15 if step['action'] != 'wait' else 31):
+                                    if (getattr(driver, 'requires_kernel', False) is True
+                                            and step['action'] in {'navigate', 'extract', 'snapshot', 'wait'}):
+                                        read_gate = await executor.check_read(step)
+                                        if read_gate.status != 'completed':
+                                            raise BrowserPlanRefused('browser_kernel_refused')
+                                    if step['action'] == 'snapshot':
+                                        result = await driver.observe_snapshot(selector=step.get('selector', 'body'))
+                                        outcome = {'action': 'snapshot', 'status': 'done', 'result': result}
+                                    else:
+                                        outcome = await browser.run_step(step)
+                            if outcome.get('status') != 'done':
+                                raise BrowserPlanRefused('browser_step_refused')
+                            _append_within_budget(trace, outcome)
+                except (BrowserPlanRefused, TimeoutError) as exc:
+                    refused = exc
+                except Exception as exc:
+                    # A snapshot raises what the page answered, where every other step is refused
+                    # by name. A filmed run is refused by name too, so its result can name the video.
+                    if not filming:
+                        raise
+                    logger.warning('a recorded browser step failed (%s)', type(exc).__name__)
+                    refused = BrowserPlanRefused('browser_step_refused')
+                # A run that stopped part way is filmed up to there, but only while its
+                # approval stands: nothing filmed under a withdrawn one is kept.
+                if filming and self._current(task, args):
+                    video = await self._keep_recording(driver, part)
+                if refused is not None:
+                    raise refused
+                return {'ok': True, 'plan_sha256': plan.sha256, 'trace': trace, **video}
             finally:
                 try:
                     if not await self._close_driver(driver, sid):
@@ -636,7 +779,74 @@ class BrowserRuntime:
                 finally:
                     self._active_plans.discard(sid)
         except (BrowserPlanRefused, TimeoutError) as exc:
-            return {'ok': False, 'reason': 'browser_timeout' if isinstance(exc, TimeoutError) else str(exc)}
+            return {'ok': False, 'reason': 'browser_timeout' if isinstance(exc, TimeoutError) else str(exc),
+                    **video}
+        finally:
+            if part is not None:
+                browser_recording.discard(part)
+
+    async def _execute_attached(self, task, args, plan):
+        """The plan in the browser the owner attached: no profile, no recorder, no session here."""
+        from .browser_agent import BrowserPolicy, FixtureBrowserPolicy
+        from .browser_kernel import BrowserActionExecutor
+
+        if task.payload.get('privacy_note') != browser_attached.card_note(plan.browser):
+            raise BrowserPlanRefused('browser_approval_invalid')        # its card did not name the browser
+        policy = (FixtureBrowserPolicy(self.fixture_origin) if self.fixture_origin
+                  else BrowserPolicy(list(_server_domains())))
+
+        def stopped():
+            if self.emergency_stopped():
+                return 'browser_emergency_stop'
+            return '' if self.control_current(task) is True else 'browser_approval_invalid'
+
+        def why_not():
+            return stopped() or ('' if self._current(task, args) else 'browser_approval_invalid')
+
+        held = browser_attached.AttachedPlan(
+            self.attached_browsers(), args['_binding']['attachment'], task_id=task.id, steps=len(plan.steps),
+            policy=policy, why_not=why_not, stopped=stopped)
+        driver = browser_attached.AttachedBrowserDriver(held)
+        executor = BrowserActionExecutor(driver, authorizer=self.authorizer, revalidator=self.revalidator)
+        trace = []
+        try:
+            with held:
+                await browser_attached.run_steps(
+                    held, task, plan.steps, sha256=plan.sha256, executor=executor, driver=driver,
+                    current=lambda: self._current(task, args),
+                    keep=lambda outcome: _append_within_budget(trace, outcome, _TRACE_BYTES - 2_000))
+            result = {'ok': True, 'plan_sha256': plan.sha256, 'browser': plan.browser, 'trace': trace}
+        except browser_attached.PlanEnded as exc:
+            result = exc.result()
+        except BrowserPlanRefused as exc:
+            result = {'ok': False, 'reason': str(exc)}
+        return {**result, **({'handback_notes': held.notes} if held.notes else {})}
+
+    @staticmethod
+    async def _start_recording(driver, part):
+        from .browser_playwright import PlaywrightDriverError, PlaywrightRecordingFailed
+
+        try:
+            async with asyncio.timeout(20):
+                await driver.start_recording(part, stop_bytes=browser_recording.STOP_RECORDING_BYTES)
+        except PlaywrightRecordingFailed:
+            raise BrowserPlanRefused('browser_recording_unavailable') from None
+        except PlaywrightDriverError:
+            raise BrowserPlanRefused('browser_failed') from None      # Chrome itself did not start
+
+    @staticmethod
+    async def _keep_recording(driver, part) -> dict:
+        """The result's ``recording``: the kept file by name, or the reason there is none."""
+        from .browser_playwright import PlaywrightRecordingFailed
+
+        try:
+            early = await driver.finish_recording()
+        except PlaywrightRecordingFailed:
+            return {'recording': {'reason': 'browser_recording_failed'}}
+        kept = await asyncio.to_thread(browser_recording.keep, part)
+        if 'file' in kept:
+            kept['stopped_early'] = early
+        return {'recording': kept}
 
     async def reap_uncertain(self):
         """Bounded explicit retry of retained cleanup; never forget an uncertain owner."""

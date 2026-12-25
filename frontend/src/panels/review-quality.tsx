@@ -79,6 +79,7 @@ import React, { useState } from 'react';
 /* The kit's words style is imported as noteS: `note` is this file's own line style. */
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, act, inpS, Json } from '../panel-kit';
 import { IDENT, LABEL } from '../theme/type';
+import { showDateTime, showTime } from '../clock';
 
 const STATS_PATH = '/api/review/stats';          // open route
 const SCORES_PATH = '/api/quality/scores?limit=50';
@@ -92,12 +93,12 @@ const has = (o, k) => o != null && Object.prototype.hasOwnProperty.call(o, k);
 const when = (v) => {
   const n = num(v);
   if (n == null) return null;
-  try { return new Date(n * 1000).toLocaleString(); } catch { return String(v); }
+  return showDateTime(n * 1000) || String(v);
 };
 const clock = (v) => {
   const n = num(v);
   if (n == null) return '—';
-  try { return new Date(n * 1000).toLocaleTimeString(); } catch { return String(v); }
+  return showTime(n * 1000) || String(v);
 };
 
 /* ReviewQueue.stats() keys, in the order the operator reads them. Every one is a plain

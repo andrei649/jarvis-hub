@@ -3,8 +3,8 @@ calendar/main.py — Pepper's Google Calendar skill (H2.1 / H2.2).
 
 Loader-pattern skill wrapping GoogleCalendarPlugin. Reads today's agenda,
 creates simple events, and answers availability ("am I free?") questions via
-the provider-neutral `calendar_availability` helper. Degrades gracefully
-without an access token.
+the provider-neutral `calendar_availability` helper. Uses the Google sign-in of
+the hub and says so when there is none.
 
 Commands (see get_commands):
   today                            — list today's events
@@ -20,8 +20,15 @@ from zoneinfo import ZoneInfo
 
 logger = logging.getLogger("jarvis.skills.calendar")
 
-# Andrei's home zone — interprets naive time expressions and frames slots.
-DEFAULT_TZ = os.environ.get("JARVIS_TZ", "Europe/Bucharest")
+
+def _zone() -> ZoneInfo:
+    """``JARVIS_TZ`` where it is set, else the owner's zone (Settings, general.timezone)."""
+    if named := os.environ.get("JARVIS_TZ"):
+        return ZoneInfo(named)
+    from agents.core import owner_clock
+
+    return owner_clock.zone()
+
 
 _plugin = None
 
@@ -45,26 +52,65 @@ def get_commands() -> list[str]:
 
 
 def _no_token() -> str:
-    return "Google Calendar nu e conectat — lipsește GOOGLE_CALENDAR_TOKEN (credentials)."
+    return "Google Calendar nu e conectat — conectează contul Google din Consolă: Connect, Integrations."
+
+
+def _why(failure: dict | None) -> str:
+    """De ce nu a răspuns calendarul: autentificare expirată, permisiune, refuz sau pană."""
+    if not failure:
+        return "Google Calendar nu răspunde acum."
+    try:
+        from agents.core.connector_failures import in_romanian
+    except ImportError:
+        from core.connector_failures import in_romanian
+    return in_romanian(failure)
+
+
+async def _not_connected(plugin) -> str:
+    """De ce nu poate fi întrebat calendarul, sau "" când poate. Preia și autentificarea din hub."""
+    try:
+        # Se întreabă de fiecare dată: contul putea fi conectat din nou sau deconectat între timp.
+        ready = await plugin.connected() if hasattr(plugin, "connected") else getattr(plugin, "access_token", "")
+    except Exception as e:
+        logger.warning("Calendar sign-in not usable (type=%s)", type(e).__name__)
+        return _why(e.public() if hasattr(e, "public") else None)
+    return "" if ready else _no_token()
+
+
+def _starts(ts: str, now: datetime) -> str | None:
+    """Când începe un eveniment, văzut azi: "10:30", "toată ziua", "din 19.01 09:30"; None dacă nu e azi."""
+    try:
+        start = datetime.fromisoformat(ts)
+    except (TypeError, ValueError):
+        return str(ts or "").strip()
+    if "T" not in ts:
+        return "toată ziua" if start.date() <= now.date() else None
+    start = start.astimezone(now.tzinfo) if start.tzinfo else start.replace(tzinfo=now.tzinfo)
+    if start.date() > now.date():
+        return None
+    return start.strftime("%H:%M" if start.date() == now.date() else "din %d.%m %H:%M")
 
 
 async def today(args: str = "", context: dict = None) -> str:
     plugin = _get_plugin()
-    if not getattr(plugin, "access_token", ""):
-        return _no_token()
+    stopped = await _not_connected(plugin)
+    if stopped:
+        return stopped
     try:
-        events = await plugin.get_today_events()
+        events = await plugin.list_events(max_results=50, days_ahead=1)
     except Exception as e:
-        logger.warning(f"Calendar list failed: {e}")
+        logger.warning("Calendar list failed (type=%s)", type(e).__name__)
         return "Google Calendar nu răspunde acum."
-    if not events or (len(events) == 1 and "error" in events[0]):
+    if len(events) == 1 and "error" in events[0]:
+        return _why(events[0].get("failure"))
+    # Pluginul răspunde cu următoarele 24 de ore: ce începe mâine nu e în agenda de azi.
+    now = datetime.now(_zone())
+    timed = [(_starts(ev.get("ts", ""), now), ev.get("title") or "(fără titlu)") for ev in events]
+    lines = [f"- {when} {title}".strip() for when, title in timed if when is not None]
+    if not lines:
         return "Nimic în agenda de azi."
-    lines = []
-    for ev in events[:10]:
-        when = ev.get("start", ev.get("when", ""))
-        title = ev.get("summary", ev.get("title", "(fără titlu)"))
-        lines.append(f"- {when} {title}".rstrip())
-    return f"Agenda de azi ({len(events)}):\n" + "\n".join(lines)
+    shown = lines[:10] + ([f"- … și încă {len(lines) - 10}"] if len(lines) > 10 else [])
+    return f"Agenda de azi ({len(lines)}):\n" + "\n".join(shown)
 
 
 async def add_event(args: str, context: dict = None) -> str:
@@ -73,16 +119,18 @@ async def add_event(args: str, context: dict = None) -> str:
     if len(parts) < 3 or not parts[0]:
         return "Folosire: add_event <titlu>|<start ISO>|<end ISO>"
     plugin = _get_plugin()
-    if not getattr(plugin, "access_token", ""):
-        return _no_token()
+    stopped = await _not_connected(plugin)
+    if stopped:
+        return stopped
     title, start, end = parts[0], parts[1], parts[2]
     try:
         result = await plugin.create_event(summary=title, start_dt=start, end_dt=end)
     except Exception as e:
-        logger.warning(f"Calendar create failed: {e}")
-        return "Nu am putut crea evenimentul — Calendar indisponibil."
+        failure = e.public() if hasattr(e, "public") else None
+        logger.warning("Calendar create failed (type=%s)", type(e).__name__)
+        return "Nu am putut crea evenimentul. " + _why(failure)
     if result:
-        eid = result.get("id", result.get("event_id", "?")) if isinstance(result, dict) else "?"
+        eid = (result.get("id") or result.get("event_id") or "?") if isinstance(result, dict) else "?"
         return f"Eveniment creat: „{title}” ({start} – {end}). [{eid}]"
     return "Nu am putut crea evenimentul."
 
@@ -181,10 +229,11 @@ async def free(args: str = "", context: dict = None) -> str:
         )
 
     plugin = _get_plugin()
-    if not getattr(plugin, "access_token", ""):
-        return _no_token()
+    stopped = await _not_connected(plugin)
+    if stopped:
+        return stopped
 
-    tz = ZoneInfo(DEFAULT_TZ)
+    tz = _zone()
     now = datetime.now(tz)
     provider = google_calendar_provider(plugin)
 
@@ -211,8 +260,8 @@ async def free(args: str = "", context: dict = None) -> str:
         busy = await busy_intervals(win_start, win_end, tz, provider=provider)
         slots = free_slots(win_start, win_end, tz, busy=busy)
     except Exception as e:
-        logger.warning(f"Calendar availability failed: {e}")
-        return "Google Calendar nu răspunde acum."
+        logger.warning("Calendar availability failed (type=%s)", type(e).__name__)
+        return _why(getattr(e, "failure", None))
 
     if not slots:
         label = "azi" if offset == 0 else "atunci"

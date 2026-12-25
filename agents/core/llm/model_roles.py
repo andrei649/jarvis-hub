@@ -207,13 +207,15 @@ def public_local_origin(url: str) -> str:
 def _reader(env: Mapping[str, str] | None):
     if env is not None:
         return lambda name: str(env.get(name, "") or "")
-    return lambda name: env_str(name, "")
+    from .auxiliary_routes import vision_env
+
+    return lambda name: vision_env(name, env_str)       # H379: the saved vision choice
 
 
 def _validate(spec: RoleSpec, raw: str) -> str:
     value = raw.strip().lower()
     try:
-        get_profile(value)
+        value = get_profile(value).id       # a second name of a provider (lmstudio) is that provider
     except KeyError:
         raise RoleConfigError("role_provider_unknown",
                               f"{spec.env_name('provider')}={value!r}; provider ids: {', '.join(BUILTIN_PROVIDER_IDS)}"
@@ -584,10 +586,13 @@ def resolve(role: str, env: Mapping[str, str] | None = None) -> ResolvedRole:
     return _resolve_env_role(read, spec)
 
 
-def describe(env: Mapping[str, str] | None = None) -> list[dict]:
-    """A read-only listing of every role (doctor, status). Never raises, never a secret."""
+def describe(env: Mapping[str, str] | None = None, *, only: str = "") -> list[dict]:
+    """A read-only listing of every role (doctor, status), or of the one named by *only*.
+    Never raises, never a secret."""
     rows = []
     for name, spec in ROLES.items():
+        if only and name != only:
+            continue
         row: dict = {"role": name, "purpose": spec.purpose, "consumers": list(spec.consumers),
                      "error": False, "note": VIDEO_NOTE if name == "video" else ""}
         try:

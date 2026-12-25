@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPatch, apiPost } from '../api/client';
 import { Card, inpS, mono, note as noteS, refusalReason, taS } from '../panel-kit';
 import { useAppearanceContext } from '../theme/appearance-context';
@@ -17,6 +17,29 @@ interface DiffHunk {
   lines: DiffLine[];
 }
 
+type ChangeStatus = 'added' | 'modified' | 'removed' | 'unchanged';
+
+interface ChangedFunction {
+  qualname: string;
+  kind: 'function' | 'async_function' | 'method' | 'class';
+  status: ChangeStatus;
+  old_line: number | null;
+  new_line: number | null;
+}
+
+interface FunctionRef {
+  file: string;
+  qualname: string;
+}
+
+/** One changed function that calls another changed one, with what it passes at each call. */
+interface CallLink {
+  from: FunctionRef;
+  to: FunctionRef;
+  status: ChangeStatus;
+  calls: { line: number; passes: string[]; result_used: boolean }[];
+}
+
 interface DiffFile {
   path: string;
   old_path: string;
@@ -24,6 +47,10 @@ interface DiffFile {
   additions: number;
   deletions: number;
   hunks: DiffHunk[];
+  /** null: not a Python file. */
+  functions?: ChangedFunction[] | null;
+  outside_changed?: boolean;
+  unread?: { reason: string; side: 'old' | 'new' | null; line: number | null } | null;
 }
 
 interface DiffResponse {
@@ -34,6 +61,7 @@ interface DiffResponse {
   staged: boolean;
   head_sha: string;
   files: DiffFile[];
+  data_flow?: CallLink[];
   stats: { files_changed: number; additions: number; deletions: number };
 }
 
@@ -83,6 +111,26 @@ const STRINGS = {
     sessionTitleLabel: 'Review title',
     sessionsHeading: 'Saved review sessions',
     noDiffFiles: 'Working tree matches base ref (0 changed files).',
+    functionsHeading: 'Changed functions and classes',
+    noFunctions: 'No function or class reads differently (one that only moved is not listed).',
+    outsideChanged: 'Lines outside functions and classes changed too.',
+    unreadBecause: 'The changed functions of this file are not listed:',
+    unread: {
+      syntax_error: 'it is not valid Python',
+      too_large: 'the changed Python files are too large to read in full',
+    } as Record<string, string>,
+    unreadOther: 'it could not be read',
+    sides: { old: 'old version', new: 'new version' },
+    kinds: { function: 'function', async_function: 'async function', method: 'method', class: 'class' },
+    statuses: { added: 'added', modified: 'modified', removed: 'removed', unchanged: 'unchanged' },
+    flowHeading: 'Calls between changed functions',
+    flowNote:
+      'Read from the text of the Python files. A call whose target the text does not settle, such as a method of a value that was passed in, is not shown.',
+    noFlow: 'No call from one changed function to another was found.',
+    calls: 'calls',
+    passes: 'passes',
+    passesNothing: 'passes nothing',
+    resultUnused: 'result not used',
     addCommentBtn: 'Add comment',
     commentBodyLabel: 'Inline comment',
     severityLabel: 'Severity',
@@ -108,6 +156,26 @@ const STRINGS = {
     sessionTitleLabel: 'Titlul revizuirii',
     sessionsHeading: 'Sesiuni de revizuire salvate',
     noDiffFiles: 'Arborele de lucru coincide cu referința de bază (0 fișiere modificate).',
+    functionsHeading: 'Funcții și clase modificate',
+    noFunctions: 'Nicio funcție sau clasă nu are alt text (una doar mutată nu apare).',
+    outsideChanged: 'S-au schimbat și linii din afara funcțiilor și claselor.',
+    unreadBecause: 'Funcțiile modificate din acest fișier nu sunt listate:',
+    unread: {
+      syntax_error: 'nu este Python valid',
+      too_large: 'fișierele Python modificate sunt prea mari pentru a fi citite integral',
+    } as Record<string, string>,
+    unreadOther: 'nu a putut fi citit',
+    sides: { old: 'versiunea veche', new: 'versiunea nouă' },
+    kinds: { function: 'funcție', async_function: 'funcție async', method: 'metodă', class: 'clasă' },
+    statuses: { added: 'adăugat', modified: 'modificat', removed: 'eliminat', unchanged: 'neschimbat' },
+    flowHeading: 'Apeluri între funcțiile modificate',
+    flowNote:
+      'Citite din textul fișierelor Python. Un apel a cărui țintă nu reiese din text, cum ar fi o metodă a unei valori primite ca parametru, nu apare.',
+    noFlow: 'Nu s-a găsit niciun apel de la o funcție modificată la alta.',
+    calls: 'apelează',
+    passes: 'transmite',
+    passesNothing: 'nu transmite nimic',
+    resultUnused: 'rezultatul nu este folosit',
     addCommentBtn: 'Adaugă comentariu',
     commentBodyLabel: 'Comentariu inline',
     severityLabel: 'Severitate',
@@ -124,20 +192,125 @@ const STRINGS = {
   },
 };
 
+const STATUS_COLOR: Record<ChangeStatus, string> = {
+  added: 'var(--green)',
+  modified: 'var(--accent-light)',
+  removed: 'var(--red)',
+  unchanged: 'var(--ink-2)',
+};
+const metaS: React.CSSProperties = { fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere' };
+const listS: React.CSSProperties = { ...metaS, margin: '2px 0 8px', paddingLeft: 18 };
+
+function ChangedFunctions({ file, s }: { file: DiffFile; s: typeof STRINGS.en }) {
+  if (!file.functions || !file.hunks.length) return null;
+  if (file.unread) {
+    const { reason, side, line } = file.unread;
+    const where = [side && s.sides[side], line && `L${line}`].filter(Boolean).join(', ');
+    return (
+      <p style={{ ...noteS, ...metaS, color: 'var(--ink-2)', margin: '0 0 6px' }}>
+        {s.unreadBecause} {s.unread[reason] || s.unreadOther}
+        {where && ` (${where})`}.
+      </p>
+    );
+  }
+  return (
+    <div style={{ marginBottom: 6 }}>
+      {file.functions.length > 0 ? (
+        <>
+          <div style={metaS}>{s.functionsHeading}</div>
+          <ul aria-label={`${s.functionsHeading} ${file.path}`} style={listS}>
+            {file.functions.map((item, index) => (
+              <li key={`${item.qualname}-${index}`}>
+                <code style={mono}>{item.qualname}</code> · {s.kinds[item.kind]} ·{' '}
+                <span style={{ color: STATUS_COLOR[item.status] }}>{s.statuses[item.status]}</span> · L
+                {item.new_line ?? item.old_line}
+                {item.new_line === null && ` (${s.sides.old})`}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <div style={{ ...metaS, color: 'var(--ink-2)' }}>{s.noFunctions}</div>
+      )}
+      {file.outside_changed && <div style={{ ...metaS, color: 'var(--ink-2)' }}>{s.outsideChanged}</div>}
+    </div>
+  );
+}
+
+function CallsBetweenChanged({ diff, s }: { diff: DiffResponse; s: typeof STRINGS.en }) {
+  if (!diff.data_flow || !diff.files.some((file) => file.functions?.length)) return null;
+  return (
+    <div
+      role="region"
+      aria-label={s.flowHeading}
+      style={{ border: '1px solid var(--panel-line)', borderRadius: 6, padding: 8, marginBottom: 10 }}
+    >
+      <div style={{ ...metaS, fontWeight: 600 }}>{s.flowHeading}</div>
+      {diff.data_flow.length === 0 ? (
+        <div style={metaS}>{s.noFlow}</div>
+      ) : (
+        <ul style={listS}>
+          {diff.data_flow.map((link) => (
+            <li key={JSON.stringify([link.from, link.to])}>
+              <code style={mono}>{link.from.qualname}</code> <span role="img" aria-label={s.calls}>→</span>{' '}
+              <code style={mono}>{link.to.qualname}</code> ·{' '}
+              <span style={{ color: STATUS_COLOR[link.status] }}>{s.statuses[link.status]}</span>
+              {link.to.file !== link.from.file && ` · ${link.from.file} → ${link.to.file}`}
+              {link.calls.map((call, index) => (
+                <div key={index} style={{ color: 'var(--ink-2)' }}>
+                  L{call.line}
+                  {link.status === 'removed' && ` (${s.sides.old})`}:{' '}
+                  {call.passes.length ? (
+                    <>
+                      {s.passes} <code style={mono}>{call.passes.join(', ')}</code>
+                    </>
+                  ) : (
+                    s.passesNothing
+                  )}
+                  {!call.result_used && ` · ${s.resultUnused}`}
+                </div>
+              ))}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div style={{ ...metaS, color: 'var(--ink-2)' }}>{s.flowNote}</div>
+    </div>
+  );
+}
+
+/** D05 — the checkout (and the review saved for it) a link names: `#checkout=…&review=…`. */
+function linkedCheckout() {
+  const hash = new URLSearchParams(window.location.hash.slice(1));
+  return { checkout: hash.get('checkout') || '', review: hash.get('review') || '' };
+}
+
 export function CodeReviewPanel() {
+  const [hash, setHash] = useState(window.location.hash);
+  useEffect(() => {
+    const onHash = () => setHash(window.location.hash);
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  return <CodeReviewBody key={hash} />;
+}
+
+function CodeReviewBody() {
+  const [linked] = useState(linkedCheckout);
+  const linkOpen = useRef(Boolean(linked.review)); // the linked review is still to be opened
   const appearance = useAppearanceContext();
   const isRo =
     (appearance?.preferences?.lang ||
       (typeof document !== 'undefined' ? document.documentElement.lang : 'en')) === 'ro';
   const s = isRo ? STRINGS.ro : STRINGS.en;
 
-  const [repoPath, setRepoPath] = useState('');
+  const [repoPath, setRepoPath] = useState(linked.checkout);
   const [baseRef, setBaseRef] = useState('HEAD');
   const [staged, setStaged] = useState(false);
   const [sessionTitle, setSessionTitle] = useState('Local code review');
   const [diff, setDiff] = useState<DiffResponse | null>(null);
   const [sessions, setSessions] = useState<ReviewSession[]>([]);
-  const [activeReviewId, setActiveReviewId] = useState('');
+  const [activeReviewId, setActiveReviewId] = useState(linked.review);
   const [commentAnchor, setCommentAnchor] = useState<{
     filePath: string;
     side: 'LEFT' | 'RIGHT';
@@ -153,7 +326,9 @@ export function CodeReviewPanel() {
   const [errorMsg, setErrorMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
 
-  const activeSession = sessions.find((item) => item.review_id === activeReviewId) || sessions[0] || null;
+  // A review belongs to the checkout it was opened on: beside another one's lines it is not shown.
+  const picked = sessions.find((item) => item.review_id === activeReviewId) || (linked.checkout ? null : sessions[0]) || null;
+  const activeSession = picked && (!diff || diff.repo_path === picked.repo_path) ? picked : null;
 
   const loadSessions = async () => {
     try {
@@ -162,35 +337,55 @@ export function CodeReviewPanel() {
       });
       const list = res.sessions || [];
       setSessions(list);
-      if (!activeReviewId && list.length > 0) {
+      if (linkOpen.current) {
+        linkOpen.current = false;
+        const named = list.find((item) => item.review_id === linked.review);
+        await (named ? openReview(named) : loadDiff());
+      } else if (!activeReviewId && !linked.checkout && list.length > 0) {
         setActiveReviewId(list[0].review_id);
         if (list[0].last_pr_draft) setPrDraft(list[0].last_pr_draft);
       }
     } catch {
       /* initial load degrades gracefully when no sessions exist */
+      if (linkOpen.current) {
+        linkOpen.current = false;
+        await loadDiff();
+      }
     }
   };
 
-  const loadDiff = async () => {
+  const loadDiff = async (of = { repoPath, baseRef, staged }) => {
     setBusy(true);
     setErrorMsg('');
     try {
       const qs = new URLSearchParams();
-      if (repoPath.trim()) qs.set('repo_path', repoPath.trim());
-      qs.set('base_ref', baseRef.trim() || 'HEAD');
-      if (staged) qs.set('staged', 'true');
+      if (of.repoPath.trim()) qs.set('repo_path', of.repoPath.trim());
+      qs.set('base_ref', of.baseRef.trim() || 'HEAD');
+      if (of.staged) qs.set('staged', 'true');
       const res = await apiGet<DiffResponse>(`/api/code-review/diff?${qs.toString()}`, { admin: true });
       setDiff(res);
     } catch (err: any) {
+      setDiff(null); // never another checkout's lines under this one's name
       setErrorMsg(refusalReason(err) || String(err?.message || 'diff failed'));
     } finally {
       setBusy(false);
     }
   };
 
+  /** Show a saved review on the checkout, base and staging it was opened with. */
+  const openReview = async (review: ReviewSession) => {
+    setActiveReviewId(review.review_id);
+    setPrDraft(review.last_pr_draft);
+    setCommentAnchor(null);
+    setRepoPath(review.repo_path);
+    setBaseRef(review.base_ref);
+    setStaged(review.staged);
+    await loadDiff({ repoPath: review.repo_path, baseRef: review.base_ref, staged: review.staged });
+  };
+
   useEffect(() => {
     void loadSessions();
-    void loadDiff();
+    if (!linkOpen.current) void loadDiff();
   }, []);
 
   const startSession = async () => {
@@ -355,11 +550,9 @@ export function CodeReviewPanel() {
                 key={sess.review_id}
                 type="button"
                 className="tool-btn"
+                title={`${sess.branch} · ${sess.repo_path}`}
                 aria-pressed={activeSession?.review_id === sess.review_id}
-                onClick={() => {
-                  setActiveReviewId(sess.review_id);
-                  setPrDraft(sess.last_pr_draft);
-                }}
+                onClick={() => void openReview(sess)}
               >
                 {sess.title} ({sess.comments.length})
               </button>
@@ -368,9 +561,17 @@ export function CodeReviewPanel() {
         </div>
       )}
 
+      {diff && (
+        <p data-testid="reviewed-checkout" style={{ ...mono, fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere', margin: '0 0 8px' }}>
+          {diff.branch} · {diff.repo_path} · {diff.head_sha.slice(0, 12)}
+        </p>
+      )}
+
       {diff && diff.files.length === 0 && (
         <p style={{ ...noteS, color: 'var(--ink-2)' }}>{s.noDiffFiles}</p>
       )}
+
+      {diff && <CallsBetweenChanged diff={diff} s={s} />}
 
       {diff &&
         diff.files.map((file) => (
@@ -386,6 +587,7 @@ export function CodeReviewPanel() {
             <div style={{ ...mono, fontSize: 'var(--n-fs-meta)', marginBottom: 6 }}>
               <strong>{file.path}</strong> · {file.status} · +{file.additions} / -{file.deletions}
             </div>
+            <ChangedFunctions file={file} s={s} />
             {file.hunks.map((hunk, hIdx) => (
               <div key={`${file.path}-h-${hIdx}`} style={{ marginBottom: 6 }}>
                 <div style={{ ...mono, fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)' }}>

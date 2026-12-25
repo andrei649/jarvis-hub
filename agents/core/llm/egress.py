@@ -34,11 +34,20 @@ legitimate cloud call into a fabricated plugin violation.
 
 from __future__ import annotations
 
+import logging
+
 import httpx
 
 from agents.core.observability.egress_monitor import EGRESS_MONITOR, request_port
+from agents.core.outbound import client_options, sync_client_options
 
+from . import cloud_ledger
 from .host_protocol import HostProtocolRefused, protocol_refusal
+from .local_keys import KEYS as LOCAL_KEYS
+from .local_keys import authorize, authorize_sync
+from .wire_witness import show_wire_request
+
+logger = logging.getLogger("jarvis.llm.egress")
 
 _ADMITTED_REQUEST = object()
 _CUSTOM_REQUEST = object()
@@ -80,7 +89,38 @@ def _record(backend: str, request: httpx.Request, *, allowed: bool, reason: str 
             **({"task": task} if task else {}),
         )
     except Exception:
-        pass
+        logger.debug("a model request was not listed (backend=%s)", backend, exc_info=True)
+
+
+def _refuse_ended_key(backend: str, request: httpx.Request) -> None:
+    """H254 — stop a request that carries a key its external secret source has ended. A
+    backend holds the key it was built with, so a rotation or a revocation is enforced
+    here, not only at the next detect(). The key of a model request is in its address or a
+    header; the body is the conversation, and is not searched."""
+    from agents.core.security.secret_sources.leases import WithdrawnCredential, refuse_withdrawn
+
+    try:
+        refuse_withdrawn(request.url, request.headers.items())
+    except WithdrawnCredential as exc:
+        _record(backend, request, allowed=False, reason=str(exc))
+        raise
+
+
+def _over_limit(backend: str, request: httpx.Request, exc: Exception) -> Exception:
+    """H370 — the request does not fit in what is left of the daily limit, so it stays here."""
+    from agents.core.turn_notices import record_turn_notice
+
+    from .data_handling import DailyLimitRefused, remember_refusal
+
+    refused = DailyLimitRefused(str(exc))
+    _record(backend, request, allowed=False, reason="daily cloud limit")
+    record_turn_notice("daily_cloud_spend", str(exc))
+    remember_refusal(refused)
+    return refused
+
+
+async def _answered(response: httpx.Response) -> None:
+    cloud_ledger.answered(response)
 
 
 def _recorder(backend: str, protocol_backend: str | None = None, client_ref=None):
@@ -101,28 +141,36 @@ def _recorder(backend: str, protocol_backend: str | None = None, client_ref=None
         except Exception:
             _record(backend, request, allowed=False, reason="routed data-handling gate refused")
             raise
+        _refuse_ended_key(backend, request)
         reason = protocol_refusal(protocol_backend or backend, request.url)
         if reason:
             _record(backend, request, allowed=False, reason=reason)
             raise HostProtocolRefused(reason)
+        marked = is_admitted_request(request) or is_custom_request(request)
+        try:
+            await cloud_ledger.admit(request, backend, trace=not marked)
+        except cloud_ledger.OverLimit as exc:
+            raise _over_limit(backend, request, exc) from None
         # Admitted sends account at their leased transport. Ambiguous failures
         # after transport entry count as possible egress; this hook still
         # enforces data and host protocol before transport entry.
-        if not is_admitted_request(request) and not is_custom_request(request):
+        if not marked:
             _record(backend, request, allowed=True)
             from agents.core.turn_usage import record_dispatch
+            show_wire_request(request)
             record_dispatch(backend, request)
 
     _hook._nerva_egress_recorder = True
     return _hook
 
 
-def llm_async_client(backend: str, **kwargs) -> httpx.AsyncClient:
+def llm_async_client(backend: str, *, own_pool: bool = False, **kwargs) -> httpx.AsyncClient:
     """An ``httpx.AsyncClient`` whose requests land in the egress ledger.
 
     All other kwargs (``base_url``, ``timeout``, …) pass straight through, so callers
     keep the timeouts they already tuned. The ledger hook is appended last, so it sees
-    the request exactly as it is about to be dispatched.
+    the request exactly as it is about to be dispatched. *own_pool* is for an adapter that
+    reports each key's outcome to its key pool itself.
     """
     from .quota import request_hook, response_hook
 
@@ -130,16 +178,17 @@ def llm_async_client(backend: str, **kwargs) -> httpx.AsyncClient:
     client_ref = [None]
     # H373: the shared 429 guard refuses first (a refused request never left, so it is not
     # an egress row); every cloud response's quota headers are then recorded.
-    event_hooks["request"] = [*event_hooks.get("request", []), request_hook(backend), _recorder(backend, client_ref=client_ref)]
-    event_hooks["response"] = [*event_hooks.get("response", []), response_hook(backend)]
-    # H504: every model client verifies against the one trust anchor (JARVIS_CA_BUNDLE
-    # included). An explicit SSLContext also means httpx never reads SSL_CERT_FILE on its
-    # own, so a client that keeps trust_env for the owner's proxy cannot fail on an
-    # unnamed file. A test's own transport, or a caller's own verify, is left alone.
-    if "verify" not in kwargs and kwargs.get("transport") is None:
-        from agents.core.tls_trust import verify_for
-
-        kwargs["verify"] = verify_for(backend, kwargs.get("base_url"))
+    keyed = [authorize] if backend in LOCAL_KEYS else []        # H382: before every check, so they see it
+    event_hooks["request"] = [*keyed, *event_hooks.get("request", []), request_hook(backend),
+                              _recorder(backend, client_ref=client_ref)]
+    event_hooks["response"] = [*event_hooks.get("response", []), _answered,
+                               response_hook(backend, own_pool=own_pool)]
+    # H504, H281: every model client verifies against the one trust anchor and takes the
+    # owner's way out. httpx reads neither a proxy nor SSL_CERT_FILE on its own: with
+    # HTTP_PROXY set and no NO_PROXY it would send the local model's prompts to the proxy.
+    # A test's own transport, or a caller's own verify, is left alone.
+    if kwargs.get("transport") is None:
+        _owners_way(backend, kwargs, client_options)
     client = httpx.AsyncClient(event_hooks=event_hooks, **kwargs)
     client_ref[0] = client
     return client
@@ -150,15 +199,22 @@ def llm_sync_request_hook(backend):
     def hook(request):
         from .data_handling import check_physical_request_sync
 
+        if backend in LOCAL_KEYS:
+            authorize_sync(request)             # H382
         try:
             check_physical_request_sync(request)
         except Exception:
             _record(backend, request, allowed=False, reason="routed data-handling gate refused")
             raise
+        _refuse_ended_key(backend, request)
         reason = protocol_refusal(backend, request.url)
         if reason:
             _record(backend, request, allowed=False, reason=reason)
             raise HostProtocolRefused(reason)
+        try:
+            cloud_ledger.admit_sync(request, backend)
+        except cloud_ledger.OverLimit as exc:
+            raise _over_limit(backend, request, exc) from None
         _record(backend, request, allowed=True)
         from agents.core.turn_usage import record_dispatch
         record_dispatch(backend, request)
@@ -170,8 +226,25 @@ def llm_sync_client(backend, **kwargs):
     """Owned synchronous model client with the same trust anchor and egress ledger."""
     hooks = dict(kwargs.pop("event_hooks", None) or {})
     hooks["request"] = [*hooks.get("request", []), llm_sync_request_hook(backend)]
-    if "verify" not in kwargs and kwargs.get("transport") is None:
-        from agents.core.tls_trust import verify_for
-
-        kwargs["verify"] = verify_for(backend, kwargs.get("base_url"))
+    if kwargs.get("transport") is None:
+        _owners_way(backend, kwargs, sync_client_options)
     return httpx.Client(event_hooks=hooks, **kwargs)
+
+
+def _owners_way(backend, kwargs, options) -> None:
+    from agents.core.tls_trust import verify_for
+
+    base_url = kwargs.get("base_url")
+    trust = kwargs.pop("verify") if "verify" in kwargs else verify_for(backend, base_url)
+    kwargs.update(options(verify=trust, base_url=base_url, public=not base_url or _its_own_address(backend, base_url)))
+
+
+def _its_own_address(backend: str, base_url: object) -> bool:
+    """The address of this provider that Nerva ships, not one the owner wrote."""
+    from .providers import get_profile
+
+    try:
+        shipped = get_profile(backend).default_base_url or ""
+    except KeyError:
+        return False
+    return str(base_url).rstrip("/") == shipped.rstrip("/") != ""

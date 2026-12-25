@@ -36,11 +36,11 @@ async def test_actual_adapter_missing_ack_is_unknown_and_key_blocks_replay(ack_s
     manager = ChannelManager()
     manager.register(channel)
     try:
-        assert await manager.send('telegram', 'delivery probe', chat_id=42, plain=plain,
-                                  voice=False, delivery_key='ack:composed') is False
+        assert bool(await manager.send('telegram', 'delivery probe', chat_id=42, plain=plain,
+                                  voice=False, delivery_key='ack:composed')) is False
         assert ack_store.recent(1)[0]['state'] == 'unknown'
-        assert await manager.send('telegram', 'delivery probe', chat_id=42, plain=plain,
-                                  voice=False, delivery_key='ack:composed') is False
+        assert bool(await manager.send('telegram', 'delivery probe', chat_id=42, plain=plain,
+                                  voice=False, delivery_key='ack:composed')) is False
         assert calls == ['sendMessage']
     finally:
         await channel.client.aclose()
@@ -62,11 +62,11 @@ async def test_later_unconfirmed_chunk_is_partial_and_never_replayed(ack_store):
     manager.register(channel)
     try:
         text = 'word ' * 2500
-        assert await manager.send('telegram', text, chat_id=42, plain=True,
-                                  voice=False, delivery_key='ack:partial') is False
+        assert bool(await manager.send('telegram', text, chat_id=42, plain=True,
+                                  voice=False, delivery_key='ack:partial')) is False
         assert ack_store.recent(1)[0]['state'] == 'partial'
-        assert await manager.send('telegram', text, chat_id=42, plain=True,
-                                  voice=False, delivery_key='ack:partial') is False
+        assert bool(await manager.send('telegram', text, chat_id=42, plain=True,
+                                  voice=False, delivery_key='ack:partial')) is False
         assert calls == ['sendMessage', 'sendMessage']
     finally:
         await channel.client.aclose()

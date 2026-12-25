@@ -65,7 +65,7 @@ def test_corrupt_derived_index_does_not_block_new_backup(root, quick):
     (root / "session_index.forget.notes").write_text("owner data", encoding="utf-8")
     (root / "nested").mkdir()
     _db(root / "nested" / session_index.INDEX_NAME)
-    archive = backup.create_backup(str(root), quick=quick)
+    archive = backup.create_backup(str(root), quick=quick, encrypt=False)
     with tarfile.open(archive["archive"], "r:gz") as tar:
         names = tar.getnames()
     assert session_index.INDEX_NAME not in names
@@ -78,7 +78,7 @@ def test_corrupt_derived_index_does_not_block_new_backup(root, quick):
 
 
 def test_restore_disposes_live_index_and_pending_state(root, tmp_path):
-    archive = backup.create_backup(str(root))
+    archive = backup.create_backup(str(root), encrypt=False)
     index = root / session_index.INDEX_NAME
     index.write_bytes(b"not a database" * 100)
     (root / (session_index.INDEX_NAME + "-wal")).write_bytes(b"stale")
@@ -103,7 +103,7 @@ def test_valid_older_archive_discards_its_index_on_fresh_and_in_place_restore(ro
     finally:
         conn.close()
     index = root / session_index.INDEX_NAME
-    archive = backup.create_backup(str(root))
+    archive = backup.create_backup(str(root), encrypt=False)
     older = _legacy_archive(archive["archive"], index.read_bytes(), tmp_path / "older.tar.gz")
     assert backup.verify_backup(str(older))["ok"] is True
     fresh = tmp_path / "fresh"
@@ -115,7 +115,7 @@ def test_valid_older_archive_discards_its_index_on_fresh_and_in_place_restore(ro
 
 @pytest.mark.parametrize("name", [session_index.INDEX_NAME, "SESSION_INDEX.db"])
 def test_corrupt_index_in_older_archive_still_fails_verification(root, tmp_path, name):
-    archive = backup.create_backup(str(root))
+    archive = backup.create_backup(str(root), encrypt=False)
     older = _legacy_archive(archive["archive"], b"not a database" * 100,
                             tmp_path / "older-corrupt.tar.gz", name)
     report = backup.verify_backup(str(older))
@@ -126,7 +126,7 @@ def test_corrupt_index_in_older_archive_still_fails_verification(root, tmp_path,
 
 
 def test_older_archive_supplied_scratch_database_is_still_checked(root, tmp_path):
-    archive = backup.create_backup(str(root))
+    archive = backup.create_backup(str(root), encrypt=False)
     older = _legacy_archive(archive["archive"], b"not a database" * 100,
                             tmp_path / "older-scratch.tar.gz", ".chat-index-old/partial.db")
     assert backup.verify_backup(str(older))["ok"] is False
@@ -148,7 +148,7 @@ def test_root_rebuild_workspace_is_omitted_but_nested_names_are_kept(root):
     nested = root / "nested" / ".chat-index-keep"
     nested.mkdir(parents=True)
     (nested / "note.txt").write_text("owner data", encoding="utf-8")
-    archive = backup.create_backup(str(root))
+    archive = backup.create_backup(str(root), encrypt=False)
     with tarfile.open(archive["archive"], "r:gz") as tar:
         names = tar.getnames()
     assert not any(name.startswith(".chat-index-deadbeef/") for name in names)
@@ -171,7 +171,7 @@ def test_refused_restore_keeps_the_live_index(root, tmp_path):
 
 def test_exact_root_cache_names_only(root, tmp_path):
     if os.name == "nt":
-        archive = backup.create_backup(str(root))
+        archive = backup.create_backup(str(root), encrypt=False)
         older = _legacy_archive(archive["archive"], b"not a database" * 100,
                                 tmp_path / "uppercase.tar.gz", "SESSION_INDEX.DB")
         assert backup.verify_backup(str(older))["ok"] is False

@@ -111,6 +111,12 @@ def get(session_id: object) -> AcpSession | None:
         return _SESSIONS.get(session_id)
 
 
+def open_folders() -> list[Path]:
+    """The folders editors are working in now (D23: a worktree one of them holds is kept)."""
+    with _LOCK:
+        return [record.cwd for record in _SESSIONS.values()]
+
+
 def count() -> int:
     with _LOCK:
         return len(_SESSIONS)

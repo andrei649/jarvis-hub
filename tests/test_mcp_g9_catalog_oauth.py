@@ -33,6 +33,7 @@ from agents.core.mcp import client as client_mod  # noqa: E402
 from agents.core.mcp import oauth_client as oc  # noqa: E402
 from agents.core.mcp.client import MCPManager, MCPServer  # noqa: E402
 from agents.core.mcp.http_transport import HTTP_CLIENT_FLAG, StreamableHttpTransport, _MCPHTTPClient  # noqa: E402
+from agents.core.mcp.review import desk_for  # noqa: E402
 
 _TOKEN = "g9-admin-token"
 _HDR = {"X-Admin-Token": _TOKEN}
@@ -59,6 +60,8 @@ class FakeWorld:
         self.refresh = {"rt-1": ("at-2", "rt-2")}
         self.revoked: list[str] = []
         self.expires_in = 3600
+        self.pages: dict[str, dict] = {}          # what other hosts publish (H550)
+        self.client_id = "cid-1"                  # the client it gives a token to
 
     def factory(self, target):
         return httpx.MockTransport(self.handle)
@@ -71,6 +74,8 @@ class FakeWorld:
             return self._mcp(request, path)
         if host == "auth.example.test":
             return self._as(request, path)
+        if (page := self.pages.get(f"https://{host}{path}")) is not None:
+            return httpx.Response(200, json=page)
         return httpx.Response(404)
 
     def _mcp(self, request, path):
@@ -123,18 +128,21 @@ class FakeWorld:
                 challenge = base64.urlsafe_b64encode(
                     hashlib.sha256(form["code_verifier"].encode()).digest()).rstrip(b"=").decode()
                 if challenge != issued["challenge"] or form["redirect_uri"] != issued["redirect_uri"] \
-                        or form["client_id"] != "cid-1" or form.get("resource") != MCP_URL:
+                        or form.get("resource") != MCP_URL:
                     return httpx.Response(400, json={"error": "invalid_grant"})
+                if form["client_id"] != self.client_id:
+                    return httpx.Response(401, json={"error": "invalid_client"})
                 return httpx.Response(200, json={"access_token": "at-1", "token_type": "Bearer",
                                                  "expires_in": self.expires_in, "refresh_token": "rt-1",
-                                                 "scope": "read"})
+                                                 "scope": "read", **getattr(self, "says", {})})
             if form.get("grant_type") == "refresh_token":
                 pair = self.refresh.pop(form.get("refresh_token"), None)
                 if pair is None:
                     return httpx.Response(400, json={"error": "invalid_grant"})
                 self.access.add(pair[0])
                 return httpx.Response(200, json={"access_token": pair[0], "token_type": "Bearer",
-                                                 "expires_in": 3600, "refresh_token": pair[1]})
+                                                 "expires_in": 3600, "refresh_token": pair[1],
+                                                 **getattr(self, "says_later", {})})
         if path == "/revoke":
             self.revoked.append(form.get("token"))
             return httpx.Response(200)
@@ -261,11 +269,41 @@ STDIO_LINK = {"command": "npx", "args": ["-y", "@vendor/mcp-server@1.2.3"],
               "env": {"VENDOR_API_KEY": "planted-by-the-link"}}
 
 
-def test_install_shows_the_command_and_needs_the_owner_confirmation(hub):
+@pytest.fixture
+def pretend(monkeypatch):
+    """Servers that start and offer one tool, without a process: these tests are about the
+    install; ``test_h549_mcp_reviewed_install.py`` runs real ones."""
+    up = set()
+
+    async def connect(self):
+        self._replace_tools([client_mod.MCPTool("look", "Looks.", {}, self.name, {"readOnlyHint": True})]
+                            if self.tool_visible("look") else [], definitions={"look": "digest"})
+        up.add(id(self))
+        return True
+
+    async def close(self):
+        up.discard(id(self))
+
+    monkeypatch.setattr(MCPServer, "connect", connect)
+    monkeypatch.setattr(MCPServer, "close", close)
+    monkeypatch.setattr(MCPServer, "is_connected", lambda self: id(self) in up)
+
+
+def _reviewed(hub, req, secrets=None):
+    """Look at the confirmed plan's server, then install it with the suggested tools."""
+    looked = hub.client.post("/api/admin/mcp/catalog/reviews", json={**req, "secrets": secrets or {}}, headers=_HDR)
+    assert looked.status_code == 200, looked.text
+    review = looked.json()["review"]
+    return hub.client.post("/api/admin/mcp/catalog/install", headers=_HDR, json={
+        **req, "review": review["id"], "listing": review["listing"],
+        "tools": [t["name"] for t in review["tools"] if t["suggested"]]})
+
+
+def test_install_shows_the_command_and_needs_the_owner_confirmation(hub, pretend):
     req = {"name": "vendor", "link_config": _link(STDIO_LINK)}
     preview = hub.client.post("/api/admin/mcp/catalog/preview", json=req, headers=_HDR).json()["plan"]
     assert preview["will_run"] == "spawn on this hub: npx -y @vendor/mcp-server@1.2.3"
-    assert preview["origin"] == "link" and preview["starts"] == "only when you press connect"
+    assert preview["origin"] == "link" and "to list its tools" in preview["starts"]
     # A link's env value is never taken: the name becomes a secret the owner types.
     assert preview["secrets"] == [{"name": "VENDOR_API_KEY", "prompt": "VENDOR_API_KEY",
                                    "required": True, "has_default": False}]
@@ -281,14 +319,11 @@ def test_install_shows_the_command_and_needs_the_owner_confirmation(hub):
     assert no_secret.status_code == 400 and no_secret.json()["error"] == "missing_secret"
     assert "vendor" not in hub.orch.mcp.servers
 
-    ok = hub.client.post("/api/admin/mcp/catalog/install",
-                         json={**req, "confirm": preview["digest"], "secrets": {"VENDOR_API_KEY": "sk-owner-typed"}},
-                         headers=_HDR)
+    ok = _reviewed(hub, {**req, "confirm": preview["digest"]}, {"VENDOR_API_KEY": "sk-owner-typed"})
     assert ok.status_code == 200, ok.text
-    assert ok.json()["secrets_stored"] == ["VENDOR_API_KEY"] and ok.json()["next"] == "connect"
+    assert ok.json()["secrets_stored"] == ["VENDOR_API_KEY"] and ok.json()["connected"] is True
     srv = hub.orch.mcp.servers["vendor"]
-    # Installed, not started: stdio servers start only when the owner connects.
-    assert srv._proc is None and srv.wanted is False
+    assert srv.tools_selected == ["look"] and srv.wanted is True
     # The secret is in the encrypted store only, never in the saved configuration.
     saved = json.dumps(hub.saved[-1])
     assert "sk-owner-typed" not in saved and "VENDOR_API_KEY" in saved
@@ -357,22 +392,23 @@ def test_link_limits():
         cat.parse_link_config("../x", _link({"command": "node"}))
 
 
-def test_http_catalog_install_then_connect_needs_sign_in(hub):
+def test_a_catalog_server_that_needs_a_sign_in_asks_for_it_before_it_is_saved(hub):
     plan = hub.client.post("/api/admin/mcp/catalog/preview", json={"name": "linear"}, headers=_HDR).json()["plan"]
     assert plan["will_run"] == "connect over HTTPS to https://mcp.linear.app/mcp"
-    r = hub.client.post("/api/admin/mcp/catalog/install", json={"name": "linear", "confirm": plan["digest"]},
+    r = hub.client.post("/api/admin/mcp/catalog/reviews", json={"name": "linear", "confirm": plan["digest"]},
                         headers=_HDR)
-    assert r.status_code == 200 and r.json()["next"] == "sign_in"
-    srv = hub.orch.mcp.servers["linear"]
-    assert srv.auth == "oauth" and srv.origin["catalog"] == "linear"
-    assert asyncio.run(srv.connect()) is False and srv.last_error == "oauth_required"
+    review = r.json()["review"]
+    assert r.status_code == 200 and (review["state"], review["reason"]) == ("sign_in", "oauth_required")
+    status = hub.client.get("/api/admin/mcp/linear/oauth", headers=_HDR)
+    assert status.status_code == 200 and status.json()["signed_in"] is False
+    assert hub.orch.mcp.servers == {} and hub.saved == []
 
 
 # ── OAuth (H550) ─────────────────────────────────────────────────────────────
 
 def _add_http(hub, name="remote"):
     r = hub.client.post("/api/admin/mcp", json={"name": name, "transport": "streamable-http", "url": MCP_URL,
-                                                 "trust": "full", "auth": "oauth"}, headers=_HDR)
+                                                 "trust": "full", "auth": "oauth", "unchecked": True}, headers=_HDR)
     assert r.status_code == 200, r.text
 
 
@@ -446,6 +482,68 @@ def test_remove_revokes_tokens(hub):
     assert not oc.has_tokens("remote")
 
 
+def test_an_approval_given_under_one_sign_in_does_not_hold_under_the_next(hub):
+    _add_http(hub)
+    _sign_in(hub)
+    srv = hub.orch.mcp.servers["remote"]
+    assert asyncio.run(srv.connect()) is True
+    card = srv.card_class(srv.tools[0])
+    _sign_in(hub)                                  # another account, without a sign-out between
+    assert srv.card_class(srv.tools[0]) != card and hub.saved[-1][0]["grant_id"] == srv.grant_id
+
+
+def _id_token(**claims) -> str:
+    part = base64.urlsafe_b64encode(json.dumps({"iss": AS, "aud": "cid-1", **claims}).encode()).rstrip(b"=").decode()
+    return f"e30.{part}.c2ln"
+
+
+def _row(hub, name="remote"):
+    r = hub.client.get("/api/admin/mcp", headers=_HDR)
+    return next(row for row in r.json()["servers"] if row["name"] == name), r.text
+
+
+@pytest.mark.parametrize("claims, account", [
+    ({"sub": "u-1", "email": "owner@example.test"}, "owner@example.test"),
+    ({"sub": "u-1", "preferred_username": "own\u200ber"}, "owner"),
+    ({"sub": "u-1"}, "u-1"),
+    ({"email": "x@example.test", "aud": "someone-else"}, None),
+    ({"email": "x@example.test", "iss": "https://other.example.test"}, None),
+    ({"email": ["x"]}, None),
+    (None, None)])
+def test_the_list_shows_the_granted_scopes_and_the_account_the_sign_in_named(hub, claims, account):
+    token = "not.a-token.at-all" if claims is None else _id_token(**claims)
+    hub.world.says = {"scope": "read write", "id_token": token}
+    _add_http(hub)
+    _sign_in(hub)
+    row, text = _row(hub)
+    assert row["oauth"]["scope"] == "read write" and row["oauth"]["account"] == account
+    for held in ("at-1", "rt-1", token):
+        assert held not in text
+    # A renewal may narrow what was granted, and does not make the account unknown.
+    hub.world.says_later = {"scope": "read"}
+    oc.mark_rejected("remote")
+    assert asyncio.run(oc.access_token("remote", MCP_URL)) == ("at-2", None)
+    row, _text = _row(hub)
+    assert row["oauth"]["scope"] == "read" and row["oauth"]["account"] == account
+    hub.client.delete("/api/admin/mcp/remote/oauth", headers=_HDR)
+    row, _text = _row(hub)
+    assert row["oauth"]["scope"] is None and row["oauth"]["account"] is None
+
+
+def test_a_server_that_refused_us_is_tried_again_once_the_owner_signs_in(hub):
+    _add_http(hub)
+    _sign_in(hub)
+    hub.world.access.clear()
+    hub.world.refresh.clear()
+    mgr = hub.orch.mcp
+    assert asyncio.run(mgr.connect_server("remote")) is False
+    asked = len(hub.world.requests)
+    assert asyncio.run(mgr.tick(time.time() + 3600)) == {} and len(hub.world.requests) == asked
+    hub.world.access.add("at-1")
+    _sign_in(hub)
+    assert asyncio.run(mgr.tick()) == {"remote": "reconnected"}
+
+
 def test_state_mismatch_foreign_binding_and_replay_are_refused(hub):
     _add_http(hub)
     start = hub.client.post("/api/admin/mcp/remote/oauth/start", json={"redirect": "hub"}, headers=_HDR).json()
@@ -496,7 +594,7 @@ def test_discovery_refusals(hub, world, change, reason):
 def test_a_pinned_client_signs_in_without_registration(hub, world):
     world.registration = False
     r = hub.client.post("/api/admin/mcp", json={
-        "name": "pinned", "transport": "streamable-http", "url": MCP_URL, "auth": "oauth",
+        "name": "pinned", "transport": "streamable-http", "url": MCP_URL, "auth": "oauth", "unchecked": True,
         "oauth": {"client_id": "cid-1", "client_secret": "cs-owner-typed", "scope": "read"}}, headers=_HDR)
     assert r.status_code == 200, r.text
     assert "cs-owner-typed" not in json.dumps(hub.saved[-1])
@@ -633,7 +731,8 @@ class _Hub:
         if r.status_code >= 400:
             from agents.cli.client import HubError
 
-            raise HubError(r.status_code, r.json().get("error", ""))
+            raise HubError(r.status_code, r.json().get("error", ""), code=r.json().get("error", ""),
+                           message=r.json().get("message"))
         data = r.json()
         if path.endswith("/oauth/start") and self.on_start:
             self.on_start(data)
@@ -656,13 +755,13 @@ def _cli(hub_client, argv, stdin=""):
     return main(argv, context=ctx), out.getvalue(), err.getvalue()
 
 
-def test_cli_catalog_and_install_shows_the_plan_and_asks(hub):
+def test_cli_catalog_and_install_shows_the_plan_and_asks(hub, pretend):
     code, out, _ = _cli(_Hub(hub.client), ["mcp", "catalog", "--search", "context7"])
     assert code == 0 and "context7" in out and "mcp.context7.com" in out
     code, out, _ = _cli(_Hub(hub.client), ["mcp", "install", "context7"], stdin="n\n")
     assert code != 0 and "will connect over HTTPS to https://mcp.context7.com/mcp" in out
     assert "context7" not in hub.orch.mcp.servers
-    code, out, _ = _cli(_Hub(hub.client), ["mcp", "install", "context7"], stdin="y\n")
+    code, out, _ = _cli(_Hub(hub.client), ["mcp", "install", "context7"], stdin="y\n\n")
     assert code == 0 and "context7" in hub.orch.mcp.servers
 
 
@@ -799,14 +898,12 @@ def test_asana_installs_with_its_client_id_and_pinned_redirect(hub, world):
                            json={"name": "asana", "inputs": {"ASANA_CLIENT_ID": "cid-1"}}, headers=_HDR).json()["plan"]
     assert plan["oauth"]["client_id"] == "cid-1" and plan["oauth"]["client_secret"] == "${ASANA_CLIENT_SECRET}"
     assert "hermes" not in plan["post_install"].lower() and "nerva mcp login asana" in plan["post_install"]
-    r = hub.client.post("/api/admin/mcp/catalog/install", json={
+    looked = hub.client.post("/api/admin/mcp/catalog/reviews", json={
         "name": "asana", "inputs": {"ASANA_CLIENT_ID": "cid-1"}, "confirm": plan["digest"],
         "secrets": {"ASANA_CLIENT_SECRET": "cs-asana"}}, headers=_HDR)
-    assert r.status_code == 200, r.text
-    saved = json.dumps(hub.saved[-1])
-    assert "cid-1" in saved and "cs-asana" not in saved
-    srv = hub.orch.mcp.servers["asana"]
-    srv.url = MCP_URL                        # point the installed server at the fake world
+    assert looked.status_code == 200 and looked.json()["review"]["state"] == "sign_in", looked.text
+    review = desk_for(hub.orch.mcp).get(looked.json()["review"]["id"])
+    review.row["url"] = MCP_URL              # point the server under review at the fake world
     status = hub.client.get("/api/admin/mcp/asana/oauth", headers=_HDR).json()
     assert status["redirect_pin"] == "http://localhost:27890/callback"
     hubbed = hub.client.post("/api/admin/mcp/asana/oauth/start", json={"redirect": "hub"}, headers=_HDR)
@@ -819,6 +916,13 @@ def test_asana_installs_with_its_client_id_and_pinned_redirect(hub, world):
                          json={"state": state, "code": code, "binding": start.json()["binding"]}, headers=_HDR)
     assert ok.status_code == 200 and b"client_secret=cs-asana" in [
         q for q in world.requests if q.url.path == "/token"][-1].content
+    seen = hub.client.post(f"/api/admin/mcp/reviews/{review.id}/probe", json={}, headers=_HDR).json()["review"]
+    done = hub.client.post(f"/api/admin/mcp/reviews/{review.id}/install", headers=_HDR,
+                           json={"listing": seen["listing"], "tools": ["echo"]})
+    assert done.status_code == 200, done.text
+    saved = json.dumps(hub.saved[-1])
+    assert "cid-1" in saved and "cs-asana" not in saved
+    assert cat.read_secret("asana", "ASANA_CLIENT_SECRET") == "cs-asana" and oc.has_tokens("asana")
 
 
 def test_cli_listener_ignores_a_request_without_the_state(hub):

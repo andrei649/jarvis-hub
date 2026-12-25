@@ -69,6 +69,7 @@ names them in ``llm.guest_tools`` (critic note 22).
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import hashlib
 import itertools
@@ -88,6 +89,8 @@ from ..code_env import DECLARATION_TTL_SECONDS
 from .batch import ACTIONS as BATCH_ACTIONS
 from .batch import MAX_OPS as BATCH_MAX_OPS
 from .frontmatter import split_frontmatter
+from .package_scan import noted, refusal_text
+from .proposals import scan_change
 from .template_vars import SETTING as TEMPLATE_VARS_SETTING
 from .template_vars import render_skill_body
 from .validate import validate_skill_md
@@ -1048,6 +1051,13 @@ def _unknown(name: str) -> dict:
     return _refuse("skill_unknown", f"no skill named {name!r} is available to you: call skills_list")
 
 
+def _project_skill(name: str) -> dict:
+    # H343 — an installed skill of the same name is hidden in this session: changing that one
+    # instead of the one the model read would be a surprise.
+    return _refuse("skill_propose_project", f"{name!r} is a skill of the project this session works in: change its "
+                                            "files in the project, and it is checked again before it loads")
+
+
 def _clean_path(raw: str) -> str | None:
     """A relative POSIX path inside the skill, normalised; None when it would leave it."""
     if "\\" in raw or "\x00" in raw or raw.startswith("/") or not raw.isprintable():
@@ -1160,6 +1170,8 @@ def read_skill(target: Any, name: Any, *, agent: str = "", session: str = "",
         shown_files.append(path)
     reply = {"ok": True, "name": skill.name, "description": description, "body": body,
              "files": shown_files}
+    if getattr(skill, "project", ""):
+        reply["source"] = "project"         # H343: of the project this session works in
     if len(shown_files) < len(listed):
         reply["files_more"] = len(listed) - len(shown_files)
     warning = taint_warning(skill, f"{description}\n{body}")
@@ -1208,6 +1220,7 @@ def declare_skill_environment(environment_registry: Any, loader: Callable[[], An
     if warning:
         environment_registry.revoke(agent=actor, principal=tag, session_id=session, skill_id=skill.name)
         return
+    from .project_skills import installed_loader, is_current
     from .visibility import SOFT_GATES
 
     target = loader()
@@ -1215,8 +1228,8 @@ def declare_skill_environment(environment_registry: Any, loader: Callable[[], An
     names = tuple(getattr(skill, "required_env", ()) or ())
 
     def current_skill():
-        return (loader() is target
-                and getattr(target, "skills", {}).get(skill.name) is skill
+        return (installed_loader(loader()) is installed_loader(target)
+                and is_current(target, skill)
                 and getattr(skill, "owner_vouched", False) is True
                 and dict(getattr(skill, "view_files", {}) or {}) == snapshot
                 and tuple(getattr(skill, "required_env", ()) or ()) == names
@@ -1246,16 +1259,47 @@ def register_skill_tools(
     turn runs on the HUD's shared default session (H315; a missing probe counts as shared):
     an inbound non-owner turn there neither records a skill load nor is pointed at one."""
     from ..security.taint import is_untrusted_source
+    from .project_skills import turn_view
+
+    def _visible():
+        """The loader as this turn reads it (H343: with its project's skills). A change to a
+        skill is made on ``loader()``, which holds the installed ones only."""
+        return turn_view(loader())
 
     # Proposals made today (one entry, keyed by the day). A proposal's approval card is
     # bound to it in the ledger (queue_card): a retry after a failed card queues one, a
     # repeat of the same text, from any origin, does not.
     spent: dict[str, int] = {}
 
-    def _spend(today: str) -> None:
-        count = spent.get(today, 0) + 1
-        spent.clear()                  # only today's count is kept
-        spent[today] = count
+    def _generate(target: Any, actor: str, description: str, steps: list[str]) -> tuple[Any, list, Any]:
+        """The new skill, and what the loader said of it: read in the thread that wrote it."""
+        try:
+            # H349: written by the model's tool inside a turn, so never auto-curated.
+            created = target.generate_skill(actor, description, steps, write_origin="assistant_tool",
+                                            procedure_agents=[actor])
+        except Exception:
+            logger.warning("skill_propose: generate_skill failed", exc_info=True)
+            created = None
+        return (created, list(getattr(target, "last_generation_problems", None) or []),
+                getattr(target, "last_generation_warnings", None))
+
+    # The calls run in worker threads, so the check of the day's limit and the count are one step.
+    counting = threading.Lock()
+    day_full = f"at most {MAX_PROPOSALS_PER_DAY} skill proposals a day: the owner has enough to review"
+
+    def _take(today: str) -> bool:
+        with counting:
+            count = spent.get(today, 0)
+            if count >= MAX_PROPOSALS_PER_DAY:
+                return False
+            spent.clear()              # only today's count is kept
+            spent[today] = count + 1
+            return True
+
+    def _give_back(today: str) -> None:
+        with counting:
+            if today in spent:
+                spent[today] -= 1
 
     def _origin() -> str:
         if origin is not None:
@@ -1271,7 +1315,7 @@ def register_skill_tools(
 
     def _skill(name: Any):
         """The skill ``skill_view`` may read for the calling agent (:func:`_gate`)."""
-        return _gate(loader(), name, _actor())
+        return _gate(_visible(), name, _actor())
 
     _warning = taint_warning
 
@@ -1289,7 +1333,7 @@ def register_skill_tools(
                                                   + (f" to {high}" if high else ""))
         from . import visibility
 
-        target = loader()
+        target = _visible()
         agent = _actor() or None
         needle = query.strip().lower()
         rows = []
@@ -1310,7 +1354,8 @@ def register_skill_tools(
                 continue
             if needle and needle not in name.lower() and needle not in description.lower():
                 continue
-            rows.append({"name": name, "description": description, "commands": commands})
+            rows.append({"name": name, "description": description, "commands": commands,
+                         **({"source": "project"} if getattr(skill, "project", "") else {})})
         page = rows[offset:offset + limit]
         following = offset + limit if offset + limit < len(rows) else None
         return {"ok": True, "skills": page, "total": len(rows), "offset": offset, "next_offset": following}
@@ -1334,7 +1379,7 @@ def register_skill_tools(
                 logger.warning("skill_view: %s could not be read; none rendered", TEMPLATE_VARS_SETTING,
                                exc_info=True)
                 variables = {}
-            reply, skill, rendered = read_skill(loader(), name, agent=_actor(),
+            reply, skill, rendered = read_skill(_visible(), name, agent=_actor(),
                                                 session=str(session_id() or ""), template_vars=variables)
             if skill is None:
                 return reply
@@ -1343,7 +1388,7 @@ def register_skill_tools(
         else:
             skill = _skill(name)
             if skill is _UNSUPPORTED:
-                return _unsupported(loader(), name)
+                return _unsupported(_visible(), name)
             files = getattr(skill, "view_files", None) or {}
             if skill is None or _SKILL_FILE not in files:
                 return _unknown(name)
@@ -1374,7 +1419,7 @@ def register_skill_tools(
         if file is None and environment_registry is not None:
             try:
                 declare_skill_environment(
-                    environment_registry, loader, skill, files, warning,
+                    environment_registry, _visible, skill, files, warning,
                     actor=_actor(), tag=principal(), session=str(session_id() or ""))
             except Exception:
                 # Invalid/unreadable declarations never make a view fail or grant env.
@@ -1387,7 +1432,7 @@ def register_skill_tools(
         # follow. The pointer gives it nothing new, so it stays a view. Best-effort, like
         # the loader's `use` hook.
         try:
-            note = getattr(loader(), "note_usage", None)
+            note = getattr(_visible(), "note_usage", None)
             if callable(note):
                 if "already_loaded" in answer:
                     note(skill.name, "view")
@@ -1458,7 +1503,13 @@ def register_skill_tools(
                 reply["notice"] = PRUNED_RELOAD_DATA_NOTICE
         return reply
 
+    # H346, H332: in a worker thread as a whole, for the package check, the skill ledger and the
+    # new folder take time the event loop does not have. A coroutine, not a plain function: the
+    # tool server gives those four threads and answers the next call ``tool_busy``.
     async def _propose(args: dict) -> dict:
+        return await asyncio.to_thread(_propose_now, args)
+
+    def _propose_now(args: dict) -> dict:
         unknown = sorted(str(k) for k in args if k not in PROPOSE_SCHEMA["properties"])
         if unknown:
             return _refuse("skill_propose_bad_args", f"skill_propose takes name, content, description, "
@@ -1506,32 +1557,28 @@ def register_skill_tools(
             return _refuse("skill_propose_unavailable", "skill proposals are not available on this hub")
         today = time.strftime("%Y-%m-%d")
         if spent.get(today, 0) >= MAX_PROPOSALS_PER_DAY:
-            return _refuse("skill_propose_limit", f"at most {MAX_PROPOSALS_PER_DAY} skill proposals a day: "
-                                                  "the owner has enough to review")
+            return _refuse("skill_propose_limit", day_full)
         actor = _actor() or "agent"
         if not patch:
-            try:
-                # H349: written by the model's tool inside a turn, so never auto-curated.
-                created = target.generate_skill(actor, description.strip(), [s.strip() for s in steps],
-                                                write_origin="assistant_tool", procedure_agents=[actor])
-            except Exception:
-                logger.warning("skill_propose: generate_skill failed", exc_info=True)
-                created = None
+            # H346: the skill ledger keeps the folder on disk and may wait for another change.
+            # Counted first, so that calls made meanwhile stop at the day's limit; one that
+            # wrote nothing gives its place back.
+            if not _take(today):
+                return _refuse("skill_propose_limit", day_full)
+            created, problems, warned = _generate(target, actor, description.strip(), [s.strip() for s in steps])
             if not created:
-                problems = list(getattr(target, "last_generation_problems", None) or [])
+                _give_back(today)
                 if problems:
                     refused = _refuse("skill_propose_invalid", "no new skill was written: its SKILL.md "
                                       "would not be valid: " + "; ".join(str(p) for p in problems))
                     refused["problems"] = [p.as_dict() for p in problems]
                     return refused
                 return _refuse("skill_propose_refused", "no new skill was written: one of that name exists, "
-                                                        "or the skill-generation contract or the action kernel "
-                                                        "refused it")
-            _spend(today)
+                                                        "the skill-generation contract or the action kernel "
+                                                        "refused it, or it could not be recorded first")
             reply = {"ok": True, "kind": "new", "skill": created, "pending": True,
                      "detail": "written to quarantine; the owner reviews it before it can run"}
             # H507 — what its code looks like, warn-only: the model reads it here.
-            warned = getattr(target, "last_generation_warnings", None)
             if isinstance(warned, list) and warned:
                 reply["code_warnings"] = warned
             return reply
@@ -1540,6 +1587,8 @@ def register_skill_tools(
         current = files.get(_SKILL_FILE) if skill is not None else None
         if not isinstance(current, bytes):
             return _unknown(name)
+        if getattr(skill, "project", ""):
+            return _project_skill(skill.name)
         if not getattr(skill, "external", True):
             # Bundled skills are product source: a change would unbundle one and, with its
             # code, stop it loading (review-H318b M-1). A new skill is the way to extend one.
@@ -1564,9 +1613,19 @@ def register_skill_tools(
                                                        + "; ".join(str(p) for p in problems))
             refused["problems"] = [p.as_dict() for p in problems]
             return refused
+        # H332 — the folder as this text would leave it: a dangerous one never gets a card.
+        scan = scan_change(Path(skill.path), content)
+        if scan["decision"] == "block":
+            refused = _refuse("skill_propose_scan_dangerous", f"the package check refuses it: {refusal_text(scan)}. "
+                              "No approval overrides this")
+            refused["scan"] = scan
+            return refused
         origin_label = f"agent:{actor}"
+        if not _take(today):
+            return _refuse("skill_propose_limit", day_full)
         record = store.propose(skill.name, current_text, content, origin=origin_label)
         if record is None:
+            _give_back(today)
             return _refuse("skill_propose_no_change", "that is the skill's current SKILL.md")
         # One pending change per skill per agent: a newer proposal supersedes the older one
         # rather than queueing beside it (review-H318 m-3).
@@ -1574,20 +1633,21 @@ def register_skill_tools(
         store.supersede_older(record, queue, origin=origin_label)
         if queue is not None:
             try:
+                found = noted(scan)
                 store.queue_card(record["id"], queue, agent=actor,
-                                 summary=f"The agent proposes a change to skill '{skill.name}'")
+                                 summary=f"The agent proposes a change to skill '{skill.name}'"
+                                         + (f" — package check: {found}" if found else ""))
             except Exception:
                 logger.warning("skill_propose: the approval card could not be queued", exc_info=True)
-        _spend(today)
         return {"ok": True, "kind": "patch", "skill": skill.name, "proposal_id": record["id"],
-                "pending": True,
+                "pending": True, "scan": {k: scan[k] for k in ("verdict", "findings", "more")},
                 "detail": "the change replaces the skill when the owner approves it in the Decision Inbox"}
 
     def _propose_batch(args: dict) -> dict:
         """H665 — an ordered batch across several skills, checked now by a dry run against
         staging copies (a failing operation teaches: failed_op, hints, file_preview) and
         recorded for the owner, who applies it whole or not at all by deciding its card."""
-        from .batch import fingerprints, run_batch
+        from .batch import blocking, fingerprints, run_batch, scan_note
 
         if set(args) != {"operations"}:
             return _refuse("skill_propose_bad_args", "a batch is {operations} alone: name, content, description "
@@ -1606,26 +1666,25 @@ def register_skill_tools(
                         and not any(isinstance(o, dict) and o.get("action") == "create" and o.get("name") == name
                                     for o in operations[:index])):
                     skill = _skill(name)
-                    if skill is None or skill is _UNSUPPORTED:
-                        refused = _unknown(name)
+                    if skill is None or skill is _UNSUPPORTED or getattr(skill, "project", ""):
+                        refused = _project_skill(name) if getattr(skill, "project", "") else _unknown(name)
                         refused["failed_op"] = {"index": index, "action": op.get("action"), "name": name}
                         return refused
                 # H330 — so does an absorbing skill it may not see (one the batch creates is new).
                 absorbed = op.get("absorbed_into") if isinstance(op, dict) else None
                 if isinstance(absorbed, str) and absorbed and absorbed not in created:
                     seen = _skill(absorbed)
-                    if seen is None or seen is _UNSUPPORTED:
-                        refused = _unknown(absorbed)
+                    if seen is None or seen is _UNSUPPORTED or getattr(seen, "project", ""):
+                        refused = _project_skill(absorbed) if getattr(seen, "project", "") else _unknown(absorbed)
                         refused["failed_op"] = {"index": index, "action": op.get("action"), "name": name}
                         return refused
         today = time.strftime("%Y-%m-%d")
         if spent.get(today, 0) >= MAX_PROPOSALS_PER_DAY:
-            return _refuse("skill_propose_limit", f"at most {MAX_PROPOSALS_PER_DAY} skill proposals a day: "
-                                                  "the owner has enough to review")
+            return _refuse("skill_propose_limit", day_full)
         expect = fingerprints(operations, target) if isinstance(operations, list) else {}
         def _may_see(name: str) -> bool:
             seen = _skill(name)
-            return seen is not None and seen is not _UNSUPPORTED
+            return seen is not None and seen is not _UNSUPPORTED and not getattr(seen, "project", "")
 
         checked = run_batch(operations, target, dry_run=True, flagger=lambda text: bool(_flags(text)),
                             may_see=_may_see, actor=f"agent:{_actor() or 'agent'}")
@@ -1666,6 +1725,8 @@ def register_skill_tools(
         for name, pin in (checked.get("fingerprints") or {}).items():
             expect.setdefault(name, pin)
         references = checked.get("references") or []
+        if not _take(today):
+            return _refuse("skill_propose_limit", day_full)
         record = store.propose(operations, expect=expect, preview=checked["skills"], origin=f"agent:{actor}",
                                references=references, bundle_pins=checked.get("bundle_pins"))
         queue = approvals()
@@ -1676,28 +1737,34 @@ def register_skill_tools(
                 # H349: the owner approves on this card, so it says which of the skills it
                 # changes the owner has pinned (a patch of a pinned skill still goes through).
                 pinned = sorted(s["name"] for s in checked["skills"] if s.get("pinned"))
-                note = f" — pinned by the owner: {', '.join(pinned)}" if pinned else ""
+                # H332: and what the package check found, first: a long list of names is cut, it is not.
+                found = scan_note(checked["skills"])
+                note = (f" — package check: {found}"[:150] if found else "") + (
+                    f" — pinned by the owner: {', '.join(pinned)}"[:150 if not found else 100] if pinned else "")
                 store.queue_card(record["id"], queue, agent=actor,
                                  summary=(f"The agent proposes a batch of {len(operations)} change(s) to "
-                                          f"skills: {names}"[:300 - min(len(note), 150)] + note[:150]))
+                                          f"skills: {names}"[:300 - len(note)] + note))
             except Exception:
                 logger.warning("skill_propose: the batch's approval card could not be queued", exc_info=True)
-        _spend(today)
         reply = {"ok": True, "kind": "batch", "batch_id": record["id"], "pending": True,
                  "skills": [{"name": s["name"], "change": s["change"],
                              **({"pinned": True} if s.get("pinned") else {}),
                              "files": [f"{f['change']} {f['file']}" for f in s["files"]],
                              **({"lint": s["lint"]} if s.get("lint") else {}),
+                             **({"scan": {k: s["scan"][k] for k in ("verdict", "findings", "more")}} if s.get("scan") else {}),
                              **({"migrated_for": s["migrated_for"]} if s.get("migrated_for") else {})}
                             for s in checked["skills"]],
                  "detail": "checked against staging copies; the owner applies it whole, or not at all, from the "
                            "Decision Inbox"}
         if references:
             reply["references"] = references
-            if any(ref.get("left") for ref in references):
+            if any(ref.get("left") or ref.get("hidden") for ref in references):
                 reply["hints"] = ["references under left still name a deleted skill: patch the skills' text in "
                                   "this batch (old_string the deleted name, new_string the absorbing one) and "
                                   "propose it again; jobs, the load set and the switches are the owner's to edit"]
+                if any(ref.get("absorbed_into") and (blocking(ref) or ref.get("hidden")) for ref in references):
+                    reply["hints"].append("a skill another one takes the place of (absorbed_into) stays active until "
+                                          "nothing names it: this batch is not applied while something does")
         return reply
 
     server.register_tool(TOOL_LIST, _list, gated=False, description=LIST_DESCRIPTION,

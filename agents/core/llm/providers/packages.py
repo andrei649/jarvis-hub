@@ -30,6 +30,7 @@ try:  # Windows must still import the inert provider catalog and kernel action m
 except ImportError:  # pragma: no cover - exercised by the import-hook portability test
     fcntl = None
 
+from agents.core.acquisition.first_key import key_lost, other_key
 from agents.core.acquisition.managed_signing import (
     ManagedSignature,
     ManagedSigningKeyStore,
@@ -210,6 +211,15 @@ def _profile_payload(profile: ProviderProfile) -> dict:
     return {item.name: _plain(getattr(profile, item.name)) for item in fields(ProviderProfile)}
 
 
+def _same_declaration(profile: ProviderProfile, signed: dict) -> bool:
+    """Whether *profile* says exactly what was signed. A field this build knows and the signed
+    declaration does not (it was signed by an earlier build) must have its default."""
+    payload = _profile_payload(profile)
+    plain = _profile_payload(ProviderProfile(profile.id, profile.display_name, profile.backend_kind))
+    return signed == {name: value for name, value in payload.items()
+                      if name in signed or value != plain[name]}
+
+
 def _fingerprint(info: os.stat_result) -> tuple[int, int, int, int, int, int]:
     return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
             info.st_mtime_ns, info.st_ctime_ns)
@@ -384,7 +394,10 @@ class ProviderPackageStore:
         self.owner_authorizer = owner_authorizer
         self.path = self.root / "registry.enc"
         self._journal_path = self.root / "revocations.enc"
-        self._cipher = SecretStore(self.root / "registry-cipher.json")
+        try:
+            self._cipher = SecretStore(self.root / "registry-cipher.json")
+        except SecretStoreError as exc:
+            raise ProviderPackageError(f"the package store cannot be opened: {exc}") from exc
         self._lock_path = self.root / "registry.lock"
 
     @contextmanager
@@ -408,6 +421,9 @@ class ProviderPackageStore:
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
+
+    def _key_lost(self) -> str | None:
+        return key_lost(self.signing, self.root)
 
     @staticmethod
     def _empty() -> dict:
@@ -540,16 +556,19 @@ class ProviderPackageStore:
             journal = sealed["manifest"]
             signature = ManagedSignature(**sealed["signature"])
             ids = journal["revoked_artifacts"]
+            foreign = not self.signing.verify(journal, signature)
             if (set(journal) != {"schema", "revoked_artifacts"} or journal["schema"] != 1
                     or type(ids) is not list or len(ids) > MAX_ARTIFACTS
                     or len(set(ids)) != len(ids)
                     or any(type(item) is not str or re.fullmatch(r"[0-9a-f]{32}", item) is None
-                           for item in ids)
-                    or not self.signing.verify(journal, signature)):
+                           for item in ids)):
                 raise ValueError("invalid signed revocation journal")
-            return journal
         except (SecretStoreError, ValueError, TypeError, KeyError, UnicodeError) as exc:
             raise ProviderPackageError("provider revocation journal failed verification") from exc
+        if foreign:
+            raise ProviderPackageError(self._key_lost() or (
+                "provider revocation journal failed verification: " + other_key(self.signing, self.root)))
+        return journal
 
     def _commit_journal(self, journal: dict) -> None:
         try:
@@ -595,7 +614,7 @@ class ProviderPackageStore:
             if not self.signing.verify(manifest, signature):
                 raise ValueError("invalid managed signature")
             profile = ProviderProfile(**manifest["profile"])
-            if _profile_payload(profile) != manifest["profile"]:
+            if not _same_declaration(profile, manifest["profile"]):
                 raise ValueError("profile changed during reconstruction")
             members = tuple(
                 (item["path"], base64.b64decode(item["data"], validate=True))
@@ -625,7 +644,8 @@ class ProviderPackageStore:
                 replacement_target=manifest["replacement_target"],
             )
         except (KeyError, TypeError, ValueError, SigningError, OverflowError) as exc:
-            raise ProviderPackageError("signed provider package failed verification") from exc
+            raise ProviderPackageError(
+                self._key_lost() or "signed provider package failed verification") from exc
 
     def stage(
         self, directory: str | Path, *, profile: ProviderProfile,
@@ -635,10 +655,8 @@ class ProviderPackageStore:
     ) -> ProviderRecord:
         if not _locks_available():
             raise ProviderPackageError("safe provider registry locking is unavailable")
-        try:
-            self.signing.active_identity()
-        except SigningError as exc:
-            raise ProviderPackageError("explicit managed signing key required") from exc
+        if self.signing.trouble() is not None:
+            raise ProviderPackageError(self._key_lost() or "explicit managed signing key required")
         if not isinstance(profile, ProviderProfile) or not isinstance(sandbox_profile, AcquisitionSandboxProfile):
             raise ProviderPackageError("host profile and pinned sandbox profile required")
         sandbox_profile = provider_sandbox_profile(sandbox_profile)
@@ -705,7 +723,7 @@ class ProviderPackageStore:
             state = self._load()
             journal = self._journal()
             if len(state["artifacts"]) >= MAX_ARTIFACTS:
-                raise ProviderPackageError("provider quarantine capacity reached")
+                raise ProviderPackageError("provider quarantine capacity reached; discard a package that is not active")
             if not self._journal_path.exists():
                 self._commit_journal(journal)
             state["artifacts"][artifact_id] = row
@@ -799,7 +817,8 @@ class ProviderPackageStore:
                 raise ProviderPackageError("provider artifact was revoked")
             active_key = self._active_key(record)
             if active_key in state["active"]:
-                raise ProviderPackageError("provider scope already promoted")
+                raise ProviderPackageError(
+                    "another package of this provider is active; revoke the provider first, then approve this one again")
             self._authorize(record, phase="promote")
             proposal["status"] = "promoted"
             state["active"][active_key] = record.artifact_id
@@ -1071,6 +1090,41 @@ class ProviderPackageStore:
             if artifact is None:
                 raise ProviderPackageError("provider artifact is unknown")
             return self._record(artifact)
+
+    def overview(self) -> list[dict]:
+        """Every stored artifact with its proposals and where it stands. An artifact whose
+        signature no longer verifies is listed as unreadable, so that it can be discarded."""
+        with self._locked():
+            state = self._load()
+            revoked = set(self._journal()["revoked_artifacts"])
+            active = set(state["active"].values())
+            rows = []
+            for artifact_id, row in state["artifacts"].items():
+                proposals = {key: value["status"] for key, value in state["proposals"].items()
+                             if value["artifact_id"] == artifact_id}
+                try:
+                    record = self._record(row)
+                except ProviderPackageError:
+                    record = None
+                waiting = [name for name in ("approved", "pending", "denied") if name in proposals.values()]
+                rows.append({"artifact_id": artifact_id, "record": record, "proposals": proposals,
+                             "state": "revoked" if artifact_id in revoked else "active" if artifact_id in active
+                             else "unreadable" if record is None else waiting[0] if waiting else "staged"})
+            return rows
+
+    def discard(self, artifact_id: str) -> None:
+        """Forget a stored artifact that is not in use, and its proposals. The journal keeps
+        a revoked artifact's name: it can never be promoted again."""
+        with self._locked():
+            state = self._load()
+            if artifact_id not in state["artifacts"]:
+                raise ProviderPackageError("provider artifact is unknown")
+            if artifact_id in state["active"].values():
+                raise ProviderPackageError("this package is active; revoke the provider first")
+            del state["artifacts"][artifact_id]
+            state["proposals"] = {key: value for key, value in state["proposals"].items()
+                                  if value["artifact_id"] != artifact_id}
+            self._commit(state)
 
     def list_active(self, *, home: str | None = None) -> tuple[ProviderRecord, ...]:
         """Return signed, owner-promoted records in the requested home scope."""

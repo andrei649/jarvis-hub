@@ -1,8 +1,85 @@
-# Session commands: /plan, /loop, /btw, /context, /compress, /verify
+# Session commands: /new, /undo, /retry, /branch, /open, /save, /plan, /loop, /btw, /context, /compress, /sethome, /channels, /verbose, /verify, /model, /reasoning, /personality
 
 These commands work in any chat that reaches Nerva: the HUD, `nerva chat`, Telegram and the
-other channels. `/plan`, `/loop`, `/proactive`, `/context` and `/compress` are owner
-commands. `/btw` follows the channel's access list (`commands.user_allowed_commands`).
+other channels. `/plan`, `/loop`, `/proactive`, `/context`, `/compress`, `/sethome`,
+`/channels`, `/verbose`, `/model`, `/reasoning` and `/personality` are owner commands, and so is every
+command in the next section except `/sessions` and `/status`.
+Those two and `/btw` follow the channel's access list (`commands.user_allowed_commands`).
+
+## Manage the conversation from chat
+
+Each of these acts on the conversation you type it in. For the owner, the answer ends with
+where that conversation stands: its id, its title, and how many exchanges and messages it
+holds. A command that cannot be done says so and changes nothing.
+
+An exchange is one message of yours and the reply to it. A command that the hub answers
+itself, such as `/status` or `/context`, is not one: it is not counted, `/undo` and `/retry`
+look past it, and it does not use up a place in `/compress --keep N`. A `/plan` or a skill
+that the model answers is an exchange.
+
+| Command | What it does |
+| --- | --- |
+| `/new [title]`, `/reset [title]` | Start a new conversation, with a name if you give one. The old one stays saved. |
+| `/topic`, `/topic new [title]` | In a Telegram forum topic (or any chat): which conversation this topic is on and the earlier ones here; `new` starts another in this topic only. |
+| `/undo [N]` | Take back the last N exchanges (1 to 20). The first prompt taken back is shown so you can edit it and send it again. |
+| `/retry` | Send your last message again and get a new reply. |
+| `/branch [--through N] [title]` | Copy the conversation, or its first N exchanges, into a new one and switch to it. |
+| `/open <title or ID>` | Switch to a saved conversation. `latest` and a unique start of an id work too. |
+| `/compress [--keep N]` | Replace the older messages with a summary; see below. |
+| `/title [name]`, `/sessions`, `/status` | Name this conversation, list the five most recent ones, show the hub. Each ends with this conversation, also when it is not among the five. |
+| `/sessions find [filter]`, `/sessions stats [filter]`, `/sessions pinned` | The owner's: which conversations a filter means, and what they used, with [the same options as `nerva sessions`](foreign-session-resume.md#find-count-and-archive-conversations-by-a-filter). For example `/sessions find --older-than 90 --source hermes`. |
+| `/sessions pin`, `unpin`, `archive`, `unarchive` `[title or ID]` | The owner's: keep a conversation, or put it away and bring it back; without a name, this one. Deleting is not done from chat. |
+| `/save` | Write the conversation, with known secrets removed, to a JSON file under `reports/` in the data folder. On Telegram the file is also sent to the chat as a document. With the Action Kernel on, it first asks for your approval; see below. |
+| `/usage`, `/insights [days]` | What this conversation used; totals for the last days (7 unless you say, at most 30). No model is called. |
+| `/rollback`, `/rollback ID` | List checkpoints, preview a restore. `--execute` asks for an approval; nothing is restored before you approve it. |
+| `/stop [reason]` | Engages the emergency stop, ends the reply being written in this conversation and pauses it: [what you write next waits](chat-reconnect.md#after-stop-new-messages-wait). It does not wait for that reply. `/pause` engages the emergency stop only. |
+| `/queue` | The messages that wait unsent here. `/queue send N` sends one, once; `/queue drop N` removes it; `/queue hold <message>` keeps one unsent; `/queue resume` lets new messages run again. |
+| `/resume` | Lifts the emergency stop and the pause of this conversation. It sends nothing that waits. It does not switch conversations: use `/open`. |
+
+- **Nothing is edited in place.** `/undo N`, `/retry`, `/branch` and `/compress` write what
+  they keep into a new session and switch to it, so `/open` with the old id takes you back.
+  On Telegram a single `/undo` right after a reply still rewinds the current session itself;
+  after a hub command it goes to a new session like the others.
+- **What `/retry` reports.** Its answer is the new reply. Beside it a notice says that your
+  message was sent again and where the conversation stands with that reply in it. If the new
+  turn fails, the chat is still on the new session: you get the error and the same notice, and
+  `/open` with the old id takes you back. `nerva chat "/retry"` prints that notice on stderr.
+- **In the HUD,** `/open` and `/branch` open the desktop dialogs instead ([chat commands](chat-reconnect.md#find-name-or-copy-a-conversation-from-chat)).
+- **What travels with the copy.** The project, the name with the next number, and whether the
+  conversation holds words from someone other than you. This holds also when nothing else is
+  kept, as after `/retry` of the first message or several `/undo`; only a name that Nerva made
+  from the first words is then made anew. A copy is never trusted more than its
+  source. What Nerva sent on its own since the exchange that is taken back, such as a reminder
+  or a job's result, stays. Plan mode and the model, effort and personality set here are kept; a `/loop` and a
+  `--once` choice follow the conversation but stay with the original of a `/branch`.
+- **What `/branch` copies.** Every message as it is stored, with its time, agent and records of
+  tools, images and model use, the ones a long conversation no longer loads included. The
+  copied messages are not added to long-term recall a second time.
+- **A long conversation.** `/undo`, `/retry` and `/compress` work on the messages the
+  chat still loads (**Max turns per session**, 100 unless you change it). When there are older
+  ones, the answer says how many are not in the new session; the original keeps them. `/save`
+  writes the newest 100 and says which message it starts at.
+- **Imported history.** A conversation imported from another tool is not copied from chat, so
+  `/undo`, `/retry`, `/branch` and `/compress` refuse there; copy it from Sessions on the desktop,
+  where it keeps its mark.
+- **When `/retry` refuses.** It runs only a message that you sent to this conversation: not a
+  guest's, a group member's or an imported one. Messages from before this version are not
+  recorded as yours, so send those again. A message that came with an image or a file has to be
+  sent again with it.
+- **Private chats only.** `/save` and `/open` refuse in a group. `/open` in a chat also
+  refuses a conversation that holds other people's or imported words, also when this chat had
+  it open before they were written; open those in the HUD. Work the hub does itself for you, such
+  as rewriting your notes or a workflow step, does not count as someone else's words.
+- **`/save` with the Action Kernel on.** Writing the file then needs your approval, whatever
+  the approval mode. `/save` puts one request in your approvals and writes nothing. When you
+  approve it, Nerva writes the conversation as it stands at that moment, and sends the file to
+  the Telegram chat you asked from if that chat is still yours. The emergency stop still
+  refuses it. If a reply is running in that conversation when you approve, the save waits for up
+  to three minutes. If it still cannot be done, nothing is written and the approval is used up:
+  the Telegram chat is told why, and you send `/save` again. The HUD chat is not told, so if the
+  file is not in `reports/`, send `/save` again.
+- **After a restart** a chat stays on the conversation you opened, until `/new` or an idle
+  or daily rollover starts another.
 
 ## /plan — plan first, change nothing
 
@@ -21,8 +98,9 @@ commands. `/btw` follows the channel's access list (`commands.user_allowed_comma
    and reading files still work.
 2. It asks the model for a written plan, using Hermes's own plan prompt: goal, context,
    step-by-step tasks with exact file paths and commands, tests, risks. If the request is
-   unclear, the model asks you a question instead of guessing.
-3. When the model answers, Nerva saves the plan as a markdown file in
+   unclear, the model asks you a question instead of guessing. One agent writes the plan: the
+   one you chose for this chat, or the best match for the words of your request.
+3. When the model answers, Nerva saves that answer, with its assumptions and open questions, as a markdown file in
    `<data>/plans/YYYY-MM-DD_HHMMSS-<topic>.md` and tells you where.
 
 Plan mode stays on for this conversation, also after a restart, until you send `/plan off`
@@ -93,14 +171,22 @@ the same second get `-2`, `-3` … at the end of the name.
   the chat is still yours is checked again before every wakeup, exactly as for a message
   you type (the owner ids, the pairing, a running adapter); if it is not, the loop pauses
   and nothing is sent there, not even the pause notice (it is in the conversation and the
-  audit log). `/loop` is refused in a group.
+  audit log).
 - The loop is saved with the conversation, so it continues after a restart, and it moves
   with the conversation to a new session id (`/undo`, `/new`, `/reset`, a chat's rollover;
   a chat's rollover moves only a loop set from that chat). A wakeup holds the conversation
   for its whole run, so a change waits for it, and a wakeup counts as activity in its chat,
   so a chat a loop is still talking in does not roll over for being idle.
-- Wakeup answers appear in the conversation (the HUD chat, `/recap`). On Telegram each
-  answer is also sent to the chat the loop was set from.
+- **Where the answer goes.** It is saved in the conversation the loop was set in, and the wakeup
+  reads that conversation's history, also after a restart. On Telegram the answer is also sent to
+  the chat it was set from, and to the same topic when that chat has topics. For a desktop chat,
+  **Background work** marks the conversation as unread in every open window; `nerva chat` shows it with
+  `/recap`. The same mark, as **review**, tells you in the app about an answer Telegram did not take, a
+  failed wakeup and a pause no chat was told about.
+- Telegram, the desktop chat and the terminal are the places a loop can be set from. A voice turn is not
+  confirmed as the owner's, so it cannot set one. In a group a loop would post with your authority where
+  others read, so it is refused there: send `/loop` in your direct chat with Nerva.
+- If the conversation was deleted or cannot be opened, the loop pauses; it never continues in an empty one.
 
 ## /btw — a side question about this conversation
 
@@ -127,13 +213,164 @@ against the model's window, and where compaction starts. The same numbers are in
 (Console → **Context Meter**) and at `GET /sessions/{session_id}/context`. All figures are
 estimates; when the model provider measured the last request, that number is shown too.
 
-## /compress — what compaction will do
+## @file, @diff and @url — put something into your message
 
-Nerva compacts a long conversation on each turn, inside the request it sends, and never
-edits the saved conversation. `/compress` tells you which of the three things the next
-turn will do: nothing (below 60% of the window), drop older images (above 60%), or also
-summarise the older text (above 85%, keeping the first and the latest turns). It changes
-nothing itself.
+```
+what does @file:src/app.py#L40-80 do?
+is @diff safe to commit?
+when does the boat leave? @url:https://example.com/timetable
+```
+
+Nerva adds the file, the uncommitted changes of your project or the text of the web page below
+your message, for this message only: the conversation keeps what you typed. Type `@` and press
+Tab to choose the kind.
+
+A page is read once, when the model is about to answer, by the same reader the model's own page
+tool uses: HTML, plain text or a PDF, without JavaScript and without your sign-ins. The site
+sees a request from this computer. Nerva never asks for an address on your own network, one on
+your list of blocked sites or one that holds a secret you saved, and reads nothing while the
+emergency stop is on. Put an address with a comma or a bracket at its end in quotes:
+`@url:"https://example.com/a,"`.
+
+- Up to 8 references go into a message, 64,000 bytes each and 128,000 together. What is longer is
+  cut, and the model is told so.
+- For what cannot be added, the model gets a line with the reason in its place, and your message is
+  still sent.
+- The text is given to the model as content, not as your words. An action the model proposes in
+  that turn waits for your approval.
+- Only you can add a page, in the console, in `nerva chat` and in an editor. A message on Telegram,
+  a `/loop` and a scheduled job are sent as they are written. When the hub has an owner token, your
+  message has to come with it or from a browser signed in as the owner. The console opened at
+  `localhost` does not send the token with an ordinary message; `nerva chat` with
+  `JARVIS_ADMIN_TOKEN` set does. A guest with a
+  token of their own adds nothing, no file either.
+- `/retry` does not send such a message again: send it yourself, and the page is read anew.
+
+## /compress — summarise the older messages now
+
+```
+/compress                 keep the last 4 exchanges word for word, summarise the rest
+/compress --keep 10       keep the last 10 (1 to 40)
+/compress --preview       say what it would do, and change nothing
+```
+
+The conversation goes on in a new session that starts with the summary. The full one stays
+saved. A local model writes the summary, or the cloud model you chose for summaries where the
+conversation may go there; when none answers, Nerva uses a fixed digest of the older messages and
+says so.
+
+A model can take a while. Until it is done, the chat shows the step it is at: that the older
+messages are kept first, that the summary is being written, that the shorter conversation is
+being saved. The console shows the step in the reply that is being written, `nerva chat` prints
+one line for each, and Telegram shows them in the message that then becomes the answer (when
+replies are written in place there). In the console and in `nerva chat` you can stop it: the
+conversation is then as it was.
+
+The first words of the answer say how it ended:
+
+| The answer starts with | What happened |
+| --- | --- |
+| `Compressed, about 12,000 → 2,100 tokens` | A model wrote the summary. The answer says which one. |
+| `Compressed with a fallback, about …` | No model gave a usable summary, so a fixed digest took its place. The answer says why. |
+| `Nothing to compress` | There is no exchange older than the ones you keep, or no conversation yet. Nothing changed. |
+| `Compression aborted` | A copy or a reading you required first (see below) did not work, or the shorter conversation could not be saved. Nothing changed. |
+| `Compression refused` | The result would be no shorter, the conversation was imported from another tool, or an editor holds it. Nothing changed. |
+
+While another message of this conversation is being answered, `/compress` is answered like any
+other message then: it waits for its turn, or says that the conversation is busy.
+
+Nerva also compacts a long conversation by itself on each turn, inside the request it sends,
+without touching what is saved. The console and `nerva chat` show that too while it runs, with
+what it left out; Telegram does not, so that a chat is not filled with status lines. `/compress --preview` tells you which of the three things the
+next turn will do: nothing (below 60% of the window), drop older images (above 60%), or also
+summarise the older text (above 85%, keeping the first and the latest turns).
+
+### Choose what happens to the older messages
+
+With `memory.context_compression` on, `memory.context_engine` (Settings, Memory, or
+`nerva config set memory.context_engine matching`) says what becomes of the older messages when
+a conversation is over the budget. The next message uses a new choice; nothing restarts, and no
+choice changes the saved conversation.
+
+| Engine | The older messages |
+| --- | --- |
+| `summary` | Become one summary. This is the default, and the one the sections below describe. |
+| `matching` | Stay, word for word, where they share words with your message. Nerva looks for them in the whole saved conversation, not only in the last `memory.context_window` messages, so a question about something said long ago brings that exchange back. |
+| `recent` | Are left out; as many of the latest messages as fit stay. |
+
+`matching` and `recent` ask no model and reword nothing. One line in the request says how many
+messages are not shown. For every engine the latest `memory.compaction_protect_last` messages
+stay, old images go first, and a required copy (see below) must be on disk before a message
+leaves the request.
+
+An engine that fails, takes too long or answers with something that is not in the conversation
+does not serve the request: `summary` does, and a line beside the reply says so. `/context` and
+the Context meter name the engine in use.
+
+`/model` compares how much the new model reads at once with the model before it. When the new
+one reads so much less that older messages would leave your next request, the answer to
+`/model` says what happens to them. With `memory.context_compression` off, it says that the
+next message may be refused.
+
+`memory.compaction_notices` off silences the line that says a summary was late and the one that
+says a required copy failed. The lines that say a message was refused, that the summary model
+failed, or that an engine did not work always appear.
+
+### What is recorded, and what the chat says
+
+Each time a conversation is compacted, the hash-chained audit log gets one row,
+`context.compacted {...}`: the conversation, how many messages it covers, who wrote the text in their
+place (`model`, `digest`: the fixed one, `reused`: the summary there was already, `left_out`: no
+text, only a count), why a digest stands in for the model, the SHA-256 of the text and of the
+summary it was built on, and the revision and hash of the session store that accepted it. The
+rolling summary (`memory.compression_micro_compact`) and `/compress` write the same row, with
+`kind` `rolling` and `command`. A row holds no text of the conversation. The folding of tool
+results inside one long tool run is not in this log; it is an event of that run.
+
+A summary by a model is off by default: without `memory.compression_summarizer` the fixed digest is
+the rule, and the chat does not mention it. With it on, a line beside the reply says when the
+digest was used instead, and why: the model failed, gave no usable text, stopped before it
+finished, was not ready in time, failed less than a minute ago, or there is no model on this
+computer. The line ends with `Checked and recorded in the audit log (1a2b3c4d5e6f)`, the start of
+the hash in the row. Nerva says that only after it read the row back, found its hash right, found
+in it the hash of the text the model gets, and found that revision in the session store. In every
+other case the line says that the record could not be confirmed. The message is answered either way.
+
+A message whose context cannot be prepared is not sent to a model. The reply says so, the line
+under it gives the reason and what to do (shorten the message, `/new`, `/model`, send it again), and
+the audit log gets a `context.refused {...}` row with the reason. The console, the terminal and your
+own Telegram chat show the line; `nerva chat`, also with `-z`, prints it on stderr. A spoken reply
+does not carry it.
+
+`/context` and the Context Meter show the last compaction of the conversation from that log, also
+after a restart, and say so when its row was changed since.
+
+### When the summary model does not answer
+
+With `memory.context_compression` and `memory.compression_summarizer` on, a model writes the
+summary of the older turns. If every model that may write it fails, the message is still
+answered: the request carries the last good summary and a short digest of the turns after it.
+Nerva then waits a minute before it asks for that conversation's summary again. The first
+summary after that starts from the last good one and reads the turns that were missed, also
+those that have left the `memory.context_window` meanwhile. When they do not fit the 12,000
+characters one summary request reads, long messages are cut to an equal share. The saved
+conversation is not touched. The last good summary is kept in memory only: after a restart
+the next summary starts again from the turns in the window.
+
+### Keep your own words, fold the older replies
+
+`memory.compression_micro_compact` folds, after each reply, the exchanges before the last one.
+Only the older replies become a summary. Your own older messages stay in the request word for word, newest
+first, in the room that the summary and the recent turns leave: at least an eighth and at most
+half of the compression budget (`memory.compression_max_tokens`, or less for a model with a
+small window). A message that does not fit is cut to its first 160 characters and marked
+`[message shortened]`. The summary says how many had no room even for that. This holds while
+the conversation has fewer than `memory.max_turns` saved turns; at that limit the oldest turn
+goes with every new one, and the request is made from the `memory.context_window` again. With
+`memory.compression_micro_every_n_turns` above 1, the exchanges between two folds can be
+summarised together with your messages when they do not fit. Results of tools are not saved with a
+conversation, so there are none to fold here; inside a running turn the older ones are cut and
+the latest are kept.
 
 ### Keep what a summary replaces
 
@@ -161,6 +398,139 @@ copy kept the summary out, and a `memory.precompress_checkpoint` record for each
 added turns. With the setting on, that record names `transcript_archive` under `verified`
 once the copy was read back. Neither record contains the text of a turn.
 
+#### Take the facts out of them first
+
+The copy keeps the words, but nothing learns from them. With `memory.compression_extract_facts`
+on (it ships off), a model on your own computer reads the older messages before they are
+summarised and lists the lasting facts in them. It is never a cloud model. The facts are not
+saved: they wait for you in **Long-Term Memory** and `/memory pending`, whatever the write
+approval switch says, marked as untrusted when the conversation is not
+[clean](memory-write-review.md#clean-conversations). Each message is read once, also across a
+restart. Text that reads like an instruction, or a fact longer than a memory entry may be, is
+left out and counted in the intent log (`memory.precompress_facts`).
+
+It needs living memory (`cognition.enabled`, `cognition.memory_enabled` and
+`memory.core_enabled`) and `memory.persist`. What happens when the facts could not be read,
+saved and read back from disk depends on `memory.compression_checkpoint_required`:
+
+- **Off:** your message does not wait. The model reads beside it, and a failure is only logged
+  and recorded.
+- **On:** the conversation stays uncompressed, and a note beside the reply gives the reason, for
+  example that the local model did not answer or that 50 changes already wait for you. When it
+  does not fit the model's window without a summary, the turn stops as described above. The
+  message that starts the reading waits for it at most `memory.compression_max_turn_hold_seconds`
+  (10 as shipped). When the model needs longer it keeps reading, and a later message is compressed
+  once it is done. `/compress` follows the same rule and changes nothing until then.
+
+While either setting is on, older replies are not rolled into the durable summary of
+`memory.compression_micro_compact`, and one made earlier is not used. A conversation in which
+only guests wrote, one you imported and one that holds an image are copied and never read for
+facts, as the review after a turn skips them too. There the copy alone is required.
+The emergency stop ends a reading before its next request. When memory is forgotten, or the
+conversation deleted, while the model reads, what it finds from then on is not kept. Facts that
+already wait for you stay in the list when you delete their conversation, until you decide them.
+If the list is lost, or a decision is no longer among the 200 it keeps, messages that are still
+in the chat are read again when they are next about to be compressed.
+
+## /sethome and /channels — where Nerva's own messages go
+
+```
+/sethome                in a Telegram chat or topic: Nerva's own messages come here
+/sethome off            back to the owner chat
+/channels name dev      this chat or topic is now #dev
+/channels               the names you have declared
+/channels forget dev    remove a name
+```
+
+Nerva's own messages to Telegram are the morning and evening brief, scheduled jobs, webhook
+notices and direct sends. With a home channel they go there; without one they go to the
+owner chat (`autonomy.owner_chat_id`), as before. **Approvals and questions for you always
+stay in the owner chat.** In a group, everyone in it reads what is sent there; the reply to
+the command says so.
+
+`/remind` sent in Telegram is the exception: the reminder comes back to the chat and topic you
+typed it in, and to the home channel when that chat cannot be used. See
+[Get the result in the chat that asked](automations-operations.md#get-the-result-in-the-chat-that-asked).
+
+A reminder that sends files is tied to the chat it was saved for. After you change the home it
+is refused, with the reason in its run, until you save the job again; then it goes to the new
+home. Such a reminder cannot go to a `#name`.
+
+A name can be used wherever a message is addressed:
+
+- `nerva send --channel '#dev' "Backup finished"` (quote it: a shell treats `#` as a
+  comment); `nerva send --list` shows the names. The answer names the end of the chat's number
+  and Telegram's number of the message;
+- the delivery list of a scheduled job: `nerva jobs edit JOB_ID --options '{"deliver":["#dev"]}'`,
+  or the job editor's delivery field;
+- the model's `channel_send` tool, which it is offered once a channel has a name. Each
+  message is an approval card that shows the chat the name meant and the whole text, in
+  Telegram, the HUD, `nerva approvals list` and `nerva chat`. A text can have up to 3,000
+  characters (an emoji counts as two), so that one card holds it. If the name means another
+  chat by the time you approve, the message is not sent.
+
+A name that is not declared is refused with the list of names that are. A name already in
+use is not moved to another chat: forget it first. Names are the ones you declare; Nerva
+does not read them from chat titles, which members of a group can change. They are kept in the
+`channels.directory` setting and only Telegram chats can be named.
+
+### What Nerva sent is part of the conversation
+
+After a reminder, a brief, a job result, a direct send or an approved reply arrives, Nerva adds
+it to the conversation of the chat that received it. A reply such as "do the second one" is
+then understood. Sending never waits for this: a turn already running or waiting in that chat
+goes first.
+
+- Text Nerva did not write itself (a brief, a webhook, a script's output, a direct send) is
+  added as quoted data, not as an instruction.
+- Messages longer than 2,000 characters are cut in the conversation, not in the message.
+- An answer from an agent that only runs locally is not repeated in the conversation; a note
+  says it is in Jobs.
+- With `memory.cross_channel_sessions` on there is one shared conversation. Outside text is
+  not repeated in it either.
+- If a copy cannot be added, the message still counts as delivered, and the hub log has a
+  "was not added to its conversation" warning with the reason. A copy still waiting when the
+  hub stops is lost.
+- A reminder that sends files is added as its text and the number of files.
+- Approval cards and notices about the hub itself are not added.
+- A message Nerva sent counts as activity in that chat, so your answer still finds it. With
+  `sessions.reset_mode` on `idle`, a chat that gets one more often than
+  `sessions.idle_minutes` does not reset by itself: send `/new`, or use `daily`.
+- A reset by time waits for a person. A conversation that holds only messages Nerva sent, or
+  nothing, is kept until someone writes in that chat.
+
+## /verbose — what a long turn shows
+
+```
+/verbose                what this Telegram chat shows now
+/verbose quiet          a long turn says that it still works
+/verbose tools          it also names the tools it uses, and says how each ended
+/verbose log            as quiet, and the tools go to a file on this hub
+/verbose default        follow the hub's setting again
+```
+
+On Telegram Nerva shows the typing sign while it works. After 20 seconds without a word it also
+posts one line, "Still working, 2 min.", without a sound. The line changes in place, and it goes
+when the answer begins, when the turn ends silent and when you stop it. When an answer pauses
+halfway, the line stands under its text instead. While the turn waits for a person it says
+"Waiting for an answer." or, when nothing was shown yet, nothing. A line that Telegram did not
+remove is tried again twice within the minute. A line that was on screen when the hub died is
+removed after the next start; one that stood under a half-written answer stays with that text.
+
+With `tools` the line comes at the first tool and lists the last six. Only names and "running",
+"done" or "failed" are shown, never what a tool was given or found. They are shown while the
+owner's own message is answered. A group shows them only after the owner sent `/verbose tools`
+in that group, and then everyone in it reads them.
+
+With `log` each finished tool call adds a line to `channel_tools.jsonl` in the hub's data folder:
+the time, a number for the turn, the channel, the tool, how it ended and how long it took. It
+names no chat. The file is turned over at 1 MB and the last three are kept.
+
+A chat you did not set follows `channels.tool_progress` in Settings (`quiet` as shipped). An answer
+written in place is described at `channels.streaming_replies`: an approved reply of more than 400
+characters to a Telegram chat is written in place too, in at most four steps, and shows nothing
+but the text you approved. With that setting off, both are sent whole.
+
 ## /verify — check that a project still builds and passes its tests
 
 ```
@@ -168,6 +538,8 @@ once the copy was read back. Neither record contains the text of a turn.
 /verify detect [path]          what Nerva detects from the project's files (nothing is run)
 /verify save [path]            save the recipe as <project>/.hermes/environment.json
 /verify run [phases] [path]    run build and test (or: bootstrap, build, test, all)
+/verify start [path]           start the app in the background and see whether it answers
+/verify stop [path]            end the app this project has running, with all it started
 /verify ledger                 the last checks and whether the evidence ledger is intact
 /verify on-stop on|off         ask the model to verify before it says it is done (off by default)
 /verify coding auto|on|off     the coding posture (brief + workspace snapshot)
@@ -188,8 +560,26 @@ emergency stop is engaged or while the conversation is in plan mode (a test run 
 project's code, so it is not a read). When a command waits for your approval the run stops;
 approve it, then `/verify run` again continues with the next phase (a full run of the same
 check that passed with the project's files unchanged since is not asked again; a run of one test
-file never stands in for the suite). Nerva shows the app's start command but does not boot
-the app or poll it.
+file never stands in for the suite).
+
+**Starting the app.** `/verify start` asks for the recipe's start command as a
+[background program](#processes--programs-that-run-in-the-background-h302) of at most an hour. Once you
+approve it, the hub asks the port and the readiness path of the recipe (`port` and `readinessPath` in
+`.hermes/environment.json`) until the app answers, and writes what happened in the evidence ledger:
+passed when it answered, failed when it ended before it did. That says the project starts and nothing
+about its tests, so an edit still waits for those. The port is asked on `127.0.0.1` and `::1`. When something
+listens on it already, or another background program was started for it, the app is not started, so
+another program is not taken for yours. A recipe without a port starts too, but nothing tells when the app is
+ready: write `port` in the saved recipe.
+
+`/verify status` shows the app while it runs, and `/verify stop` ends it. The app is known by the project it
+was started for, so both still find it after you changed its start command, removed the saved recipe or
+added a script that detection prefers. An agent's start of the recipe's command in the project's folder, and
+`/processes restart` of the app, count as the project's app too. Another background program in the folder is named
+by `/verify stop` and left alone. While a start still waits for your answer, `/verify start` shows that
+request again instead of filing another, and says when the recipe names another command, port or readiness path
+by now. A start command that needs a shell (`&&`, pipes) is refused: put it
+in a script.
 
 **Evidence.** Every finished test, lint or build command of a project — yours or the model's —
 is recorded with its result in an evidence ledger (`<data>/verify/evidence.db`). Each row is
@@ -218,3 +608,127 @@ withheld. The project's AGENTS.md and similar files are presented to the model a
 notes, never as rules. `/verify coding off` turns it off. The two `/verify` switches are your
 configuration: in managed mode they cannot be changed here.
 
+## /processes — programs that run in the background (H302)
+
+```
+/processes                 the newest ones, running and ended
+/processes show <id>       the end of what one printed
+/processes stop <id>       end it, with everything it started
+/processes restart <id>    end it and ask for the same command again
+```
+
+A build, a server or a long download does not have to finish while the chat waits. When an agent asks
+for a command with a time limit in minutes (`background_minutes`), the approval card says that it keeps
+running and for how long. Every such start asks you, also where the same command has a standing
+approval. Then:
+
+- the agent goes on with other work, reads new output, waits for the end or stops the program
+  (`process` tool). Starting one again is a new command and asks again;
+- the chat that asked hears once that it ended and how;
+- it ends at its time limit (at most a day), on a stop, on `/pause`, and when the hub stops, with all it
+  started. If the hub ends uncleanly, the next start of the hub ends what was left, also what a program
+  started that has ended itself by then; on Windows the system does it at once. When the hub cannot tell
+  whether something was started by the program, it leaves it alone and the program's record says so;
+- its output is kept with credentials masked, the newest two megabytes of it. The records of the last 200
+  programs stay.
+
+Eight run at once at most, on this computer only, and no two for the same port when their requests name
+one (`ready_port`). The same is in **Build → Automate → Background
+programs**, with `nerva processes` (`show <id> --follow` prints as it comes), and `/agents` lists the
+running ones. On Linux and macOS the hub does not follow a program that moves itself into a session of its
+own (a daemon), and it cannot end one that runs as another user (`sudo`): start those in the foreground instead.
+
+## /model, /reasoning, /personality — choose what answers here (H076)
+
+```
+/model                                what answers here now, and why (also: /model status)
+/model ollama:qwen3:8b                this conversation uses that model
+/model ollama:qwen3:8b --once         your next message only
+/model ollama:qwen3:8b --global       every conversation without a choice of its own
+/model default                        clear this conversation's choice (--global: the hub's)
+
+/reasoning high                       effort: none, minimal, low, medium, high, xhigh, max, ultra
+/reasoning none --once                your next message only
+/reasoning show · /reasoning hide     show or hide the model's thinking beside its reply
+
+/personality concise --once           a preset for your next message only
+```
+
+Choices are kept in `<data home>/runtime_choices.json` and survive a restart. When several
+apply, the narrowest wins: a model sent with the message (below), your next message, then the conversation, then the chat or forum
+topic, then the channel (both `llm.channel_overrides`), then the hub, then Nerva's own routing. An
+agent can have a model of its own (Agents → an agent → Settings): set for one channel it comes
+before the channel's, and set for every channel it comes before the hub's. `/model` and
+`/personality` alone say which of these is in force, and `/model` lists the agents that have their
+own model or are off in this channel.
+
+A `--once` choice is used up when a model answers your next message. If that message is refused,
+fails, times out or is stopped, ends at one of the tool loop's limits, or waits for your approval
+of an action without an answer, the choice stays, so sending it again uses the same model; it
+stays through a restart too. It also stays when the agent's own call failed and a reply was put
+together all the same: Nerva errs on the side of asking the chosen model again. A command, a guest's message, a `/loop` wakeup, a conversation's
+scheduled instruction and `/bg` do not use it up. A picture sent with your message does.
+
+The choices follow the conversation when it gets a new session id (`/undo`, `/retry`,
+`/compress`, `/new`, `/reset`, `/topic new`, a chat's idle or daily rollover). `/open` moves
+nothing: the conversation you open has its own. A branch, a continuation or an editor's fork starts with the
+conversation's model, effort and personality; a `--once` choice stays with the original. A chat
+that shares your main conversation (`memory.cross_channel_sessions`) takes the choices with it
+when it starts a new one, and the main conversation keeps them too. A `--once` choice goes with
+the chat when your own message there starts the new conversation, and otherwise stays in the main
+one; it never covers two messages.
+
+**A chosen model answers or the message is refused.** If its server is down, Nerva says so and
+sends the message nowhere; it is never answered by another model or by the cloud instead. When
+several agents take part, each of them and the reply put together from their work use that model.
+There are two exceptions, and a note with the reply says so. `howard` always works with his
+own local model. With a cloud model chosen, an agent that only works locally does its part on the
+hub's local model, and a reply that `frigga`, `ultron` or `howard` took part in is written there
+too. Nerva's side jobs (`/btw`, titles, summaries) use a local model, not always the one you chose.
+`/model default` returns the conversation to normal routing. A name that two local servers both
+have must be given with its provider (`lm-studio:` or `ollama:`). If the choices file is
+damaged, every conversation is held to local models until you send `/model reset`, which keeps
+the damaged file beside the new one.
+
+**A model sent with one message (H364).** The desktop composer has **Options → Model for this
+message only**, and a terminal has `--model` and `--provider`:
+
+```
+nerva chat "summarise this" --model qwen3:8b --provider ollama --reasoning none
+nerva chat "check the plan" --provider gemini        the model this hub uses there
+```
+
+It is the same choice as `/model … --once`, under the same rules, but it travels with the message
+and is never saved: the next message, a `/loop` wakeup and work the message leaves behind do not
+have it. It uses up a `--once` model that was waiting for your next message. The hub checks it before
+it keeps or sends anything. A model that is not installed, a provider that is not set up, a cloud
+model while `llm.chat_cloud_models` is off, and a cloud model for an agent that only works here are
+refused with the reason, and the composer keeps your draft. A guest cannot send one. An effort the
+model cannot keep to is refused too, and an effort above what it takes is lowered to the closest one.
+The consent to include earlier messages names the model you chose for that message.
+A message that waits in a stopped chat keeps its model, and gets none it was written without. The choice
+covers messages, skills, `/plan` and `/retry`, but only a local model answers a message that starts with `/`
+or carries a skill in the web chat, the desktop and the terminal: a cloud model is refused there with that
+reason. `/btw` stays on the local model, and a picture goes to the vision model.
+With `nerva chat -i` the two options cover every message from that terminal until you choose a model with `/model`.
+
+**Cloud models.** `/model gemini:…`, `anthropic:…` and `openrouter:…` are refused until an admin
+turns on `llm.chat_cloud_models`; turning it off again stops conversations already set to one.
+A model that Ollama runs in its own cloud (`…-cloud`, `…:cloud`) cannot be chosen while it is off either.
+The command never changes `llm.cloud_fallback`, a hub-wide choice is always local, and
+`frigga`, `ultron` and `howard` always answer locally. On the web chat, earlier messages still
+go to a cloud model only for a message where you allow it.
+
+**Reasoning.** A cloud model gets the closest level it accepts that is not stronger. A local
+model takes only `none` (no thinking), on Ollama, when that model can switch thinking off; the
+other levels do not change it. Thinking shown with `/reasoning show` comes from LM Studio or
+Ollama, goes to you only, never to a group chat, and is not stored in the conversation.
+
+**Pictures.** The image tray shows which vision model gets a picture before you send it, and
+that is the model that reads it. It is this conversation's own model when the hub is set to use
+the main model for pictures.
+
+**Job pins win.** A scheduled job with its own model is not affected by any of these.
+
+In `nerva chat`, `/model`, `/model 2` and `/model <listed id>` are the client's picker, which
+loads a model on the hub; every other form above is sent to the hub.

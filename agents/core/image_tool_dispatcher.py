@@ -4,6 +4,7 @@ from copy import deepcopy
 
 from .action_origin import current_action_origin
 from .image_generation_runtime import INPUT_SCHEMA as LOCAL_SCHEMA
+from .llm.provider_routing import ProviderRoutingInvalid
 from .media_backends import deepinfra_image, krea_image, openrouter_image, xai_image
 from .media_backends.codex_image import normalize_request as normalize_codex
 from .media_backends.fal_image import normalize_request as normalize_fal
@@ -54,7 +55,81 @@ _PROVIDER_OPTIONS = {
 }
 
 
+#: H296 — the options :meth:`ImageToolDispatcher.preflight` accepts for each backend, besides
+#: ``prompt`` and ``cloud``. ``deepinfra`` declares ``references`` only to refuse them.
+_LOCAL_EDITOR = set(LOCAL_SCHEMA['properties']) - {'prompt'}
+_LOCAL_PLAIN = {'backend', 'model', 'width', 'height'}
+CLOUD_OPTIONS = {
+    'openai': {'backend', 'model', 'size', 'quality', 'references'},
+    'openai-codex': {'backend', 'model', 'size', 'references'},
+    'fal': _FAL_OPTIONS,
+    **_PROVIDER_OPTIONS,
+    'krea': _PROVIDER_OPTIONS['krea'] | {'resume_task_id', 'enhance_task_id'},
+    'deepinfra': (_PROVIDER_OPTIONS['deepinfra'] - {'references'}) | {'refresh_catalog'},
+}
+#: The values each backend takes of an option whose values differ between backends.
+_VALUES = {
+    'resolution': {'openrouter': ('512', '1K', '2K'), 'xai': xai_image.RESOLUTIONS},
+    'quality': {'openai': ('low', 'medium', 'high'), 'openrouter': ('auto', 'low', 'medium', 'high'),
+                'xai': xai_image.QUALITIES},
+}
+#: More model names than this are not listed; each backend's default is named instead.
+MAX_MODELS_LISTED = 64
+NOT_SET_UP = ('No image can be made on this hub now: no local image backend and no cloud image provider is '
+              'set up, so every call is refused. The owner sets one up under Integrations.')
+
+
 class ImageToolDispatcher:
+    def schema_overrides(self):
+        """H296 — the backends a proposal may name now, with the models and options they take."""
+        local = self.local.offer()
+        runtime = self.cloud_runtime()
+        cloud = runtime.offer() if runtime is not None else {}
+        declared = INPUT_SCHEMA['properties']
+        if not local and not cloud:
+            return {'description': NOT_SET_UP, 'omit': [key for key in declared if key != 'prompt']}
+        options = {'backend'}
+        for row in local.values():
+            options |= _LOCAL_EDITOR if row['edit'] else _LOCAL_PLAIN
+        for name, row in cloud.items():
+            # A catalog that was never read has no model to generate with yet.
+            options |= {'cloud'} | (CLOUD_OPTIONS[name] if row['models'] else {'refresh_catalog'})
+        by_task = options & {'resume_task_id', 'enhance_task_id', 'refresh_catalog'}
+        default = any(row['default'] for row in local.values())
+        properties = {'backend': {'enum': [*local, *cloud], 'description': 'The backends set up on this hub'
+                                  + (', the first by default.' if default else '.')}}
+        if not by_task:
+            properties['prompt'] = {'minLength': 1}
+        named = {name: row['models'] for name, row in (*local.items(), *cloud.items()) if row['models']}
+        if len(named) == 1:
+            (models,) = named.values()
+            properties['model'] = {'description': f'{models[0]} by default.', 'enum': models}
+        elif sum(map(len, named.values())) <= MAX_MODELS_LISTED:
+            properties['model'] = {'description': 'One of the chosen backend, whose first is its default. ' + '; '.join(
+                f"{name}: {', '.join(models)}" for name, models in named.items()) + '.'}
+        elif named:
+            properties['model'] = {'description': 'Leave out for the default of the chosen backend: ' + '; '.join(
+                f'{name}: {models[0]}' for name, models in named.items()) + '.'}
+        for key, taken in _VALUES.items():
+            if key in options:
+                allowed = {value for name in cloud for value in taken.get(name, ())}
+                properties[key] = {'enum': [v for v in declared[key]['enum'] if v in allowed]}
+        if 'references' in options:
+            most = max((4 if name in local else row['references'] for name, row in {**local, **cloud}.items()
+                        if name in cloud or row['edit']), default=16)
+            properties['references'] = {'maxItems': max(1, min(16, most))}
+        said = []
+        if local:
+            said.append(f"on this computer with {', '.join(local)}")
+        if cloud:
+            said.append(f"with a paid cloud provider ({', '.join(cloud)}; cloud must be true and backend names it)")
+        return {
+            'description': f"Propose one image, {' or '.join(said)}. The owner approves each one.",
+            'properties': {key: value for key, value in properties.items() if key in options or key == 'prompt'},
+            'required': ['prompt', *([] if local else ['cloud']), *([] if default else ['backend'])],
+            'omit': [key for key in declared if key not in options and key != 'prompt'],
+        }
+
     def __init__(self, local, *, cloud_runtime, approved_task):
         self.local = local
         self.cloud_runtime = cloud_runtime
@@ -172,6 +247,8 @@ class ImageToolDispatcher:
                  {'backend', 'model', 'size', 'quality', 'references'})
                 if key in args
             }, current_action_origin(), actor=actor)
+        except ProviderRoutingInvalid:      # H583: the owner's setting, not the request
+            raise ToolRPCValidationError('openrouter_routing_settings_refused') from None
         except Exception:
             # Provider configuration and prompt screening failures are private.
             # An ambiguous enqueue must never trigger another submission here.

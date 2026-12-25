@@ -1,4 +1,4 @@
-"""Owner-bound scheduled media. No paths, remote references or implicit retries."""
+"""Scheduled media, bound to the Telegram home or owner chat. No paths, remote references or implicit retries."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import re
 import secrets
 import time
 
-from ..artifact_store import MAX_UPLOAD, resolve_blob
+from ..artifact_store import MAX_UPLOAD, BinaryArtifactStore, data_root, resolve_blob
 from ..env_config import env_flag, env_str
 
 MAX_FILES = 8
@@ -36,7 +36,7 @@ def validate_media(action, options=None):
     if action.get("channel", "telegram") != "telegram" or (options or {}).get(
         "deliver", ["telegram"]
     ) != ["telegram"]:
-        return ["scheduled media supports only the configured Telegram owner"]
+        return ["scheduled media goes only to the Telegram home or owner chat, not to another name"]
     return []
 
 
@@ -75,6 +75,9 @@ class ScheduledMedia:
         return value
 
     def _destination(self):
+        """``(binding, adapter)``: the home the owner declared (H062), else the owner chat."""
+        from ..channels import directory
+
         orch = self.runner._orch
         adapter = (getattr(orch, "channels", None) or {}).get("telegram")
         if adapter is None or not all(
@@ -83,16 +86,24 @@ class ScheduledMedia:
         ):
             raise MediaRefusal("configured Telegram adapter does not support media")
         getter = getattr(orch, "get_setting", lambda key, default=None: default)
-        owner = str(
-            env_str("AUTONOMY_OWNER_CHAT_ID", "") or getter("autonomy.owner_chat_id", "") or ""
-        ).strip()
-        if not re.fullmatch(r"-?[1-9][0-9]{0,19}", owner):
-            raise MediaRefusal("a Telegram owner chat must be configured")
+        try:
+            home = directory.home(getter)
+        except directory.DirectoryError as exc:
+            raise MediaRefusal(str(exc)) from None
+        if home is not None:
+            chat = home.kwargs
+        else:
+            owner = str(
+                env_str("AUTONOMY_OWNER_CHAT_ID", "") or getter("autonomy.owner_chat_id", "") or ""
+            ).strip()
+            if not re.fullmatch(r"-?[1-9][0-9]{0,19}", owner):
+                raise MediaRefusal("a Telegram owner chat must be configured")
+            chat = {"chat_id": int(owner)}
         token, endpoint = getattr(adapter, "token", ""), getattr(adapter, "api_base", "")
         if not token or not endpoint:
             raise MediaRefusal("Telegram configuration is unavailable")
         # This fingerprint stays in the private journal, never a user-visible token/status.
-        return {"chat_id": int(owner), "bot": _digest([token, endpoint])}, adapter
+        return {**chat, "bot": _digest([token, endpoint])}, adapter
 
     def _read(self, ids):
         blobs, descriptors, total = [], [], 0
@@ -118,6 +129,23 @@ class ScheduledMedia:
             )
             blobs.append(data)
         return descriptors, blobs
+
+    @staticmethod
+    def _present(item_id):
+        """Whether the attachment is still stored: names and metadata only."""
+        from ..media_library import catalog_path
+
+        root = data_root()
+        try:
+            if item_id.startswith("ba-"):
+                store = BinaryArtifactStore(root)
+                return bool(env_flag("JARVIS_BINARY_ARTIFACTS") and store.get_meta(item_id)
+                            and (store.directory / item_id).is_file())
+            if item_id.startswith("md-"):
+                return bool(env_flag("JARVIS_MEDIA_CATALOG") and catalog_path(item_id, root).is_file())
+            return (root / "media" / "generated" / f"{item_id}.png").is_file()
+        except (ValueError, OSError):
+            return False
 
     def prepare(self, action, options=None):
         errors = validate_media(action, options)
@@ -220,8 +248,45 @@ class ScheduledMedia:
             raise MediaRefusal("media job authorization changed; re-save its action")
         destination, adapter = self._destination()
         if destination != binding["destination"]:
-            raise MediaRefusal("media recipient or bot changed; re-save the action")
+            raise MediaRefusal("media recipient or bot changed; re-save the action to deliver there")
         return adapter
+
+    def blocked_by(self, job):
+        """Why this job's attachments cannot leave now, or None: the checks a run makes first,
+        without claiming, sending or reading an attachment (H452). The run compares the bytes."""
+        try:
+            generation, binding = self._binding(job.id)
+            self.timeout()
+            if (_action_identity(job.action, job.options) != binding["identity"]
+                    or self._destination()[0] != binding["destination"]):
+                return "media job authorization changed; re-save its action"
+            for file in binding["files"]:
+                if not self._present(file["id"]):
+                    return "scheduled media is unavailable or invalid"
+            unresolved = self._unresolved(job.id, generation)
+        except MediaRefusal as exc:
+            return str(exc)
+        return "previous media delivery unresolved; review channel, re-save action" if unresolved else None
+
+    def _unresolved(self, job_id, generation):
+        """Whether an earlier delivery ended without a known result, also one a crash cut off.
+        A delivery that is under way holds the job's media gate, so it is never taken for one."""
+        from ..vault import VaultError
+
+        def states():
+            with self.store._lock:
+                return {row["status"] for row in self.store._conn.execute(
+                    "SELECT DISTINCT status FROM job_media_receipts WHERE job_id=? AND generation=?",
+                    (job_id, generation))}
+
+        found = states()
+        if not found & {"partial", "unknown"} and found & {"prepared", "sending"}:
+            try:
+                with self._gate(job_id):
+                    return bool(states() & {"prepared", "sending", "partial", "unknown"})
+            except VaultError:
+                return False
+        return bool(found & {"partial", "unknown"})
 
     @contextlib.contextmanager
     def _gate(self, job_id):
@@ -324,6 +389,7 @@ class ScheduledMedia:
             )
             if descriptors != binding["files"]:
                 raise MediaRefusal("media contents changed; re-save the action")
+            chat = {key: value for key, value in binding["destination"].items() if key != "bot"}
             for index in range(len(blobs) + 1):
                 adapter = self._check(row["job_id"], generation, binding, deadline)
                 from ..channels.send_rate_limit import allow_send
@@ -347,12 +413,10 @@ class ScheduledMedia:
                         blobs[index],
                         mime=file["mime"],
                         filename=file["id"],
-                        chat_id=binding["destination"]["chat_id"],
+                        **chat,
                     )
                 else:
-                    ok = await adapter.send_scheduled_text(
-                        row["data"]["text"], chat_id=binding["destination"]["chat_id"]
-                    )
+                    ok = await adapter.send_scheduled_text(row["data"]["text"], **chat)
                 if abandoned:
                     raise asyncio.CancelledError
                 self._check(row["job_id"], generation, binding, deadline)
@@ -361,6 +425,10 @@ class ScheduledMedia:
                 self._state(receipt_id, "prepared", sent=index + 1)
             self._state(receipt_id, "sent")
             self.store.update(row["job_id"], last_delivery_status="sent")
+            files = len(blobs)
+            self.runner.text_delivery.mirror(
+                row["job_id"], "telegram", chat,
+                f"{row['data']['text']}\n[{files} file{'s' if files > 1 else ''} sent with this message]")
 
         task = asyncio.create_task(work())
         self._tasks.add(task)

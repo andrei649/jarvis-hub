@@ -1,4 +1,4 @@
-type Cell = string | number;
+import { evaluateFormula, type Cell } from './formula';
 
 export function columnName(index: number): string {
   let name = '';
@@ -9,136 +9,6 @@ export function columnName(index: number): string {
 }
 
 const numeric = /^[+-]?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?$/i;
-const numericToken = /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/i;
-const refToken = /^\$?([A-Z]+)\$?([1-9]\d*)/i;
-
-function coordinate(match: RegExpMatchArray): [number, number] {
-  let col = 0;
-  for (const letter of match[1].toUpperCase()) col = col * 26 + letter.charCodeAt(0) - 64;
-  return [Number(match[2]) - 2, col - 1];  // Row 1 contains headers.
-}
-
-function requireNumber(cell: Cell): number {
-  if (typeof cell === 'number') return cell;
-  throw new Error(cell.startsWith('#') ? cell : '#VALUE!');
-}
-
-// Safe spreadsheet formulas: arithmetic, cell references, ROUND, and SUM/AVERAGE/MIN/MAX/COUNT/COUNTA over ranges or arguments.
-function calculate(source: string, valueAt: (r: number, c: number) => Cell): number {
-  let rest = source.trimStart();
-  function take(pattern: RegExp) {
-    const found = rest.match(pattern);
-    if (found) rest = rest.slice(found[0].length).trimStart();
-    return found;
-  }
-  function primary(): number {
-    if (take(/^-/)) return -primary();
-    if (take(/^\+/)) return primary();
-    if (take(/^\(/)) {
-      const result = expression();
-      if (!take(/^\)/)) throw new Error('#FORMULA!');
-      return result;
-    }
-    const roundFn = take(/^ROUND\s*\(/i);
-    if (roundFn) {
-      const value = expression();
-      let digits = 0;
-      if (take(/^,/)) {
-        digits = expression();
-      }
-      if (!take(/^\)/)) throw new Error('#FORMULA!');
-      const places = Math.trunc(digits);
-      if (!Number.isFinite(places) || Math.abs(places) > 12) throw new Error('#NUM!');
-      const factor = 10 ** places;
-      return Math.round((value + Number.EPSILON * Math.sign(value || 1)) * factor) / factor;
-    }
-    const fn = take(/^(SUM|AVERAGE|MIN|MAX|COUNT|COUNTA)\s*\(/i);
-    if (fn) {
-      const kind = fn[1].toUpperCase();
-      const nums: number[] = [];
-      let counted = 0;
-      if (take(/^\)/)) throw new Error('#FORMULA!');
-      do {
-        const rangeMatch = rest.match(/^(\$?[A-Z]+\$?[1-9]\d*)\s*:\s*(\$?[A-Z]+\$?[1-9]\d*)/i);
-        if (rangeMatch) {
-          rest = rest.slice(rangeMatch[0].length).trimStart();
-          const begin = rangeMatch[1].match(refToken)!;
-          const end = rangeMatch[2].match(refToken)!;
-          const [r0, c0] = coordinate(begin), [r1, c1] = coordinate(end);
-          if (r1 < r0 || c1 < c0 || (r1 - r0 + 1) * (c1 - c0 + 1) > 16000) throw new Error('#REF!');
-          for (let r = r0; r <= r1; r++) {
-            for (let c = c0; c <= c1; c++) {
-              const value = valueAt(r, c);
-              if (typeof value === 'string' && value.startsWith('#')) throw new Error(value);
-              if (kind === 'COUNTA') {
-                if (typeof value === 'number' || value.trim() !== '') counted++;
-              } else if (kind === 'COUNT') {
-                if (typeof value === 'number') counted++;
-              } else {
-                if (typeof value === 'string') continue;
-                nums.push(requireNumber(value));
-              }
-            }
-          }
-          continue;
-        }
-        const bareCellMatch = (kind === 'COUNT' || kind === 'COUNTA')
-          ? rest.match(/^(\$?[A-Z]+\$?[1-9]\d*)(?=\s*[,)])/i)
-          : null;
-        if (bareCellMatch) {
-          rest = rest.slice(bareCellMatch[0].length).trimStart();
-          const value = valueAt(...coordinate(bareCellMatch[1].match(refToken)!));
-          if (typeof value === 'string' && value.startsWith('#')) throw new Error(value);
-          if (kind === 'COUNTA') {
-            if (typeof value === 'number' || value.trim() !== '') counted++;
-          } else if (typeof value === 'number') {
-            counted++;
-          }
-          continue;
-        }
-        const argVal = expression();
-        if (kind === 'COUNT' || kind === 'COUNTA') {
-          counted++;
-        } else {
-          nums.push(argVal);
-        }
-      } while (take(/^,/));
-      if (!take(/^\)/)) throw new Error('#FORMULA!');
-      if (kind === 'COUNT' || kind === 'COUNTA') return counted;
-      if (kind === 'SUM') return nums.reduce((acc, v) => acc + v, 0);
-      if (kind === 'MIN') return nums.length ? Math.min(...nums) : 0;
-      if (kind === 'MAX') return nums.length ? Math.max(...nums) : 0;
-      if (!nums.length) throw new Error('#DIV/0!');
-      return nums.reduce((acc, v) => acc + v, 0) / nums.length;
-    }
-    const cell = take(refToken);
-    if (cell) return requireNumber(valueAt(...coordinate(cell)));
-    const literal = take(numericToken);
-    if (!literal) throw new Error(/^[A-Z]/i.test(rest) ? '#NAME?' : '#FORMULA!');
-    return Number(literal[0]);
-  }
-  function product(): number {
-    let n = primary();
-    for (let op = take(/^[*/]/); op; op = take(/^[*/]/)) {
-      const rhs = primary();
-      if (op[0] === '/' && rhs === 0) throw new Error('#DIV/0!');
-      n = op[0] === '*' ? n * rhs : n / rhs;
-    }
-    return n;
-  }
-  function expression(): number {
-    let n = product();
-    for (let op = take(/^[+-]/); op; op = take(/^[+-]/)) {
-      const rhs = product();
-      n = op[0] === '+' ? n + rhs : n - rhs;
-    }
-    return n;
-  }
-  const result = expression();
-  if (rest) throw new Error('#FORMULA!');
-  if (!Number.isFinite(result)) throw new Error('#NUM!');
-  return result;
-}
 
 export function worksheet(columns: string[], cells: Cell[][], inferNumbers: boolean) {
   if (!columns.length || !cells.length || columns.some(c => !c.trim())
@@ -159,13 +29,13 @@ export function worksheet(columns: string[], cells: Cell[][], inferNumbers: bool
     }
     if (memo.has(key)) return memo.get(key)!;
     if (pending.has(key)) return '#CYCLE!';
-    if (pending.size >= 128 || raw.length > 512) return '#LIMIT!';
+    if (pending.size >= 128) return '#LIMIT!';
     pending.add(key);
     let result: Cell;
     try {
-      result = calculate(raw.slice(1), (row, col) => {
+      result = evaluateFormula(raw, (column, row) => {
         if (++references > 100000) throw new Error('#LIMIT!');
-        return valueAt(row, col);
+        return valueAt(row - 2, column - 1);  // Row 1 contains headers.
       });
     } catch (error) {
       result = error instanceof Error && error.message.startsWith('#') ? error.message : '#FORMULA!';

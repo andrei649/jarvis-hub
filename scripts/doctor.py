@@ -5,7 +5,7 @@ still healthy, in the same vocabulary, without changing anything on disk. It is 
 first thing to run when "Nerva does not start", and the thing a bug report pastes.
 
 Checks (``DoctorReport.checks``; each row is ``{name, status, reason, detail}``, plus
-``data`` when a check has rows to show — only ``config_sources`` does):
+``data`` when a check has rows to show, as ``config_sources`` does):
 
 ==================  =========  ==========================================================
 name                severity   what a red row means
@@ -14,6 +14,8 @@ python              required   interpreter below the 3.12 floor (``python_too_ol
 venv                required   no ``.venv`` interpreter — run the bootstrap
 locks_in_sync       required   a ``requirements*.lock`` is stale or missing for its ``.txt``
                                (same rule as ``scripts/lock_deps.sh --check``)
+update_finished     required   an update was cut off (the detail names the step it was at);
+                               warned while one is being applied
 bind_is_loopback    required   ``JARVIS_HOST`` is set to a non-loopback address without a
                                token — ``boot_guards.assert_safe_bind`` would refuse to boot
 data_root_writable  required   the runtime-data root cannot be created/written
@@ -21,12 +23,25 @@ runtimes            advisory   no local model runtime answers on loopback (reach
                                only — a runtime that answers may not hold the model)
 readyz              advisory   no server answering ``/readyz`` at the hub's address (not
                                started, not ready, or ``hub_url_invalid``)
+running_hub         advisory   which hub answers at that address (D13): its revision, port,
+                               profile, process id and who started it; warns when it runs
+                               another revision, interface build, profile or data folder
+                               than this checkout and shell (an old preview left running)
 runtime_resolves    advisory   the route a Jarvis turn takes does not resolve to a usable
                                model (``configured_not_resident``, ``route_unselected``,
                                ``residency_unknown``, and for a cloud route a key its
                                provider refused — ``cloud_auth_failed``, ``cloud_forbidden``,
                                ``cloud_unreachable`` … (H380)) — read from the running hub; with
                                no ready hub it is ``skip`` (``skipped:hub_down``), never ok
+provider_keys       advisory   ``skip`` unless ``--providers`` asked for it (H008). Then the
+                               running hub asks every configured provider, with one free
+                               request per key and nothing generated, whether it
+                               accepts the key; each key is a line with what happened and what
+                               to do. ``fail`` (exit 1: the owner asked) when a provider refused
+                               a key or did not answer (``failing:<n>``; a key two rows read is
+                               asked about and counted once) or the hub could not be
+                               asked; ``warn`` when some could only be named
+                               (``not_checkable:<n>``, ``unverified:<n>``)
 config_sources      advisory   informational: which layer supplied each configuration key
                                (process environment > repo .env > data-home .env, first
                                wins) and which .env values a higher layer overrides — names
@@ -52,11 +67,25 @@ model_roles         advisory   informational: the H277 model roles (main, deep, 
                                (``role_provider_unknown`` / ``role_provider_unsupported``), a
                                legacy variable a ``JARVIS_ROLE_*`` name shadows, or an ignored
                                ``JARVIS_ROLE_MAIN_*`` / deep provider variable. Never a key
+task_mediation      advisory   DRA-59: would signed task mediation (``JARVIS_TASK_MEDIATION``)
+                               work here? The mode, the Action Kernel, the signing key, the head
+                               file, waiting tasks and cards that would be refused, and request
+                               kinds that cannot be signed; one line per fix. Read from this
+                               shell, the .env files and copies in memory of the task and job
+                               databases. ``ok`` while the mode is ``off`` (the line still says
+                               what ``enforce`` would meet); ``warn`` (``not_ready:…``) in
+                               ``hold`` or ``enforce``; ``fail`` (``mode_unreadable``) when the
+                               hub would refuse to start on the value
 smoke               advisory   the install smoke (only with ``--smoke``; ~30s) failed
 data_root_private   advisory   on Windows, the runtime-data root DACL grants access beyond
                                this user, SYSTEM and Administrators (``--fix-acl`` repairs it)
-ocr                 advisory   Workspace scanned-document OCR prerequisites (``tesseract`` +
-                               ``pdftoppm`` on Linux/macOS, or Windows PowerShell for WinRT)
+host_resources      advisory   this computer (or its container) is short of memory, or a
+                               disk Nerva uses is nearly full (D14); read here, so it
+                               also answers while the hub is down
+ocr                 advisory   a part is missing that Workspace reads scanned PDFs with: the
+                               packages ``pypdfium2`` and ``pytesseract`` in the hub's
+                               interpreter, the ``tesseract`` program, a language of
+                               ``NERVA_WORKSPACE_OCR_LANG`` (Windows: its own reader will do)
 ai_graph            advisory   checkout ``docs/ai_graph.json`` structural snapshot drift vs
                                ``scripts/ai_graph.py verify-fast`` (skipped when absent)
 no_compromised_pkg  advisory   a release on the known-compromised list (``dep_audit.ADVISORIES``)
@@ -95,7 +124,8 @@ route, provider and model; a reply it could not read is ``hub_unreachable`` /
 ``malformed_reply`` / ``needs_token`` / ``command_center_status:<code>``, never a pass.
 
 Exit status: 0 when every *required* check is ok, 1 otherwise. Advisory failures are
-reported as ``warn`` and never fail the run — a doctor that reds on "server not started"
+reported as ``warn`` and never fail the run (``provider_keys`` alone can, and only with
+``--providers``) — a doctor that reds on "server not started"
 would be noise, not signal. ``--json`` prints the whole report.
 
 Every failed or warned row links the section of ``docs/TROUBLESHOOTING.md`` that names
@@ -115,8 +145,11 @@ accompany --smoke.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import http.client
+import importlib.machinery
+import importlib.util
 import ipaddress
 import json
 import os
@@ -136,12 +169,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts import bootstrap  # noqa: E402
+from scripts import bootstrap, update_repair  # noqa: E402
 
 LOCK_SOURCES = ("requirements.txt", "requirements-beta.txt", "requirements-dev.txt")
 LOCK_HEADER = "# source-sha256: "
 READYZ_PATH = "/readyz"
 COMMAND_CENTER_PATH = "/api/onboarding/command-center"
+PROVIDER_PROBE_PATH = "/api/admin/llm/providers/probe"
 VOICE_CAPABILITIES_PATH = "/api/voice/capabilities"
 # Mirrors ``agents.cli.client.WILDCARD_HOSTS`` (a bind address is dialled over loopback).
 WILDCARD_HOSTS = frozenset({"0.0.0.0", "::", "[::]"})  # nosec B104 — compared against, never bound
@@ -150,12 +184,17 @@ WILDCARD_HOSTS = frozenset({"0.0.0.0", "::", "[::]"})  # nosec B104 — compared
 # stdlib-only; ``tests/test_doctor.py`` pins the two sets equal so they cannot drift.
 LOOPBACK_HOSTS = frozenset({"", "127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"})
 
-REQUIRED = ("python", "venv", "locks_in_sync", "bind_is_loopback", "data_root_writable")
-ADVISORY = ("runtimes", "readyz", "runtime_resolves", "voice", "config_sources", "model_roles", "smoke",
-            "data_root_private", "ocr", "ai_graph", "no_compromised_pkg",
-            "host_not_root", "sshd_no_passwords", "container_storage")
+REQUIRED = ("python", "venv", "locks_in_sync", "update_finished", "bind_is_loopback", "data_root_writable")
+ADVISORY = ("runtimes", "readyz", "running_hub", "runtime_resolves", "provider_keys", "voice", "config_sources", "model_roles",
+            "task_mediation", "smoke",
+            "data_root_private", "host_resources", "ocr", "search_indexes", "ai_graph", "no_compromised_pkg",
+            "way_out", "host_not_root", "sshd_no_passwords", "container_storage")
 
 OK, FAIL, WARN, SKIP = "ok", "fail", "warn", "skip"
+
+# Mirrors ``agents.core.llm.provider_report.STATES`` (the doctor stays stdlib-only);
+# ``tests/test_h008_provider_doctor.py`` pins the two equal.
+PROVIDER_STATES = ("working", "failed", "unverified", "not_checkable", "same_key", "not_configured", "no_key_needed")
 
 # H631 — where a red row's fix is written down: the section (its heading anchor) of the
 # user troubleshooting guide. The host rows carry their own fix and are not listed;
@@ -165,19 +204,26 @@ HELP_SECTIONS = {
     "python": "recovery-sequence",
     "venv": "recovery-sequence",
     "locks_in_sync": "recovery-sequence",
+    "update_finished": "symptom-cause-fix",
     "bind_is_loopback": "symptom-cause-fix",
     "data_root_writable": "symptom-cause-fix",
     "runtimes": "local-model-servers",
     "readyz": "recovery-sequence",
+    "running_hub": "symptom-cause-fix",
     "runtime_resolves": "local-model-servers",
+    "provider_keys": "provider-keys",
     "voice": "symptom-cause-fix",
     "config_sources": "symptom-cause-fix",
     "model_roles": "my-agent-feels-dumber",
+    "task_mediation": "symptom-cause-fix",
     "smoke": "recovery-sequence",
     "data_root_private": "symptom-cause-fix",
+    "host_resources": "symptom-cause-fix",
     "ocr": "symptom-cause-fix",
     "ai_graph": "symptom-cause-fix",
+    "search_indexes": "symptom-cause-fix",
     "no_compromised_pkg": "symptom-cause-fix",
+    "way_out": "symptom-cause-fix",
     # `--local-pilot` rows (#1254)
     "hub": "local-pilot-check",
     "local_model": "local-pilot-check",
@@ -282,6 +328,18 @@ def check_locks(root: Path) -> Check:
     if bad:
         return _result("locks_in_sync", False, bad[0], ";".join(bad))
     return _result("locks_in_sync", True, "locks_ok", ",".join(lock for _s, lock, _r in rows))
+
+
+def check_unfinished_update(root: Path, env=None) -> Check:
+    """H695 — an update that was cut off, with the step it was at. The next start puts it right."""
+    record = update_repair.read_record(resolve_data_root(root, env) / "update" / "current.json")
+    if record is None or not update_repair.is_cut_off(record):
+        return _result("update_finished", True, "no_update_cut_off")
+    if update_repair._working(record.get("runner")):
+        return Check("update_finished", WARN, "update_running", "an update is being applied now")
+    return Check("update_finished", FAIL, "update_cut_off",
+                 f"cut off while {record.get('interrupted_at') or update_repair.step_of(record)}: start Nerva again, or "
+                 "stop it and run scripts/update_repair.py")
 
 
 def check_bind(env=None) -> Check:
@@ -481,6 +539,29 @@ def fix_data_root_acl(root: Path = REPO_ROOT, env=None, *, runner=None) -> dict:
     }
 
 
+def check_way_out(env=None, *, dial=None) -> Check:
+    """H281 — the declared way out: whether the proxy's address can be used and the proxy answers. Its
+    address is not printed (it can hold a password), only the setting that names it."""
+    try:
+        from agents.core import outbound
+
+        now = outbound.policy(env)
+        said = outbound.describe(now)
+    except Exception as exc:  # noqa: BLE001  (a broken install must still get its report)
+        return Check("way_out", SKIP, "outbound_unavailable", type(exc).__name__)
+    if now.problem:
+        return Check("way_out", WARN, "proxy_unusable", f"{said}. The local model still works; see docs/PROXY.md")
+    if not now.declared:
+        return Check("way_out", OK, "straight", "no proxy is declared")
+    parts = urllib.parse.urlsplit(now.https or now.http)
+    try:
+        (dial or socket.create_connection)((parts.hostname, parts.port), 3).close()
+    except OSError:
+        return Check("way_out", WARN, "proxy_silent", f"{said}, and it does not answer. The local model still "
+                     "works; check that the proxy runs, or see docs/PROXY.md")
+    return Check("way_out", OK, "through_proxy", said)
+
+
 #: H501 — the host checks (agents/core/host_posture.py), under the doctor's own names.
 HOST_CHECK_NAMES = {"root": "host_not_root", "sshd_passwords": "sshd_no_passwords",
                     "container_storage": "container_storage"}
@@ -574,12 +655,23 @@ def _hub_search(where: dict) -> dict:
     return {"path": where["path"]} if where["scope"] == "hub_venv" else {}
 
 
+def _pinned_by(hit: dict) -> str:
+    """Where a listed release is when it is not one of the hub's own packages."""
+    return "" if hit.get("surface", "installed") == "installed" else f" (pinned by {hit['where']})"
+
+
+def _read_in(hits: list, where: dict) -> str:
+    """The hub's packages the row's installed releases were read in (they come before the pins)."""
+    return f"in {where['where']}: " if any(not _pinned_by(hit) for hit in hits) else ""
+
+
 def check_installed_advisories(root: Path, env=None, *, posture=None) -> Check:
     """H500 — is a release on the known-compromised list installed in the hub's interpreter?
     That is ``<root>/.venv``, read as files when another interpreter runs the doctor
     (``_hub_packages``). Advisory: a warning names each release, where it was found, its steps
     and the ``--ack`` that stops the hub's start-up warning; an acknowledged release stays a
-    warning while it is installed. A check that could not tell, the hub's packages it could
+    warning while it is installed. A release that this profile's MCP servers or extensions pin
+    is named with them. A check that could not tell, the hub's packages it could
     not read included, is skipped with its reason, never shown as ok."""
     try:
         if posture is None:
@@ -594,19 +686,21 @@ def check_installed_advisories(root: Path, env=None, *, posture=None) -> Check:
         steps = [step for hit in waiting for step in hit.get("remediation", [])]
         steps += [f"then: {hit['ack']} (the hub stops warning at start)" for hit in waiting]
         return Check("no_compromised_pkg", WARN, "compromised_version_installed",
-                     f"in {where['where']}: "
-                     + "; ".join(f"{hit['package']}=={hit['version']} ({hit['id']}, {hit['severity']}): "
+                     _read_in(waiting, where)
+                     + "; ".join(f"{hit['package']}=={hit['version']}{_pinned_by(hit)} ({hit['id']}, {hit['severity']}): "
                                  f"remove it and rotate this machine's credentials, see {hit['url']}; "
                                  f"then {hit['ack']}" for hit in waiting),
                      {"hits": hits, "steps": steps, "read": where["where"]})
     if hits:
         return Check("no_compromised_pkg", WARN, "acknowledged_still_installed",
-                     f"in {where['where']}: "
-                     + "; ".join(f"{hit['package']}=={hit['version']} ({hit['id']}) is still installed"
+                     _read_in(hits, where)
+                     + "; ".join(f"{hit['package']}=={hit['version']}{_pinned_by(hit)} ({hit['id']}) is still "
+                                 + ("there" if _pinned_by(hit) else "installed")
                                  for hit in hits), {"hits": hits, "read": where["where"]})
     if report.get("status") != "ok":
         return Check("no_compromised_pkg", SKIP, "inventory_incomplete",
-                     f"{len(report.get('errors') or [])} distribution(s) of a listed package unreadable")
+                     f"{len(report.get('errors') or [])} distribution(s) of a listed package or list(s) of "
+                     "pinned packages unreadable")
     checked = f"{len(report.get('checked') or [])} advisories checked"
     if where["scope"] == "not_hub_interpreter":
         return Check("no_compromised_pkg", SKIP, "not_hub_interpreter",
@@ -649,6 +743,13 @@ def check_runtimes(opener=urllib.request.urlopen) -> Check:
     return _result("runtimes", False, "no_local_runtime", detail)
 
 
+#: Where ``nerva -p NAME doctor`` puts the address of that profile's running hub. The hyphens keep
+#: it from being an environment variable, so no shell or .env file sets it and no table lists it.
+#: Empty means that no hub of the profile answered: then no hub is asked at all, because the
+#: default address can be another profile's.
+PROFILE_HUB = "profile-hub-url"
+
+
 def hub_url(env=None) -> str:
     """The hub the doctor probes — the address ``nerva status`` reads, derived the same
     way (``agents.cli.client.hub_url``: ``NERVA_HUB_URL``, else ``JARVIS_HOST`` /
@@ -656,7 +757,7 @@ def hub_url(env=None) -> str:
     ``tests/test_doctor.py`` pins the two equal. /readyz and the route read share it, so
     the readyz verdict vouches for the hub the credential goes to."""
     env = os.environ if env is None else env
-    explicit = (env.get("NERVA_HUB_URL") or "").strip()
+    explicit = (env.get("NERVA_HUB_URL") or env.get(PROFILE_HUB) or "").strip()
     if explicit:
         return explicit.rstrip("/")
     host = (env.get("JARVIS_HOST") or "127.0.0.1").strip() or "127.0.0.1"
@@ -804,6 +905,10 @@ def format_local_pilot(report: DoctorReport) -> str:
 
 def check_readyz(opener=None, url: str | None = None, timeout: float = 2.0,
                  *, env=None) -> Check:
+    given = os.environ if env is None else env
+    if not url and given.get(PROFILE_HUB) == "" and not (given.get("NERVA_HUB_URL") or "").strip():
+        return _result("readyz", False, "server_not_running", "no hub that runs the selected profile answers; "
+                       "start it with `nerva profile start NAME --port PORT`")
     url = url or hub_url(env) + READYZ_PATH
     opener = opener or hub_open
     try:
@@ -881,18 +986,37 @@ def is_loopback_url(url: str) -> bool:
 
 def hub_open(request, timeout: float = 10.0):
     """Open a request to the hub over http or https: never follows a redirect, and never
-    goes through a proxy to a hub on this machine (an ``http_proxy`` with no ``no_proxy``
-    entry would otherwise answer ``/readyz`` itself and receive the credential in clear
-    text). Any other scheme (``file:``, ``data:``) is a ``ValueError``, which the checks
+    goes through a proxy to a hub on this machine or in the home network (an ``http_proxy``
+    with no ``no_proxy`` entry would otherwise answer ``/readyz`` itself and receive the credential
+    in clear text). Any other scheme (``file:``, ``data:``) is a ``ValueError``, which the checks
     name ``hub_url_invalid``; there is always a timeout."""
     url = str(getattr(request, "full_url", request))
     scheme = urllib.parse.urlsplit(url).scheme.lower()
     if scheme not in ("http", "https"):
         raise ValueError(f"the hub address is not http or https ({scheme or 'no scheme'})")
     handlers = [_RefuseRedirects()]
-    if is_loopback_url(url):
+    home = is_loopback_url(url)
+    if not home:
+        try:
+            from agents.core.outbound import at_home
+
+            home = at_home(urllib.parse.urlsplit(url).hostname or "")
+        except Exception:  # noqa: BLE001  (a broken install must still get its report)
+            home = False
+    if home:
         handlers.append(urllib.request.ProxyHandler({}))
     return urllib.request.build_opener(*handlers).open(request, timeout=timeout)
+
+
+def _hub_token(env, name: str) -> str:
+    """The hub token *name* in *env*; one named as ``{{secret:NAME}}`` (H272) is read from the
+    hub's own store, as the hub reads it, and its text is never sent."""
+    value = env.get(name) or ""
+    if "{{" in value:
+        from agents.core.env_config import in_use
+
+        value = in_use(name, value) or ""
+    return value.strip()
 
 
 def _hub_headers(env, url: str = "") -> dict:
@@ -901,8 +1025,8 @@ def _hub_headers(env, url: str = "") -> dict:
     to a hub on this machine (``is_loopback_url``) — never both, so the admin token stays
     home whenever a user token will do, and never leaves this machine. Never printed."""
     headers = {"Accept": "application/json"}
-    user = (env.get("JARVIS_USER_TOKEN") or "").strip()
-    admin = (env.get("JARVIS_ADMIN_TOKEN") or "").strip()
+    user = _hub_token(env, "JARVIS_USER_TOKEN")
+    admin = _hub_token(env, "JARVIS_ADMIN_TOKEN")
     if user:
         headers["x-user-token"] = user
     elif admin and is_loopback_url(url):
@@ -916,6 +1040,137 @@ def _text(value) -> str | None:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return None
+
+
+RUNTIME_PATH = "/api/status/runtime"
+_STARTED_BY = {"desktop": "started by the desktop app", "service": "started by a service manager",
+               "container": "started by a container", "terminal": "started in a terminal"}
+#: The report's text fields, each in its own shape: anything else from the wire reads unknown.
+_RUNTIME_TEXT = {"startup_revision": r"[0-9a-f]{12}", "checkout_revision": r"[0-9a-f]{12}",
+                 "hud_entry": r"index-[A-Za-z0-9_-]{1,64}\.js", "profile": r"[a-z0-9][a-z0-9_-]{0,31}",
+                 "service_manager": r"systemd|launchd|s6|nssm", "started_by": "|".join(_STARTED_BY)}
+
+
+def _runtime_facts(payload: dict) -> dict:
+    facts = {}
+    for key, shape in _RUNTIME_TEXT.items():
+        value = payload.get(key)
+        facts[key] = value if isinstance(value, str) and re.fullmatch(shape, value, re.ASCII) else None
+    for key, most in (("port", 65535), ("pid", 2 ** 32)):
+        value = payload.get(key)
+        facts[key] = value if type(value) is int and 0 < value <= most else None
+    return facts
+
+
+def _own_build(root: Path, env) -> dict:
+    """This checkout's revision and interface build, and the profile and data folder this shell
+    selects. A fact that cannot be read is None, and is not compared."""
+    own: dict = {"revision": None, "hud_entry": None, "profile": None, "hub_pid": None, "data_root": None}
+    try:
+        from agents.core import paths, support_bundle
+        from agents.core.install_identity import HUB_LOCK_FILE
+
+        own["revision"] = support_bundle.checkout_revision(root)
+        own["hud_entry"] = support_bundle.hud_entry(root / "agents" / "web" / "v2")
+        own["profile"] = paths.profile_scope(env)[0]
+        own["data_root"] = resolve_data_root(root, env)
+        try:
+            # Every hub writes its process id here when it takes the folder as its own.
+            # An offline operation on the folder leaves the file empty: no hub has it.
+            own["hub_pid"] = int((own["data_root"] / HUB_LOCK_FILE).read_text(encoding="ascii").strip() or 0)
+        except FileNotFoundError:
+            own["hub_pid"] = 0
+    except Exception:  # noqa: BLE001  (a broken install, a refused profile: other rows name it)
+        return own
+    return own
+
+
+def check_running_hub(root: Path, opener=None, *, readyz: Check | None = None, env=None) -> Check:
+    """D13 — which hub answers at the address the doctor (and the owner's browser) uses, and is
+    it this checkout's? Shows its revision, port, profile, process id and who started it, and
+    warns, with what to do, before someone tests a build that is not the one on disk here."""
+    name = "running_hub"
+    if readyz is not None and readyz.status != OK:
+        return Check(name, SKIP, "skipped:hub_down" if readyz.reason == "server_not_running" else "skipped:hub_not_ready",
+                     "the running hub says which build and process it is; start it, then re-run")
+    env = os.environ if env is None else env
+    address = hub_url(env)
+    payload, error = _pilot_json(RUNTIME_PATH, env=env, opener=opener or hub_open)
+    if error in ("http_status:401", "http_status:403"):
+        return _result(name, False, "needs_token", "set JARVIS_USER_TOKEN (JARVIS_ADMIN_TOKEN is sent only to a "
+                                                   "hub on this machine) to read which build answers")
+    if error == "http_status:404":
+        return _result(name, False, "wrong_build:older_hub",
+                       f"the hub at {address} is too old to say which build it is: stop it and start this checkout's")
+    if error:
+        return _result(name, False, error, f"{address} did not say which build it is")
+    hub, own = _runtime_facts(payload), _own_build(Path(root), env)
+    manager = f" ({hub['service_manager']})" if hub["service_manager"] else ""
+    detail = (f"revision {hub['startup_revision'] or 'unknown'}, port {hub['port'] or 'unknown'}, "
+              f"profile {hub['profile'] or 'unknown'}, process {hub['pid'] or 'unknown'}, "
+              f"{_STARTED_BY.get(hub['started_by'], 'started by: unknown')}{manager}")
+    wrong, steps = _build_differences(hub, own, address)
+    if wrong:
+        return Check(name, WARN, "wrong_build:" + ",".join(wrong), detail, {"steps": steps})
+    if not (own["revision"] and hub["startup_revision"]):
+        return Check(name, SKIP, "revision_unknown", detail + "; without Git metadata the builds cannot be compared")
+    return _result(name, True, "this_checkout", detail)
+
+
+def _build_differences(hub: dict, own: dict, address: str) -> tuple[list, list]:
+    wrong, steps = [], []
+    if own["revision"] and hub["checkout_revision"] not in (None, own["revision"]):
+        wrong.append("other_checkout")
+        steps.append(f"the hub at {address} runs from another checkout, at {hub['checkout_revision']}; this one is at "
+                     f"{own['revision']}: open this checkout's hub instead (NERVA_HUB_URL or JARVIS_PORT names its address)")
+    elif own["revision"] and hub["startup_revision"] not in (None, own["revision"]):
+        wrong.append("old_revision")
+        steps.append(f"the hub started at {hub['startup_revision']} and this checkout is now at {own['revision']}: "
+                     "restart the hub to test this build")
+    elif own["hud_entry"] and hub["hud_entry"] not in (None, own["hud_entry"]):
+        wrong.append("other_interface")
+        steps.append(f"the hub serves the interface build {hub['hud_entry']}; this checkout has {own['hud_entry']}: "
+                     "it runs from another folder, open this checkout's hub instead")
+    if own["profile"] and hub["profile"] not in (None, own["profile"]):
+        wrong.append("other_profile")
+        steps.append(f"the hub uses the profile {hub['profile']}; this shell selects {own['profile']}: "
+                     f"re-run with `nerva -p {hub['profile']}`, or open the other profile's hub")
+    elif own["hub_pid"] is not None and hub["pid"] and is_loopback_url(address) and own["hub_pid"] != hub["pid"]:
+        wrong.append("other_data")
+        steps.append(f"the hub keeps its data in another folder than this shell selects ({own['data_root']}): "
+                     "set JARVIS_HOME as that hub has it, or open the hub of this folder")
+    return wrong, steps
+
+
+def check_host_resources(root: Path, env=None, *, sample=None) -> Check:
+    """D14 — memory and disk, by the hub's own readings and limits (H161), but taken by this
+    process: a full disk or memory is a reason the hub is down, and then only this row says so."""
+    name = "host_resources"
+    try:
+        from agents.core import resource_pressure as rp
+
+        data = resolve_data_root(Path(root), env)
+        data = next((folder for folder in (data, *data.parents) if folder.exists()), data)
+        taken = (sample or rp.host_sample)([os.path.abspath(os.sep), str(data)])
+        limits = rp.DEFAULT_THRESHOLDS
+    except Exception as exc:  # noqa: BLE001  (a broken install must still get the rest of the report)
+        return Check(name, SKIP, "resources_unreadable", type(exc).__name__)
+    readings = ([] if taken.memory is None else [f"memory {taken.memory:.0f}% used"])
+    readings += [f"{path} {used:.0f}% full" for path, used in taken.disks.items()]
+    low, steps = [], []
+    if taken.memory is not None and taken.memory >= limits["ram_warn"]:
+        low.append("memory")
+        steps.append("close programs you do not need, or choose a smaller local model")
+    full = [path for path, used in taken.disks.items() if used >= limits["disk_warn"]]
+    if full:
+        low.append("disk")
+        steps.append(f"free space on {', '.join(full)}, or point JARVIS_HOME at another drive")
+    detail = ", ".join(readings)
+    if low:
+        return Check(name, WARN, "low:" + ",".join(low), detail, {"steps": steps})
+    if taken.memory is None or not taken.disks:
+        return Check(name, SKIP, "resources_unreadable", detail or "neither memory nor disk could be read")
+    return _result(name, True, "enough", detail)
 
 
 def check_runtime_resolves(opener=None, *, readyz: Check | None = None,
@@ -999,13 +1254,117 @@ def check_runtime_resolves(opener=None, *, readyz: Check | None = None,
     return _result(name, False, reason, detail)
 
 
+def _shown(value) -> str:
+    """One printable line of the hub's text: no control character reaches the terminal."""
+    text = value if isinstance(value, str) else ""
+    return "".join(ch if ch.isprintable() else " " for ch in text)[:500]
+
+
+def _provider_rows(raw) -> list:
+    """The hub's provider rows, or ``[]`` when the reply is not one: every row must name its
+    provider and a state this doctor knows, since an unread row must not look like a pass."""
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    rows = payload.get("providers") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or not all(
+            isinstance(r, dict) and _text(r.get("provider")) and r.get("state") in PROVIDER_STATES for r in rows):
+        return []
+    return rows
+
+
+def check_provider_keys(opener=None, *, readyz: Check | None = None, env=None,
+                        enabled: bool = False, timeout: float = 60.0) -> Check:
+    """H008 — does each configured provider accept its key? Only with ``--providers``, and only
+    by the running hub, which holds the keys and the guarded client: this process reads no key
+    and reaches no provider. The admin credential goes to a hub on this machine or nowhere."""
+    name = "provider_keys"
+    if not enabled:
+        return Check(name, SKIP, "not_requested",
+                     "`nerva doctor --providers` asks each configured provider whether its key works")
+    env = os.environ if env is None else env
+    offline = "`nerva config env --credentials` lists which keys are set without the hub"
+    if readyz is not None and readyz.status != OK:
+        cause = {"server_not_running": "hub_down",
+                 "hub_url_invalid": "hub_url_invalid"}.get(readyz.reason, "hub_not_ready")
+        return Check(name, FAIL, cause, f"nothing was asked: the running hub does this. Start it, then re-run; {offline}")
+    url = hub_url(env) + PROVIDER_PROBE_PATH
+    if not is_loopback_url(url):
+        return Check(name, FAIL, "local_hub_required",
+                     "nothing was asked: run this on the hub's own computer, the admin token stays there")
+    headers = {**_hub_headers({"JARVIS_ADMIN_TOKEN": env.get("JARVIS_ADMIN_TOKEN", "")}, url),
+               "Content-Type": "application/json"}
+    body = json.dumps({"report": True, "force": True}).encode()
+    try:
+        response = (opener or hub_open)(
+            urllib.request.Request(url, data=body, headers=headers, method="POST"), timeout=timeout)
+        try:
+            raw = response.read(1_048_577)      # a longer reply is cut, so it does not parse
+        finally:
+            response.close()
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        if exc.code in (401, 403):
+            return Check(name, FAIL, "needs_admin_token",
+                         "set JARVIS_ADMIN_TOKEN in this shell to the hub's admin token, then re-run")
+        return Check(name, FAIL, f"provider_check_status:{exc.code}",
+                     "the running hub may be older than this command: restart it, then re-run")
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, http.client.HTTPException) as exc:
+        return Check(name, FAIL, "hub_unreachable", f"{url}: {type(exc).__name__}")
+    rows = _provider_rows(raw)
+    if not rows:
+        return Check(name, FAIL, "malformed_reply", "the hub's reply is not a provider report")
+    return _provider_verdict(rows)
+
+
+def _provider_verdict(rows: list) -> Check:
+    name = "provider_keys"
+    count = {state: sum(r["state"] == state for r in rows) for state in PROVIDER_STATES}
+    summary = (f"{count['working']} working, {count['failed']} failing, {count['unverified']} not verified, "
+               f"{count['not_checkable']} not checkable, {count['not_configured']} without a key")
+    data = {"providers": rows}
+    if count["failed"]:
+        return Check(name, FAIL, f"failing:{count['failed']}", summary, data)
+    if count["unverified"]:
+        return Check(name, WARN, f"unverified:{count['unverified']}", summary, data)
+    if count["not_checkable"]:
+        return Check(name, WARN, f"not_checkable:{count['not_checkable']}", summary, data)
+    if count["working"]:
+        return Check(name, OK, f"working:{count['working']}", summary, data)
+    return Check(name, SKIP, "none_configured", "no cloud provider has a key: nothing to ask", data)
+
+
+def _provider_lines(rows: list) -> list:
+    """The printed rows: every provider with a key; the rest are only counted above. A row whose
+    key another row judged is printed (``same``) and not counted."""
+    lines = []
+    for row in rows:
+        if row["state"] in ("not_configured", "no_key_needed"):
+            continue
+        mark = {"working": "ok  ", "failed": "FAIL", "unverified": "warn", "not_checkable": "skip",
+                "same_key": "same"}[row["state"]]
+        key = _shown(row.get("key_name"))
+        total = row.get("key_count")
+        if key and type(total) is int and total > 1 and type(row.get("key_index")) is int:
+            key += f", key {row['key_index']} of {total}"
+        models = row.get("models")
+        lines.append(f"         [{mark}] {_shown(row.get('display_name')) or _shown(row['provider'])}"
+                     + (f" ({key})" if key else "") + f": {_shown(row.get('message'))}"
+                     + (f"; it lists {models} model(s)" if row["state"] == "working" and type(models) is int else ""))
+        if _text(row.get("action")):
+            lines.append(f"                do: {_shown(row['action'])}")
+    return lines
+
+
 def check_voice(opener=None, *, readyz: Check | None = None, env=None, url: str | None = None,
                 timeout: float = 10.0) -> Check:
     """H613 — which voice engines the running hub has, in one row: ``tts edge, piper(binary,
     3 voices), command(ready); stt faster-whisper``. An absent optional engine is
-    information, not a problem; the row warns only when a TTS/STT command provider is
+    information, not a problem; the row warns when a TTS/STT command provider is
     configured but will not run (``changed_since_approval``, ``not_armed``, ``exe_missing``,
-    ``safe_mode``), naming why. Skipped while the hub is down, like ``runtime_resolves``."""
+    ``safe_mode``) and when faster-whisper is installed but its model did not load, naming why.
+    An installed Kokoro that cannot speak is named with what it misses. Skipped while the hub is down, like ``runtime_resolves``."""
     name = "voice"
     if readyz is not None and readyz.status != OK:
         return Check(name, SKIP, "skipped:hub_not_ready", "read from the running hub — start it, then re-run")
@@ -1045,10 +1404,18 @@ def check_voice(opener=None, *, readyz: Check | None = None, env=None, url: str 
             (tts if side == "tts" else []).append("command(ready)")
         else:
             broken.append(f"{side} command: {_text(state.get('reason')) or 'not ready'}")
+    kokoro = providers.get("kokoro_status") if isinstance(providers.get("kokoro_status"), dict) else {}
+    unusable = kokoro.get("available") is False and _text(kokoro.get("reason")) not in (None, "not_installed")
     stt = _text(providers.get("stt")) or "none"
+    stt_error = _text(payload.get("stt_error"))
     detail = f"tts {', '.join(tts) or 'none (the browser speaks)'}; stt {stt}"
+    if unusable:
+        detail += f"; kokoro not usable: {_text(kokoro.get('message')) or _text(kokoro.get('reason'))}"
     if broken:
+        broken += [stt_error] if stt_error else []
         return _result(name, False, "voice_command_not_ready", f"{detail} — {'; '.join(broken)}")
+    if stt_error:
+        return _result(name, False, "whisper_not_loaded", f"{detail} — {stt_error}")
     return _result(name, True, "voice_ok", detail)
 
 
@@ -1113,6 +1480,11 @@ def hub_env_names(root: Path) -> frozenset:
         except (OSError, UnicodeDecodeError):
             continue
         names.update(names_read_in(text))
+    # A model provider's list of keys is read under the name of its one key and an S (key_pools).
+    profiles = base / "agents" / "core" / "llm" / "providers" / "__init__.py"
+    if profiles.is_file():
+        keys = re.findall(r'auth_env="([A-Z][A-Z0-9_]+)"', profiles.read_text(encoding="utf-8", errors="replace"))
+        names.update(f"{key}S" for key in keys)
     return frozenset(names - OS_NAMES)
 
 
@@ -1186,7 +1558,7 @@ def _hub_sources(env, opener, readyz, timeout: float = 5.0):
     if opener is None or readyz is None or readyz.status != OK:
         return None, "no running hub answered /readyz"
     url = hub_url(env) + ENV_SOURCES_PATH
-    admin = (env.get("JARVIS_ADMIN_TOKEN") or "").strip()
+    admin = _hub_token(env, "JARVIS_ADMIN_TOKEN")
     attempts = [{"Accept": "application/json"}]
     if admin and is_loopback_url(url):
         attempts.append({"Accept": "application/json", "x-admin-token": admin})
@@ -1466,6 +1838,83 @@ def check_model_roles(env=None) -> Check:
     return _result("model_roles", True, "roles_ok", detail)
 
 
+def _hub_environ(root: Path, env) -> dict:
+    """*env* as the hub has it after its start: each ``.env`` file it reads laid under it,
+    and the administrator's pins over it. Holds values: only names and verdicts are shown."""
+    from agents.core import env_provenance as ep
+    from agents.core import managed_scope
+
+    env = os.environ if env is None else env
+    own = ep.profile_env_file(env)
+    if own is not None:
+        merged = ep.after_repo_layer(own, env)
+    else:
+        merged = ep.after_repo_layer(Path(root) / ".env", env)
+        merged = ep.after_repo_layer(_home_env(merged), merged)
+    pins = managed_scope.env_pins(env, strict=False)
+    merged.update({name: value for name, value in pins.items() if name not in ep.FROM_PROCESS_ONLY})
+    return merged
+
+
+def _set_only_in_the_hub(config: Check | None, env) -> list:
+    """The names this row depends on that the running hub has from its own process
+    environment and this shell does not (a service unit sets them, for example)."""
+    env = os.environ if env is None else env
+    rows = (config.data or {}).get("sources", []) if config else []
+    return [row["key"] for row in rows if row["layer"] == "process" and row["key"] not in env
+            and row["key"] in ("JARVIS_TASK_MEDIATION", "JARVIS_ACTION_KERNEL", "JARVIS_AUDIT_KEY", "JARVIS_KEY_DIR")]
+
+
+def check_task_mediation(root: Path, env=None, *, config: Check | None = None) -> Check:
+    """DRA-59 — would ``JARVIS_TASK_MEDIATION=enforce`` work on this install, before it is
+    turned on, and does the mode that is on admit anything? See
+    ``agents/core/autonomy/mediation_preflight.py``; it changes nothing on disk."""
+    try:
+        from agents.core.autonomy.mediation_preflight import preflight
+
+        merged = _hub_environ(root, env)
+        found = preflight(merged, resolve_data_root(root, merged))
+    except Exception as exc:  # noqa: BLE001 — the doctor must run in a broken install
+        return Check("task_mediation", SKIP, "mediation_check_unavailable", type(exc).__name__)
+    if not found.mode:
+        return Check("task_mediation", FAIL, "mode_unreadable",
+                     "JARVIS_TASK_MEDIATION is not one of off, hold or enforce: the hub refuses to start")
+    waiting = f"{len(found.set_aside)} older tasks and {len(found.waiting)} waiting cards would be refused"
+    if not found.judged:
+        waiting = "older tasks not judged"
+    facts = [
+        {"off": "JARVIS_TASK_MEDIATION is off, so nothing is refused today; this is what enforce would meet",
+         "hold": "JARVIS_TASK_MEDIATION=hold refuses every new task that needs a signed record, and runs none",
+         "enforce": "JARVIS_TASK_MEDIATION=enforce"}[found.mode],
+        f"Action Kernel (JARVIS_ACTION_KERNEL) {'on' if found.kernel_on else 'off'}",
+        "signing key " + {"present": f"in {found.key_source}", "none_yet": "not made yet (the hub makes it at its first "
+                          f"start, in {found.key_source})"}.get(found.key, f"{found.key}: {found.key_source}"),
+        "head file " + {"present": "readable", "none_yet": "not made yet (the first start in hold or enforce makes "
+                        "it)"}.get(found.head, found.head),
+        waiting,
+        f"request kinds that cannot be signed: {len(found.refused_kinds)}",
+    ]
+    if found.server_tools:
+        facts.append("tools from connected servers, admitted only while their server is connected: "
+                     + ", ".join(found.server_tools[:6])
+                     + (f" and {len(found.server_tools) - 6} more" if len(found.server_tools) > 6 else ""))
+    unseen = _set_only_in_the_hub(config, env)
+    if unseen:
+        facts.append(f"the running hub gets {', '.join(unseen)} from its own environment, which this shell does not "
+                     "have: run the doctor with the same values")
+    before = "before enforce: " if found.mode == "off" else ""
+    data = {"mode": found.mode, "checked_for": found.target, "problems": [problem.code for problem in found.problems],
+            "steps": [f"{before}{problem.text}: {problem.fix}" for problem in found.problems]}
+    detail = "; ".join(facts)
+    if not found.problems:
+        return Check("task_mediation", OK, "off:enforce_would_work" if found.mode == "off" else f"{found.mode}_ready",
+                     detail, data)
+    codes = ",".join(data["problems"])
+    if found.mode == "off":
+        return Check("task_mediation", OK, f"off:enforce_not_ready:{codes}", detail, data)
+    return Check("task_mediation", WARN, f"not_ready:{codes}", detail, data)
+
+
 def check_smoke(root: Path, *, enabled: bool, run=None) -> Check:
     if not enabled:
         return Check("smoke", SKIP, "skipped", "pass --smoke to run it (~30s)")
@@ -1480,24 +1929,71 @@ def check_smoke(root: Path, *, enabled: bool, run=None) -> Check:
     return _result("smoke", True, "ok", f"{payload.get('agents')} agents")
 
 
-def check_ocr(env=None, *, which=shutil.which) -> Check:
-    """Advisory Workspace OCR readiness: WinRT PowerShell on Windows, tesseract + pdftoppm on POSIX."""
-    source = os.environ if env is None else env
-    if _is_windows():
-        sys_root = Path(source.get("SYSTEMROOT") or r"C:\Windows")
-        ps_exe = sys_root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-        if ps_exe.is_file():
-            return _result("ocr", True, "ocr_ready:winrt", str(ps_exe))
-        return _result("ocr", False, "ocr_unavailable", f"{ps_exe} not found for WinRT OCR")
-    tess = which("tesseract")
-    pdf = which("pdftoppm")
-    if tess and pdf:
-        return _result("ocr", True, "ocr_ready:tesseract+pdftoppm", f"tesseract={tess}; pdftoppm={pdf}")
-    if tess:
-        return _result("ocr", False, "ocr_partial:missing_pdftoppm",
-                       f"tesseract={tess}; install poppler-utils for scanned PDF OCR")
-    return _result("ocr", False, "ocr_unavailable",
-                   "install tesseract-ocr and poppler-utils for scanned document OCR")
+def _hub_package_problem(root: Path):
+    """What is wrong with a package of the hub's own interpreter, found as a file: nothing in
+    the venv runs (``_hub_packages``). ``ocr-check`` is the command that loads them."""
+    where = _hub_packages(root)
+    finder = (functools.partial(importlib.machinery.PathFinder.find_spec, path=where["path"])
+              if where["scope"] == "hub_venv" else importlib.util.find_spec)
+
+    def problem(name: str) -> str:
+        if finder(name) is not None:
+            return ""
+        return "is not installed" + (f" as far as the doctor can read ({where['gap']})" if where["gap"] else "")
+
+    return problem
+
+
+def check_ocr(env=None, *, root: Path = REPO_ROOT, which=shutil.which, run=subprocess.run,
+              package=None) -> Check:
+    """Advisory: are the parts there that Workspace reads scanned PDFs with? The rules are
+    ``agents.core.workspace.ocr_parts``, shared with ``ocr-check``. OCR that is simply off is
+    no warning; OCR that is on and cannot run is."""
+    try:
+        from agents.core.workspace import ocr_parts
+
+        # the running interpreter when there is no hub venv (a container image, for example)
+        venv_py = bootstrap.venv_python(root)
+        found = ocr_parts.look(
+            _hub_environ(root, env), package=package or _hub_package_problem(root), windows=_is_windows(),
+            python=str(venv_py if venv_py.exists() else sys.executable), which=which, run=run)
+    except Exception as exc:  # noqa: BLE001 - the doctor must run in a broken install
+        return Check("ocr", SKIP, "ocr_check_unavailable", type(exc).__name__)
+    off = [part.part for part in found.settings_off]
+    facts = [f"{found.engine}={found.program}; languages={found.languages}"] if found.engine else []
+    facts += found.notes
+    wrong = list(found.missing)
+    if ocr_parts.KILLABLE in off and ocr_parts.OCR not in off:
+        wrong += found.settings_off           # asked for, and it would not run
+    elif off:
+        facts.append(f"OCR is turned off here: {' and '.join(off)}")
+    if wrong:
+        facts = [f"{part.part} {part.why}" for part in wrong] + facts
+        steps = {"steps": [f"to read scanned PDFs: {part.fix}" for part in wrong]}
+        if not found.program and len(found.missing) > len(ocr_parts.PACKAGES):      # nothing is there
+            return Check("ocr", WARN, "ocr_unavailable", "; ".join(facts), steps)
+        names = "+".join(part.part.replace(" ", ":") for part in wrong)
+        return Check("ocr", WARN, f"ocr_partial:missing_{names}", "; ".join(facts), steps)
+    return Check("ocr", OK, f"ocr_ready:{found.engine}", "; ".join(facts))
+
+
+def check_search_indexes(root: Path, env=None) -> Check:
+    """H693 — whether the word indexes beside the saved chats and the facts are in step. Never a
+    FAIL: both are made from the text, no message is lost with them, and a search that finds
+    one out of step reads the text itself."""
+    try:
+        target = resolve_data_root(root, env)
+        from agents.core.memory import index_health
+        found = index_health.report(target)
+    except Exception as exc:  # noqa: BLE001 — a broken install has rows of its own above
+        return Check("search_indexes", SKIP, "skipped:unreadable", type(exc).__name__)
+    said = ", ".join(f"{name} {state}" for name, state in found.items())
+    if not {index_health.STALE, index_health.DAMAGED} & set(found.values()):
+        return Check("search_indexes", OK, "current", said)
+    return Check("search_indexes", WARN, "search_index_not_current", said, data={"indexes": found, "steps": [
+        "nothing you saved is lost: until the index is made again, a search reads the saved text itself",
+        "the chats' index is made again by the next search, the facts' index when the hub starts",
+        "to do it now for the chats: stop the hub, then python -m scripts.chat_index rebuild <data root>"]})
 
 
 def check_ai_graph(root: Path) -> Check:
@@ -1546,30 +2042,38 @@ def _canonical_env(env):
 
 
 def run_doctor(root: Path = REPO_ROOT, *, env=None, opener=None,
-               smoke: bool = False, run=None, version_info=None) -> DoctorReport:
+               smoke: bool = False, providers: bool = False, run=None, version_info=None) -> DoctorReport:
     """``opener`` stands in for every request (tests); left out, the hub is reached only
     through ``hub_open`` and the local runtime probes through urllib's own opener."""
     root = Path(root)
     env = _canonical_env(env)
     to_hub = opener or hub_open
     readyz = check_readyz(to_hub, env=env)
+    config = check_config_sources(root, env, opener=to_hub, readyz=readyz)
     checks = [
         check_python(version_info),
         check_venv(root),
         check_locks(root),
+        check_unfinished_update(root, env),
         check_bind(env),
         check_data_root(root, env),
         check_runtimes(opener or urllib.request.urlopen),
         readyz,
+        check_running_hub(root, to_hub, readyz=readyz, env=env),
         check_runtime_resolves(to_hub, readyz=readyz, env=env),
+        check_provider_keys(to_hub, readyz=readyz, env=env, enabled=providers),
         check_voice(to_hub, readyz=readyz, env=env),
-        check_config_sources(root, env, opener=to_hub, readyz=readyz),
+        config,
         check_model_roles(env),
+        check_task_mediation(root, env, config=config),
         check_smoke(root, enabled=smoke, run=run),
         check_data_root_private(root, env),
-        check_ocr(env),
+        check_host_resources(root, env),
+        check_ocr(env, root=root),
+        check_search_indexes(root, env),
         check_ai_graph(root),
         check_installed_advisories(root, env),   # H500: advisory, never a FAIL
+        check_way_out(env),
         *check_host_posture(root, env),   # H501: advisory, never a FAIL
     ]
     ok = all(c.status != FAIL for c in checks)
@@ -1585,6 +2089,7 @@ def format_report(report: DoctorReport) -> str:
         if help_for(c):
             lines.append(f"         see {help_for(c)}")
         lines.extend(f"         - {step}" for step in (c.data or {}).get("steps", []))
+        lines.extend(_provider_lines((c.data or {}).get("providers", [])))
         labels = c.data.get("labels", {}) if c.data else {}
         renamed = c.data.get("deprecated_spellings", {}) if c.data else {}
         for row in (c.data or {}).get("sources", []):
@@ -1610,6 +2115,9 @@ def main(argv=None, *, env=None) -> int:
                       help="also run the install smoke in the venv (~30s)")
     mode.add_argument("--local-pilot", action="store_true",
                       help="read-only local model, fallback and MCP memory prerequisites; no inference")
+    mode.add_argument("--providers", action="store_true",
+                      help="also ask each configured provider, through the running hub, whether its key works "
+                           "(one free request per key; nothing is generated)")
     mode.add_argument("--fix-acl", action="store_true",
                       help="restrict the runtime-data root DACL on Windows (directory only, never /T)")
     mode.add_argument("--ack", metavar="ADVISORY_ID",
@@ -1644,7 +2152,7 @@ def main(argv=None, *, env=None) -> int:
                    "memory_read_tested": False, "agent_routing_tested": False}
         print(json.dumps(payload, indent=2, sort_keys=True) if args.json else format_local_pilot(report))
         return 0 if report.ok else 1
-    report = run_doctor(Path(args.root), env=env, smoke=args.smoke)
+    report = run_doctor(Path(args.root), env=env, smoke=args.smoke, providers=args.providers)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     else:

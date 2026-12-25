@@ -248,7 +248,8 @@ deleting entries from the punch list; prioritize by user value:
 7. ~~DRA-06 — the ScreenReflex HUD overlay half~~ **done** — `POST /api/screen/reflex` is the
    capture-to-answer core's first product caller and `ScreenReflexPanel` feeds it real bytes
    (file, paste, `getDisplayMedia`). Deliberately **not** shipped and said so in the panel: the
-   OS-level screen grab and the 0.64 global hotkey are host-gated.
+   OS-level screen grab and the 0.64 global hotkey are host-gated. Since 2026-12-24 a rebindable
+   shortcut inside the HUD (Ctrl+Shift+X) does the capture and shows the answer over any page.
 
 ### Phase 4 — Capability completion (weeks 6–12, overlaps Phase 3)
 
@@ -293,14 +294,17 @@ machine rows are green; what remains is evidence, not code:
   needs the owner box to actually run it; collect and file the evidence.
 - **GAP-4 / DRA-45** — the Hermes head-to-head on the owner's machine: 10 tasks, publish the
   table including losses (~1 day, feeds S1/S2). ~~DRA-45's tracking gap (no finder, cluster or
-  owner-lane entry owned this)~~ **closed** — the protocol is written and frozen,
+  owner-lane entry owned this)~~ **closed** — the protocol is written (T7 to T9 were replaced on
+  2026-12-23, before any run),
   [`docs/HERMES_HEAD_TO_HEAD.md`](HERMES_HEAD_TO_HEAD.md) (pinned by
   `tests/test_hermes_head_to_head_protocol.py`), and it now has a row in `docs/OWNER_TASKS.md`.
   Status **NOT RUN**: the measurement itself is owner-gated behind the Hermes licence/CVE review.
   *Owner decision 2026-09-01:* the four Anthropic-terms productivity subtrees are out of scope
   (removed from the importer allowlist); a **static-only** fresh review is commissioned against
-  the exact pinned artifact (v2026.8.3 / 3c27eb6) — **PASS/HOLD: pending**; pull-for-execution,
-  install and execute stay **WITHHELD**, so the head-to-head still cannot run.
+  the exact pinned artifact (v2026.8.3 / 3c27eb6). It ended in **HOLD** on 2026-12-03, recorded in the
+  `BACKLOG.md` DRA-45 row; pull-for-execution, install and execute stay **WITHHELD**, so the
+  head-to-head still cannot run. The owner can retire it or keep it on hold:
+  [the decision table](OWNER_TASKS.md#step-decisions).
 - **Live-eval owner run** — `companion_eval --live-gate` against the real local model (the
   release-gate owner row stays FAIL until run).
 - **A7 design partners** — recruit 1–3, ≥2 weeks usage, north-star measured on real usage;
@@ -357,9 +361,10 @@ sole privileged-action authority):
   VRAM budget (no more static 24GB assumption) and `GET /api/system/hardware` publishes a
   spec-based score in which an unprobed component scores zero rather than being credited
   (`agents/core/hardware.py`, `tests/test_hardware_profile.py`). The **throughput** table in
-  `docs/HARDWARE_BENCHMARKS.md` is still `— to measure —`: that is DRA-62's measurement half and
-  needs owner hardware; its docs half (no page may promise measured tokens/sec the table does not
-  have) shipped and is pinned by `tests/test_hardware_benchmarks_claims.py`.
+  `docs/HARDWARE_BENCHMARKS.md` has its 24 GB and CPU-only rows measured; the 8, 12 and 16 GB rows
+  are still `— to measure —`: that is DRA-62's measurement half and needs such cards;
+  its docs half (no page may promise measured tokens/sec the table does not have, or deny the ones
+  it has) shipped and is pinned by `tests/test_hardware_benchmarks_claims.py`.
 - **DRA-26** — the GitHub-backed path-prefix lease service is **still unbuilt** (nothing in
   `agents/` implements it), so the only honest lease state stays `none`. What did close is the
   finding's honesty half: `PARALLEL_WORKFLOW.md` §3 now names this backlog row and this phase

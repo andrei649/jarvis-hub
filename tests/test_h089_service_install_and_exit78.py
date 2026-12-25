@@ -16,6 +16,9 @@ from __future__ import annotations
 import io
 import os
 import plistlib
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -196,7 +199,7 @@ def _ctx(environ=None):
 
 def _ns(action, **kw):
     return SimpleNamespace(action=action, dry_run=kw.get("dry_run", False), force=kw.get("force", False),
-                           now=kw.get("now", False))
+                           now=kw.get("now", False), name=kw.get("name"))
 
 
 @_POSIX_SERVICE_UNIT
@@ -361,3 +364,270 @@ def test_ownership_is_the_exact_marker_line_for_this_checkout(home):
     assert si.run(_ns("uninstall"), _ctx(), platform="linux", root=checkout) == 1 and unit.exists()
     assert si.run(_ns("uninstall"), _ctx(), platform="linux", root=other,
                   runner=lambda argv: (0, "")) == 0 and not unit.exists()
+
+
+# ── the current and the future service names (RB-3) ──────────────────────────────
+
+JARVIS, NERVA = "jarvis-hub.service", "nerva.service"
+
+
+@pytest.fixture
+def units(home, monkeypatch):
+    """This machine's unit folders, as `nerva service` sees them: none of the test host's."""
+    from agents.core import service_status
+
+    tmp, checkout = home
+    system, user = tmp / "etc-systemd-system", tmp / ".config/systemd/user"
+    system.mkdir()
+    user.mkdir(parents=True)
+    monkeypatch.setattr(service_status, "SYSTEM_UNIT_DIRS", (str(system),))
+    monkeypatch.setattr(service_status, "USER_UNIT_DIRS", ("~/.config/systemd/user",))
+    return SimpleNamespace(system=system, user=user, checkout=checkout)
+
+
+def _service(units, action, *, platform="linux", ran=None, **kw):
+    """`nerva service <action>` for the test checkout; (exit code, output, errors)."""
+    ctx = _ctx()
+    code = si.run(_ns(action, **kw), ctx, platform=platform, python="/usr/bin/python3", root=units.checkout,
+                  runner=lambda argv: ((ran if ran is not None else []).append(argv), (0, ""))[1])
+    return code, ctx.out.getvalue(), ctx.err.getvalue()
+
+
+def test_the_installer_and_the_status_know_the_same_names_and_the_default_is_unchanged():
+    from agents.core import service_status
+
+    assert si.UNIT_NAMES == service_status.SYSTEMD_UNITS == (JARVIS, NERVA)
+    assert si.UNIT_NAME == service_status.SYSTEMD_UNIT == JARVIS
+    assert service_status.WINDOWS_SERVICES == ("JarvisHub", "Nerva")
+    assert service_status.WINDOWS_SERVICE == "JarvisHub"
+
+
+@_POSIX_SERVICE_UNIT
+@pytest.mark.parametrize("unit", [JARVIS, NERVA])
+def test_show_and_uninstall_find_the_service_under_either_name(units, unit):
+    ran = []
+    assert _service(units, "install", name=unit.removesuffix(".service"), now=True, ran=ran)[0] == 0
+    assert [path.name for path in units.user.iterdir()] == [unit]
+    assert ran[-1] == ["/usr/bin/systemctl", "--user", "enable", "--now", unit]
+    assert f"journalctl --user -u {unit.removesuffix('.service')} -f" in (units.user / unit).read_text()
+
+    code, out, _ = _service(units, "show")
+    assert code == 0 and f"installed: {units.user / unit}\n" in out and "two hub services" not in out
+
+    ran.clear()
+    code, out, _ = _service(units, "uninstall", ran=ran)       # no name given: the one that is there
+    assert code == 0 and f"removed {units.user / unit}" in out and list(units.user.iterdir()) == []
+    assert ran[0] == ["/usr/bin/systemctl", "--user", "disable", "--now", unit]
+
+
+@_POSIX_SERVICE_UNIT
+@pytest.mark.parametrize("old, new", [(JARVIS, NERVA), (NERVA, JARVIS)])
+@pytest.mark.parametrize("kw", [{}, {"force": True}, {"dry_run": True}, {"now": True}])
+def test_an_install_under_the_other_name_is_refused_while_the_first_service_exists(units, old, new, kw):
+    assert _service(units, "install", name=old.removesuffix(".service"))[0] == 0
+    before, ran = (units.user / old).read_bytes(), []
+    code, out, err = _service(units, "install", name=new.removesuffix(".service"), ran=ran, **kw)
+    assert code == 1 and "two hubs on one data folder" in err and str(units.user / old) in err
+    assert out == "" and ran == [] and not (units.user / new).exists()
+    assert (units.user / old).read_bytes() == before
+    # The way out it names works, and then the new name installs.
+    step = f"service uninstall --name {old.removesuffix('.service')}"
+    assert f"nerva {step}" in err
+    kept = f"--name {old.removesuffix('.service')}"
+    assert f"`nerva service install {kept}` updates its file" in err
+    assert _service(units, "uninstall", name=old.removesuffix(".service"))[0] == 0
+    assert _service(units, "install", name=new.removesuffix(".service"))[0] == 0
+
+
+@_POSIX_SERVICE_UNIT
+def test_a_system_service_under_the_other_name_refuses_the_install_too(units):
+    old = units.system / JARVIS
+    old.write_text("[Service]\nExecStart=/opt/jarvis-hub/.venv/bin/python serve.py\n")
+    code, _out, err = _service(units, "install", name="nerva")
+    assert code == 1 and str(old) in err and "sudo systemctl disable --now jarvis-hub" in err
+    assert "deploy/systemd/README.md" in err and list(units.user.iterdir()) == []
+    code, out, _ = _service(units, "show")
+    assert code == 0 and str(old) in out and "system service" in out
+    code, out, _ = _service(units, "uninstall")
+    assert code == 0 and "nothing to remove" in out and str(old) in out and old.exists()
+    # Under the same name it is written as before (it may serve another data root), and says so.
+    code, out, _ = _service(units, "install")
+    assert code == 0 and f"note: {old} is a system service" in out
+    code, out, _ = _service(units, "show")
+    assert code == 0 and "two hub services" in out
+
+
+@_POSIX_SERVICE_UNIT
+def test_another_checkouts_service_refuses_with_steps_that_fit_it(units):
+    (units.user / JARVIS).write_text("[Service]\nExecStart=/somebody/else\n")
+    code, _out, err = _service(units, "install", name="nerva")
+    assert code == 1 and "systemctl --user disable --now jarvis-hub" in err
+    assert "nerva service uninstall" not in err, "that command refuses a file it did not write"
+    assert "To keep it, do nothing" in err and "updates its file" not in err, "nor would an install replace it"
+
+
+@_POSIX_SERVICE_UNIT
+def test_a_folder_that_cannot_be_read_refuses_the_install(units, monkeypatch):
+    from agents.core import service_status
+
+    hidden = str(units.system / NERVA)
+    real = os.stat
+
+    def stat(path, *args, **kwargs):
+        if str(path) == hidden:
+            raise PermissionError(path)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(service_status.os, "stat", stat)
+    code, _out, err = _service(units, "install")
+    assert code == 1 and f"could not tell whether {hidden} exists" in err
+    assert list(units.user.iterdir()) == []
+
+
+@_POSIX_SERVICE_UNIT
+def test_a_host_with_both_services_is_refused_with_the_reason_until_one_is_named(units):
+    for unit in (JARVIS, NERVA):
+        (units.user / unit).write_text(si.systemd_user_unit("/usr/bin/python3", units.checkout, unit=unit))
+    for action, name in (("install", "jarvis-hub"), ("install", "nerva"), ("uninstall", None)):
+        code, _out, err = _service(units, action, name=name)
+        assert code == 1 and "two hubs on one data folder" in err, action
+        assert "To keep it" not in err, "with both there, doing nothing keeps both"
+        assert len(list(units.user.iterdir())) == 2
+    code, out, _ = _service(units, "show")
+    assert code == 0 and "two hub services" in out and JARVIS in out and NERVA in out
+    assert _service(units, "uninstall", name="jarvis-hub")[0] == 0
+    assert [path.name for path in units.user.iterdir()] == [NERVA]
+
+
+@_POSIX_SERVICE_UNIT
+def test_the_name_is_an_option_of_the_real_command(units):
+    from agents.cli import nerva
+
+    def cli(*argv):
+        out, err = io.StringIO(), io.StringIO()
+        return nerva.main(["service", *argv], context=nerva.Context(environ=dict(os.environ), out=out, err=err)), \
+            out.getvalue(), err.getvalue()
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("windows-lane install-ownership: the systemd user unit is Linux only")
+    assert cli("install")[0] == 0 and (units.user / JARVIS).is_file()
+    code, _out, err = cli("install", "--name", "nerva")
+    assert code == 1 and "two hubs on one data folder" in err
+    assert cli("install", "--name", "other")[0] == 2
+
+
+@_POSIX_SERVICE_UNIT
+def test_the_launchd_agent_has_one_name(units):
+    code, _out, err = _service(units, "install", platform="darwin", name="nerva")
+    assert code == 1 and "ai.nerva.hub" in err
+    assert _service(units, "install", platform="darwin")[0] == 0
+
+
+@pytest.fixture
+def windows_services(monkeypatch):
+    """The Services registry key, through the same `winreg` the product imports."""
+    registered: set[str] = set()
+
+    class _Key:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    def open_key(_root, path):
+        if path.rsplit("\\", 1)[-1] not in registered:
+            raise FileNotFoundError(path)
+        return _Key()
+
+    monkeypatch.setitem(sys.modules, "winreg", SimpleNamespace(HKEY_LOCAL_MACHINE=0, OpenKey=open_key))
+    monkeypatch.setattr("agents.core.service_status.sc_path", lambda *a, **k: None)
+    return registered
+
+
+@pytest.mark.parametrize("name", ["JarvisHub", "Nerva"])
+def test_on_windows_show_and_uninstall_name_the_service_that_is_registered(units, windows_services, name):
+    code, out, _ = _service(units, "show", platform="win32")
+    assert code == 0 and "not installed" in out
+    code, _out, err = _service(units, "uninstall", platform="win32")
+    assert code == 2 and "nothing to remove" in err
+    windows_services.add(name)
+    code, out, _ = _service(units, "show", platform="win32")
+    assert code == 0 and f"installed: the Windows service {name}" in out
+    code, _out, err = _service(units, "uninstall", platform="win32")
+    assert code == 2 and f"install-service.ps1 -Uninstall -ServiceName {name}" in err
+    code, _out, err = _service(units, "install", platform="win32", name="nerva")
+    assert code == 2 and "install-service.ps1 -ServiceName Nerva" in err
+    windows_services.update({"JarvisHub", "Nerva"})
+    code, out, _ = _service(units, "show", platform="win32")
+    assert code == 0 and "two hub services" in out and "JarvisHub" in out and "Nerva" in out
+    code, _out, err = _service(units, "uninstall", platform="win32")
+    assert code == 2 and "-ServiceName JarvisHub" in err and "-ServiceName Nerva" in err
+
+
+def _install_service(tmp_path, registered, *args):
+    """Run the real install-service.ps1 with a stand-in nssm and a stand-in Services registry."""
+    shell = shutil.which("powershell") or shutil.which("pwsh")
+    if shell is None:
+        return None
+    work = tmp_path / f"run{len(list(tmp_path.glob('run*')))}"
+    work.mkdir()
+    names = ",".join(f"'{name}'" for name in registered)
+    (work / "wrap.ps1").write_text(
+        "function nssm { Add-Content -LiteralPath $env:NSSM_LOG -Value ($args -join ' ') }\n"
+        "function Get-Command { @{ Source = 'nssm' } }\n"
+        "function Test-Path { param($Path)\n"
+        f"  if ($Path -like 'HKLM:*') {{ return (@({names}) -contains ($Path -split '\\\\')[-1]) }}\n"
+        "  Microsoft.PowerShell.Management\\Test-Path $Path }\n"
+        f"& '{ROOT_OK / 'deploy/windows/install-service.ps1'}' {' '.join(args)}\n"
+        "exit $LASTEXITCODE\n", encoding="utf-8")
+    log = work / "nssm.txt"
+    env = {**os.environ, "NSSM_LOG": str(log), "ProgramData": str(work / "data"),
+           "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1", "NO_COLOR": "1"}
+    done = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(work / "wrap.ps1")],
+                          env=env, capture_output=True, text=True, timeout=60, check=False)
+    return done.returncode, " ".join((done.stdout + done.stderr).split()), \
+        log.read_text().splitlines() if log.exists() else []
+
+
+def test_the_windows_installer_refuses_a_second_name_and_removes_the_one_that_is_there(tmp_path):
+    script = (ROOT_OK / "deploy/windows/install-service.ps1").read_text(encoding="utf-8")
+    assert '[string]$ServiceName = "JarvisHub"' in script, "the default name is the owner's to change"
+    assert '$KnownNames = @("JarvisHub", "Nerva")' in script
+    app = tmp_path / "app"
+    (app / ".venv/Scripts").mkdir(parents=True)
+    (app / ".venv/Scripts/python.exe").write_bytes(b"MZ")
+    (app / "serve.py").write_text("# stub\n")
+    root = f"-InstallRoot '{app}'"
+    for registered, args, code, said, ran in (
+        (["JarvisHub"], f"-ServiceName Nerva {root}", 1, "service 'JarvisHub' is installed", None),
+        (["Nerva"], root, 1, "service 'Nerva' is installed", None),
+        ([], f"-ServiceName Nerva {root}", 0, "Installing service 'Nerva'", "start Nerva"),
+        (["Nerva"], "-Uninstall", 0, "Removed service 'Nerva'", "remove Nerva confirm"),
+        (["JarvisHub", "Nerva"], "-Uninstall", 1, "Both 'JarvisHub' and 'Nerva' are installed", None),
+        (["JarvisHub", "Nerva"], "-Uninstall -ServiceName JarvisHub", 0, "Removed service 'JarvisHub'",
+         "remove JarvisHub confirm"),
+        ([], "-Uninstall", 0, "Nothing to remove", None),
+    ):
+        result = _install_service(tmp_path, registered, args)
+        if result is None:      # no PowerShell here: the Windows and Ubuntu CI images have one
+            return
+        got, text, calls = result
+        assert (got, said in text) == (code, True), (args, text)
+        assert calls == [] if ran is None else calls[-1] == ran, (args, calls)
+
+
+def test_the_shipped_units_stop_their_other_name_and_the_guide_renames_both_together():
+    deploy = ROOT_OK / "deploy/systemd"
+    for name, other in ((JARVIS, NERVA), ("jarvis-runtime.service", "nerva-runtime.service")):
+        lines = (deploy / name).read_text(encoding="utf-8").splitlines()
+        assert f"Conflicts={other}" in lines and f"After={other}" in lines
+    for unit, other in ((JARVIS, NERVA), (NERVA, JARVIS)):
+        lines = si.systemd_user_unit("/usr/bin/python3", Path("/opt/n"), unit=unit).splitlines()
+        assert f"Conflicts={other}" in lines and f"After={other}" in lines and f"Conflicts={unit}" not in lines
+    guide = (deploy / "README.md").read_text(encoding="utf-8")
+    steps = guide[guide.index("## Rename the services"):].split("\n## ", 1)[0]
+    assert "systemctl disable --now jarvis-hub jarvis-runtime" in steps
+    assert "systemctl enable --now nerva nerva-runtime" in steps
+    for old, new in (("jarvis-hub", "nerva"), ("jarvis-runtime", "nerva-runtime")):
+        assert f"mv /etc/systemd/system/{old}.service /etc/systemd/system/{new}.service" in steps

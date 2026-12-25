@@ -32,6 +32,11 @@ def register_parser(verbs) -> argparse.ArgumentParser:
     put.add_argument("--min-quorum", type=int, default=None, help="minimum succeeding proposers required")
     put.add_argument("--timeout", type=float, default=45.0, help="per-member timeout in seconds (2..180)")
     put.add_argument("--temperature", type=float, default=0.6, help="proposer sampling temperature (0.0..1.5)")
+    put.add_argument("--local-only", action="store_true", help="refuse any member that is not on this computer")
+    put.add_argument("--proposer-max-tokens", type=int, default=0,
+                     help="the most each proposer may write (32..16384; 0: as much as the aggregator)")
+    put.add_argument("--redact-proposals", action="store_true",
+                     help="redact secrets and personal data in a proposal before the aggregator reads it")
     put.add_argument("--offline", action="store_true", help="write preset directly to local data root")
     put.add_argument("--json", action="store_true")
 
@@ -61,11 +66,17 @@ def _run_offline(ns: argparse.Namespace, ctx) -> int:
         MoAConfigError,
         delete_preset,
         get_active_preset_name,
+        get_preset,
         list_presets,
         recent_runs,
         save_preset,
         set_active_preset,
         validate_preset,
+    )
+    from agents.core.llm.selection_guards import (
+        UnsafeLocalModel,
+        choices_from_moa,
+        refuse_unsafe_local,
     )
     from agents.core.managed_scope import ManagedRefused, check_llm_write
 
@@ -91,7 +102,11 @@ def _run_offline(ns: argparse.Namespace, ctx) -> int:
                 min_quorum=ns.min_quorum,
                 timeout_s=ns.timeout,
                 temperature=ns.temperature,
+                local_only=ns.local_only,
+                proposer_max_tokens=ns.proposer_max_tokens,
+                redact_proposals=ns.redact_proposals,
             )
+            refuse_unsafe_local(choices_from_moa(preset, get_preset(preset.name)))
             saved = save_preset(preset)
             res = {"ok": True, "preset": saved.to_dict()}
             if ns.json:
@@ -124,6 +139,8 @@ def _run_offline(ns: argparse.Namespace, ctx) -> int:
                 ctx.err.write("pass a preset name or --clear\n")
                 return EXIT_USAGE
             check_llm_write(selection=True)
+            if not ns.clear and (chosen := get_preset(ns.name)) is not None:
+                refuse_unsafe_local(choices_from_moa(chosen))
             selected = set_active_preset(None if ns.clear else ns.name)
             res = {
                 "ok": True,
@@ -140,7 +157,7 @@ def _run_offline(ns: argparse.Namespace, ctx) -> int:
     except MoAConfigError as exc:
         ctx.err.write(f"{exc}\n")
         return EXIT_USAGE
-    except ManagedRefused as exc:
+    except (ManagedRefused, UnsafeLocalModel) as exc:
         ctx.err.write(f"{exc}\n")
         return EXIT_FAILED
 
@@ -163,7 +180,7 @@ def _render_list(payload: dict[str, Any], ns: argparse.Namespace, ctx) -> int:
         if not isinstance(row, dict):
             continue
         mark = "* " if row.get("name") == active else "  "
-        locality = "local-only" if row.get("pure_local") else "hybrid"
+        locality = "local-only" if row.get("local_only") else "local" if row.get("pure_local") else "hybrid"
         props = ",".join(str(x) for x in (row.get("proposers") or []))
         ctx.say(
             f"{mark}{row.get('model_id')} ({locality}) · proposers=[{props}] "
@@ -191,6 +208,9 @@ def run(ns: argparse.Namespace, ctx) -> int:
             "description": ns.description,
             "timeout_s": ns.timeout,
             "temperature": ns.temperature,
+            "local_only": ns.local_only,
+            "proposer_max_tokens": ns.proposer_max_tokens,
+            "redact_proposals": ns.redact_proposals,
         }
         if ns.min_quorum is not None:
             body["min_quorum"] = ns.min_quorum
@@ -252,6 +272,10 @@ def run(ns: argparse.Namespace, ctx) -> int:
                     f"quorum {tel.get('succeeded')}/{tel.get('total_proposers')} · "
                     f"speedup {tel.get('parallel_speedup')}x · {tel.get('total_ms')} ms]"
                 )
+                if isinstance(tel.get("aggregator"), dict) and "cost_usd" in tel:
+                    from agents.core.llm.moa import describe
+
+                    ctx.say(describe(tel))
         return EXIT_OK
 
     raise argparse.ArgumentTypeError(f"unknown moa action: {action}")

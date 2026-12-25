@@ -31,7 +31,9 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Optional
 
+from .security.instruction_scan import scan_instructions
 from .security.quarantine import detect_injection_normalized, strip_invisible
+from .turn_runtime import outside_any_turn
 
 try:
     from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -39,6 +41,14 @@ try:
     # root fails there, which used to leave SchedulerNotRunningError = None and turn
     # `except SchedulerNotRunningError` into `except None` → TypeError (CodeQL #26).
     from apscheduler.schedulers.base import SchedulerNotRunningError
+
+    class HubScheduler(AsyncIOScheduler):
+        """The scheduler of the hub's jobs. APScheduler starts its jobs, and its next timer, in
+        the context of whoever last touched it. When that was a turn arming a job, every job
+        would then belong to the turn (H061): run in its place, and lose its tools with it."""
+
+        def wakeup(self):
+            outside_any_turn().run(super().wakeup)
 except ImportError:
     AsyncIOScheduler = None
 
@@ -172,7 +182,7 @@ def scan_heartbeat_config(config: Any) -> list[str]:
                 # is — so flag-shaped runs that together spell a phrase are named too.
                 for pattern in detect_injection_normalized(decoded):
                     _add(flags, pattern)
-            for pattern in detect_injection_normalized(text):
+            for pattern in (*detect_injection_normalized(text), *scan_instructions(text)[0]):
                 _add(flags, pattern)
     return flags
 
@@ -193,6 +203,7 @@ class HeartbeatScheduler:
         # Entries whose HEARTBEAT file explicitly sets `enabled: false` — never
         # scheduled and never replaced by an `agents.yaml` interval fallback.
         self._disabled: set[str] = set()
+        self._owner = None      # H451: this process's claim on the profile's scheduler
 
     def load_all(self):
         """Scan all agent directories for HEARTBEAT.md files."""
@@ -262,8 +273,10 @@ class HeartbeatScheduler:
 
         _, frontmatter, _ = content.split("---", 2)
         import yaml
+
+        from agents.core.yaml_fast import safe_load
         try:
-            config = yaml.safe_load(frontmatter)
+            config = safe_load(frontmatter)
         except yaml.YAMLError as e:
             logger.error(f"Failed to parse {path}: {e}")
             return None
@@ -434,14 +447,18 @@ class HeartbeatScheduler:
             return
 
         if self.scheduler is None:
-            self.scheduler = AsyncIOScheduler()
+            self.scheduler = HubScheduler()
 
         jobs = getattr(orchestrator, "jobs", None)
         if jobs is not None:
+            from .autonomy.jobs_owner import SchedulerOwner
             from .scheduler_health import install_pulse, install_scheduler_health
 
             install_scheduler_health(self.scheduler, jobs.store)
-            install_pulse(self.scheduler)
+            self._owner = self._owner or SchedulerOwner(jobs.store._path)
+            self._owner.claim()
+            install_pulse(self.scheduler, owner=self._owner,
+                          recover=jobs.store.recover_interrupted_direct)
 
         for agent_id, config in self._heartbeat_configs.items():
             if agent_id in self._blocked:
@@ -544,7 +561,8 @@ class HeartbeatScheduler:
         try:
             result = await orchestrator.run_heartbeat(agent_id)
             if result:
-                logger.info(f"Heartbeat {agent_id}: {result[:100]}")
+                # What it read can be the owner's mail or calendar: the agent logs what may be logged.
+                logger.info("Heartbeat %s: finished (%d characters)", agent_id, len(result))
         except Exception as e:
             logger.error(f"Heartbeat failed for {agent_id}: {e}")
             return {"_scheduler_status": "failed"}
@@ -555,6 +573,8 @@ class HeartbeatScheduler:
                 self.scheduler.shutdown()
             except SchedulerNotRunningError:
                 pass
+        if self._owner is not None:
+            self._owner.release()
 
     def get_status(self):
         """Return status of all scheduled heartbeats.

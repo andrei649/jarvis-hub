@@ -22,6 +22,7 @@ import re
 import unicodedata
 from collections.abc import Callable
 
+from .llm import local_turn
 from .log import log_error
 from .errors import E_PLUGIN_BLOCKED, E_PLUGIN_EXEC_FAIL
 
@@ -43,6 +44,127 @@ _HISTORY_LOOKUP = re.compile(
     r"|\bistoric(?:ul)? (?:de |al )?(?:conversati|discuti|chat|mesaj)\w*"
     r"|\b(?:in|din) (?:conversati|discuti|chatul|chaturile)\w*"
 )
+
+# The owner's own balances ("how much is in my account", "ce sold am") and spending
+# ("what did I spend this month", "cât am cheltuit"). Compared with diacritics removed.
+# A match reads the bank export and keeps the turn on a local model and out of the
+# conversation, so it takes a question about the owner's own money: "balance", "sold",
+# "card" or "spent" alone is not one.
+_BANK_NOUN = r"(?:bank|accounts?|cards?|checking|savings)"
+_CONT = r"(?:(?:cont|card)(?:ul|ului|uri|urile|urilor)?)"
+_BANK_BALANCES = re.compile(
+    rf"^(?:show |tell |give |check |what'?s |what is |me |the |my |our |current |account |bank )*balances?$"
+    rf"|\b(?:bank|account|checking|savings|current|card) balances?\b"
+    rf"|\b(?:my|our) (?:(?:bank|account|current|available|savings|checking|total|ing|libra) )*balances?\b"
+    rf"|\bbalances? (?:of|in|on|for|across) (?:all )?(?:my|our) (?:\w+ )?{_BANK_NOUN}\b"
+    # "how much is left in my account", not "how much does my card cost"
+    rf"|\bhow much(?: (?:money|cash|is|are|do|have|has|i|we|there|got|left|still|now|currently|available))*"
+    rf" (?:in|on|across) (?:all )?(?:of )?(?:my|our|the) (?:\w+ ){{0,2}}{_BANK_NOUN}\b"
+    rf"|\bhow much (?:money |cash )?(?:does|do) (?:my|our) (?:\w+ )?{_BANK_NOUN} (?:have|hold)\b"
+    r"|\bhow much (?:money |cash )(?:do (?:i|we)(?: still| currently| really)? have|have (?:i|we)(?: got)?|am i left with)"
+    r"\b(?! to\b)"
+    r"|\bhow much (?:do (?:i|we)(?: still)? have|have (?:i|we)(?: got)?) left\b(?=$| (?:this|until|till|for the|after|in|on))"
+    r"|\bhow much (?:money |cash )?is left (?:this (?:week|month)|(?:until|till|before) (?:pay ?day|my salary)|for the month)\b"
+    r"|\bhow much (?:money|cash) is left\b"
+    r"|\b(?:do|have) (?:i|we)(?: have| got)? enough money\b"
+    rf"|\bwhat(?:'s| is|s) (?:left )?(?:in|on) (?:my|our) (?:\w+ )?{_BANK_NOUN}\b"
+    r"|^(?:(?:care|cat|ce) (?:e|este|i|-i) )?sold(?:ul|urile)?$|\bcare(?:-i| e| este)? soldul$"
+    # "arata-mi soldul", "vreau sa vad soldul", "poti sa-mi spui soldul"
+    r"|\b(?:arata|spune|zi|da|citeste|verifica|afiseaza|zici|spui|arati|dai|vad|stiu|aflu|verifici)(?:-(?:mi|ne))?"
+    r"(?: (?:mie|te rog|care(?: e| este|-i)?|cat(?: e| este|-i)?|si|acum))* (?:soldul|soldurile)"
+    r"(?=$| (?:meu|mele|nostru|acum|azi|astazi|te rog|la zi|curent|si)\b)"
+    r"|\bce sold(?:uri)? (?:mai )?(?:am|avem)\b|\bsold (?:am|avem|curent|disponibil|bancar|total)\b"
+    r"|\bsold(?:ul|urile)? (?:meu|mele|nostru|noastre|curent|disponibil|bancar|total)\b"
+    rf"|\bsold(?:ul|uri|urile)?\b.{{0,20}}\b{_CONT}\b"
+    r"|\bcati bani (?:mai )?(?:am|avem)\b(?! (?:de |cheltuit|dat|platit|primit|incasat|castigat|nevoie))"
+    r"|\bcati bani (?:mi|ne)-au (?:mai )?ramas\b|\bcat (?:mi|ne)-a (?:mai )?ramas\b(?=$| (?:in|pe|la|din|luna|pana))"
+    r"|\bcat(?:i)?(?: (?:bani|mai|am|avem|e|este|sunt|ramas|mi-a|ne-a|mi-au|ne-au|acum))* (?:in|pe|la)"
+    rf" (?:toate )?(?:banca|{_CONT})\b"
+    rf"|\b(?:am|avem) (?:\w+ )?bani (?:\w+ )?(?:in|pe) {_CONT}\b|\bbani (?:am|avem) (?:in|pe) {_CONT}\b"
+    r"|\b(?:am|avem) (?:destui|suficienti) bani\b"
+)
+_PERIOD = (r"(?:today|yesterday|this|last|past|since|so far|per month|monthly|azi|astazi|ieri|luna|saptamana|anul|"
+           r"weekend|total|pe|pentru|in ultim)")
+_WHEN = (r"(?:today|yesterday|(?:this|last|the past|the last|per|each|every) (?:\w+ )?(?:day|week|weekend|month|quarter|"
+         r"year)s?|so far|(?:in |for |since )?(?:january|february|march|april|may|june|july|august|september|october|"
+         r"november|december))")
+_CAND = (r"(?:azi|astazi|ieri|luna|lunile|saptamana|anul|weekend|weekendul|in ultim\w*|(?:in |pe |din |lunii )?(?:ianuarie|februarie|"
+         r"martie|aprilie|mai|iunie|iulie|august|septembrie|octombrie|noiembrie|decembrie))")
+_BANK_SPENDING = re.compile(
+    r"\b(?:did|have|do|had) (?:i|we) (?:\w+ )?(?:spent|spend|spending|earned|earn)\b"
+    r"|\b(?:how much|what|where)\b.{0,20}\b(?:i|we)(?:'ve| have)? (?:spent|spend|earned)\b"
+    rf"|\bhow much (?:was|is|has been|have been|got) spent\b.{{0,40}}\b{_PERIOD}\b"
+    r"|\bhow much (?:money )?(?:did|have) (?:i|we) (?:pay|paid|receive|received)\b"
+    r"|\b(?:my|our) (?:\w+ )?(?:spending|expenses|expenditures?)\b"
+    r"|\b(?:my|our) (?:monthly )?income\b"
+    # "spending this month", "show me the expenses for December", "total income last month"
+    rf"|^(?:(?:show|tell|give|list|what'?s|what|is|are|were|was|how|much|me|the|my|our|total|all|about|and|please|bank|card|"
+    rf"monthly) )*(?:spendings?|expenses|expenditures?|income|earnings)(?: (?:and|or|vs) (?:spending|expenses|income))?"
+    rf"(?: (?:in|for|from|on|of))? {_WHEN}\b"
+    r"|\b(?:my|our|the|current|monthly) burn[- ]?rate\b|^burn[- ]?rate$|\bburn[- ]?rate(?:-ul| ul)?(?: (?:meu|nostru))\b"
+    r"|\b(?:my|our|financial|cash) runway\b|\brunway-ul\b"
+    r"|\b(?:cat|cati|ce|unde|total)\b.{0,25}\b(?:am|avem|s-a|s-au) (?:mai )?cheltuit\b"
+    r"|\b(?:cat|cati|ce|unde)\b.{0,15}\bcheltui(?:esc|m)\b"
+    rf"|\b(?:cat|cati bani) am (?:mai )?(?:dat|platit|incasat|primit)\b.{{0,40}}\b{_PERIOD}\b"
+    # "ce venit am avut luna asta", "venituri luna asta", "cat am castigat luna trecuta"
+    rf"|\b(?:ce|cat|cate|care|total) (?:\w+ )?(?:venit(?:ul|uri|urile)?|incasari(?:le)?) (?:\w+ ){{0,2}}(?:am|avem|avut)\b"
+    r"|\bvenit(?:ul|urile) (?:meu|mele|nostru|noastre)\b"
+    rf"|^(?:(?:arata|spune|zi|da)-(?:mi|ne) |care (?:e|este|sunt|au fost) |ce |total )?(?:venit(?:ul|uri|urile)?|incasari(?:le)?|"
+    rf"cheltuieli(?:le)?)(?: (?:si|de|din|in|pe))* {_CAND}\b"
+    rf"|\bcat am (?:mai )?castigat\b.{{0,20}}\b{_CAND}\b"
+    r"|\bcheltuielile\b(?=$| (?:mele|noastre|pe|din|de|luna|lunii))|\bcheltuieli (?:am|avem|luna|lunare)\b|^cheltuieli$"
+)
+# "I have spent weeks on this" and "how many hours did I spend" are not about money; "what
+# did I spend this week" is.
+_TIME = (r"(?:time|seconds?|minutes?|hours?|days?|nights?|evenings?|mornings?|afternoons?|weeks?|weekends?|months?|"
+         r"years?|decades?|life|lifetime|holidays?|vacation|christmas|timp(?:ul)?|minut(?:e|ele)|or(?:a|e|ele)|"
+         r"zi(?:ua|le|lele)?|saptaman(?:a|i|ile)|luni(?:le)?|ani(?:i)?|viata)")
+_NOT_CASH = (r"(?:energ(?:y|ie|ia)|efforts?|efort(?:ul)?|attention|atentie|tokens?|tokeni(?:i)?|tokenuri|calories|calorii|"
+             r"words?|cuvinte|breath|electricity|curent electric|bandwidth|compute|memory|requests?|points?|puncte|miles)")
+_SPENT_ON_TIME = re.compile(
+    r"\b(?:spent|spend|spending|cheltuit)"
+    r"(?: (?:the|all|my|our|a|an|some|so|too|much|many|several|few|most|more|half|whole|entire|free|summer|winter|of|\d+|one|two|three|"
+    rf"toata|tot|toate|multe|mult|cateva|doua|trei)){{1,4}} {_TIME}\b"
+    rf"|\b(?:spent|spend|spending|cheltuit) {_TIME}\b"
+)
+_SPENT_OTHER = re.compile(
+    # "what did I spend my energy on", "have we spent enough tokens"
+    r"\b(?:spent|spend|spending|cheltuit|consumat)(?: (?:the|all|my|our|a|an|some|so|too|much|many|enough|most|more|less|"
+    rf"fewer|half|of|any|\d+|toata|toate|multa|multe|multi|prea|destui|destula))* {_NOT_CASH}\b"
+    rf"|\b(?:how|cat|cate|cati|what|ce) (?:much |many |of |my |mai |mult )*{_NOT_CASH}\b"
+    rf"|\b(?:how|cat|cate|cati|what|ce) (?:much |many |long |mai |mult |of |my |our )*{_TIME}\b"
+)
+# In these the time says when, not what was spent: "how much did I spend all week", "cât am
+# cheltuit săptămâna asta" (the Romanian definite form, or luni, which is also Monday), "... 3 days ago".
+_SPENT_WHEN = re.compile(
+    r"\bhow much (?:money |cash )?(?:did|do|have|had|has) (?:i|we) (?:\w+ )?(?:spent|spend)\b(?! (?:\w+ )?time\b)"
+    r"|\b(?:spent|spend) (?:\w+ ){1,3}ago\b"
+    r"|\bcheltuit (?:toata |tot |toate )?(?:saptamana|ziua|zilele|saptamanile|lunile|orele|anii)\b"
+    r"|\bcheltuit luni\b(?! (?:intregi|de|la rand|bune))"
+)
+#: A text about a rule, a form or a program, not about what was spent.
+_ABOUT_PAPER = re.compile(r"\b(?:spending|expenses?|expenditures?|income) (?:policy|policies|polic\w*|template|form|app|apps|tracker|"
+                          r"software|tool|rules?|guidelines?|limits?|tax|procedure|system|page|screen|feature|code|table|"
+                          r"column|function)\b|\bpolitica de cheltuieli\b")
+_NOT_MONEY = re.compile(r"\bwork[- ]life\b|\b(?:improve|train|lose|losing|lost|regain|keep|test) (?:my|our) balance\b"
+                        r"|\b(?:my|our) balance (?:on|while|when)\b")
+
+
+def bank_question(text: str) -> tuple[bool, bool]:
+    """Whether *text* asks for the owner's balances, and for their spending."""
+    folded = "".join(c for c in unicodedata.normalize("NFD", text.lower()) if not unicodedata.combining(c))
+    folded = " ".join(folded.replace("\u2019", "'").split()).strip(" ?!.")
+    return (bool(_BANK_BALANCES.search(folded)) and not _NOT_MONEY.search(folded),
+            bool(_BANK_SPENDING.search(folded)) and not _SPENT_OTHER.search(folded)
+            and (not _SPENT_ON_TIME.search(folded) or bool(_SPENT_WHEN.search(folded)))
+            and not _ABOUT_PAPER.search(folded))
+
+
+async def _bank_facts(orch, plugin, balances: bool, spending: bool) -> str:
+    text, figures = await plugin.chat_facts(balances=balances, spending=spending)
+    get_setting = getattr(orch, "get_setting", None)
+    agreed = callable(get_setting) and get_setting(local_turn.CLOUD_OK_SETTING, False) is True
+    return local_turn.LocalOnlyText(text) if figures and not agreed else text
 
 
 def first_target_agent(orch, intent) -> str:
@@ -84,6 +206,8 @@ async def gather_plugin_data(orch, text: str, intent) -> dict:
         if isinstance(result, BaseException):
             log_error(logger, E_PLUGIN_EXEC_FAIL, name=key, detail=repr(result))
             continue
+        if isinstance(result, local_turn.LocalOnlyText):
+            local_turn.hold()           # before any model is chosen for this turn
         data[key] = result
     return data
 
@@ -137,6 +261,15 @@ def _eligible_plugins(orch, text: str, intent) -> list[tuple[str, Callable[[], o
                     specs.append(("stock_quotes", lambda sp=sp, s=syms: sp.get_summary(s)))
         else:
             log_error(logger, E_PLUGIN_BLOCKED, name="stock-quotes")
+
+    balances, spending = bank_question(text)
+    if balances or spending:
+        bank = orch.plugins.get("balance")
+        if bank and (bank.available() or bank.has_transactions_source()):
+            if any_agent_can(orch, "balance", intent):
+                specs.append(("bank", lambda: _bank_facts(orch, bank, balances, spending)))
+            else:
+                log_error(logger, E_PLUGIN_BLOCKED, name="balance")
 
     if "calendar" in keywords or any(w in text_lower for w in ["calendar", "agenda", "program", "sedin", "meeting", "eveniment"]):
         if any_agent_can(orch, "google-calendar", intent):

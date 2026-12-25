@@ -3,6 +3,10 @@ import { apiGet, apiPost } from '../api/client';
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, refusalReason } from '../panel-kit';
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { useRomanian } from './memory-removal';
+import { PackageScan, scanBlocks, type Scan } from './package-scan';
+import { SkillAsks, type Asks } from './skill-asks';
+import { SkillPublish } from './marketplace-publish';
+import { showDateTime } from '../clock';
 
 type Revision = {
   revision: string; sha256: string; version: string; published_at: string;
@@ -10,7 +14,7 @@ type Revision = {
   description: string; author: string;
 };
 type Versions = { name: string; current: Revision; archived: Revision[] };
-type Preview = { source_revision: string; installed: boolean; added: string[]; changed: string[]; removed: string[]; unchanged: number; signature_check?: 'verified' | 'integrity_only' | 'unverified' };
+type Preview = { source_revision: string; installed: boolean; added: string[]; changed: string[]; removed: string[]; unchanged: number; signature_check?: 'verified' | 'integrity_only' | 'unverified'; scan?: Scan; privileges?: Asks; added_privileges?: Asks; changed_code?: string[] };
 
 export function MarketplacePanel() {
   const ro = useRomanian();
@@ -60,7 +64,7 @@ export function MarketplacePanel() {
     const mine = sequence.current;
     setBusy(true); setMessage('');
     try {
-      await apiPost(path, body, { admin: true });
+      const answer: any = await apiPost(path, body, { admin: true });
       if (mine !== sequence.current) {
         setBusy(false); setMessageError(false);
         setMessage(t('Action completed while the view refreshed. Review revisions again.', 'Acțiunea s-a încheiat în timpul actualizării. Verificați din nou reviziile.'));
@@ -70,7 +74,9 @@ export function MarketplacePanel() {
       setMessageError(false);
       reload();
       void load(versions.name);
-      setMessage(path.endsWith('/install')
+      setMessage(path.endsWith('/install') && answer?.quarantined === true
+        ? t('Installed and held for your review: it does not run until you approve it in PENDING SKILLS.', 'Instalat și oprit pentru revizuire: nu rulează până nu îl aprobați în PENDING SKILLS.')
+        : path.endsWith('/install')
         ? t('Catalog package installed. Review the current catalog and local files again.', 'Pachetul din catalog a fost instalat. Verificați din nou catalogul și fișierele locale.')
         : path.endsWith('/rollback')
           ? t('Catalog revision restored. Installed files were not changed.', 'Revizia din catalog a fost restaurată. Fișierele instalate nu au fost modificate.')
@@ -94,7 +100,7 @@ export function MarketplacePanel() {
 
   const current = versions?.current;
   const target = versions?.archived.find((revision) => revision.revision === selected);
-  const canInstall = !!(current && preview?.source_revision && !previewError && current.review_status === 'approved' && !busy && !detailLoading);
+  const canInstall = !!(current && preview?.source_revision && !previewError && current.review_status === 'approved' && !scanBlocks(preview.scan) && !busy && !detailLoading);
   const status = (value: string) => {
     if (value === 'approved') return t('approved', 'aprobată');
     if (value === 'rejected') return t('rejected', 'respinsă');
@@ -102,7 +108,7 @@ export function MarketplacePanel() {
   };
   const published = (value: string) => {
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? value : date.toLocaleString(ro ? 'ro-RO' : 'en');
+    return Number.isNaN(date.getTime()) ? value : showDateTime(date, ro ? 'ro' : 'en');
   };
   const facts = (revision: Revision) => <div style={{ ...noteS, margin: '4px 0 8px', overflowWrap: 'anywhere' }}>
     <div>{revision.description || t('No description', 'Fără descriere')}</div>
@@ -142,6 +148,7 @@ export function MarketplacePanel() {
           : preview.signature_check === 'integrity_only'
             ? t('Checksum verified. Signer not verified.', 'Suma de control corespunde. Identitatea autorului rămâne neverificată.')
             : t('Signature not verified.', 'Semnătura nu a fost verificată.')}</div>}
+        <PackageScan scan={preview?.scan} />
         <div>{t('Catalog changes do not replace installed files.', 'Modificările din catalog nu înlocuiesc fișierele instalate.')}</div>
         {current.review_status !== 'approved' && <ConfirmAction
           key={`approve-${current.revision}`} tier={RISK_TIER.REVERSIBLE}
@@ -171,12 +178,14 @@ export function MarketplacePanel() {
           disabled={busy} repeatConfirms={false}
           onConfirm={() => mutate(`/api/skills/marketplace/${encodeURIComponent(name)}/rollback`, { expected_revision: current.revision, target_revision: target.revision })}
         />}
+        <SkillPublish name={name} revision={current.revision} approved={current.review_status === 'approved'} />
         <h3 style={{ ...noteS, margin: '10px 0 2px' }}>{t('Installed files', 'Fișiere instalate')}</h3>
         {previewError && <div role="alert" style={{ color: 'var(--red)' }}>{previewError}</div>}
         {!preview && !previewError && <div role="status">{t('Installed files not checked yet.', 'Fișierele instalate nu au fost verificate încă.')}</div>}
         {preview && <>
           <div>{preview.installed ? t('A local copy is installed.', 'O copie locală este instalată.') : t('No local copy is installed.', 'Nu există o copie locală instalată.')} {t('Unchanged files', 'Fișiere neschimbate')}: {preview.unchanged}</div>
           {(['added', 'changed', 'removed'] as const).map((kind) => <div key={kind}>{t(kind, { added: 'Adăugate', changed: 'Modificate', removed: 'Eliminate' }[kind])}: {preview[kind].length ? <ul>{preview[kind].map((path) => <li key={path} style={{ ...mono, overflowWrap: 'anywhere' }}>{path}</li>)}</ul> : '—'}</div>)}
+          <SkillAsks asks={preview.privileges} added={preview.added_privileges} changedCode={arr(preview, 'changed_code')} update={preview.installed} />
           <div style={{ ...noteS, color: 'var(--amber)' }}>{t('Back up local edits first. Installing replaces the local files and removes prior execution approval.', 'Faceți mai întâi o copie de siguranță a modificărilor locale. Instalarea înlocuiește fișierele locale și elimină aprobarea anterioară de execuție.')}</div>
         </>}
         {current.review_status !== 'approved' && <div>{t('Approve this catalog revision before installing.', 'Aprobați această revizie din catalog înainte de instalare.')}</div>}

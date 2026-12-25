@@ -312,7 +312,7 @@ _SCOPE_DOCUMENT_IDS_SQL = (
     "ORDER BY updated_at DESC, id DESC LIMIT ?"
 )
 _LEADING_CHUNKS_SQL = (
-    "SELECT c.id AS chunk_id, c.document_id, c.page, c.text, d.title, d.department_id "
+    "SELECT c.id AS chunk_id, c.document_id, c.page, c.text, d.title, d.department_id, d.ocr "
     "FROM chunks c JOIN documents d ON d.id = c.document_id "
     "WHERE d.id IN (SELECT value FROM json_each(?)) AND d.status = 'ready' "
     "ORDER BY c.ord, d.updated_at DESC, c.id LIMIT ?"
@@ -758,6 +758,17 @@ def _can_share(user: WorkspaceUser, row: sqlite3.Row) -> bool:
             and user.can_access_department(int(row["department_id"])))
 
 
+def _stored_citations(conn: sqlite3.Connection, raw: str | None) -> tuple[list[dict], list[int]]:
+    """The stored citations, each with ``ocr`` (:func:`documents.from_scan`), and their documents."""
+    citations = [dict(c) for c in _loads(raw, []) if isinstance(c, Mapping)]
+    cited = [c["document_id"] for c in citations
+             if isinstance(c.get("document_id"), int) and not isinstance(c.get("document_id"), bool)]
+    scanned = documents.scanned_ids(conn, cited)
+    for citation in citations:
+        citation["ocr"] = documents.from_scan(citation, scanned)
+    return citations, cited
+
+
 def _citations_for(conn: sqlite3.Connection, user: WorkspaceUser, raw: str | None) -> list[dict]:
     """The stored citations, each marked ``can_open``: whether *user* may open its document.
 
@@ -766,9 +777,7 @@ def _citations_for(conn: sqlite3.Connection, user: WorkspaceUser, raw: str | Non
     to the document or its file only when the reader may really open it (checked now: a
     document published, moved or deleted since the run is judged as it is today).
     """
-    citations = [dict(c) for c in _loads(raw, []) if isinstance(c, Mapping)]
-    wanted = [c["document_id"] for c in citations
-              if isinstance(c.get("document_id"), int) and not isinstance(c.get("document_id"), bool)]
+    citations, wanted = _stored_citations(conn, raw)
     openable = documents.visible_ids(conn, user, wanted)
     for citation in citations:
         citation["can_open"] = citation.get("document_id") in openable
@@ -1165,7 +1174,8 @@ def report_prompt(locale: str, *, sources: str, name: str, instructions: str, da
 def _passages(rows: Sequence[sqlite3.Row]) -> list[retrieval.Passage]:
     return [retrieval.Passage(chunk_id=int(row["chunk_id"]), document_id=int(row["document_id"]),
                               title=row["title"], department_id=row["department_id"],
-                              text=row["text"], page=row["page"], score=0.0) for row in rows]
+                              text=row["text"], page=row["page"], score=0.0,
+                              ocr=retrieval.scan_mark(row["ocr"])) for row in rows]
 
 
 def gather_passages(conn: sqlite3.Connection, report: Mapping[str, Any]) -> list[retrieval.Passage]:
@@ -1352,11 +1362,16 @@ async def _deliver(job: _Job, text: str, recipients: list[str]) -> None:
         footer = _DELIVERY_FOOTERS[language].format(org=job.org_name,
                                                     department=job.department_name)
         subject = f"{job.report_name} — {_local_date(db.now(), job.timezone)}"
+        # The email lists no sources, so the scanned ones are named under the text.
+        scans = _source_lines([c for c in assistant.filter_citations(text, job.citations)
+                               if c.get("ocr")], _EXPORT_LABELS[language])
+        notes = "".join(f"{line}\n" for line in scans)
         page = html_page(title=subject, lang=language,
                          header=f"<p class=\"brand\">Nerva Workspace · {_escape(job.org_name)}</p>",
-                         body=render_markdown(text), footer=f"<p>{_escape(footer)}</p>")
+                         body=render_markdown(text),
+                         footer="".join(f"<p>{_escape(line)}</p>" for line in [*scans, footer]))
         accepted = await mailer.send_mail(to=recipients, subject=subject,
-                                          text=f"{text}\n\n---\n{footer}\n", html=page)
+                                          text=f"{text}\n\n---\n{notes}{footer}\n", html=page)
     except WorkspaceError as exc:
         await offload(_record_delivery, job, [], exc.code, attempted, failure_reason(exc))
         return
@@ -1786,9 +1801,11 @@ def html_page(*, title: str, lang: str, header: str, body: str, footer: str) -> 
 
 _EXPORT_LABELS = {
     "ro": {"generated": "Generat", "model": "Model", "sources": "Surse citate", "page": "p.",
+           "scan": "Citit dintr-o scanare. Verifică cifrele pe pagină.",
            "exported": "Exportat din Nerva Workspace", "fallback": "raport",
            "locality": {"local": "local", "cloud": "cloud", "unknown": "necunoscut"}},
     "en": {"generated": "Generated", "model": "Model", "sources": "Cited sources", "page": "p.",
+           "scan": "Read from a scan. Check figures against the page.",
            "exported": "Exported from Nerva Workspace", "fallback": "report",
            "locality": {"local": "local", "cloud": "cloud", "unknown": "unknown"}},
 }
@@ -1819,7 +1836,8 @@ def _source_lines(citations: Sequence[dict], labels: Mapping[str, Any]) -> list[
     lines = []
     for citation in citations:
         page = f", {labels['page']} {citation['page']}" if citation.get("page") else ""
-        lines.append(f"[{citation['n']}] {citation['title']}{page}")
+        scan = f". {labels['scan']}" if citation.get("ocr") else ""
+        lines.append(f"[{citation['n']}] {citation['title']}{page}{scan}")
     return lines
 
 
@@ -1838,7 +1856,7 @@ def export_run(conn: sqlite3.Connection, user: WorkspaceUser, run_id: int, fmt: 
     model = f"{row['model'] or '—'} ({locality})"
     meta = (f"{labels['exported']} · {org_name} · {row['department_name']} · "
             f"{labels['generated']} {when} · {labels['model']}: {model}")
-    sources = _source_lines(_loads(row["citations_json"], []), labels)
+    sources = _source_lines(_stored_citations(conn, row["citations_json"])[0], labels)
     filename = export_filename(row["report_name"], when[:10], fmt, fallback=labels["fallback"])
     if fmt == "md":
         tail = (f"\n\n**{labels['sources']}:** " + "; ".join(sources)) if sources else ""

@@ -107,3 +107,20 @@ def test_profile_is_scoped_by_agent(monkeypatch, tmp_path):
     assert scoped.status_code == 200 and scoped.json() == {}
     # no agent → unrestricted (returns the store map, whatever it holds)
     assert client.get("/api/memory/profile").status_code == 200
+
+
+def test_a_space_that_could_not_be_deleted_is_not_created_and_a_refusal_has_a_reason(monkeypatch, tmp_path):
+    client, hdr = _client(monkeypatch, tmp_path)
+
+    # DELETE names the space in one path segment, so these three could never be removed.
+    for name in ("a/b", ".", ".."):
+        r = client.post("/api/memory/spaces", json={"name": name}, headers=hdr)
+        assert r.status_code == 400 and "/" in r.json()["error"]
+    assert client.get("/api/memory/spaces", headers=hdr).json()["spaces"] == []
+
+    assert client.post("/api/memory/spaces", json={"name": "home & garden? #1"}, headers=hdr).status_code == 200
+    gone = "/api/memory/spaces/home%20%26%20garden%3F%20%231"
+    assert client.delete(gone, headers=hdr).json() == {"ok": True}
+    again = client.delete(gone, headers=hdr)
+    assert again.status_code == 404
+    assert again.json() == {"ok": False, "error": "space not found"}

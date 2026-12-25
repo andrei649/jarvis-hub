@@ -20,6 +20,8 @@ Action Kernel and the decision inbox stay the only things that can.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 
 #: ``None`` — not inside a turn that is collecting — is deliberately distinct
@@ -29,6 +31,21 @@ _turn_approvals: ContextVar[list[int] | None] = ContextVar(
     "jarvis_turn_approvals",
     default=None,
 )
+
+
+#: H491 — the lists of the sub-agents the code in flight runs in, beside the turn's own: a
+#: child notes what *it* queued, and the turn that delegated still sees it too.
+_child_approvals: ContextVar[tuple[list[int], ...]] = ContextVar("nerva_child_approvals", default=())
+
+
+@contextmanager
+def child_approvals(sink: list[int]) -> Iterator[None]:
+    """Also note in *sink* every approval queued inside this block."""
+    token = _child_approvals.set((*_child_approvals.get(), sink))
+    try:
+        yield
+    finally:
+        _child_approvals.reset(token)
 
 
 def open_turn_approvals() -> tuple[list[int], object]:
@@ -68,8 +85,8 @@ def record_pending_approval(task_id) -> None:
     A no-op outside a turn: the same enqueue sites are reached by background
     autonomy ticks, and those belong to no caller.
     """
-    sink = _turn_approvals.get()
-    if sink is None:
+    sink, children = _turn_approvals.get(), _child_approvals.get()
+    if sink is None and not children:
         return
     try:
         queued = int(task_id)
@@ -77,7 +94,8 @@ def record_pending_approval(task_id) -> None:
         # An id the caller could not act on is worse than no id at all — the
         # queue row exists either way and the reply still says approval is due.
         return
-    sink.append(queued)
+    for noted in (*children, *([sink] if sink is not None else [])):
+        noted.append(queued)
 
 
 def current_turn_approvals() -> list[int]:

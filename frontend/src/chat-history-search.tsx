@@ -6,11 +6,17 @@ import './chat-history-search.css';
 
 export type Hit = { session_id: string; turn: number; role: 'user' | 'assistant'; timestamp: string | null;
   agent_id: string | null; snippet: string; injection_flagged?: boolean };
-export type HistoryPage = { hits: Hit[]; incomplete: boolean; next_cursor: string | null };
+/** H693: why the search index did not answer alone, as the hub says it. */
+const INDEX_STATES = ['damaged', 'filling', 'unavailable'] as const;
+type IndexState = (typeof INDEX_STATES)[number];
+export type HistoryPage = { hits: Hit[]; incomplete: boolean; next_cursor: string | null; index: IndexState | null };
 type Turn = { turn: number; role: 'user' | 'assistant'; timestamp: string; agent_id: string | null; content: string; reference_revision?: string };
 type Transcript = { schema_version: 1; session_id: string; scope: 'retained_current_history';
   redacted: true; turns: Turn[] };
 export type HistoryReference = { session_id: string; turn: number; revision: string; excerpt: string; allow_cloud: boolean };
+/** H640 — the page of a conversation that starts at message *turn*: a long chat has it on none but that one. */
+export const sourcePagePath = (sid: string, turn: number) =>
+  `/sessions/${encodeURIComponent(sid)}/transcript?references=true&from_turn=${turn}`;
 export const historyOwnerKey = () => JSON.stringify([getToken(), getAdminToken(), csrfToken()]);
 export function historySourceLabel(source: unknown): string | null {
   const row = source as { session_id?: unknown; turn?: unknown; role?: unknown; revision?: unknown } | null;
@@ -42,6 +48,11 @@ const copy = {
     disclosure: 'The selected agent receives only the passage you choose when you send your next message. The current conversation stays open.',
     local: 'This selected agent is strictly local.', staged: 'The passage is attached to your current draft. Review it before sending.',
     limited: 'Results are limited; this is not a complete archive search.',
+    index: {
+      damaged: 'The search index was damaged. These results come from the saved conversations themselves, and Nerva makes the index again.',
+      filling: 'The search index is still being filled; the rest was read from the saved conversations.',
+      unavailable: 'The search index cannot be used now; these results come from the saved conversations themselves.',
+    },
     previousPage: 'Previous page', nextPage: 'Next page', page: 'Page', searchChanged: 'Search results changed. Search again.',
   },
   ro: { title: 'Caută în conversații', query: 'Caută în mesajele salvate', search: 'Caută', close: 'Închide',
@@ -57,6 +68,11 @@ const copy = {
     attachment: 'Trimite sau elimină atașamentul înainte de continuare. Poți căuta și verifica sursa.',
     agent: 'Este posibil să fie nevoie să alegi din nou agentul pentru această conversație.',
     limited: 'Rezultatele sunt limitate; aceasta nu este o căutare completă în arhivă.',
+    index: {
+      damaged: 'Indexul de căutare era deteriorat. Rezultatele vin chiar din conversațiile salvate, iar Nerva reface indexul.',
+      filling: 'Indexul de căutare se completează încă; restul a fost citit din conversațiile salvate.',
+      unavailable: 'Indexul de căutare nu poate fi folosit acum; rezultatele vin chiar din conversațiile salvate.',
+    },
     previousPage: 'Pagina anterioară', nextPage: 'Pagina următoare', page: 'Pagina',
     searchChanged: 'Rezultatele căutării s-au schimbat. Caută din nou.',
     use: 'Folosește în acest chat', selection: 'Selectează textul exact din mesajul verificat', full: 'Folosește mesajul complet',
@@ -86,6 +102,7 @@ export async function searchHistory(query: string, cursor?: string, timeoutMs?: 
     hits: data.hits, next_cursor: data.next_cursor ?? null,
     incomplete: (data.truncated === true && !data.next_cursor)
       || (!!data.stopped_by && !['limit', 'page_budget'].includes(data.stopped_by)),
+    index: INDEX_STATES.find((state) => state === data.index) ?? null,
   };
 }
 
@@ -178,7 +195,7 @@ export function ChatHistorySearch({ lang, opener, onClose, hasDraft, hasAttachme
     busy.current = true; setState(action); setError('');
     if (action === 'review') setReview(null);
     try {
-      const data = await apiGet(`/sessions/${encodeURIComponent(hit.session_id)}/transcript?references=true`, { admin: true });
+      const data = await apiGet(sourcePagePath(hit.session_id, hit.turn), { admin: true });
       if (current !== generation.current || owner !== historyOwnerKey()) return;
       const turn = sourceTurn(data, hit);
       if (!turn) { setReview(null); setPages([]); setPage(0); setError(k.changed); return; }
@@ -229,6 +246,7 @@ export function ChatHistorySearch({ lang, opener, onClose, hasDraft, hasAttachme
       {results.hits.length === 0 && !results.next_cursor && <p role="status">{k.empty}</p>}
       {results.incomplete
         && <p role="status">{k.limited}</p>}
+      {results.index && <p role="status">{k.index[results.index]}</p>}
       <ol>{results.hits.map(hit => <li key={`${hit.session_id}:${hit.turn}`}>
         <div className="chat-history-meta">{hit.role} · {hit.agent_id || hit.session_id} · {hit.timestamp || ''}</div>
         <div className="chat-history-text">{hit.snippet}</div>

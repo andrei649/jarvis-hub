@@ -16,8 +16,14 @@ them. Nerva does the same:
 - **The shipped provider.** :class:`TranscriptArchive` appends each evicted turn once (by its
   content hash) to a per-session JSONL file under the data folder (owner-only), flushed and
   fsynced before it returns, so what a summary replaced can always be read back. It is a raw
-  copy, not an extraction into memory: recall never reads it. It runs only when
+  copy, not an extraction into memory: recall never reads it (the conversation store keeps
+  the same messages searchable). It runs only when
   ``memory.persist`` is on, and retention prunes it with its session.
+- **The facts.** With ``memory.compression_extract_facts`` on (off by default) the hub adds
+  ``precompress_facts.FactCheckpoint``: the strict-local model reads each evicted turn once, what
+  it finds is held for the owner in the memory proposal ledger, and :class:`TranscriptArchive`
+  keeps a receipt beside the turns. Each checkpoint provider has to land: one of the two failing
+  keeps a required checkpoint from counting.
 - **Fail closed.** With ``memory.compression_checkpoint_required`` on, a checkpoint provider
   that raises, or no checkpoint provider succeeding, aborts the compaction
   (:class:`CheckpointAborted`): the compressor keeps the uncompressed transcript, and a turn
@@ -51,6 +57,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from agents.core.security.store_scrub import scrub_stored_text
+
 logger = logging.getLogger("jarvis.memory.precompress")
 
 CHECKPOINT_API_VERSION = 2
@@ -63,7 +71,15 @@ _READ_BACK = "verify_pre_compress"
 
 
 class CheckpointAborted(RuntimeError):
-    """A required pre-compression checkpoint did not land: keep the transcript uncompressed."""
+    """A required pre-compression checkpoint did not land: keep the transcript uncompressed.
+    ``why`` is what the provider itself said, when it said something a person can act on."""
+
+    why = ""
+
+
+class CheckpointProblem(RuntimeError):
+    """Why a provider could not land the turns, in fixed words that hold no message text: the
+    reason goes into the audit row and to the owner as it is."""
 
 
 class CheckpointUnverified(RuntimeError):
@@ -131,7 +147,9 @@ async def run_checkpoint(providers, messages: list, evidence_messages: list, *, 
     :class:`CheckpointAborted` when ``required`` and no checkpoint landed. When ``required``,
     a checkpoint provider that offers ``verify_pre_compress`` must also read the turns back
     (``verified`` in the answer names those that did), and with ``verified_only`` one that
-    offers no read-back does not count."""
+    offers no read-back does not count. When not ``required``, a provider may answer
+    ``{"pending": True}``: it goes on beside the turn and has landed nothing yet (it is named
+    under ``pending``, and records its own outcome)."""
     messages = [dict(m) for m in (messages or [])]
     if not messages:
         return {"evicted": 0, "providers": [], "failed": []}
@@ -145,6 +163,7 @@ async def run_checkpoint(providers, messages: list, evidence_messages: list, *, 
     landed: list[str] = []
     failed: list[str] = []
     verified: list[str] = []
+    pending: list[str] = []
     fresh = 0
     for provider in list(providers or []):
         name = provider_name(provider)
@@ -158,16 +177,23 @@ async def run_checkpoint(providers, messages: list, evidence_messages: list, *, 
         except Exception as exc:
             failed.append(name)
             if required and counts:
-                reason = f"{name} failed the pre-compress checkpoint: {type(exc).__name__}"
+                why = str(exc) if isinstance(exc, CheckpointProblem) else ""
+                reason = f"{name} failed the pre-compress checkpoint: {why or type(exc).__name__}"
                 await _audit(audit, AUDIT_ABORT, {"session": session_id, "evicted": len(messages),
                                                   "provider": name, "reason": reason, "required": True})
                 logger.error("pre-compress checkpoint: %s; the transcript stays uncompressed", reason)
-                raise CheckpointAborted(reason) from exc
-            logger.warning("pre-compress checkpoint: %s failed (%s)", name, type(exc).__name__)
+                aborted = CheckpointAborted(reason)
+                aborted.why = why
+                raise aborted from exc
+            logger.warning("pre-compress checkpoint: %s failed (%s)", name,
+                           exc if isinstance(exc, CheckpointProblem) else type(exc).__name__)
             continue
         if counts and required and verified_only and not reads_back:
             logger.warning("pre-compress checkpoint: %s offers no read-back of its write, so it does not count "
                            "while the checkpoint is required", name)
+            continue
+        if counts and not required and isinstance(result, dict) and result.get("pending") is True:
+            pending.append(name)
             continue
         if counts:
             landed.append(name)
@@ -183,7 +209,8 @@ async def run_checkpoint(providers, messages: list, evidence_messages: list, *, 
         await _audit(audit, AUDIT_CHECKPOINT, {"session": session_id, "evicted": len(messages), "archived": fresh,
                                                "providers": landed, "failed": failed, "required": bool(required),
                                                **proof})
-    return {"evicted": len(messages), "providers": landed, "failed": failed, **proof}
+    return {"evicted": len(messages), "providers": landed, "failed": failed, **proof,
+            **({"pending": pending} if pending else {})}
 
 
 # ── the shipped provider ─────────────────────────────────────────────────────────
@@ -200,11 +227,11 @@ def turn_id(turn: dict) -> str:
 
 def _archived_content(content: Any) -> str:
     if isinstance(content, str):
-        return "[image]" if content.startswith("data:image/") else content
+        return "[image]" if content.startswith("data:image/") else scrub_stored_text(content)      # H495
     try:
-        return json.dumps(content, ensure_ascii=False, sort_keys=True, default=str)
+        return scrub_stored_text(json.dumps(content, ensure_ascii=False, sort_keys=True, default=str))
     except (TypeError, ValueError):
-        return str(content)
+        return scrub_stored_text(str(content))
 
 
 class TranscriptArchive:
@@ -261,17 +288,40 @@ class TranscriptArchive:
                     "archived_at": time.time(),
                 })
             if fresh:
-                with os.fdopen(os.open(path, _APPEND, 0o600), "a+b") as handle:
-                    if handle.seek(0, os.SEEK_END):
-                        handle.seek(-1, os.SEEK_END)
-                        if handle.read(1) != b"\n":
-                            handle.write(b"\n")    # a torn last line (a crash mid-append) ends here
-                    for record in fresh:
-                        handle.write((json.dumps(record, ensure_ascii=False, default=str) + "\n").encode("utf-8"))
-                    handle.flush()
-                    os.fsync(handle.fileno())
+                self._append(path, fresh)
                 seen.update(r["id"] for r in fresh)
         return {"archived": len(fresh), "known": len(seen)}
+
+    @staticmethod
+    def _append(path: Path, records: list[dict]) -> None:
+        with os.fdopen(os.open(path, _APPEND, 0o600), "a+b") as handle:
+            if handle.seek(0, os.SEEK_END):
+                handle.seek(-1, os.SEEK_END)
+                if handle.read(1) != b"\n":
+                    handle.write(b"\n")    # a torn last line (a crash mid-append) ends here
+            for record in records:
+                handle.write((json.dumps(record, ensure_ascii=False, default=str) + "\n").encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+
+    def add_receipt(self, session_id: str, name: str, *, turns: list[str], proposals: list[str],
+                    facts: int) -> None:
+        """Record in the session's file that provider *name* landed *turns* (their ids): how many
+        facts it held for the owner and in which proposals, never a fact. Fsynced; deleted, pruned
+        and backed up with the session like the turns beside it."""
+        path = self.path_for(session_id)
+        with self._lock:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self._append(path, [{"receipt": name, "turns": list(turns), "proposals": list(proposals),
+                                 "facts": facts, "at": time.time()}])
+
+    def receipts(self, session_id: str, name: str) -> list[dict]:
+        """Provider *name*'s receipts in the session's file, read from disk. A damaged one is no receipt."""
+        def names(value: Any) -> bool:
+            return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+        return [line for line in self._lines(session_id)
+                if line.get("receipt") == name and names(line.get("turns")) and names(line.get("proposals"))]
 
     def verify_pre_compress(self, messages: list, *, session_id: str = "", **_kwargs: Any) -> bool:
         """Whether the session's file, read again from disk, holds every turn of ``messages``.
@@ -288,6 +338,9 @@ class TranscriptArchive:
 
     def read(self, session_id: str) -> list[dict]:
         """The archived turns of a session, oldest first."""
+        return [line for line in self._lines(session_id) if "receipt" not in line]
+
+    def _lines(self, session_id: str) -> list[dict]:
         path = self.path_for(session_id)
         if not path.exists():
             return []
@@ -324,7 +377,7 @@ def set_default_providers(providers: list[Any] | None) -> None:
 
 
 __all__ = [
-    "AUDIT_ABORT", "AUDIT_CHECKPOINT", "CHECKPOINT_API_VERSION", "CheckpointAborted", "CheckpointUnverified",
-    "SETTING_REQUIRED", "TranscriptArchive", "default_providers", "is_checkpoint_provider", "run_checkpoint",
-    "set_default_providers", "turn_id",
+    "AUDIT_ABORT", "AUDIT_CHECKPOINT", "CHECKPOINT_API_VERSION", "CheckpointAborted", "CheckpointProblem",
+    "CheckpointUnverified", "SETTING_REQUIRED", "TranscriptArchive", "default_providers", "is_checkpoint_provider",
+    "run_checkpoint", "set_default_providers", "turn_id",
 ]

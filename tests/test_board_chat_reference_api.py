@@ -25,6 +25,7 @@ def boards(host, monkeypatch):
     monkeypatch.setattr(kanban, "data_path", lambda _: home)
     orch.agents = {"frigga": object(), "jarvis": object()}
     orch.session_trust = lambda _sid: "clean"
+    orch.get_setting = lambda _key, default=None: default
     orch._pending_input_service = lambda: None
     refs = []
     with kanban_scope(KanbanContext(home, "owner", can_mutate=True)):

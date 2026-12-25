@@ -20,6 +20,7 @@ from typing import Any
 
 import httpx
 
+from agents.core import outbound
 from agents.core.paths import data_path
 
 from .nous_auth import NousAuthError, NousCredentials, _url
@@ -71,9 +72,7 @@ def wire_mode(model: str, configured: str = "chat") -> str:
 
 
 def _transport_factory() -> httpx.AsyncBaseTransport:
-    from agents.core.tls_trust import tls_verify
-
-    return httpx.AsyncHTTPTransport(verify=tls_verify(), trust_env=False, retries=0)
+    return outbound.transport(public=True)
 
 
 class _GuardedTransport(httpx.AsyncBaseTransport):
@@ -174,6 +173,13 @@ async def _get_json(
     if not isinstance(payload, dict):
         raise ValueError("invalid Nous metadata")
     return payload
+
+
+async def read_account(credentials: NousCredentials, *, client_factory: Any = None) -> dict[str, Any]:
+    """The portal's account record for a stored sign-in (H008): it answers 401 to one it does
+    not know. Raises ``httpx.HTTPStatusError`` for any answer but 200."""
+    return await _get_json(credentials, "/api/oauth/account", bearer=True, validate=None,
+                           client_factory=client_factory)
 
 
 def _cache_file(cache_dir: str | Path | None) -> Path:

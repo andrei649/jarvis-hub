@@ -17,6 +17,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -30,7 +31,7 @@ from agents.core.security.anchor import IntentLog  # noqa: E402
 
 SECRET = "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef"
 EMAIL = "victim@example.com"
-NOW = datetime(2026, 9, 6, 15, 30).astimezone()
+NOW = datetime(2026, 9, 6, 15, 30, tzinfo=ZoneInfo("Europe/Bucharest"))      # the owner's zone, as shipped (H284)
 NOW_TS = NOW.timestamp()
 
 
@@ -101,9 +102,20 @@ def test_report_and_action_rows_carry_only_allow_listed_keys():
     assert rep["north_star"]["reject_rate"] == 0.25
     assert rep["model"] == {"name": "qwen3", "backend": "lmstudio"}
     assert rep["counts"] == {"accepted": 2, "rejected": 1, "failed": 0, "pending": 1,
-                             "night_shift": 0, "interrupts": 1}
+                             "night_shift": 0, "interrupts": 1, "guardian_denied": 0}
     assert rep["empty"] is False and rep["reason"] is None
     assert rep["schema"] == dr.REPORT_SCHEMA and rep["date"] == "2026-09-06"
+
+
+def test_a_guardian_models_refusal_is_not_one_of_the_owners_rejections():
+    refused = _task(2, "rejected")
+    refused.decided_by = "smart_approval"
+    rep = dr.build_day_report(None, _Queue([refused]), now=NOW_TS)
+    assert (rep["counts"]["rejected"], rep["counts"]["guardian_denied"], rep["empty"]) == (0, 1, False)
+    assert "DENIED BY GUARDIAN" in dr.render_report_html(rep)
+    owners = dr.build_day_report(None, _Queue([_task(3, "rejected")]), now=NOW_TS)
+    assert (owners["counts"]["rejected"], owners["counts"]["guardian_denied"]) == (1, 0)
+    assert "GUARDIAN" not in dr.render_report_html(owners)
 
 
 def test_north_star_extra_blocks_are_dropped_not_forwarded():
@@ -177,7 +189,7 @@ def test_missing_queue_and_meter_are_named_not_faked():
     assert rep["model"] == {"name": None, "backend": None}
 
 
-def test_window_is_the_local_calendar_day_and_explicit_day_is_honoured():
+def test_window_is_the_owners_calendar_day_and_explicit_day_is_honoured():
     start, end, date = dr.day_window(NOW_TS)
     assert date == "2026-09-06" and end - start == 86_400
     assert start <= NOW_TS < end

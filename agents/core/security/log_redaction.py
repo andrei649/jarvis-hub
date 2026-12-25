@@ -25,21 +25,13 @@ cannot cover is a handler created *after* that call: a dependency that runs
 (``scripts/coordinator.py`` and ``scripts/nerva_mcp_stdio.py`` call
 ``logging.basicConfig`` directly and are still uncovered). It also only masks
 *credentials* — ``PIIScanner`` (CNP/IBAN/card/email/phone) is not run here, so a
-CNP still reaches the log. Neither hop is closed by the filter. The two
-hash-chained audit stores have their own scrub, at the end of this module
-(``scrub_credentials``, ``scrub_record``). ``tests/test_h495_secret_canary.py``
-also walks a vendor-shaped key (``sk-ant-…``) through eight other paths that mask
-it with their own scanners: the session transcript export, a saved trajectory and
-its ShareGPT export, the support bundle, the day-report receipt, the terminal
-owner-once card, the decision card as the Telegram adapter posts it, the admin
-preview of a queued terminal call and the error text a tool call returns. That walk
-shows those paths mask a key by its shape; it does not show they mask a key of no
-known format. Known to still keep a credential as written (not a complete list):
-a queued task's own row in ``autonomy.db`` (its title, payload and result) and the
-HUD approval list that shows it; the data export (``POST /api/admin/export`` →
-``data_export.export_data``), which copies ``autonomy.db`` as written; a spilled
-tool result; conversation memory at rest; the in-memory request traces. Follow-up
-work.
+CNP still reaches the log. What is *stored* or *shown* has its own hop, unconditional, with no
+switch: ``scrub_record`` at the end of this module and ``store_scrub`` for text nobody
+runs (the audit rows, conversations, traces, exports and every list a screen reads),
+``store_seal`` for text that must come back exactly (a queued command, a job, a note),
+which is encrypted. ``tests/test_h495_store_scrub.py`` walks one credential through a
+running hub and finds it in no file and in no list; ``tests/test_h495_secret_canary.py``
+does it path by path for the logs, the audit rows, the cards and the exports.
 
 Four design points worth keeping:
 
@@ -115,9 +107,18 @@ matches canonical UUIDs and 40-char git SHAs, so log lines carrying a
 ``session_id``/``run_id``/commit will show ``[REDACTED:high_entropy_secret]``
 in place of that id. Now that uvicorn's access logger is covered too, that also
 applies to request paths: ``/api/run/<uuid>`` logs as
-``[REDACTED:high_entropy_secret]`` (the class includes ``/``, so the mask can
-swallow surrounding path segments as well). That is a real debuggability cost
-and it is the price of catching an unknown-vendor key. The pattern set is **not** narrowed here — a
+``/api/run/[REDACTED:high_entropy_secret]`` (the class includes ``/``, so the mask can
+swallow the path segments around it; only the folders in front of the part in doubt are
+kept, and only in a path from the root). That is a real debuggability cost
+and it is the price of catching an unknown-vendor key. A path or a dated file name in
+plain words stays readable: the validator tells it by its words
+(``scanner._where_a_key_starts``). That has a price too, measured in
+``scanner.looks_like_high_entropy_secret``: in a long path one random part of 16 letters of
+one case is logged as written in about 0.01 % of cases, one of 12 in 0.1 %, one of 8 in 2 %,
+and always when it has no more than five letters, four letters and digits or six digits.
+A passphrase of plain words joined by ``-`` or ``_`` mostly reads as a name; it is masked
+where the text around it says what it is (``password: …``, ``--pass …``, ``-p …``, the login
+of an address), not in every way that can be said. The pattern set is **not** narrowed here — a
 deployment that cannot pay it turns the filter off wholesale with
 ``JARVIS_LOG_REDACTION=0`` and accepts the consequence explicitly.
 """
@@ -127,7 +128,7 @@ from __future__ import annotations
 import logging
 import re
 import traceback
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from ..env_config import env_flag
@@ -155,6 +156,13 @@ _STRADDLE_PATTERN_NAME = "straddling_secret"
 # Snapshotted at import ON PURPOSE — see the module docstring. Default ON: the
 # floor ships enabled and only an operator's boot environment can lower it.
 _ENABLED = env_flag("JARVIS_LOG_REDACTION", True)
+
+
+def set_by_administrator(enabled: bool) -> None:
+    """The administrator's pin of ``JARVIS_LOG_REDACTION`` (H498), which the hub's load applies over
+    the boot environment. Nothing else moves the switch once this module is imported."""
+    global _ENABLED
+    _ENABLED = enabled
 
 # Shortest text any built-in SecretScanner pattern can match is 10 chars
 # (`pwd:"abcd"` / `pwd=abcdef` via `password_assignment`). Records shorter than
@@ -595,12 +603,11 @@ def install_log_redaction_everywhere() -> int:
 # * a PEM private-key block, whole (the scanner's own rule masks the BEGIN line and
 #   leaves the body to the high-entropy rule).
 #
-# Left readable, unless the hub holds the value or it has a vendor shape: a value behind
-# any other name. In text that includes an env-style ``NAME=value`` whose name is not in
-# the catalogue (``OPENAI_API_KEY=…``, ``GITHUB_TOKEN=…``, ``token=…``, ``secret: …``),
-# ``--password …`` on a command line, the password in a URL outside the database schemes
-# and a PGP private-key block; in a metadata object, a ``[name, value]`` pair such as
-# ``["Authorization", "Bearer …"]``. A name masks some values that are not credentials:
+# Text that is kept gets more than that: ``store_scrub.scrub_stored_text`` runs this scrub and
+# then masks ``NAME=value``, ``--password …``, the password in a URL, a credential written in
+# base64 or split by invisible characters. Both audit stores and every other store of the hub
+# run that one; :func:`scrub_credentials` alone is what ``credential_boundary`` asks whether a
+# request carries a key. A name masks some values that are not credentials:
 # an id in a credential-named query parameter (``?session_id=<uuid>``) and a word after a
 # credential name (``api_key: missing``). There is no switch; ``JARVIS_LOG_REDACTION`` is
 # the log filter's alone.
@@ -609,7 +616,8 @@ def install_log_redaction_everywhere() -> int:
 #: pinned by ``test_the_gates_own_withheld_notice_is_stored_as_the_marker``).
 _GATE_WITHHELD = "A reply could not be checked before sending, so it was withheld."
 _PEM_BLOCK = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)")
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?"
+    r"(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\Z)")
 _FIELD_MASK = "[REDACTED:secret_field]"
 #: Mapping keys whose value is a credential, on top of the log catalogue's
 #: ``SECRET_KEYS`` and ``SECRET_HEADERS``. Compared lower-case, ``-`` read as ``_``.
@@ -620,6 +628,14 @@ _EXTRA_CREDENTIAL_FIELDS = ("password", "passwd", "pwd", "authorization", "proxy
 #: ``db_passwd``, ``passphrase``. ``token_count`` and ``secret_names`` do not end in one.
 _CREDENTIAL_FIELD_ENDINGS = ("token", "secret", "api_key", "apikey", "password", "passwd", "passphrase",
                              "private_key", "privatekey")
+#: ``API_KEY_PROD`` and ``password_2`` are read without their last part.
+_STAGE = re.compile(r"_(?:prod|production|dev|test|staging|live|old|new|primary|secondary|[0-9]{1,2})\Z")
+#: ``{"name": "API_KEY", "value": ...}``: the keys that hold a name, and those that hold its value.
+_NAME_KEYS = ("name", "key", "header", "env", "variable")
+_VALUE_KEYS = ("value", "val")
+#: A name beside another name, as in ``["CF-Access-Client-Secret", "X-Edge"]``.
+_ONLY_NAME = re.compile(r"[A-Za-z]+(?:[-_][A-Za-z]+)*")
+_OPTION = re.compile(r"--?[A-Za-z][\w-]*(?:=|\Z)")
 _MAX_DEPTH = 32
 _named_rules: Any = None
 _credential_fields: frozenset[str] | None = None
@@ -632,11 +648,12 @@ def _withheld(what: str) -> str:
     return REDACTION_UNAVAILABLE
 
 
-def scrub_credentials(text: str) -> str:
+def scrub_credentials(text: str, *, passwords: bool = True) -> str:
     """*text* as an audit row may store it: credentials masked, identifiers kept.
 
     Never raises and never returns text it could not check: any failure answers
-    ``[redaction-unavailable]``. Idempotent. A non-string is returned as it is.
+    ``[redaction-unavailable]``. Idempotent. A non-string is returned as it is. *passwords* is
+    off for ``store_scrub``, which has its own rule for ``password=...``.
     """
     global _named_rules
     if not isinstance(text, str) or not text:
@@ -648,7 +665,7 @@ def scrub_credentials(text: str) -> str:
             from ..log_catalogue import CatalogueScanner  # it imports this module: late on purpose
 
             _named_rules = CatalogueScanner(identifiers=False)
-        out = redact_secrets(_PEM_BLOCK.sub("[REDACTED:private_key]", text))
+        out = redact_secrets(_PEM_BLOCK.sub("[REDACTED:private_key]", text), passwords=passwords)
         if out == _GATE_WITHHELD and text != _GATE_WITHHELD:
             return REDACTION_UNAVAILABLE  # the gate could not check it, and logged why
         return _named_rules.redact(out)
@@ -665,7 +682,7 @@ def _credential_field(name: Any) -> bool:
 
         _credential_fields = frozenset(
             field.replace("-", "_") for field in (*SECRET_KEYS, *SECRET_HEADERS, *_EXTRA_CREDENTIAL_FIELDS))
-    name = name.strip().lower().replace("-", "_")
+    name = _STAGE.sub("", name.strip().lower().replace("-", "_"))
     return name in _credential_fields or name.endswith(_CREDENTIAL_FIELD_ENDINGS)
 
 
@@ -674,9 +691,55 @@ def _unset(value: Any) -> bool:
             or (isinstance(value, (str, list, tuple, dict)) and not value))
 
 
-def _scrub_value(value: Any, depth: int, open_ids: set[int]) -> Any:
+def _named_members(keys: Sequence[Any], held: Sequence[Any]) -> list[bool]:
+    """Which members of an object hold a credential because of a name: their own key's, or, in
+    ``{"name": "API_KEY", "value": ...}``, the one beside them."""
+    beside = any(isinstance(key, str) and key.lower() in _NAME_KEYS and _credential_field(item)
+                 for key, item in zip(keys, held, strict=True))
+    return [_credential_field(key) or (beside and isinstance(key, str) and key.lower() in _VALUE_KEYS)
+            for key in keys]
+
+
+def _named_items(value: Sequence[Any]) -> list[bool]:
+    """Which items of a list hold a credential because of the item before them: ``["--api-key", X]``,
+    ``["Authorization", X]``, and what the same command would hold on one line
+    (``["curl", "-u", "user:X"]``)."""
+    out = [False] * len(value)
+    for at in range(len(value) - 1):
+        if (isinstance(value[at + 1], str) and value[at + 1] and isinstance(value[at], str)
+                and (value[at].startswith("-") or len(value) == 2 and not _ONLY_NAME.fullmatch(value[at + 1]))
+                and _credential_field(value[at].lstrip("-"))):
+            out[at + 1] = True
+    if (1 < len(value) <= 400 and all(isinstance(item, str) for item in value)
+            and any(_OPTION.match(item) for item in value)):
+        from .store_scrub import _plain_places
+
+        line, starts = " ".join(value), [0]
+        for item in value:
+            starts.append(starts[-1] + len(item) + 1)
+        for place in _plain_places(line):
+            for at, item in enumerate(value):
+                # An item that shows it by itself ("--password=X") is masked in part, as a text.
+                if place.start < starts[at] + len(item) and place.end > starts[at] and not _plain_places(item):
+                    out[at] = True
+    return out
+
+
+def _texts(value: Any, depth: int, open_ids: set[int], out: list[str]) -> None:
+    """Every text in *value*, keys included, into *out*, as far as :func:`_scrub_value` walks it."""
     if isinstance(value, str):
-        return scrub_credentials(value)
+        out.append(value)
+    elif isinstance(value, (Mapping, list, tuple)) and depth < _MAX_DEPTH and id(value) not in open_ids:
+        open_ids.add(id(value))
+        for item in (part for member in value.items() for part in member) if isinstance(value, Mapping) else value:
+            _texts(item, depth + 1, open_ids, out)
+        open_ids.discard(id(value))
+
+
+def _scrub_value(value: Any, depth: int, open_ids: set[int], shown: Mapping[str, str]) -> Any:
+    """*shown*: each text in the record, masked."""
+    if isinstance(value, str):
+        return shown[value]
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if not isinstance(value, (Mapping, list, tuple)):
@@ -686,22 +749,22 @@ def _scrub_value(value: Any, depth: int, open_ids: set[int]) -> Any:
     open_ids.add(id(value))
     try:
         if isinstance(value, Mapping):
-            out: dict = {}
-            for key, item in value.items():
-                name = scrub_credentials(key) if isinstance(key, str) else key
-                if name == REDACTION_UNAVAILABLE and key != REDACTION_UNAVAILABLE:
-                    return REDACTION_UNAVAILABLE  # a key that could not be checked: the object goes
-                out[name] = (_FIELD_MASK if _credential_field(key) and not _unset(item)
-                             else _scrub_value(item, depth + 1, open_ids))
-            return out
-        items = [_scrub_value(item, depth + 1, open_ids) for item in value]
+            members = list(value.items())
+            keys, held = [key for key, _ in members], [item for _, item in members]
+            names = [shown[key] if isinstance(key, str) else key for key in keys]
+            if any(name == REDACTION_UNAVAILABLE != key for name, key in zip(names, keys, strict=True)):
+                return REDACTION_UNAVAILABLE  # a key that could not be checked: the object goes
+            return {name: _FIELD_MASK if masked and not _unset(item) else _scrub_value(item, depth + 1, open_ids, shown)
+                    for name, item, masked in zip(names, held, _named_members(keys, held), strict=True)}
+        items = [_FIELD_MASK if masked and not _unset(item) else _scrub_value(item, depth + 1, open_ids, shown)
+                 for item, masked in zip(value, _named_items(value), strict=True)]
         return items if isinstance(value, list) else tuple(items)
     finally:
         open_ids.discard(id(value))
 
 
 def scrub_record(value: Any) -> Any:
-    """:func:`scrub_credentials` over what an audit row holds: one string, or the
+    """``store_scrub.scrub_stored_text`` over what a store holds: one string, or the
     dicts, lists and tuples of a metadata object, to any depth.
 
     A mapping key that names a credential has its whole value masked, whatever the value
@@ -711,13 +774,18 @@ def scrub_record(value: Any) -> Any:
     ``proxy_authorization``, ``cookie`` or ``set_cookie``, or it ends in ``token``,
     ``secret``, ``api_key``, ``apikey``, ``password``, ``passwd``, ``passphrase``,
     ``private_key`` or ``privatekey`` (so ``bot_token`` and ``env.OPENAI_API_KEY`` are
-    masked, ``token_count`` and ``secret_names`` are not). Any other key's value is only
-    scrubbed as text, and a ``[name, value]`` pair in a list is not read as a name and
-    its value. Numbers, booleans and ``None`` pass through, and so does any other object:
+    masked, ``token_count`` and ``secret_names`` are not). So is the value beside such a name
+    (``{"name": "API_KEY", "value": ...}``, ``["Authorization", ...]``) and the argument an
+    option in a list of arguments makes one. Any other value is scrubbed as text. Numbers, booleans and ``None`` pass through, and so does any other object:
     the stores refuse to serialise those, as they always did. Never raises: a value that
     cannot be walked is withheld whole.
     """
+    from .store_scrub import shown_each  # it imports this module: late on purpose
+
     try:
-        return _scrub_value(value, 0, set())
+        found: list[str] = []
+        _texts(value, 0, set(), found)
+        texts = list(dict.fromkeys(found))
+        return _scrub_value(value, 0, set(), dict(zip(texts, shown_each(texts), strict=True)))
     except Exception:
         return _withheld("record")

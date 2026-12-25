@@ -22,7 +22,9 @@ from .data_handling import (
     physical_request_scope,
 )
 from .direct_transport import require_direct_async_transport
+from .local_keys import authorization as server_key
 from .model_roles import RoleConfigError, _is_loopback_base, resolve_video_route
+from .provider_routing import at_openrouter
 from .providers import get_profile
 from .video_native import GEMINI_VIDEO_MAX_REQUEST_BYTES, gemini_request_url
 from .video_routes import VideoRouteConfigError, resolve_video_fallbacks
@@ -84,17 +86,20 @@ def _describe_primary_video_target() -> VideoIdentity | None:
     profile = get_profile(role.provider_id)
     policy, note = profile.data_policy_for(role.model)
     provider_block = ""
-    if role.provider_id == "openrouter":
+    routed = role.provider_id == "openrouter" or (
+        role.provider_id == "openai-compatible" and at_openrouter(role.base_url))
+    if routed:
         from .vision_openrouter import current_provider_block, policy_for
 
         try:
             block = current_provider_block()
-            policy, note = policy_for(role.model, block)
+            if role.provider_id == "openrouter":
+                policy, note = policy_for(role.model, block)
             provider_block = json.dumps(block, sort_keys=True, separators=(",", ":"),
                                         ensure_ascii=False, allow_nan=False)
         except (ValueError, TypeError) as exc:
             raise VideoPolicyRefused("invalid OpenRouter video routing policy") from exc
-    elif role.provider_id == "openai-compatible" or not local:
+    if role.provider_id == "openai-compatible" or (role.provider_id != "openrouter" and not local):
         policy, note = "unknown", "Video endpoint data handling is unknown."
     raw_key = env_str("JARVIS_ROLE_VIDEO_KEY", "")
     if role.provider_id in {"gemini", "openrouter"} and (
@@ -118,12 +123,14 @@ def _describe_primary_video_target() -> VideoIdentity | None:
             pass
     if role.provider_id == "openrouter" and not key:
         raise VideoPolicyRefused("OpenRouter video role key is unset")
-    authorization = key if role.provider_id == "gemini" else f"Bearer {key}" if key else ""
+    # H382: without a key of its own, at the hub's own server the role sends that server's.
+    authorization = key if role.provider_id == "gemini" else (
+        f"Bearer {key}" if key else server_key(role.base_url))
     binding = (role.provider_id, role.model, role.base_url, request_url, authorization,
                local, policy, note, env_flag("JARVIS_ROLE_VIDEO_ALLOW_REMOTE"))
     if role.provider_id == "gemini":
         binding += ("gemini_generate_content", "x-goog-api-key")
-    elif role.provider_id == "openrouter":
+    elif routed:
         binding += ("openrouter_provider", provider_block)
     return VideoIdentity(VIDEO_TARGET, role.provider_id, role.model, "dedicated", policy, note,
                          local, request_url, authorization, binding, provider_block)
@@ -146,27 +153,31 @@ def describe_video_route_set() -> tuple[VideoIdentity, ...]:
         profile = get_profile(route.provider)
         policy, note = profile.data_policy_for(route.model)
         provider_block = ""
-        if route.provider == "openrouter":
+        routed = route.provider == "openrouter" or (
+            route.provider == "openai-compatible" and at_openrouter(route.base_url))
+        if routed:
             from .vision_openrouter import current_provider_block, policy_for
 
             try:
                 block = current_provider_block()
-                policy, note = policy_for(route.model, block)
+                if route.provider == "openrouter":
+                    policy, note = policy_for(route.model, block)
                 provider_block = json.dumps(block, sort_keys=True, separators=(",", ":"),
                                             ensure_ascii=False, allow_nan=False)
             except (ValueError, TypeError) as exc:
                 raise VideoPolicyRefused("invalid OpenRouter video routing policy") from exc
-        elif route.provider == "openai-compatible" or not local:
+        if route.provider == "openai-compatible" or (route.provider != "openrouter" and not local):
             policy, note = "unknown", "Video endpoint data handling is unknown."
         base = route.base_url.rstrip("/")
         request_url = (gemini_request_url(base, route.model) if route.provider == "gemini" else
                        str(httpx.URL(base + ("/chat/completions" if base.endswith("/v1") else "/v1/chat/completions"))))
-        authorization = route.api_key if route.provider == "gemini" else f"Bearer {route.api_key}" if route.api_key else ""
+        authorization = route.api_key if route.provider == "gemini" else (
+            f"Bearer {route.api_key}" if route.api_key else server_key(route.base_url))
         binding = (route.provider, route.model, route.base_url, request_url, authorization,
                    local, policy, note, env_flag("JARVIS_ROLE_VIDEO_ALLOW_REMOTE"))
         if route.provider == "gemini":
             binding += ("gemini_generate_content", "x-goog-api-key")
-        elif route.provider == "openrouter":
+        elif routed:
             binding += ("openrouter_provider", provider_block)
         identities.append(VideoIdentity(f"role:video_fallback_{route.slot}", route.provider,
                                         route.model, "dedicated", policy, note, local,
@@ -191,10 +202,12 @@ def authorization_check(identity: VideoIdentity, *, allow_remote: bool,
 
     from .host_protocol import protocol_refusal
     from .hybrid_router import LOCAL_ONLY_AGENTS
+    from .key_pools import keep_key
 
     if safe_mode.enabled():
         raise VideoPolicyRefused("video analysis is unavailable in safe mode")
-    current = describe_video_data_target(identity.target_id)
+    with keep_key(identity.authorization.removeprefix("Bearer ")):
+        current = describe_video_data_target(identity.target_id)
     if current is None or current != identity:
         raise VideoPolicyRefused("video role configuration changed")
     if not current.local:
@@ -217,10 +230,17 @@ def authorization_check(identity: VideoIdentity, *, allow_remote: bool,
         raise VideoPolicyRefused("remote video role acknowledgment required")
 
 
+def _approved(identity: VideoIdentity) -> tuple:
+    """What an approval is bound to: the destination with every account of its key pool (H372)."""
+    from .key_pools import every_account
+
+    return every_account(identity.provider, identity.binding)
+
+
 def class_binding(identity: VideoIdentity, args: dict, roots: tuple[str, ...]) -> str:
     """Secret-keyed, bounded ToolRPC class (the only label execute compares)."""
     import hashlib
-    material = json.dumps([identity.binding, args, roots], sort_keys=True,
+    material = json.dumps([_approved(identity), args, roots], sort_keys=True,
                           separators=(",", ":")).encode()
     digest = hmac.new(_scope_key(), b"H277:video-approval:v1\0" + material,
                       hashlib.sha256).hexdigest()
@@ -232,7 +252,7 @@ def chain_class_binding(identities: tuple[VideoIdentity, ...], args: dict,
     """Bind every ordered destination; retain the original class for one lane."""
     if len(identities) == 1:
         return class_binding(identities[0], args, roots)
-    material = json.dumps([[(identity.target_id, identity.binding) for identity in identities],
+    material = json.dumps([[(identity.target_id, _approved(identity)) for identity in identities],
                            args, roots], sort_keys=True, separators=(",", ":")).encode()
     digest = hmac.new(_scope_key(), b"H277:video-approval:chain:v1\0" + material,
                       hashlib.sha256).hexdigest()
@@ -323,3 +343,26 @@ def native_video_request_scope(identity: VideoIdentity, client: httpx.AsyncClien
     finally:
         client.event_hooks["request"].remove(last_request_hook)
         client.event_hooks["response"] = response_hooks
+
+
+def role_keys_set() -> list[str]:
+    """The names (never the values) of the video role's own keys that are set, so that a
+    report on keys (H008) reads no video setting itself."""
+    names = ("JARVIS_ROLE_VIDEO_KEY", *(f"JARVIS_ROLE_VIDEO_FALLBACK_{slot}_KEY" for slot in range(1, 5)))
+    return [name for name in names if env_str(name).strip()]
+
+
+def may_reach(route: VideoIdentity) -> bool:
+    """:func:`authorization_check`'s rules on leaving this computer, for a request that
+    carries no video and that the owner asked for."""
+    from agents.core import safe_mode
+
+    return route.local or (
+        env_flag("JARVIS_ROLE_VIDEO_ALLOW_REMOTE") and not env_flag("JARVIS_STRICT_LOCAL")
+        and not safe_mode.enabled() and safe_mode.get_value("llm", "cloud_fallback", "on-demand") != "never")
+
+
+def role_key_name(route: VideoIdentity) -> str:
+    """The variable that holds the own key of one route of :func:`describe_video_route_set`."""
+    slot = route.target_id.partition("role:video_fallback_")[2]
+    return f"JARVIS_ROLE_VIDEO_FALLBACK_{slot}_KEY" if slot else "JARVIS_ROLE_VIDEO_KEY"

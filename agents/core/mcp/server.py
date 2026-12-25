@@ -27,6 +27,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
+from agents.core.mcp.protocol import HANDSHAKE_VERSIONS
 from agents.core.mcp.route_tools import (
     ROUTE_TOOL_PREFIX,
     MutatingIdentityError,
@@ -38,7 +39,7 @@ from agents.core.mcp.route_tools import (
 if TYPE_CHECKING:
     from agents.core.mcp.inbox_tools import InboxTools
 
-PROTOCOL_VERSION = "2025-11-25"
+PROTOCOL_VERSION = HANDSHAKE_VERSIONS[-1]
 SERVER_NAME = "jarvis-hub"
 SERVER_VERSION = "1.0"
 
@@ -385,14 +386,28 @@ class JarvisMCPServer:
         ``call_tool`` and enforced by mutating route tools and any hidden
         lifecycle intent inside an agent request. ``owner`` is the transport's
         verdict that the caller is the owner (G10 inbox/approval tools).
+
+        H435: the caller is bound around all of it, so whatever a tool reaches (an agent's
+        turn, a route's handler) is asked for by the same person.
         """
+        from agents.core.mcp.inbox_tools import MCP_CALLER
+
+        caller = MCP_CALLER.set(_caller_key(identity))
+        try:
+            return await self._dispatch(message, identity, owner)
+        finally:
+            MCP_CALLER.reset(caller)
+
+    async def _dispatch(self, message: dict, identity: object | None, owner: bool) -> Optional[dict]:
         msg_id = message.get("id")
         method = message.get("method", "")
         params = message.get("params") or {}
 
         if method == "initialize":
             return self._ok(msg_id, {
-                "protocolVersion": PROTOCOL_VERSION,
+                # H618: the revision the client asked for when this server speaks it.
+                "protocolVersion": asked if (asked := params.get("protocolVersion")) in HANDSHAKE_VERSIONS
+                else PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
             })
