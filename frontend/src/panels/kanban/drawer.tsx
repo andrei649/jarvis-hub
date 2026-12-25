@@ -60,6 +60,7 @@ function eventText(event: KanbanEvent): string {
     case 'promoted': return 'Promoted';
     case 'scheduled': return `Scheduled${typeof data.wake_at === 'number' ? ` until ${showDateTime(data.wake_at * 1000)}` : ''}${str('reason') ? ` · ${str('reason')}` : ''}`;
     case 'deadline_woken': return `Its date came${str('status') ? ` → ${str('status')}` : ''}`;
+    case 'start_held': return `Its date came, but it is not started. ${str('detail')}`;
     case 'archived': return 'Archived';
     case 'goal_judged': return (data.passed === true ? 'The judge agreed' : data.judged === false ? 'Nobody could judge it' : 'The judge asked for more')
       + (str('reason') ? ` · ${str('reason')}` : '');

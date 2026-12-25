@@ -37,6 +37,20 @@ def input_snapshot(conn, task_id):
     }
 
 
+def input_digest(conn, task_id, resume=None):
+    """What an approval of the card as it is now covers."""
+    return digest({**input_snapshot(conn, task_id), **({"resume": resume} if resume is not None else {})})
+
+
+def worker_input(conn, task_id, prompt_suffix=""):
+    """The card as a worker gets it: what is signed, and the prompt. Raises when it cannot have it."""
+    inputs = input_snapshot(conn, task_id)
+    prompt = kb.build_worker_context(conn, task_id) + judge.note_for_worker(kb.get_task(conn, task_id)) + prompt_suffix
+    if len(prompt.encode()) > 512_000:
+        raise ValueError("board context exceeds the bounded worker prompt")
+    return inputs, prompt
+
+
 def workspace_snapshot(conn, task_id):
     """Canonical board/project/path authority, unchanged by claim or heartbeat."""
     task = kb.get_task(conn, task_id)
@@ -88,7 +102,7 @@ def initialize(conn):
 
 def prepare(conn, task, *, resume=None, prompt_suffix=""):
     with kb.write_txn(conn):
-        inputs = input_snapshot(conn, task.id)
+        inputs, prompt = worker_input(conn, task.id, prompt_suffix)
         if resume is not None:
             inputs["resume"] = resume
         sha = digest(inputs)
@@ -99,9 +113,6 @@ def prepare(conn, task, *, resume=None, prompt_suffix=""):
         ).fetchone()
         if existing:
             return dict(existing, title=inputs["task"]["title"])
-        prompt = kb.build_worker_context(conn, task.id) + judge.note_for_worker(kb.get_task(conn, task.id)) + prompt_suffix
-        if len(prompt.encode()) > 512_000:
-            raise ValueError("board context exceeds the bounded worker prompt")
         identifier = secrets.token_hex(16)
         conn.execute(
             """INSERT INTO nerva_dispatches

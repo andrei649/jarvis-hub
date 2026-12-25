@@ -34,7 +34,8 @@ beforeEach(() => {
     if (url.startsWith('/api/kanban/board?')) return answer({
       columns: ['ready', 'scheduled'].map(name => ({ name, tasks: card.status === name ? [card] : [] })), latest_event_id: 1, dispatch_paused: paused });
     if (url.startsWith('/api/kanban/tasks/t_1')) return answer({ task: card, comments: [], links: { parents: [], children: [] }, runs: [],
-      events: [{ id: 1, kind: 'deadline_woken', payload: { status: 'todo' }, created_at: 1 }] });
+      events: [{ id: 1, kind: 'deadline_woken', payload: { status: 'todo' }, created_at: 1 },
+        { id: 2, kind: 'start_held', payload: { reason: 'unassigned', detail: 'Nobody has this card.' }, created_at: 2 }] });
     return answer({ detail: 'not here' }, 503);
   }));
 });
@@ -47,6 +48,7 @@ it('parks a card until a date the owner picks, shows it and lets the card go on'
   const date = await within(drawer).findByLabelText('Goes on by itself');
   fireEvent.click(within(drawer).getByRole('tab', { name: 'Activity' }));
   expect(within(drawer).getByText(/Its date came → todo/)).toBeTruthy();
+  expect(within(drawer).getByText('Its date came, but it is not started. Nobody has this card.')).toBeTruthy();   // H581
   fireEvent.change(date, { target: { value: '2027-06-01T09:00' } });
   fireEvent.click(within(drawer).getByRole('button', { name: 'Park until then' }));
   await waitFor(() => expect(within(drawer).getByText(/Waits until .*09:00|Waits until .*9:00/)).toBeTruthy());

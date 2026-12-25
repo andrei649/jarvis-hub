@@ -56,6 +56,7 @@ RULES = [
     ("/api/os/brain/retrieve", "cockpit"),
     ("/api/os/brain/note", "cockpit"),
     ("/api/kanban/board-note/preview", "cockpit"),
+    ("/api/kanban/events", "build"),  # H581: `nerva kanban watch|tail` reads it; the page has the socket of that address
     ("/api/kanban/events/ticket", "build"),  # H159: opens the board's live events (KanbanView)
     ("/api/kanban/swarm", "build"),  # H470: makes a swarm and reads its state (KanbanView)
     ("/api/os/workshop/project", "cockpit"),  # GET project and projects; saving stays in /os.
@@ -595,6 +596,7 @@ MACHINE_FACING: dict[str, str] = {
         "files and reports the changes; the HUD's GET /api/skills/bundles already re-scans a "
         "changed file on every read",
     "/api/kanban/command": "owner host CLI bridge, used by nerva kanban; board UI uses dedicated REST routes",
+    "/api/kanban/events": "read page by page by nerva kanban watch and tail; the board page follows the socket of the same address",
     "/api/kanban/projects/command": "owner host CLI bridge, used by nerva project; project inventory uses the dedicated REST route",
     "/api/admin/backup/restore":
         "H010: queued by `nerva backup restore` (agents/cli/nerva.py) as an irreversible-tier "

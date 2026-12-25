@@ -1846,6 +1846,51 @@ def _ws_board(raw: str | None) -> str | None:
         return None
 
 
+#: The most events one message of the live stream, or one page of it, holds.
+_EVENT_PAGE = 200
+
+
+def _event_view(row: sqlite3.Row) -> dict:
+    try:
+        payload = json.loads(row["payload"]) if row["payload"] else None
+    except (TypeError, ValueError):
+        payload = None
+    return {**dict(row), "payload": judge.shown(payload)}
+
+
+@router.get("/events")
+def events_page(
+    since: int | None = Query(None, ge=0, le=2**63 - 1), task_id: str | None = Query(None, max_length=200),
+    assignee: str | None = Query(None, max_length=200), tenant: str | None = Query(None, max_length=200),
+    kinds: str | None = Query(None, max_length=1000), board: str | None = Query(None, max_length=200),
+):
+    """What happened on one board after the event *since*, oldest first: the live stream, read page by
+    page. ``cursor`` is the next *since*, and ``more`` says that another page is there already. Without
+    *since* only the place to follow from is told. ``board`` names the board that was read."""
+    with _conn(board, read_only=True) as (slug, conn):
+        if task_id is not None and kb.get_task(conn, task_id) is None:
+            raise _error(404, f"no card {task_id} on board {slug}")
+        latest = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM task_events").fetchone()[0])
+        if since is None:
+            return {"board": slug, "cursor": latest, "more": False, "events": []}
+        wanted = [kind.strip() for kind in (kinds or "").split(",") if kind.strip()]
+        where, args = ["e.id > ?"], [since]
+        for column, value in (("e.task_id", task_id), ("t.assignee", kb._canonical_assignee(assignee)),
+                              ("t.tenant", tenant)):
+            if value:
+                where.append(f"{column} = ?")
+                args.append(value)
+        if wanted:
+            where.append(f"e.kind IN ({','.join('?' * len(wanted))})")
+        rows = conn.execute(
+            "SELECT e.id, e.task_id, e.run_id, e.kind, e.payload, e.created_at, t.title, t.assignee "  # nosec B608
+            f"FROM task_events e LEFT JOIN tasks t ON t.id = e.task_id WHERE {' AND '.join(where)} "
+            f"ORDER BY e.id ASC LIMIT {_EVENT_PAGE + 1}", (*args, *wanted)).fetchall()
+        more, rows = len(rows) > _EVENT_PAGE, rows[:_EVENT_PAGE]
+        return {"board": slug, "cursor": int(rows[-1]["id"]) if more else latest, "more": more,
+                "events": [_event_view(row) for row in rows]}
+
+
 class _EventTail:
     """One board-local WAL reader on a dedicated thread, with its Nerva scope copied."""
 
@@ -1867,15 +1912,8 @@ class _EventTail:
     def _fetch(self, cursor: int) -> tuple[int, list[dict]]:
         rows = self._connection().execute(
             "SELECT id, task_id, run_id, kind, payload, created_at "
-            "FROM task_events WHERE id > ? ORDER BY id ASC LIMIT 200", (cursor,)).fetchall()
-        events = []
-        for row in rows:
-            try:
-                payload = json.loads(row["payload"]) if row["payload"] else None
-            except (TypeError, ValueError):
-                payload = None
-            events.append({**dict(row), "payload": judge.shown(payload)})
-        return (int(rows[-1]["id"]) if rows else cursor), events
+            f"FROM task_events WHERE id > ? ORDER BY id ASC LIMIT {_EVENT_PAGE}", (cursor,)).fetchall()  # nosec B608
+        return (int(rows[-1]["id"]) if rows else cursor), [_event_view(row) for row in rows]
 
     def _close(self):
         if self._conn is not None:

@@ -54,7 +54,8 @@ execution; changed task input/dependencies refuse the old approval. Workers
 use isolated sessions, task-owned model pins, exact run ownership, heartbeat,
 timeout/cancellation accounting and review reservation. Total and per-agent
 capacity includes pending proposals on every board. The default watcher intakes
-the default board; explicit requests can target another board.
+the default board, and on every other board the cards that a date let go on (see below);
+explicit requests can target any board.
 The enabled coordinator runs approved board turns concurrently through the same
 signed queue claims and execution permits. Total and per-agent budgets include
 durable running queue rows; excess approvals wait. A strict host worker lock
@@ -70,7 +71,7 @@ and atomically settles the same running queue execution as failed, so new work
 does not wait for crash recovery. A successor or externally settled queue row
 is preserved; unavailable storage retains the existing crash-reaper fallback.
 
-This is an integration in progress. Proposing by itself on boards other than the default, FileScope workspaces/projects
+This is an integration in progress. FileScope workspaces/projects
 and the native consumers still need their Nerva bindings. Unsupported effects return errors;
 the private upstream launcher/Git implementations are not activated. Dead
 launcher bodies after explicit unresolved seams were removed; the pinned
@@ -154,6 +155,15 @@ card, so it survives a restart and a board archive, and the newest event replace
 `wakes.wake_due` lets the card go through `unblock_task`, which looks at its parents again, and records
 `deadline_woken` in the same write. An import wakes what is overdue before it holds the cards.
 
+`tick()` proposes on the default board, and on the others only the cards of `wakes.gone_on`: a date let them go on, and
+they are not done. A card that cannot start (`start_refusal`, or `store.worker_input` raises: a folder outside the file
+roots, an archived project) is left with its reason in `skipped` and does not stop the pass for the others; a dated one
+gets a `start_held` event, once for each reason in a row. `preview_board` asks the same questions. A pass nobody asked
+for (`by_hub`) leaves a card alone whose proposal the owner rejected, until its input or its history changes.
+
+`GET /api/kanban/events` is the event socket read page by page, for `nerva kanban watch|tail` (`agents/cli/kanban_watch.py`).
+A reader holds only its cursor; nothing is stored for it.
+
 `boards pause` (PATCH `dispatch_paused`) is kept in `nerva_board_state` in the board's database, not in
 `board.json`, which an approval covers. A paused board proposes nothing; its approved rows stay approved
 (`AutonomyWorker.hold_kind`) and take no capacity from other boards. The archive carries the pause.
@@ -162,7 +172,7 @@ A board that cannot be read counts as paused; lists show `dispatch_paused: null`
 Reclaim lets go of
 every card whose worker is provably gone: the OS lock of its receipt is free, or,
 for a claim without a usable receipt, the claim ran out and no heartbeat came for
-15 minutes. `tick()` proposes on the default board only. `recover_interrupted()` is the one way a card leaves a run from outside
+15 minutes. `recover_interrupted()` is the one way a card leaves a run from outside
 (HTTP `reclaim`, `runs/{id}/terminate`, `reassign` and `bulk` with `reclaim_first`,
 CLI `reclaim`, `reassign --reclaim`): it compares the run id in the board's write
 transaction and holds the card as `needs_input`; the pinned `reclaim_task`, which

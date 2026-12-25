@@ -115,6 +115,7 @@ export interface DispatchResult {
   status: string;
   reason?: string;
   queued: Array<{ task_id: string; queue_id: number; status: string }>;
+  skipped?: Array<{ task_id: string; reason: string; detail: string }>;
 }
 export const dispatch = (slug: string) => apiPost<DispatchResult>(scopedPath('/dispatch', slug), {}, { admin: true });
 

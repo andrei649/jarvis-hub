@@ -11216,6 +11216,10 @@ def cmd_kanban(ns: argparse.Namespace, ctx: Context) -> int:
     # H323: a goal card is handed in through a judge, a local model that may be slow.
     # H469: so does a card that a local model writes out or splits, up to ten of them with --all.
     action, waits = getattr(ns, "kanban_action", None), 0.0
+    if action in ("watch", "tail"):
+        from .kanban_watch import follow
+
+        return follow(ns, ctx)
     if action in ("complete", "request-review"):
         waits = 360.0 * len(getattr(ns, "task_ids", None) or [""])
     elif action in ("specify", "decompose"):

@@ -700,11 +700,26 @@ import the archive again.
   card goes on at the first look after that. It starts no work by itself: a worker still needs your approval.
   An approval that was already waiting when you parked the card with a note is out of date: answer it either
   way, and the card is proposed again.
+- With agent work on (`llm.kanban_dispatch` and the agent tool loop) Nerva then asks you to approve its worker, on
+  whichever board the card is. (Cards without a date are only asked for by themselves on the default board; on another
+  one press **Dispatch**.) When it cannot be started, because it has no agent, its folder may not be used, or its last
+  attempt has to rest, the card's history says why, and the other cards go on. Put that right and it is asked for.
+  When every place is taken (`llm.kanban_max_workers`), it waits for one.
+- When you say no, Nerva does not ask again by itself until something on the card changes or its next date comes. To be
+  asked now, press **Dispatch** or type `nerva kanban dispatch`.
 - `nerva kanban boards pause <board>` (or **Pause dispatch** in the board's menu) keeps a board from
   proposing or starting anything, also after a restart. What you had approved waits and runs after
   `boards resume`. A worker that is on a card finishes it, and dates still come.
 
 All of this works as `/kanban …` in your own chat as well.
+
+### Follow a board in the terminal
+
+`nerva kanban watch` prints what happens on your current board as it happens: cards made, taken by a worker, finished,
+blocked. `--assignee`, `--tenant` and `--kinds completed,blocked` narrow it down, and `nerva kanban --board <board> watch`
+follows another board. `nerva kanban tail <card>` prints the whole history of one card and goes on with it. Ctrl+C ends
+both. When Nerva is started again in between, they wait for it and go on where they were. In a chat, use
+`/kanban show <card>`, or `/kanban notify-subscribe <card>` to be told.
 
 ### When a card is stuck or keeps failing
 

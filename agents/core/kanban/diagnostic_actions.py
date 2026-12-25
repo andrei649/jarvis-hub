@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterable
 
 from . import dispatch_store, triage
 from .context import current_context
-from .dispatcher import BOARD_PAUSED, claim_free_at, failure_limit, preview_board, recovery_refusal
+from .dispatcher import claim_free_at, failure_limit, preview_board, recovery_refusal
 from .upstream import kanban_db as kb
 
 #: Setting -> the rule threshold it is, the least, the shipped and the most it takes, and the factor.
@@ -32,16 +32,6 @@ THRESHOLDS = {
 _QUIET = ("heartbeat", "commented")
 #: Commands that are a tab of the card's page.
 _TABS = {"runs": "runs", "show": "activity"}
-#: Why a card is not started again yet (``check_respawn_guard``), and what to do about it.
-_HELD = {
-    "infrastructure_cooldown": "This computer could not start its worker a moment ago. Try again in a few minutes.",
-    "rate_limit_cooldown": "The model's provider refused its last attempt for now. Try again in a few minutes.",
-    "blocker_auth": ("Its last attempt was refused over a limit or a sign-in. Put that right, then block and "
-                     "unblock the card, or give it to another agent."),
-    "recent_success": "An attempt finished it less than an hour ago. To run it again now, block and unblock it.",
-    "active_pr": ("A comment of the last day links a pull request, so its work is not started a second time. "
-                  "Give the card to the agent that goes on with it."),
-}
 _RUN = frozenset({"reclaim", "reassign", "unblock", "to_todo", "correct"})
 MAX_TEXT = 64_000
 
@@ -120,18 +110,13 @@ class Board:
         waiting = self.proposal(task.id)
         if waiting is not None:
             return waiting
-        reason = next((row["reason"] for row in preview["skipped"] if row["id"] == task.id), None)
+        skipped = next((row for row in preview["skipped"] if row["id"] == task.id), {})
+        reason = skipped.get("reason")
         if reason in {None, "agent_cap_reached", "capacity_limit"}:
             return self.no_place(task.assignee) or (
                 None if reason is None else
                 "Other ready cards of this board come first, and there is no place for all of them now.")
-        return {
-            BOARD_PAUSED: "This board is paused.",
-            "unassigned": "Nobody has this card. Give it to an agent first.",
-            "unknown_profile": f"There is no agent named {task.assignee}. Give the card to another one.",
-            "claimed": "A worker already has this card.",
-            **_HELD,
-        }.get(reason, "This card cannot be started now.")
+        return skipped.get("detail") or "This card cannot be started now."
 
     def no_place(self, agent: str) -> str | None:
         """Which limit is used up, counted like the dispatch does: what runs, and what is asked for on

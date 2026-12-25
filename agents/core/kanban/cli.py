@@ -70,8 +70,10 @@ _UNBOUND = frozenset({"claim", "gc", "heartbeat"})
 SWEEP = 10
 #: These would run until stopped, and a command here answers once. What does their work instead.
 _ENDLESS = {
-    "tail": "`nerva kanban show <task>` prints what happened to a card, `nerva kanban runs <task>` its attempts",
-    "watch": "the board page updates itself; `nerva kanban list` and `nerva kanban show <task>` read it here",
+    "tail": ("`nerva kanban show <task>` prints what happened to a card, `nerva kanban runs <task>` its attempts; "
+             "in a terminal `nerva kanban tail <task>` follows it"),
+    "watch": ("the board page updates itself; `nerva kanban list` and `nerva kanban show <task>` read it here; "
+              "in a terminal `nerva kanban watch` follows it"),
     "daemon": "the hub looks after every board by itself; `nerva kanban dispatch` proposes work now",
 }
 _UNBOUND_BOARD = frozenset({"delete"})
@@ -474,7 +476,8 @@ async def execute_command(orch, argv, principal, session_id=None, profile="owner
                             for item in would:
                                 emit(f"  would queue {item.get('id')}: @{item.get('assignee')} ({item.get('title')})")
                             for item in skipped:
-                                emit(f"  skip {item.get('id')}: {item.get('reason')} ({item.get('title')})")
+                                emit(f"  skip {item.get('id')}: {item.get('reason')} ({item.get('title')})"
+                                     + (f". {item['detail']}" if item.get("detail") else ""))
                         return _result(0, out.getvalue(), err.getvalue())
                     autonomy = getattr(orch, "_autonomy", None)
                     controller = autonomy.kanban_dispatcher() if autonomy else None
@@ -498,6 +501,8 @@ async def execute_command(orch, argv, principal, session_id=None, profile="owner
                             emit(f"  {item['task_id']}: released from run #{item['run_id']}, "
                                  f"{dispatcher.released_because(item)}; "
                                  "it waits for you")
+                        for item in answer.get("skipped") or []:
+                            emit(f"  {item['task_id']}: not started. {item['detail']}")
                     elif answer.get("reason") == dispatcher.BOARD_PAUSED:
                         emit(f"kanban dispatch: board {board!r} is paused, so nothing was proposed. "
                              f"`nerva kanban boards resume {board}` lets it go on")

@@ -19,6 +19,8 @@ from agents.core.autonomy.schedule_timezone import app_schedule_timezone
 from .upstream import kanban_db as kb
 
 _STATE = "nerva_board_state"
+#: The event that says why a card whose date came is not started.
+HELD = "start_held"
 #: Past any date Nerva writes (a year ahead at most) and any calendar the pages can show.
 _LATEST = 32_503_680_000
 _HOW = "Say a date (2026-12-31 09:00), a delay (+2h, 'in 3 days') or 'tomorrow at 9'."
@@ -69,6 +71,25 @@ def wake_due(conn: sqlite3.Connection) -> list[str]:
                 "wake_at": wake_at, "late_seconds": now - wake_at, "status": kb.get_task(conn, task_id).status})
         woken.append(task_id)
     return woken
+
+
+def gone_on(conn: sqlite3.Connection) -> frozenset[str]:
+    """The cards that a date let go on and that are still open: parked again, a card waits for its
+    new date, and an end is an end."""
+    return frozenset(row["id"] for row in conn.execute(
+        "SELECT t.id FROM tasks t JOIN task_events e ON e.id = (SELECT MAX(id) FROM task_events "
+        "WHERE task_id = t.id AND kind IN ('scheduled', 'deadline_woken', 'completed', 'archived')) "
+        "WHERE e.kind = 'deadline_woken' AND t.status NOT IN ('scheduled', 'done', 'archived')").fetchall())
+
+
+def say_held(conn: sqlite3.Connection, task_id: str, reason: str, detail: str) -> None:
+    """Write on the card why it does not start although its date came, once for each reason in a row."""
+    said = {"reason": reason, "detail": detail}
+    with kb.write_txn(conn):
+        last = conn.execute("SELECT kind, payload FROM task_events WHERE task_id = ? AND kind IN "
+                            "('deadline_woken', 'claimed', ?) ORDER BY id DESC LIMIT 1", (task_id, HELD)).fetchone()
+        if last is None or last["kind"] != HELD or kb._json_dict(last["payload"]) != said:
+            kb._append_event(conn, task_id, HELD, said)
 
 
 def kept(conn: sqlite3.Connection, key: str) -> str | None:

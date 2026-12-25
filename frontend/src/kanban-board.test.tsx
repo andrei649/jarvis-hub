@@ -306,9 +306,10 @@ describe('Kanban board', () => {
     vi.mocked(api.dispatch).mockResolvedValueOnce({ ok: true, status: 'busy', queued: [] });
     fireEvent.click(screen.getByRole('button', { name: 'Request dispatch' }));
     expect(await screen.findByText(/Dispatch is busy; no new request was queued/)).toBeTruthy();
-    vi.mocked(api.dispatch).mockResolvedValueOnce({ ok: true, status: 'queued', queued: [] });
+    vi.mocked(api.dispatch).mockResolvedValueOnce({ ok: true, status: 'queued', queued: [],
+      skipped: [{ task_id: 't_9', reason: 'unassigned', detail: 'Nobody has this card.' }] });
     fireEvent.click(screen.getByRole('button', { name: 'Request dispatch' }));
-    expect(await screen.findByText(/No queue items returned/)).toBeTruthy();
+    expect((await screen.findByText(/No queue items returned/)).textContent).toContain('Card t_9 was not started: Nobody has this card.');
     vi.mocked(api.dispatch).mockResolvedValueOnce({ ok: false, status: 'refused', reason: 'owner_required', queued: [] });
     fireEvent.click(screen.getByRole('button', { name: 'Request dispatch' }));
     expect((await screen.findByRole('alert')).textContent).toContain('owner_required');

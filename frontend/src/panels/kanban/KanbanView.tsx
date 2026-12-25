@@ -309,6 +309,7 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
     try {
       const result = await api.dispatch(activeSlug);
       if (!sameScope(activeSlug, operationGeneration)) return;
+      const left = (result.skipped ?? []).map(item => ` Card ${item.task_id} was not started: ${item.detail}`).join('');
       if (result.reason === 'board_paused') {
         setNotice(''); setError(k.ui.boardPaused);
       } else if (!result.ok || result.status === 'refused') {
@@ -316,10 +317,10 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
       } else if (result.status === 'busy') {
         setError(''); setNotice(k.ui.dispatchBusy);
       } else if (result.status === 'queued' && Array.isArray(result.queued) && result.queued.length === 0) {
-        setError(''); setNotice(k.ui.dispatchNoItems);
+        setError(''); setNotice(k.ui.dispatchNoItems + left);
       } else if (result.status === 'queued' && Array.isArray(result.queued) && result.queued.length > 0) {
         const requests = result.queued.map(item => `card ${item.task_id} · queue ${item.queue_id} (${item.status})`).join(', ');
-        setError(''); setNotice(`${result.queued.length} signed queue item${result.queued.length === 1 ? '' : 's'} returned · ${requests}. Approved or running items may have advanced earlier.`);
+        setError(''); setNotice(`${result.queued.length} signed queue item${result.queued.length === 1 ? '' : 's'} returned · ${requests}. Approved or running items may have advanced earlier.${left}`);
       } else {
         setNotice(''); setError(`Unexpected dispatch response: ${result.status || 'missing status'}`);
       }

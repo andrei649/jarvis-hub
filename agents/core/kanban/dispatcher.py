@@ -12,7 +12,8 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 
 from agents.core import owner_clock
@@ -26,7 +27,7 @@ from agents.core.tool_profiles import classify_turn
 
 from . import child_resume, child_store, judge, triage, wakes
 from . import dispatch_store as store
-from .context import KanbanContext, kanban_scope, require_mutation
+from .context import KanbanContext, kanban_scope, require_context, require_mutation
 from .upstream import kanban_db as kb
 from .upstream import kanban_db_connect as kbc
 from .upstream import kanban_db_dispatch as kbd
@@ -43,6 +44,16 @@ RECLAIMED = "kanban_run_reclaimed"
 MAX_FAILURE_LIMIT = 20
 #: Why a board the owner paused proposes nothing.
 BOARD_PAUSED = "board_paused"
+#: Why a card is not started again yet (``check_respawn_guard``), and what to do about it.
+HELD = {
+    "infrastructure_cooldown": "This computer could not start its worker a moment ago. Try again in a few minutes.",
+    "rate_limit_cooldown": "The model's provider refused its last attempt for now. Try again in a few minutes.",
+    "blocker_auth": ("Its last attempt was refused over a limit or a sign-in. Put that right, then block and "
+                     "unblock the card, or give it to another agent."),
+    "recent_success": "An attempt finished it less than an hour ago. To run it again now, block and unblock it.",
+    "active_pr": ("A comment of the last day links a pull request, so its work is not started a second time. "
+                  "Give the card to the agent that goes on with it."),
+}
 logger = logging.getLogger(__name__)
 
 
@@ -205,6 +216,41 @@ def _bounded_worker_cap(value):
         return 0
 
 
+def _unusable(exc: Exception) -> tuple[str, str]:
+    """Why the task of a card cannot be written down for a worker, as a code and a sentence."""
+    said = str(exc) or type(exc).__name__
+    if said == "outside_scope":
+        said = "its folder is outside the folders Nerva may work in (JARVIS_FILE_ROOTS)"
+    return "cannot_prepare", f"What this card needs cannot be used now: {said}. Put that right on the card or in its project."
+
+
+def _cannot_prepare(conn, task_id) -> tuple[str, str] | None:
+    """Try what :func:`dispatch_store.prepare` signs, and write nothing. The planner of the workspace asks
+    for the right to change the board, which the scope of a page that only reads has given up."""
+    context = require_context()
+    if context.task_id is not None or context.run_id is not None or context.delegated:
+        return None
+    try:
+        with kanban_scope(replace(context, can_mutate=True)):
+            store.worker_input(conn, task_id)
+    except (ValueError, OSError) as exc:
+        return _unusable(exc)
+    return None
+
+
+def start_refusal(conn, task, agents) -> tuple[str, str] | None:
+    """Why the card *task* itself is not started now, as a code and a sentence. A pause of its board
+    and a free place are not the card's, and are looked at apart."""
+    if not task.assignee:
+        return "unassigned", "Nobody has this card. Give it to an agent first."
+    if task.assignee not in agents:
+        return "unknown_profile", f"There is no agent named {task.assignee}. Give the card to another one."
+    if task.claim_lock is not None:
+        return "claimed", "A worker already has this card."
+    guard = kbd.check_respawn_guard(conn, task.id, lane=task.status)
+    return None if guard is None else (guard, HELD.get(guard, "This card cannot be started now."))
+
+
 def preview_board(conn, *, board: str, limit: int = 8, orch=None) -> dict:
     """Read-only dry-run preview of Kanban dispatch candidates with zero DB or queue writes."""
     get_setting = getattr(orch, "get_setting", None)
@@ -238,24 +284,19 @@ def preview_board(conn, *, board: str, limit: int = 8, orch=None) -> dict:
         if paused:
             skipped.append({**entry, "reason": BOARD_PAUSED})
             continue
-        if not task.assignee:
-            skipped.append({**entry, "reason": "unassigned"})
-            continue
-        if profiles and task.assignee not in profiles:
-            skipped.append({**entry, "reason": "unknown_profile"})
-            continue
-        if task.claim_lock is not None:
-            skipped.append({**entry, "reason": "claimed"})
-            continue
-        guard = kbd.check_respawn_guard(conn, task.id, lane=task.status)
-        if guard is not None:                         # as in the dispatch: it takes no place
-            skipped.append({**entry, "reason": guard})
+        refusal = start_refusal(conn, task, profiles or {task.assignee})
+        if refusal is not None:                       # as in the dispatch: it takes no place
+            skipped.append({**entry, "reason": refusal[0], "detail": refusal[1]})
             continue
         if counts[task.assignee] >= agent_cap:
             skipped.append({**entry, "reason": "agent_cap_reached"})
             continue
         if len(would_queue) >= max_pick:
             skipped.append({**entry, "reason": "capacity_limit"})
+            continue
+        refusal = _cannot_prepare(conn, task.id)
+        if refusal is not None:
+            skipped.append({**entry, "reason": refusal[0], "detail": refusal[1]})
             continue
         would_queue.append(entry)
         counts[task.assignee] += 1
@@ -338,28 +379,43 @@ class KanbanDispatcher:
         return await self._dispatch(board=board, limit=limit, failure_limit=failure_limit)
 
     async def tick(self):
-        """One whole pass: look after every board, propose work on the default one, and last, when the
-        owner turned it on, plan the oldest cards in Triage: that waits for a model."""
+        """One whole pass: look after every board, propose the cards whose date has come on the other
+        boards, then work on the default one, and last, when the owner turned it on, plan the oldest
+        cards in Triage: that waits for a model."""
         watched = await self.watch()
-        answer = await self._dispatch(board="default", limit=4)
-        reclaimed = [*watched["reclaimed"], *answer.get("reclaimed", ())]
+        reclaimed, asked = watched["reclaimed"], []
+        for board in watched["due"]:
+            if board != "default":
+                try:
+                    there = await self._dispatch(board=board, limit=4, by_hub=True)
+                except Exception:
+                    self._say_unwell(board)
+                    continue
+                asked += ({**row, "board": board} for row in there["queued"])
+                reclaimed += there.get("reclaimed", ())
+        answer = await self._dispatch(board="default", limit=4, by_hub=True)
+        answer["queued"] = [*answer["queued"], *asked]
+        reclaimed += answer.get("reclaimed", ())
         planned = await self._planning.run(self._boards, lambda: self._admission_limits(None)[0] > 0, self._say_unwell)
         return {**answer, **({"reclaimed": reclaimed} if reclaimed else {}),
                 **({"planned": [outcome.task_id for outcome in planned]} if planned else {})}
 
     async def watch(self):
         """Look after every board: let go of the cards whose worker is gone, wake the parked ones
-        whose date has come, and promote what no longer waits for another card. None of it starts
-        work, so it needs neither the switches that do nor a board that is not paused."""
-        found = {"ok": True, "status": "watched", "reclaimed": [], "woken": []}
+        whose date has come, and promote what no longer waits for another card. ``due`` names the
+        boards with cards that a date let go on and that are not done. None of it starts work, so it
+        needs neither the switches that do nor a board that is not paused."""
+        found = {"ok": True, "status": "watched", "reclaimed": [], "woken": [], "due": []}
         queue = self._recovery_queue()
         if queue is None:
             return {**found, "ok": False, "status": "refused", "reason": "governed_worker_unavailable"}
         async with _LOCKS.setdefault(str(self.home.resolve()), asyncio.Lock()):
             for board in await _finish_worker_before_cancellation(self._boards):
-                reclaimed, woken = await _finish_worker_before_cancellation(self._watch_board, board, queue)
+                reclaimed, woken, due = await _finish_worker_before_cancellation(self._watch_board, board, queue)
                 found["reclaimed"] += reclaimed
                 found["woken"] += [{"board": board, "task_id": task_id} for task_id in woken]
+                if due:
+                    found["due"].append(board)
         return found
 
     def _boards(self):
@@ -379,7 +435,7 @@ class KanbanDispatcher:
                 with (kbc._dispatch_tick_lock(self.home / "nerva-host", strict=True) as host_held,
                       kbc._dispatch_tick_lock(kb.kanban_db_path(board), strict=True) as held):
                     if not host_held or not held:
-                        return [], []
+                        return [], [], False
                     with kb.connect_closing(board=board) as conn:
                         reclaimed = []
                         if kb.list_tasks(conn, status="running", limit=1):
@@ -387,11 +443,12 @@ class KanbanDispatcher:
                             reclaimed = self._reclaim_stale(conn, queue, board)
                         woken = wakes.wake_due(conn)
                         kb.recompute_ready(conn, failure_limit=failure_limit(self.orch))
+                        due = bool(wakes.gone_on(conn))
                 self._unwell.discard(board)
-                return reclaimed, woken
+                return reclaimed, woken, due
             except Exception:
                 self._say_unwell(board)
-                return [], []
+                return [], [], False
 
     def _say_unwell(self, board):
         if board not in self._unwell:
@@ -786,7 +843,10 @@ class KanbanDispatcher:
         except Exception:
             return 0, 0, max_tier
 
-    async def _dispatch(self, *, board, limit, failure_limit=None):
+    async def _dispatch(self, *, board, limit, failure_limit=None, by_hub=False):
+        """Propose ready cards of *board*. *by_hub*: nobody asked for it now. Then a card that the
+        owner turned down waits, and a board other than the default one proposes only the cards that
+        a date let go on."""
         worker, queue = self._runtime()
         if worker is None:
             return _refused("governed_worker_unavailable")
@@ -808,11 +868,11 @@ class KanbanDispatcher:
                     ):
                         if not host_held or not held:
                             return {"ok": True, "status": "busy", "queued": []}
-                        return self._dispatch_locked(worker, queue, board, limit, failure_limit)
+                        return self._dispatch_locked(worker, queue, board, limit, failure_limit, by_hub)
                 except (ValueError, PermissionError, TaskQueueError) as exc:
                     return _refused(str(exc))
 
-    def _dispatch_locked(self, worker, queue, board, limit, own_limit=None):
+    def _dispatch_locked(self, worker, queue, board, limit, own_limit=None, by_hub=False):
         with kb.connect_closing(board=board) as conn:
             store.initialize(conn)
             child_resume.initialize(conn)
@@ -896,20 +956,31 @@ class KanbanDispatcher:
             ]
             continuations = [task for task in kb.list_tasks(conn, status="blocked") if task.id in resumes]
             tasks = available[:1] + continuations + ready + available[1:]
-            queued = []
+            queued, skipped, dated = [], [], wakes.gone_on(conn)
+
+            def leave(task, refusal):
+                """One card that cannot start does not keep the others waiting."""
+                skipped.append({"task_id": task.id, "reason": refusal[0], "detail": refusal[1]})
+                if task.id in dated:
+                    wakes.say_held(conn, task.id, *refusal)
+
             for task in tasks:
                 if len(queued) >= limit:
                     break
-                if task.assignee not in profiles or task.claim_lock is not None:
+                if by_hub and board != "default" and task.id not in dated:
                     continue
-                previous = pending.get(task.id)
+                refusal, previous = start_refusal(conn, task, profiles), pending.get(task.id)
+                if refusal is not None and (previous is None or refusal[0] not in HELD):
+                    leave(task, refusal)
+                    continue
+                resume = resumes.get(task.id)
                 if previous is not None:
-                    if (
-                        previous["state"] != "queued"
-                        or store.digest({**store.input_snapshot(conn, task.id),
-                                         **({"resume": resumes[task.id]} if task.id in resumes else {})})
-                        != previous["input_sha"]
-                    ):
+                    try:
+                        current = store.input_digest(conn, task.id, resume)
+                    except (ValueError, OSError) as exc:
+                        leave(task, _unusable(exc))
+                        continue
+                    if previous["state"] != "queued" or current != previous["input_sha"]:
                         continue
                     if own_limit is not None:
                         store.set_failure_limit(conn, previous["id"], own_limit)
@@ -923,11 +994,14 @@ class KanbanDispatcher:
                     continue
                 if slots <= 0 or counts[task.assignee] >= agent_cap:
                     continue
-                if kbd.check_respawn_guard(conn, task.id, lane=task.status) is not None:
+                try:
+                    if by_hub and self._turned_down(conn, queue, task.id, resume):
+                        continue
+                    record = (child_resume.prepare(conn, task, resume, queue)
+                              if resume is not None else store.prepare(conn, task))
+                except (ValueError, OSError) as exc:
+                    leave(task, _unusable(exc))
                     continue
-                resume = resumes.get(task.id)
-                record = (child_resume.prepare(conn, task, resume, queue)
-                          if resume is not None else store.prepare(conn, task))
                 q = queue.find_submission_task(self.KIND, record["id"])
                 if q is None:
                     payload = {
@@ -984,7 +1058,23 @@ class KanbanDispatcher:
                 if task.id not in pending:
                     slots -= 1
                     counts[task.assignee] += 1
-            return {"ok": True, "status": "queued", "queued": queued, **({"reclaimed": reclaimed} if reclaimed else {})}
+            return {"ok": True, "status": "queued", "queued": queued, **({"reclaimed": reclaimed} if reclaimed else {}),
+                    **({"skipped": skipped} if skipped else {})}
+
+    @staticmethod
+    def _turned_down(conn, queue, task_id, resume):
+        """Whether the owner said no to starting this very card and nothing happened to it since. The
+        hub does not ask again by itself; a change of the card, a new date or a dispatch does."""
+        last = conn.execute("SELECT * FROM nerva_dispatches WHERE task_id=? AND queue_id IS NOT NULL "
+                            "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
+        asked = queue.get(last["queue_id"]) if last is not None else None
+        if (asked is None or asked.status != "rejected" or asked.decided_by == "kanban"
+                or asked.payload.get("submission_id") != last["id"]
+                or store.input_digest(conn, task_id, resume) != last["input_sha"]):
+            return False
+        said = int(datetime.fromisoformat(asked.updated_at).timestamp())
+        return conn.execute("SELECT 1 FROM task_events WHERE task_id=? AND kind != ? AND created_at > ? LIMIT 1",
+                            (task_id, wakes.HELD, said)).fetchone() is None
 
     def _execution_is_current(self, task, worker, queue):
         permit = worker._execution_context.get()
