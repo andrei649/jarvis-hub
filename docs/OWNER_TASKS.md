@@ -868,6 +868,23 @@ Record: start and end dates, revision and the output of `kernel evidence`. Remov
 
 Unblocks: together with a passed soak, the pull request that makes both switches the default.
 
+<a id="step-hermes-requirements"></a>
+### Daily-use requirements - the last check of each needs your account, your computer or your answer
+
+Between 5 and 30 minutes each. They do not depend on each other.
+
+Why this is yours: everything around them is built and tested against stand-ins. What is left is a real provider bill, a real bot, a real model on your graphics card, or a choice only you can make.
+
+1. Open [Waiting for the owner](research/2026-12-23-hermes-closure.md#waiting-for-the-owner). The table has one line for each requirement: what is open and what to do. It is written from the record on every update, so a requirement that is not in it needs nothing from you.
+2. Do the steps of the lines you want. Without one of them the feature works, and only its last proof is missing.
+3. Write the result here, under this step: the ID, the date, the revision and one sentence. Never write a key, a chat ID or message text.
+
+It worked if the line does what its text says. An agent then closes the requirement, and the table gets shorter.
+
+To undo: each line names what it switches on. Switch it off in the same place.
+
+Unblocks: the HM rows of the [backlog](../BACKLOG.md) that say `Waits for the owner`.
+
 ## Steps that finish the rows of the older tables
 
 Written 2026-12-24. The older tables of the [backlog](../BACKLOG.md) (the gap roadmap, the handoff list and the audit rows) have no open work left for an agent except where a row says so. These steps are the rest. The rules at the top of [the previous section](#steps-that-finish-the-older-backlog-rows) apply here too: PowerShell in `C:\dev\jarvis-hub` with the environment active, and at the end of a step the date, the revision and the result written under it. Update Nerva first.

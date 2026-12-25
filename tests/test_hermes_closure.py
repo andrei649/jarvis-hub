@@ -6,6 +6,7 @@ open part must stop the build, and the summary page must be the one the record p
 """
 
 import csv
+import re
 import sys
 from pathlib import Path
 
@@ -83,6 +84,8 @@ def test_a_stale_page_fails_the_check_and_build_repairs_it(tmp_path, monkeypatch
     _write(path, GOOD)
     monkeypatch.setattr(closure, "RECORD", path)
     monkeypatch.setattr(closure, "PAGE", page)
+    monkeypatch.setattr(closure, "BACKLOG", tmp_path / "BACKLOG.md")
+    closure.BACKLOG.write_text("- [ ] **HM-04 — Conversation.** Text.\n", encoding="utf-8")
     monkeypatch.setattr(closure, "ROOT", tmp_path)
     monkeypatch.setattr(closure, "problems", lambda: [])
     monkeypatch.setattr(closure, "followup_problems", lambda: [])
@@ -91,6 +94,7 @@ def test_a_stale_page_fails_the_check_and_build_repairs_it(tmp_path, monkeypatch
     assert closure.main(["build"]) == 0 and closure.main(["build", "--check"]) == 0
     text = page.read_text(encoding="utf-8")
     assert "**1 are closed**" in text and "[H061](../../tests/test_hermes_closure.py)" in text
+    assert "\n  **Record:** 1 of 30 requirements closed" in closure.BACKLOG.read_text(encoding="utf-8")
 
 
 def test_open_lists_untouched_and_advanced_requirements_but_not_closed_ones(tmp_path, monkeypatch, capsys):
@@ -156,3 +160,41 @@ def test_a_family_is_finished_only_when_its_requirements_changes_and_pages_are(t
     assert closure.family_left("HM-04") == [] and closure.family_left("HM-08") == []
     assert closure.main(["family", "hm-04"]) == 0
     assert "nothing left" in capsys.readouterr().out
+
+
+def test_a_familys_backlog_row_is_ticked_and_worded_by_the_record(tmp_path, monkeypatch):
+    asked = {"H061": {"backlog": "HM-04", "priority": "P0", "acceptance": "A burst is bounded."},
+             "H062": {"backlog": "HM-04", "priority": "P0", "acceptance": "It scrolls."}}
+    monkeypatch.setattr(closure, "audit", lambda: asked)
+    monkeypatch.setattr(closure, "BACKLOG", tmp_path / "BACKLOG.md")
+    before, note, other = "- [ ] **HM-04 — Conversation.** Text.\n", "  An older note.\n", "- [ ] **HM-03 — Held.** No row of the audit.\n"
+    closure.BACKLOG.write_text(before + note + other, encoding="utf-8")
+
+    def row(*rest):
+        _followups(tmp_path, monkeypatch, *FOLLOWUPS)
+        _write(closure.RECORD, GOOD, *rest)
+        text = closure.backlog()
+        closure.BACKLOG.write_text(text, encoding="utf-8")
+        assert text.endswith(note + other) and closure.backlog() == text          # a second build changes nothing
+        return text.removesuffix(note + other).splitlines()
+
+    assert row() == ["- [ ] **HM-04 — Conversation.** Text.",
+                     "  **Record:** 1 of 2 requirements closed, each by a test of its whole acceptance sentence. Still to do (1): H062 "
+                     f"([record](docs/research/{closure.PAGE.name}))."]
+    waits = {"id": "H062", "state": "owner", "still_open": "A real phone.", "owner_steps": "Scroll on it."}
+    head, said = row(waits)
+    assert head.startswith("- [ ]") and f"Waits for the owner: [H062]({closure.OWNER_STEP})" in said
+    head, said = row({"id": "H062", "state": "excluded", "still_open": "No phones (decision of November 25)."})
+    assert head.startswith("- [x]") and "1 ruled out by a recorded decision. 1 upstream changes and pages compared, none left open" in said
+    head, said = row({"id": "H062", "state": "closed", "what_holds": "It scrolls.", "test": GOOD["test"]})
+    assert head.startswith("- [x]") and "2 of 2 requirements closed" in said
+    head, said = row(waits | {"state": "advanced", "what_holds": "It scrolls here.", "test": GOOD["test"]})
+    assert head.startswith("- [ ]") and "Still to do (1): H062" in said                # opened again: the tick goes
+
+
+def test_the_backlog_rows_of_the_families_are_the_ones_the_record_produces():
+    text = closure.BACKLOG.read_text(encoding="utf-8")
+    assert closure.backlog() == text
+    families = {row["backlog"] for row in closure.audit().values()}
+    assert len(re.findall(rf"^{re.escape(closure.RECORD_LINE)}", text, re.M)) == len(families) == 26
+    assert '<a id="step-hermes-requirements"></a>' in (repo_root / "docs/OWNER_TASKS.md").read_text(encoding="utf-8")

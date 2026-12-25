@@ -11,8 +11,8 @@ for deferral, per distinct outcome.
     python scripts/hermes_closure.py open --family HM-04
     python scripts/hermes_closure.py family HM-04    # what its backlog row still waits for
     python scripts/hermes_closure.py show H061
-    python scripts/hermes_closure.py build            # rewrite the summary page
-    python scripts/hermes_closure.py build --check    # exit 1 when the page is stale
+    python scripts/hermes_closure.py build            # rewrite the summary page and the families' rows in BACKLOG.md
+    python scripts/hermes_closure.py build --check    # exit 1 when either is stale
 
 States:
   closed    every clause of the acceptance sentence is demonstrated by the named test
@@ -44,6 +44,11 @@ ROOT = Path(__file__).resolve().parent.parent
 AUDIT = ROOT / "docs" / "research" / "2026-12-08-hermes-audit.csv"
 RECORD = ROOT / "docs" / "research" / "2026-12-23-hermes-closure.csv"
 PAGE = ROOT / "docs" / "research" / "2026-12-23-hermes-closure.md"
+BACKLOG = ROOT / "BACKLOG.md"
+#: The line of a family's backlog row that this tool writes. The box in front of the row follows it too.
+RECORD_LINE = "  **Record:** "
+#: Where the owner finds the steps of the requirements that wait for them.
+OWNER_STEP = "docs/OWNER_TASKS.md#step-hermes-requirements"
 FIELDS = ("id", "state", "what_holds", "still_open", "test", "owner_steps", "revision")
 STATES = ("closed", "advanced", "owner", "excluded")
 PRIORITIES = ("P0", "P1", "P2")
@@ -148,6 +153,42 @@ def family_left(family: str) -> list[str]:
             if state not in settled and audit()[row["requirement"]]["backlog"] != family:
                 out.append(f"{rid} waits for {row['requirement']} ({state})")
     return out
+
+
+def family_line(family: str) -> tuple[bool, str]:
+    """If the family's backlog row can be ticked, and what its record line says."""
+    rec, left = record(), [line.split(" ", 2)[:2] for line in family_left(family)]
+    states = Counter(rec[rid]["state"] if rid in rec else "untouched" for rid, row in audit().items() if row["backlog"] == family)
+    checks = sum(item["family"] == family for item in due().values())
+    said = f"{states['closed']} of {states.total()} requirements closed, each by a test of its whole acceptance sentence"
+    if states["excluded"]:
+        said += f"; {states['excluded']} ruled out by a recorded decision"
+    owner = [rid for rid, state in left if state == "owner:"]
+    rest = [Path(rid).stem for rid, state in left if state != "owner:"]
+    if rest:
+        said += f". Still to do ({len(rest)}): {', '.join(rest)}"
+    elif not left:
+        said += f". {checks} upstream changes and pages compared, none left open" if checks else ""
+    if owner:
+        said += f". Waits for the owner: [{', '.join(owner)}]({OWNER_STEP})" if not rest else f". For the owner: {', '.join(owner)}"
+    return not left, f"{said} ([record](docs/research/{PAGE.name}))."
+
+
+def backlog() -> str:
+    """BACKLOG.md with the box and the record line of each family's row as the record has them."""
+    out: list[str] = []
+    lines = BACKLOG.read_text(encoding="utf-8").splitlines(keepends=True)
+    families = {row["backlog"] for row in audit().values()}
+    for number, line in enumerate(lines):
+        row = re.match(r"- \[[ xX]\] (\*\*(HM-\d\d)\b.*)", line, re.S)
+        if row and row[2] in families:
+            done, said = family_line(row[2])
+            out += [f"- [{'x' if done else ' '}] {row[1]}", f"{RECORD_LINE}{said}\n"]
+        elif not line.startswith(RECORD_LINE):
+            out.append(line)
+        elif not re.match(r"- \[[ xX]\] \*\*HM-\d\d\b", lines[number - 1]):
+            raise SystemExit(f"BACKLOG.md:{number + 1}: a record line belongs directly below the first line of a family's row")
+    return "".join(out)
 
 
 def problems() -> list[str]:
@@ -284,8 +325,8 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("id")
     shown = sub.add_parser("show", help="one requirement, change or page: what it asks, state, evidence")
     shown.add_argument("id")
-    build = sub.add_parser("build", help="rewrite the summary page")
-    build.add_argument("--check", action="store_true", help="only report whether the page is current")
+    build = sub.add_parser("build", help="rewrite the summary page and the families' rows in BACKLOG.md")
+    build.add_argument("--check", action="store_true", help="only report whether both are current")
     args = parser.parse_args(argv)
     known, rec = audit(), record()
     if args.command == "stats":
@@ -323,15 +364,15 @@ def main(argv: list[str] | None = None) -> int:
         if bad:
             print("\n".join(bad), file=sys.stderr)
             return 1
-        text = page()
-        if args.check:
-            current = PAGE.read_text(encoding="utf-8") if PAGE.exists() else ""
-            if current != text:
-                print(f"{PAGE.relative_to(ROOT)} is stale: run python scripts/hermes_closure.py build", file=sys.stderr)
-                return 1
-        else:
-            PAGE.write_text(text, encoding="utf-8", newline="\n")
-            print(f"wrote {PAGE.relative_to(ROOT)}")
+        stale = {path: text for path, text in ((PAGE, page()), (BACKLOG, backlog()))
+                 if not path.exists() or path.read_text(encoding="utf-8") != text}
+        for path, text in stale.items():
+            if args.check:
+                print(f"{path.relative_to(ROOT)} is stale: run python scripts/hermes_closure.py build", file=sys.stderr)
+            else:
+                path.write_text(text, encoding="utf-8", newline="\n")
+                print(f"wrote {path.relative_to(ROOT)}")
+        return 1 if args.check and stale else 0
     return 0
 
 
