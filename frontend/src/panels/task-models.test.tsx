@@ -56,6 +56,124 @@ describe('local task models', () => {
     expect(calls.some(c => c.method === 'PUT')).toBe(false);
   });
 
+  it('shows a withheld profile override by file name and lets it be cleared', async () => {
+    const withheld = tasks.map(row => row.task === 'session_title'
+      ? { ...row, model: null, withheld: true, label: 'local.gguf' } : row);
+    const cleared = tasks.map(row => row.task === 'session_title' ? { ...row, model: null, source: 'active model' } : row);
+    hub(() => ({ ...VIEW, tasks: withheld }), () => ({ ...VIEW, revision: NEXT, tasks: cleared }));
+    render(<TaskModels />);
+    expect((await screen.findAllByText('local.gguf · full ID hidden')).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear profile override' }));
+    await waitFor(() => expect(calls.find(c => c.method === 'PUT')?.body).toEqual({ revision: REV, task: 'session_title', model: null }));
+    expect(await screen.findByText('Task model saved.')).toBeTruthy();
+  });
+
+  it.each([
+    ['starts with a space', ' local.gguf'],
+    ['ends with a space', 'local.gguf '],
+    ['is longer than the page shows', '\u{1F600}'.repeat(200)],
+  ])('lets a withheld profile override be cleared when its file name %s', async (_name, label) => {
+    const withheld = tasks.map(row => row.task === 'session_title' ? { ...row, model: null, withheld: true, label } : row);
+    const cleared = tasks.map(row => row.task === 'session_title' ? { ...row, model: null, source: 'active model' } : row);
+    hub(() => ({ ...VIEW, tasks: withheld }), () => ({ ...VIEW, revision: NEXT, tasks: cleared }));
+    render(<TaskModels />);
+    expect((await screen.findByText(/^Current choice/)).querySelector('strong')?.textContent).toBe('full ID hidden');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear profile override' }));
+    expect(await screen.findByText('Task model saved.')).toBeTruthy();
+    expect(calls.find(c => c.method === 'PUT')?.body).toEqual({ revision: REV, task: 'session_title', model: null });
+    expect(screen.getByText(/^Current choice/).querySelector('strong')?.textContent).toBe('llama:8b');
+  });
+
+  it('fails closed on a saved file name that is not text', async () => {
+    hub(() => ({ ...VIEW, tasks: tasks.map(row => row.task === 'session_title' ? { ...row, model: null, withheld: true, label: 7 } : row) }));
+    render(<TaskModels />);
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', expect.stringMatching(/unavailable/i));
+  });
+
+  const noActive = { ...VIEW, active_model: null,
+    tasks: tasks.map(row => row.source === 'active model' ? { ...row, fallback: 'spare-local' } : row) };
+  const hiddenActive = (label: string | null) => ({ ...noActive, active_model_withheld: true, active_model_label: label });
+
+  it('names a withheld active model by file name and never shows the fallback as the current choice', async () => {
+    hub(() => hiddenActive('local.gguf'));
+    render(<TaskModels />);
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Task' }), { target: { value: 'query_rewrite' } });
+    const current = screen.getByText(/^Current choice/);
+    expect(current.querySelector('strong')?.textContent).toBe('local.gguf · full ID hidden');
+    expect(screen.getAllByText('local.gguf · full ID hidden')).toHaveLength(6);
+    expect(screen.getAllByText('spare-local')).toHaveLength(1);
+    expect(current.textContent).toContain('If no model is active, use spare-local');
+    fireEvent.change(screen.getByRole('combobox', { name: 'Task' }), { target: { value: 'review' } });
+    expect(screen.getByText(/^Current choice/).querySelector('strong')?.textContent).toBe('gemma:31b');
+  });
+
+  it('hides a withheld active model that has no showable name, in Romanian too', async () => {
+    document.documentElement.lang = 'ro';
+    try {
+      hub(() => hiddenActive(null));
+      render(<TaskModels />);
+      fireEvent.change(await screen.findByRole('combobox', { name: 'Sarcină' }), { target: { value: 'oneshot' } });
+      expect(screen.getByText(/^Alegerea curentă/).querySelector('strong')?.textContent).toBe('ID complet ascuns');
+      expect(screen.getAllByText('ID complet ascuns')).toHaveLength(6);
+      expect(screen.getAllByText('spare-local')).toHaveLength(1);
+    } finally { document.documentElement.lang = 'en'; }
+  });
+
+  it('shows the fallback as the current choice only when the hub reports no active model', async () => {
+    hub(() => noActive);
+    render(<TaskModels />);
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Task' }), { target: { value: 'query_rewrite' } });
+    expect(screen.getByText(/^Current choice/).querySelector('strong')?.textContent).toBe('spare-local');
+    expect(screen.queryByText(/full ID hidden/)).toBeNull();
+  });
+
+  it.each([
+    ['no file name', null],
+    ['a file name that starts with a space', ' local.gguf'],
+    ['a file name that ends with a space', 'local.gguf '],
+    ['a file name longer than the page shows', '\u{1F600}'.repeat(200)],
+  ])('shows a withheld active model with %s as hidden and keeps the page readable', async (_name, label) => {
+    hub(() => hiddenActive(label));
+    render(<TaskModels />);
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Task' }), { target: { value: 'query_rewrite' } });
+    expect(screen.getByText(/^Current choice/).querySelector('strong')?.textContent).toBe('full ID hidden');
+    expect(screen.getAllByText('full ID hidden')).toHaveLength(6);
+    expect(screen.getAllByText('spare-local')).toHaveLength(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps a withheld active model as the current choice through a save and a clear', async () => {
+    const saved = { ...hiddenActive('local.gguf'), revision: NEXT, tasks: noActive.tasks.map(row => row.task === 'query_rewrite'
+      ? { ...row, model: 'qwen3:8b', source: 'profile' } : row) };
+    hub(() => hiddenActive('local.gguf'), body => body.model === null ? { ...hiddenActive('local.gguf'), revision: 'c'.repeat(64) } : saved);
+    render(<TaskModels />);
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Task' }), { target: { value: 'query_rewrite' } });
+    const current = () => screen.getByText(/^Current choice/).querySelector('strong')?.textContent;
+    fireEvent.change(screen.getByRole('textbox', { name: 'Model ID' }), { target: { value: 'qwen3:8b' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save model' }));
+    expect(await screen.findByText('Task model saved.')).toBeTruthy();
+    expect(current()).toBe('qwen3:8b');
+    expect(screen.getAllByText('local.gguf · full ID hidden')).toHaveLength(4);
+    expect(screen.queryByText('spare-local')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear profile override' }));
+    await waitFor(() => expect(current()).toBe('local.gguf · full ID hidden'));
+    expect(calls.filter(c => c.method === 'PUT').map(c => c.body)).toEqual([
+      { revision: REV, task: 'query_rewrite', model: 'qwen3:8b' }, { revision: NEXT, task: 'query_rewrite', model: null }]);
+    expect(screen.getAllByText('spare-local')).toHaveLength(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each([
+    ['a visible ID next to the withheld mark', { active_model: 'llama:8b' }],
+    ['a withheld mark that is not true', { active_model_withheld: 'yes' }],
+    ['a file name that is not text', { active_model_label: 7 }],
+  ])('fails closed on %s', async (_name, change) => {
+    hub(() => ({ ...hiddenActive('local.gguf'), ...change }));
+    render(<TaskModels />);
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', expect.stringMatching(/unavailable/i));
+    expect(screen.queryByText(/^Current choice/)).toBeNull();
+  });
+
   it('keeps task settings disconnected in demo mode', async () => {
     history.replaceState(null, '', '/?demo=1');
     try {

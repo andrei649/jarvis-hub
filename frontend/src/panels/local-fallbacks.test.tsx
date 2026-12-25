@@ -54,6 +54,28 @@ describe('local conversation fallbacks', () => {
     expect(await screen.findByText('Fallback order saved.')).toBeTruthy();
   });
 
+  it.each([
+    ['starts with a space', ' local.gguf'],
+    ['ends with a space', 'local.gguf '],
+    ['is longer than the page shows', '\u{1F600}'.repeat(200)],
+  ])('lets saved rows be cleared when the file name of a withheld primary %s', async (_name, primary_label) => {
+    const view = { ...base, primary: null, primary_withheld: true, primary_label, blocked: 'no_local_route' };
+    hub(() => view, body => ({ ...view, revision: NEXT, rows: body.rows }));
+    render(<LocalFallbacks />);
+    const profile = (await screen.findByText(/^Profile default/)).closest('p')!;
+    expect(profile.textContent).toMatch(/Primary: +\(full ID hidden\)$/);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all fallbacks' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save fallback order' }));
+    expect(await screen.findByText('Fallback order saved.')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('fails closed on a primary file name that is not text', async () => {
+    hub(() => ({ ...base, primary: null, primary_withheld: true, primary_label: 7 }));
+    render(<LocalFallbacks />);
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', expect.stringMatching(/unavailable/i));
+  });
+
   it('allows clearing a blocked list without consent, but prevents adding', async () => {
     hub(() => ({ ...base, blocked: 'pinned_primary' }));
     render(<LocalFallbacks />);

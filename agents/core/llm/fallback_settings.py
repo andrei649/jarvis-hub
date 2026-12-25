@@ -29,6 +29,18 @@ def wire_model(provider: str, model: str) -> str:
     return ollama_local_selector(model) if provider == "ollama" else model
 
 
+def displayable_model_id(value: object) -> bool:
+    """A model ID the desktop views may echo: no path, URL, reference or credential shape.
+
+    New task and fallback choices must pass it wherever the owner writes them (route, CLI,
+    import); a managed pin or a saved value only reads, and the views withhold it."""
+    from agents.core import settings_db
+
+    return (isinstance(value, str) and 0 < len(value) <= 256 and value.isprintable()
+            and not value.startswith(("/", "~", ".")) and "\\" not in value
+            and ":/" not in value and "${" not in value and not settings_db._looks_like_credential(value))
+
+
 _LOCAL_KEYS = {"provider", "origin", "model"}
 _CLOUD_KEYS = {"provider", "model", "host"}
 _HOST = re.compile(r"(?=.{1,253}(?::|$))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?")
@@ -104,8 +116,11 @@ def _cloud_row_ok(row: dict) -> bool:
             and not (provider == "gemini" and "/" in model))
 
 
-def fallback_problem(value: object) -> str | None:
-    """One schema for stored, managed and CLI fallback rows."""
+def fallback_problem(value: object, *, stored: bool = False) -> str | None:
+    """One schema for stored, managed and CLI fallback rows.
+
+    ``stored`` reads a saved order: a row saved before the display rule existed still
+    reads (the view withholds it) instead of disabling every fallback."""
     from ..turn_usage import validated_model_calls
 
     problem = ("local_fallbacks: expected up to 4 distinct ordered rows. A local row has provider "
@@ -117,6 +132,7 @@ def fallback_problem(value: object) -> str | None:
     for item in value:
         if type(item) is dict and set(item) == _CLOUD_KEYS:
             if (not _cloud_row_ok(item)
+                    or (not stored and not displayable_model_id(item["model"]))
                     or not validated_model_calls([{"provider": item["provider"], "model": item["model"]}])
                     or (item["provider"], "", item["model"]) in seen):
                 return problem
@@ -134,6 +150,7 @@ def fallback_problem(value: object) -> str | None:
         except ValueError:
             safe_origin = False
         if (not safe_origin or not model or len(model) > 113
+                or (not stored and not displayable_model_id(model))
                 or re.search(r"(?:^|[:/-])cloud(?=[:/]|$)", model, re.I)
                 or model.lower().startswith((
                     "openrouter:", "openai:", "anthropic:", "gemini:", "claude:", "xai:",
@@ -149,13 +166,13 @@ def fallback_problem(value: object) -> str | None:
     return None
 
 
-def task_list_problem(task: object, rows: object) -> str | None:
+def task_list_problem(task: object, rows: object, *, stored: bool = False) -> str | None:
     """Why *rows* is not a list background task *task* may have, or None."""
     from .auxiliary_routes import CLOUD_TASKS, LOCAL_ONLY, provider_allowed
 
     if task not in CLOUD_TASKS and task not in LOCAL_ONLY:
         return "auxiliary_fallbacks: expected {task: rows} with known task names"
-    if problem := fallback_problem(rows):
+    if problem := fallback_problem(rows, stored=stored):
         return problem.replace("local_fallbacks", f"auxiliary_fallbacks.{task}", 1)
     for row in rows:
         if is_cloud_row(row) and not provider_allowed(task, row["provider"]):
@@ -164,11 +181,12 @@ def task_list_problem(task: object, rows: object) -> str | None:
     return None
 
 
-def auxiliary_fallbacks_problem(value: object) -> str | None:
+def auxiliary_fallbacks_problem(value: object, *, stored: bool = False) -> str | None:
     """One schema for the stored, managed and CLI lists of the background tasks."""
     if type(value) is not dict:
         return "auxiliary_fallbacks: expected {task: rows}"
-    return next((problem for task, rows in value.items() if (problem := task_list_problem(task, rows))), None)
+    return next((problem for task, rows in value.items()
+                 if (problem := task_list_problem(task, rows, stored=stored))), None)
 
 
 def read_local_fallbacks(*, current=None) -> list[dict[str, str]]:
@@ -214,7 +232,7 @@ def _read(key, problem_of, empty, current):
     if current.problems:
         raise ValueError("managed fallback settings unavailable")
     pin = managed_scope.setting_pin("llm", key, current)
-    if pin is not None and problem_of(pin[0]):
+    if pin is not None and problem_of(pin[0], stored=True):
         raise ValueError("invalid managed fallback settings")
     if Path(settings_db.DB_PATH).exists():
         try:
@@ -225,10 +243,10 @@ def _read(key, problem_of, empty, current):
             saved = empty()
     else:
         saved = empty()
-    if problem_of(saved):
+    if problem_of(saved, stored=True):
         raise ValueError("invalid profile fallback settings")
     effective = managed_scope.overlay(saved, pin[0]) if pin is not None else saved
-    if problem_of(effective):
+    if problem_of(effective, stored=True):
         raise ValueError("invalid effective fallback settings")
     return effective
 

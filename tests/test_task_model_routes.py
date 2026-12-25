@@ -150,7 +150,61 @@ def test_invalid_or_unreviewed_input_never_saved_or_reflected(client):
 def test_credential_like_environment_override_is_never_displayed(client, monkeypatch):
     monkeypatch.setenv("JARVIS_AUX_REVIEW_MODEL", "https://private.invalid/model")
     response = client.get(URL)
-    assert response.status_code == 503 and "private.invalid" not in response.text
+    assert response.status_code == 200 and "private.invalid" not in response.text
+    got = row(response.json(), "review")
+    assert (got["task"], got["model"], got["source"], got["env_name"], got["withheld"], got["label"]) == (
+        "review", None, "environment", "JARVIS_AUX_REVIEW_MODEL", True, "model")
+
+
+@pytest.mark.parametrize("active", ["/models/private-dir/qwen3-8b-q4.gguf", "C:\\private-dir\\qwen3-8b-q4.gguf"],
+                         ids=["posix", "windows"])
+def test_a_path_like_active_model_does_not_take_the_view_down(client, active):
+    from agents.core.llm.base import LMStudioBackend
+
+    router = admin.get_orch().llm_router
+    router.active_model = router._local_model = active
+    router.local_backend = object.__new__(LMStudioBackend)
+    router.local_backend.base_url = "http://127.0.0.1:1234"
+    response = client.get(URL)
+    assert response.status_code == 200 and "private-dir" not in response.text
+    view = response.json()
+    assert (view["active_model"], view["active_model_withheld"], view["active_model_label"]) == (
+        None, True, "qwen3-8b-q4.gguf")
+    assert len(view["tasks"]) == 8 and row(view, "review")["source"] == "active model"
+    assert edit(client, view, "review", "spare").status_code == 200
+    fallbacks = client.get(FALLBACKS)
+    assert fallbacks.status_code == 200 and "private-dir" not in fallbacks.text
+    shown = fallbacks.json()
+    assert (shown["primary"], shown["primary_withheld"], shown["primary_label"]) == (None, True, "qwen3-8b-q4.gguf")
+
+
+def test_clearing_an_override_recovers_from_an_undisplayable_saved_id(client):
+    # Saved before the write rule existed (or by an older CLI): the store keeps both.
+    settings_db.put_category("llm", {"auxiliary_models": {"review": "./private-dir/local.gguf",
+                                                          "compression": "~private/model"}})
+    response = client.get(URL)
+    assert response.status_code == 200 and "private" not in response.text
+    view = response.json()
+    assert (row(view, "review")["model"], row(view, "review")["withheld"], row(view, "review")["label"]) == (
+        None, True, "local.gguf")
+    assert row(view, "compression")["withheld"] is True
+    assert resolve_auxiliary_model("review", "chat") == "./private-dir/local.gguf"
+    assert edit(client, view, "session_title", "new-local").status_code == 422
+    cleared = edit(client, view, "review", None)
+    assert cleared.status_code == 200
+    assert resolve_auxiliary_model("review", "chat") == "chat"
+    final = edit(client, cleared.json(), "compression", None).json()
+    assert all("withheld" not in task for task in final["tasks"])
+    assert edit(client, final, "session_title", "new-local").status_code == 200
+
+
+def test_the_settings_validator_refuses_ids_the_view_cannot_show():
+    # `nerva config set` and the managed layer use this validator; the route adds nothing.
+    for model in ("./local.gguf", "~me/model", "C:\\m\\x.gguf", "hf.co:/x", "sk-" + "a" * 48):
+        assert settings_db.validate_category("llm", {"auxiliary_models": {"review": model}})
+        rows = [{"provider": "lm-studio", "origin": "http://127.0.0.1:1234", "model": model}]
+        assert settings_db.validate_category("llm", {"local_fallbacks": rows})
+    assert not settings_db.validate_category("llm", {"auxiliary_models": {"review": "vendor/model:q4"}})
 
 
 def test_unavailable_profile_or_invalid_store_fails_closed(client):
@@ -325,3 +379,16 @@ def test_fallback_view_withholds_malformed_store_and_invalid_profile(client):
     assert response.status_code == 503 and "not-for-display" not in response.text
     client.app.state.runtime_profile = (None, None)
     assert client.get(FALLBACKS).status_code == 503
+
+
+def test_an_undisplayable_saved_fallback_is_withheld_and_dropped_by_the_next_save(client, local_router):
+    from agents.core.llm.fallback_settings import read_local_fallbacks
+
+    hidden = alternative("sk-" + "a" * 48)
+    settings_db.put_category("llm", {"local_fallbacks": [alternative("kept"), hidden]})
+    response = client.get(FALLBACKS)
+    assert response.status_code == 200 and "sk-" not in response.text
+    view = response.json()
+    assert (view["rows"], view["withheld_rows"]) == ([alternative("kept")], 1)
+    saved = save_order(client, view, view["rows"]).json()
+    assert read_local_fallbacks() == saved["rows"] == [alternative("kept")] and "withheld_rows" not in saved

@@ -84,20 +84,29 @@ def _parts(value: object) -> tuple[object, object]:
     return None, value
 
 
-def _choice_valid(value: object) -> bool:
+def _choice_valid(value: object, *, stored: bool = False) -> bool:
+    from .fallback_settings import displayable_model_id
+
     provider, model = _parts(value)
     return ((type(value) is not dict or isinstance(provider, str) and provider in TASK_SERVERS)
             and isinstance(model, str) and bool(model.strip(" "))
-            and model == model.strip(" ") and not _model_invalid(model))
+            and model == model.strip(" ") and not _model_invalid(model)
+            and (stored or displayable_model_id(model)))
 
 
-def auxiliary_models_problem(value: object) -> str | None:
-    """The saved task map uses the same bounded model IDs as environment overrides."""
+def auxiliary_models_problem(value: object, *, stored: bool = False) -> str | None:
+    """The saved task map uses the same bounded model IDs as environment overrides.
+
+    A write (route, CLI, import) also needs IDs the Task models view can show;
+    ``stored`` reads a saved map, where an older choice still applies and is withheld
+    in the view instead of failing every task."""
     if (type(value) is not dict or len(value) > len(_TASKS)
-            or any(not isinstance(task, str) or task not in _TASKS or not _choice_valid(choice)
+            or any(not isinstance(task, str) or task not in _TASKS
+                   or not _choice_valid(choice, stored=stored)
                    for task, choice in value.items())):
-        return ("auxiliary_models: expected known task names mapped to non-empty model IDs of at most 256 printable "
-                'characters, or to {"provider": "lm-studio" or "ollama", "model": ID}')
+        return ("auxiliary_models: expected known task names mapped to non-empty model IDs of at most "
+                "256 printable characters (not a path, URL, reference or credential), "
+                'or to {"provider": "lm-studio" or "ollama", "model": ID}')
     return None
 
 
@@ -110,7 +119,7 @@ def _saved_choices() -> tuple[dict[str, str | dict], set[str]]:
     from agents.core import managed_scope, settings_db
 
     pin = settings_db.pin_in_force("llm", "auxiliary_models", managed_scope.setting_pin("llm", "auxiliary_models"))
-    if pin is not None and auxiliary_models_problem(pin[0]):
+    if pin is not None and auxiliary_models_problem(pin[0], stored=True):
         raise AuxiliaryConfigError("invalid managed auxiliary model settings")
     if Path(settings_db.DB_PATH).exists():
         try:
@@ -121,7 +130,7 @@ def _saved_choices() -> tuple[dict[str, str | dict], set[str]]:
             saved = {}
     else:
         saved = {}
-    if auxiliary_models_problem(saved):
+    if auxiliary_models_problem(saved, stored=True):
         raise AuxiliaryConfigError("invalid auxiliary model settings")
     pinned = pin[0] if pin is not None else {}
     return {**saved, **pinned}, set(pinned)
