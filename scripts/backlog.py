@@ -15,6 +15,7 @@ then open the one section ``sections`` points at.
 
     scripts/backlog.py counts              # done / open, and per-prefix
     scripts/backlog.py open                # the open rows, one line each
+    scripts/backlog.py open --for agent    # those that an agent can take; also owner, decision
     scripts/backlog.py show HA-4i SEC-B5   # those rows in full
     scripts/backlog.py sections            # headings, line numbers, row counts
     scripts/backlog.py find "taint"        # matching rows, one line each
@@ -25,6 +26,9 @@ then open the one section ``sections`` points at.
 The grammar it parses is the file's own: a row starts at column 0 with
 ``- [ ]`` or ``- [x]``, its body is the indented lines that follow, and an id —
 when the row has one — is the first ``PREFIX-123`` inside the leading bold span.
+An open row says itself who it waits for, in its newest dated note: "Waits for the owner:" and
+"Blocked by decision:", each with a link (in a table: "partial (owner)", "open (owner)" and
+"blocked by decision"). Any other open row is work that an agent can take.
 Rows without an id (owner credential lines, descriptive caveats written as
 checkboxes) are kept and addressed by line number.
 
@@ -86,6 +90,11 @@ _TABLE_DIVIDER = re.compile(r"^:?-{3,}:?$")
 #: over several lines, which ends a Markdown table, so theme rows are found one by one until the next heading.
 _THEME_ROW = re.compile(r"^\|\s*(?P<number>0\.\d+)\b(?P<name>[^|]*)\|(?P<status>[^|]*)\|?")
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
+#: Who an open row waits for. A row keeps its older notes, so only what its newest dated one says counts.
+WAITS_FOR = ("agent", "owner", "decision")
+_NOTE = re.compile(r"\*\*20\d\d-\d\d-\d\d\b")
+_OWNER = re.compile(r"Waits for the owner:\s*\[|\b(?:partial|open) \(owner\)")
+_DECISION = re.compile(r"\bblocked by decision\b", re.IGNORECASE)
 _NON_WORK_SECTION = re.compile(
     r"^(?:(?:project|release|status)\s+)?(?:history|historical|metrics?|evidence|snapshots?|changelog)\b",
     re.IGNORECASE,
@@ -93,6 +102,13 @@ _NON_WORK_SECTION = re.compile(
 MAX_TABLE_LIMIT = 500
 DIAGNOSTIC_LIMIT = 20
 SHOW_CHARS = 500
+
+
+def waits_for(text: str) -> str:
+    """``agent``, ``owner`` or ``decision``: what the newest dated note of an open row says of it."""
+    newest = [found.start() for found in _NOTE.finditer(text)]
+    text = text[newest[-1]:] if newest else text
+    return "owner" if _OWNER.search(text) else "decision" if _DECISION.search(text) else "agent"
 
 
 @dataclass(frozen=True)
@@ -104,9 +120,13 @@ class TableWorkItem:
     summary: str
     text: str
 
+    @property
+    def waits_for(self) -> str:
+        return waits_for(self.text) if self.status in {"open", "blocked"} else ""
+
     def metadata(self) -> dict[str, str | int]:
         return {"id": self.ident, "section": self.section, "line": self.line,
-                "status": self.status, "summary": self.summary}
+                "status": self.status, "waits_for": self.waits_for, "summary": self.summary}
 
 
 @dataclass(frozen=True)
@@ -364,6 +384,10 @@ class Row:
     def label(self) -> str:
         return self.ident or f"L{self.line}"
 
+    @property
+    def waits_for(self) -> str:
+        return "" if self.done else waits_for("\n".join((self.text, *self.body)))
+
     def render(self) -> str:
         head = f"{'[x]' if self.done else '[ ]'} {self.label}  (BACKLOG.md:{self.line})"
         return "\n".join([head, f"  section: {self.section}", "", self.text, *self.body])
@@ -402,10 +426,16 @@ def parse(path: Path = BACKLOG) -> list[Row]:
     return rows
 
 
+def _who(waiting: list[str]) -> str:
+    agent, owner, decision = (waiting.count(who) for who in WAITS_FOR)
+    return f"of the open ones: {agent} for an agent  {owner} wait for the owner (docs/OWNER_TASKS.md)  {decision} blocked by a decision"
+
+
 def cmd_counts(rows: list[Row], _ns: argparse.Namespace) -> int:
     done = [r for r in rows if r.done]
     todo = [r for r in rows if not r.done]
     print(f"rows: {len(rows)}  done: {len(done)}  open: {len(todo)}")
+    print(_who([row.waits_for for row in todo]))
     prefixes: dict[str, list[Row]] = {}
     for row in todo:
         prefixes.setdefault(row.ident.split("-")[0] if row.ident else "(no id)", []).append(row)
@@ -429,6 +459,8 @@ def cmd_open(rows: list[Row], ns: argparse.Namespace) -> int:
     if ns.section:
         needle = ns.section.lower()
         todo = [r for r in todo if needle in r.section.lower()]
+    if ns.waits_for:
+        todo = [r for r in todo if r.waits_for == ns.waits_for]
     return _print_rows(todo, ns.limit)
 
 
@@ -511,7 +543,9 @@ def cmd_tables(path: Path, ns: argparse.Namespace) -> int:
             by_id.setdefault(item.ident.casefold(), []).append(item)
         sections = [{"section": section, **_table_totals(group)} for section, group in grouped.items()]
         duplicates = [group for group in by_id.values() if len(group) > 1]
-        payload = {"totals": totals, "section_count": len(sections),
+        waiting = [item.waits_for for item in items if item.waits_for]
+        payload = {"totals": totals, "waits_for": {who: waiting.count(who) for who in WAITS_FOR},
+                   "section_count": len(sections),
                    "sections": sections[:DEFAULT_LIMIT],
                    "duplicate_ids": len(duplicates),
                    "duplicate_examples": [{"id": group[0].ident, "lines": [item.line for item in group[:5]]}
@@ -524,6 +558,7 @@ def cmd_tables(path: Path, ns: argparse.Namespace) -> int:
             print(json.dumps(payload, ensure_ascii=False))
         else:
             print("table work items: {total}  done: {done}  delivered: {delivered}  blocked: {blocked}  open: {open}  open or blocked: {open_or_blocked}".format(**totals))
+            print(_who(waiting))
             for section in sections[:DEFAULT_LIMIT]:
                 print("  {total:4d} total  {done:4d} done  {delivered:4d} delivered  {blocked:4d} blocked  {open:4d} open  {section}".format(**section))
             if len(sections) > DEFAULT_LIMIT:
@@ -551,6 +586,8 @@ def cmd_tables(path: Path, ns: argparse.Namespace) -> int:
             return 2
         if ns.open_only:
             items = [item for item in items if item.status in {"open", "blocked"}]
+        if ns.waits_for:
+            items = [item for item in items if item.waits_for == ns.waits_for]
         shown = items[:limit]
         if ns.json:
             print(json.dumps({"total": len(items), "rows": [item.metadata() for item in shown],
@@ -610,6 +647,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     opened = subs.add_parser("open", help="the open rows, one line each")
     opened.add_argument("--section", help="only rows under a heading matching this text")
+    opened.add_argument("--for", dest="waits_for", choices=WAITS_FOR, help="only rows that wait for this")
     opened.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
 
     show = subs.add_parser("show", help="print named rows in full")
@@ -629,6 +667,7 @@ def build_parser() -> argparse.ArgumentParser:
     table_counts.add_argument("--json", action="store_true")
     table_list = table_subs.add_parser("list", help="bounded work-item table rows")
     table_list.add_argument("--open-only", action="store_true")
+    table_list.add_argument("--for", dest="waits_for", choices=WAITS_FOR, help="only open rows that wait for this")
     table_list.add_argument("--section")
     table_list.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
     table_list.add_argument("--json", action="store_true")

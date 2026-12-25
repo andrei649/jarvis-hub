@@ -1239,6 +1239,7 @@ bigger than the rest of this repo's prose put together and are never needed whol
 ```bash
 python scripts/backlog.py counts                 # done / open, and open per id prefix
 python scripts/backlog.py open --section hermes  # open rows under one heading, one line each
+python scripts/backlog.py open --for agent       # what an agent can take; `owner` and `decision` are the others
 python scripts/backlog.py show HA-4i SEC-B5      # those rows in full, with their line numbers
 python scripts/backlog.py sections               # every heading + line number + open count
 python scripts/backlog.py find "taint" --open-only

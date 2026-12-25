@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- `scripts/backlog.py open --for agent|owner|decision` lists the open rows by who they wait for, `counts` gives the three numbers, and `tables list --for …` does the same for the tables. A row says it in its newest dated note; a row that waits for the owner links to its step in `docs/OWNER_TASKS.md`.
 - An edit in an Excel file no longer leaves old results behind when one of its formulas is one Nerva cannot work out. What can be worked out is worked out again; the results that may rest on the edited cell and cannot are taken out, so that Excel or LibreOffice calculates them, and the rest stay.
 - When a long conversation is compacted, its first messages stay word for word if you asked for that (**Protect first N turns from compression**), also after newer messages have pushed them out of the latest ones. Before, they were lost without any summary having read them.
 - Nerva asks Ollama and LM Studio whether they answer at the addresses you set, not at the usual ones of this computer, and offers a restart only for the one on this computer.

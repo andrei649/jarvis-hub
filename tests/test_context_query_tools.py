@@ -392,6 +392,45 @@ def test_unknown_ids_in_ranked_work_table_emit_a_bounded_diagnostic(tmp_path: Pa
     }]
 
 
+def test_an_open_row_says_who_it_waits_for_and_its_newest_note_decides(tmp_path: Path):
+    sample = tmp_path / "BACKLOG.md"
+    sample.write_text("""## Work
+- [ ] **A-1** — take it
+  **2026-12-01:** Waits for the owner: [A-1](docs/OWNER_TASKS.md#a).
+  **2026-12-02:** The owner answered. An agent owes the page.
+- [ ] **A-2** — sign it
+  **2026-12-02:** Built. Waits for the owner: [A-2](docs/OWNER_TASKS.md#b).
+- [ ] **A-3** — frozen
+  **2026-12-02:** Blocked by decision: [frozen](docs/decisions/x.md).
+- [x] **A-4** — done. Waits for the owner: [A-4](docs/OWNER_TASKS.md#c).
+
+| ID | Work | Status |
+|---|---|---|
+| B1 | **mine** | open |
+| B2 | **theirs** | 🟡 partial (owner) 2026-12-02. Try it on a phone. |
+| B3 | **not now** | ⛔ blocked by decision 2026-11-25. |
+""", encoding="utf-8")
+
+    def query(*args: str) -> str:
+        return run("backlog.py", "--file", str(sample), *args)
+
+    assert "of the open ones: 1 for an agent  1 wait for the owner (docs/OWNER_TASKS.md)  1 blocked by a decision" in query("counts")
+    for who, row in (("agent", "A-1"), ("owner", "A-2"), ("decision", "A-3")):
+        assert [line.split()[0] for line in query("open", "--for", who).splitlines()] == [row]
+    for who, row in (("agent", "B1"), ("owner", "B2"), ("decision", "B3")):
+        assert [found["id"] for found in json.loads(query("tables", "list", "--for", who, "--json"))["rows"]] == [row]
+    assert json.loads(query("tables", "counts", "--json"))["waits_for"] == {"agent": 1, "owner": 1, "decision": 1}
+
+
+def test_a_row_that_waits_for_the_owner_leads_to_a_step_that_exists():
+    """Without the step it would wait for ever: nobody else takes such a row."""
+    steps = (REPO / "docs/OWNER_TASKS.md").read_text(encoding="utf-8")
+    text = BACKLOG.read_text(encoding="utf-8")
+    linked = re.findall(r"Waits for the owner:\s*\[[^\]]+\]\(docs/OWNER_TASKS\.md#([^)]+)\)", text)
+    assert len(linked) == len(re.findall(r"Waits for the owner:", text))
+    assert [anchor for anchor in linked if f'<a id="{anchor}"></a>' not in steps] == []
+
+
 # ── the ledger tool ──────────────────────────────────────────────────────────
 
 def test_ledger_stats_reports_the_numbers_the_file_records():

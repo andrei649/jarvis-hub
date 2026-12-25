@@ -37,6 +37,7 @@ have a query tool. Use it; open the file only when you are *writing* to it.
 | reading `BACKLOG.md` (957 KB, **176K tokens**) | `scripts/backlog.py counts` · `open` · `show HA-4i SEC-B5` · `sections` · `find "taint"` | every open row ≈ **3.7 KB** — a 258× reduction |
 | reading the Hermes ledger (1.4 MB, **~355K tokens**) | `scripts/ledger.py stats` · `clusters` · `list --cluster cli --effort S` · `show "nerva doctor"` | totals + all 20 clusters ≈ **1.1 KB** |
 
+`backlog.py open --for agent` leaves out the rows that wait for the owner's step or for a decision.
 `backlog.py sections` prints every heading with its line number and open-row count — that is how you
 find the ~40 lines to open when you do need to edit the file. `show` takes ids (`HA-4i`, `SEC-B5`) or
 line refs (`L1587`); both tools pipe cleanly into `head`. Pinned by `tests/test_context_query_tools.py`,
