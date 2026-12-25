@@ -79,6 +79,7 @@ RESTART_SETTINGS = frozenset({
     ("memory", "vector_backend"), ("memory", "max_turns"), ("memory", "persist"),
     ("general", "wake_words"), ("general", "timezone"),
     ("channels", "rate_limit"), ("channels", "web_enabled"), ("channels", "pending_inputs_enabled"),
+    ("channels", "telegram_enabled"), ("channels", "voice_enabled"),
     ("channels", "config"),
     ("system", "log_level"), ("system", "log_to_file"), ("system", "log_max_mb"), ("system", "log_backups"),
     ("system", "channel_connect_timeout_seconds"), ("system", "startup_warmup_timeout_seconds"),

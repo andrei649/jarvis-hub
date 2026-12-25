@@ -125,7 +125,7 @@ def test_the_command_tree_is_discoverable_and_complete():
         "uninstall", "backup", "channels", "pairing", "hooks", "webhook", "provider", "model", "goal", "memory", "agents", "profile",
         "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "outside", "peers", "sync", "processes", "usage", "browser", "pets", "skin", "import", "update", "service", "trial",
     }
-    assert tree["channels"] == ["activate", "setup", "status", "test", "trial"]      # H017, H018
+    assert tree["channels"] == ["activate", "deactivate", "setup", "status", "test", "trial"]      # H017, H018, H151
     assert tree["trial"] == ["list", "record", "remove", "report", "return-path"]
     assert tree["processes"] == ["list", "restart", "show", "stop"]      # H302
     assert tree["peers"] == ["add", "answer", "approve", "ask", "callback", "cancel", "connect", "inbox", "list", "refuse", "remove",

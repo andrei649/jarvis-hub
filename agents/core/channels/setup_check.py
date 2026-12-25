@@ -131,6 +131,25 @@ async def after_start(orch: Any, channel: str, token: str) -> None:
         await plugin.adopt_route()
 
 
+def silence_plugin(orch: Any, channel: str) -> None:
+    """H151 — the owner turned *channel* off: the plugin of the same name may not speak for the
+    bot either."""
+    plugin = (getattr(orch, "plugins", None) or {}).get(channel)
+    if channel in TOKEN_NAMES and callable(getattr(plugin, "adopt_token", None)):
+        plugin.adopt_token("")
+
+
+def after_stop(orch: Any, channel: str) -> None:
+    """The reverse of :func:`after_start`, for a bot that is gone: the decision inbox lets go of it
+    and announces nothing there, as in a hub that started without it. Requests still wait in the HUD."""
+    if channel not in TOKEN_NAMES:
+        return
+    if (worker := getattr(orch, "autonomy", None)) is not None:
+        worker.notifier = None
+    if (inbox := getattr(orch, "_autonomy", None)) is not None:
+        inbox.wire()
+
+
 _STATUS = {
     "no_credential": "No bot token is set, so the bot is disconnected.",
     "invalid_credential": "The stored value is not a bot token.",
@@ -166,4 +185,4 @@ def verdict(status: str, health: dict | None) -> tuple[bool, str]:
     return False, _STATUS[status]
 
 
-__all__ = ["TOKEN_NAMES", "after_start", "check", "settled", "verdict"]
+__all__ = ["TOKEN_NAMES", "after_start", "after_stop", "check", "settled", "silence_plugin", "verdict"]

@@ -631,6 +631,53 @@ class ChannelManager:
                 return {"status": await self._start_with_new_credential(cid, ch, token, False)}
         return await self.change_credential(cid, token, refresh=refresh)
 
+    async def open(self, cid: str, *, build: Callable[[], ChannelAdapter], anew: bool = False) -> dict[str, str]:
+        """H118 — the owner turns on channel *cid*, which has no token. One that runs is left as
+        it is, with the browsers and calls it holds, unless *anew*: then it is closed first and
+        the new one starts with the settings in effect."""
+        if self._platform_stopping:
+            return {"status": "shutdown"}
+        if _safe_mode_active():
+            return {"status": "safe_mode"}
+        async with self._platform_lock(cid):
+            ch = self.channels.get(cid)
+            if ch is not None:
+                if getattr(ch, "_running", False) and not anew:
+                    return {"status": "resumed"}
+                if (closed := await self._close_for_good(cid, ch)) != "stopped":
+                    return {"status": closed}
+            ch = build()
+            self.register(ch)
+            return {"status": await self._bounded_platform_start(cid, ch, owner_resume=True)}
+
+    async def deactivate(self, cid: str) -> dict[str, str]:
+        """H151 — the owner turned channel *cid* off: close it and forget it, as after a start
+        without it. Nothing comes in or goes out on it until :meth:`activate` or :meth:`open`."""
+        if self._platform_stopping:
+            return {"status": "shutdown"}
+        async with self._platform_lock(cid):
+            ch = self.channels.get(cid)
+            return {"status": "stopped" if ch is None else await self._close_for_good(cid, ch)}
+
+    async def _close_for_good(self, cid: str, ch: ChannelAdapter) -> str:
+        """Stop *ch* and take it off the registry. One that did not confirm its stop stays, so
+        nothing can open a second session beside it."""
+        stopped = await self._bounded_platform_stop(cid, ch)
+        if self.channels.get(cid) is not ch:
+            return "owner_changed"
+        if not stopped or self._platform_cleanup.get(cid):
+            self._pause_is_the_owners(cid)
+            self._platform_paused[cid] = (ch, "stop_unconfirmed")
+            return "stop_unconfirmed"
+        self._failure_escalation.retire(cid)
+        self._cancel_notice_tasks(cid)
+        self._platform_revisions[cid] = self._platform_revisions.get(cid, 0) + 1
+        self._platform_paused.pop(cid, None)
+        self._next_credential.pop(cid, None)
+        self.channels.pop(cid)
+        logger.info("Channel turned off: %s", cid)
+        return "stopped"
+
     async def change_credential(self, cid: str, token: str, *,
                                 refresh: Callable[[ChannelAdapter], None] | None = None) -> dict[str, str]:
         """H254 — the channel's token was rotated or ended at its external source: close the

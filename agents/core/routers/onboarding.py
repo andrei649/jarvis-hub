@@ -539,6 +539,24 @@ async def onboarding_wizard():
     )
 
 
+def _telegram_state() -> tuple[bool, str | None]:
+    """H118 — whether the bot is connected now, and what is left to do when it is not. Optional:
+    it is no wizard step, so an install that never wants a bot still finishes its onboarding."""
+    from agents.core import channel_config
+    from agents.core.env_config import env_str
+
+    orch = get_orch()
+    adapter = (getattr(orch, "channels", None) or {}).get("telegram") if orch else None
+    state = adapter.health_snapshot().get("state") if callable(getattr(adapter, "health_snapshot", None)) else None
+    if state == "healthy":
+        return True, None
+    if not env_str("TELEGRAM_BOT_TOKEN"):
+        return False, "no bot yet: set one up in Channels"
+    if not channel_config.switched_on("telegram"):
+        return False, "turned off in Channels"
+    return False, "not connected: see Channels"
+
+
 @router.get("/api/onboarding/command-center", dependencies=[Depends(user_guard)])
 async def command_center():
     """0.19 First-Run Command Center — install health + model + first actions, one read.
@@ -583,6 +601,7 @@ async def command_center():
     else:
         chat_reason = "model not loaded"
     folders = sorted(_configured_doc_folders())
+    phone_ready, phone_reason = await asyncio.to_thread(_telegram_state)
     first_actions = [
         {
             "key": "say_hello",
@@ -611,6 +630,14 @@ async def command_center():
             "reason": None
             if folders
             else "no folder configured — set local_docs.folders in Admin → settings",
+        },
+        {
+            "key": "connect_telegram",
+            "title": "Talk to Nerva from your phone (Telegram)",
+            "kind": "page",
+            "path": "/v2/console/channels-config",
+            "ready": phone_ready,
+            "reason": phone_reason,
         },
     ]
     starter_outcomes = _starter_outcomes(

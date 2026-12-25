@@ -1,6 +1,6 @@
 """channel_config.py — view and edit the messaging channels' settings from the HUD (G21 · H151/H160).
 
-The channel the hub wires at start (Telegram) reads its settings from the environment.
+The Telegram channel reads its settings from the environment.
 Before this, changing one meant editing ``.env``. The HUD's Channels panel now edits the
 same names, in two kinds:
 
@@ -14,7 +14,14 @@ same names, in two kinds:
   in the environment by :func:`apply_stored` at start, right after the integration keys.
   Every value is validated by its field's kind before anything is written.
 
-Both kinds follow the Integrations panel's rules: a name the environment already sets
+The browser and voice channels read no variable: their cards edit rows of the settings
+database (:class:`Setting`), the ones Settings shows too (H118).
+
+Every channel has a switch, ``channels.<id>_enabled``, on as shipped (H151). Off, the next
+start leaves the channel out, and ``POST /api/admin/channels/{id}/deactivate`` stops it now.
+``activate`` turns it on again.
+
+Both kinds of variables follow the Integrations panel's rules: a name the environment already sets
 (``.env`` or the process, either spelling) belongs to it and is refused here (``.env``
 wins, :class:`EnvOwned`); a name the administrator pinned in the managed layer, or any
 write while managed mode is on or the managed files cannot be read, is refused
@@ -33,6 +40,7 @@ A running channel keeps the values it was started with, so a change waits (the v
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -102,14 +110,86 @@ class Field:
 
 
 @dataclass(frozen=True)
+class Setting:
+    """A channel's setting that is a row of the settings database, not an environment variable."""
+    category: str
+    key: str
+    label: str
+    kind: str                   # list | bool | int | id
+    now: bool = False           # read on every use (applies without a restart)
+    choices: tuple[str, ...] = ()
+    low: int = 0
+    high: int = 0
+    env: str = ""              # the variable that wins over the row while it is set
+
+    @property
+    def name(self) -> str:
+        return f"{self.category}.{self.key}"
+
+    def shipped(self) -> Any:
+        from agents.core import settings_db
+
+        return next(row["value"] for row in settings_db.DEFAULTS
+                    if (row["category"], row["key"]) == (self.category, self.key))
+
+    def value(self) -> Any:
+        from agents.core import settings_db
+
+        return settings_db.get_value(self.category, self.key, self.shipped())
+
+    def parse(self, value: Any) -> Any:
+        """The value to store for what the panel sent, or :class:`InvalidValue`."""
+        if self.kind == "bool":
+            return normalise(Field(self.name, "", "bool"), value) == "1"
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            raise InvalidValue(self.name)
+        text = _plain_text(str(value).strip())
+        if self.kind == "id":
+            if text and not re.fullmatch(r"[1-9][0-9]{0,19}", text):
+                raise InvalidValue(self.name)
+            return text
+        if self.kind == "int":
+            if not re.fullmatch(r"[0-9]{1,9}", text) or not self.low <= int(text) <= self.high:
+                raise InvalidValue(self.name)
+            return int(text)
+        items = list(dict.fromkeys(part.strip().lower() for part in text.split(",") if part.strip()))
+        if len(items) > MAX_LIST or (self.choices and not set(items) <= set(self.choices)):
+            raise InvalidValue(self.name)
+        if not items and not self.choices:      # an empty list of wake words is no wake word at all
+            raise InvalidValue(self.name)
+        return items
+
+    def supplied(self) -> str:
+        from agents.core.env_config import env_str
+
+        return env_str(self.env).strip() if self.env else ""
+
+    def view(self) -> dict:
+        value = self.supplied() or self.value()
+        text = (", ".join(str(item) for item in value) if isinstance(value, list)
+                else ("1" if value else "0") if self.kind == "bool" else str(value))
+        return {"name": self.name, "label": self.label, "kind": self.kind, "secret": False,  # nosec B105 - a flag
+                "applies": "now" if self.now else "restart", "set": bool(text),
+                "source": "env" if self.supplied() else None if value == self.shipped() else "hub", "value": text,
+                "editable": not self.supplied(), "choices": list(self.choices)}
+
+
+@dataclass(frozen=True)
 class Channel:
     id: str
     label: str
-    fields: tuple[Field, ...]
+    fields: tuple[Field, ...] = ()
     note: str = ""
+    settings: tuple[Setting, ...] = ()
+    setup: tuple[str, ...] = ()     # the steps from nothing to a channel that answers
 
     def field(self, name: str) -> Field | None:
         return next((f for f in self.fields if f.name == name), None)
+
+    @property
+    def switch(self) -> str:
+        """The key of the channel's on/off row, in :data:`SETTING_CATEGORY`."""
+        return f"{self.id}_enabled"
 
 
 CHANNELS: tuple[Channel, ...] = (
@@ -117,7 +197,36 @@ CHANNELS: tuple[Channel, ...] = (
         Field("TELEGRAM_BOT_TOKEN", "Bot token (from @BotFather)", secret=True),
         Field("TELEGRAM_ALLOWED_USER_IDS", "Owner Telegram user ids", "int_list"),
         Field("TELEGRAM_PROXY", "Proxy for Telegram only (http://host:port)", "proxy", secret=True),
-    ), "the bot starts when a token is set; pairing admits other senders"),
+    ), "The bot answers the owner ids. With none set, it answers the people you approve below.", settings=(
+        Setting("autonomy", "owner_chat_id", "Your own chat id: approvals and Nerva's own messages go there", "id",
+                env="AUTONOMY_OWNER_CHAT_ID"),
+    ), setup=(
+        "In Telegram, open @BotFather, send /newbot and answer its two questions. It replies with a token.",
+        "Paste the token under Bot token and save it. Press test: Nerva asks Telegram who the bot is.",
+        "Press connect now. The bot starts without a restart of Nerva.",
+        "Press pair a phone and open the link in Telegram, or write to the bot and approve yourself below.",
+        "Your number is now in the list below. Save it as your own chat id, and press delivery check to receive "
+        "test messages.",
+    )),
+    Channel("web", "Browser", note="Messages that Nerva sends on its own to open browser windows. "
+            "The chat in this page works without it.", settings=(
+        Setting("channels", "web_detached_seconds", "Keep a reply going after its page closes, in seconds (0 to 3600)",
+                "int", now=True, high=3600),
+    ), setup=(
+        "Turn the channel on.",
+        "Press test: a message goes through the channel and back.",
+    )),
+    Channel("voice", "Voice", note="The microphone and the speaker of the computer Nerva runs on. "
+            "A browser and a phone use their own.", settings=(
+        Setting("voice", "mic_surfaces", "Who may open a microphone (host, hud, mobile). host is this computer, always "
+                "listening for the wake word", "list", choices=("host", "hud", "mobile")),
+        Setting("general", "wake_words", "Wake words", "list"),
+        Setting("voice", "local_only", "Speak only with voices on this computer", "bool", now=True),
+    ), setup=(
+        "Press test: Nerva says which speech programs it found, and what to install when one is missing.",
+        "To talk to this computer directly, add host to who may open a microphone and save.",
+        "Press connect now, then say the wake word.",
+    )),
 )
 _BY_ID = {c.id: c for c in CHANNELS}
 
@@ -244,6 +353,30 @@ def _plain_state(field: Field, stored: dict[str, str]) -> dict:
     return {**out, "set": False, "source": None, "value": None, "editable": True}
 
 
+def switched_on(channel_id: str) -> bool:
+    """H151 — whether the owner lets the channel run. A new install has every channel on."""
+    from agents.core import settings_db
+
+    return bool(settings_db.get_value(SETTING_CATEGORY, _BY_ID[channel_id].switch, True))
+
+
+def set_switch(channel_id: str, on: bool) -> None:
+    """Keep the owner's choice for the next start. ``ManagedRefused`` when it is pinned."""
+    from agents.core import owner_config, settings_db
+
+    key = _BY_ID[channel_id].switch
+    if switched_on(channel_id) is not on:
+        settings_db.put_category(SETTING_CATEGORY, {key: on})
+    owner_config.applied([f"{SETTING_CATEGORY}.{key}"])     # the caller starts or stops it now
+
+
+def bot_token(channel_id: str) -> str:
+    """What may speak for the bot now: nothing while the owner has the channel off."""
+    from agents.core.env_config import env_str
+
+    return env_str(_BY_ID[channel_id].fields[0].name).strip() if switched_on(channel_id) else ""
+
+
 def _secret_state(field: Field) -> dict:
     from agents.core import integration_keys
 
@@ -259,8 +392,15 @@ def listing(running: set[str] | frozenset[str] = frozenset()) -> dict:
     out = []
     for ch in CHANNELS:
         fields = [(_secret_state(f) if f.secret else _plain_state(f, stored)) for f in ch.fields]
-        changed = sorted(f.name for f in ch.fields if f.name in _CHANGED and not f.now)
-        out.append({"id": ch.id, "label": ch.label, "note": ch.note, "running": ch.id in running,
+        fields += [s.view() for s in ch.settings]
+        changed = sorted(f.name for f in (*ch.fields, *ch.settings) if f.name in _CHANGED and not f.now)
+        switch = switched_on(ch.id)
+        if ch.id in running and not switch:         # turned off in Settings, which the next start reads
+            changed.append(f"{SETTING_CATEGORY}.{ch.switch}")
+        out.append({"id": ch.id, "label": ch.label, "note": ch.note, "setup": list(ch.setup),
+                    "running": ch.id in running, "switch": switch,
+                    # A channel that needs a token is not on before it has one.
+                    "enabled": switch and all(f["set"] for f in fields[:1] if f["secret"]),
                     "fields": fields, "restart_required": bool(changed), "changed": changed})
     return {"channels": out, "precedence": "env", "setting": f"{SETTING_CATEGORY}.{SETTING_KEY}"}
 
@@ -285,8 +425,16 @@ def set_plain(channel_id: str, values: dict[str, Any], *, environ=None) -> dict:
         raise KeyError(channel_id)
     if not values:
         raise InvalidValue("values")
+    rows = {s.name: s for s in ch.settings}
     planned: dict[str, str | None] = {}
+    chosen: dict[str, dict[str, Any]] = {}          # category -> rows of the settings database
     for name, value in values.items():
+        if name in rows:
+            row = rows[name]
+            if row.supplied():
+                raise EnvOwned(row.env)
+            chosen.setdefault(row.category, {})[row.key] = row.shipped() if value is None else row.parse(value)
+            continue
         field = ch.field(name)
         if field is None or field.secret:
             raise KeyError(name)
@@ -299,8 +447,15 @@ def set_plain(channel_id: str, values: dict[str, Any], *, environ=None) -> dict:
         _check_managed(name)
         if plain_env_owned(name):
             raise EnvOwned(name)
-    front_door_check(planned, environ)
+    if planned:
+        front_door_check(planned, environ)
+    _check_rows(chosen)
+    for category, data in chosen.items():
+        settings_db.put_category(category, data)
     with _LOCK:
+        _CHANGED.update(name for name in values if name in rows and not rows[name].now)
+        if not planned:
+            return {"written": sorted(values)}
         stored = stored_plain()
         merged = dict(stored)
         for name, value in planned.items():
@@ -320,7 +475,19 @@ def set_plain(channel_id: str, values: dict[str, Any], *, environ=None) -> dict:
                 _PLACED[name] = _digest(value)
             if field is not None and not field.now:
                 _CHANGED.add(name)
-    return {"written": sorted(planned)}
+    return {"written": sorted(values)}
+
+
+def _check_rows(chosen: dict[str, dict[str, Any]]) -> None:
+    """Refuse the whole write before any of it is stored: a value the settings database would
+    not take, or a row the administrator pinned."""
+    from agents.core import managed_scope, settings_db
+
+    for category, data in chosen.items():
+        for key, value in data.items():
+            if settings_db.validate_category(category, {key: value}):
+                raise InvalidValue(f"{category}.{key}")
+        managed_scope.split_setting_write(category, data)
 
 
 def _check_proxy(value: str) -> None:
@@ -384,7 +551,10 @@ def in_effect(channel_id: str) -> dict[str, str]:
     from agents.core.env_config import env_str
 
     ch = channel(channel_id)
-    return {f.name: _digest(env_str(f.name)) for f in ch.fields} if ch is not None else {}
+    if ch is None:
+        return {}
+    return {**{f.name: _digest(env_str(f.name)) for f in ch.fields},
+            **{s.name: _digest(json.dumps(s.supplied() or s.value())) for s in ch.settings}}
 
 
 def mark_applied(channel_id: str, started_with: dict[str, str]) -> None:
@@ -463,6 +633,6 @@ def reset_for_tests() -> None:
         _CHANGED.clear()
 
 
-__all__ = ["CHANNELS", "EnvOwned", "InvalidValue", "apply_stored", "channel", "clear_secret", "in_effect",
-           "listing", "mark_applied", "normalise", "placed_here", "plain_names", "secret_names", "set_plain", "set_secret", "stored_plain",
-           "sync_stored"]
+__all__ = ["CHANNELS", "EnvOwned", "InvalidValue", "apply_stored", "bot_token", "channel", "clear_secret",
+           "in_effect", "listing", "mark_applied", "normalise", "placed_here", "plain_names", "secret_names", "set_plain", "set_secret", "set_switch",
+           "stored_plain", "switched_on", "sync_stored"]

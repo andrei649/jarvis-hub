@@ -523,7 +523,7 @@ def test_every_channel_route_refuses_a_non_admin(chub):
 def test_the_listing_shows_every_channel_and_whether_it_runs(chub):
     body = chub.client.get(f"{CBASE}/config", headers=ADMIN).json()
     ids = [c["id"] for c in body["channels"]]
-    assert ids == ["telegram"]
+    assert ids == ["telegram", "web", "voice"]      # H118: every channel the hub ships
     assert _channel(chub, "telegram")["running"] is True
     token = _field(_channel(chub, "telegram"), "TELEGRAM_BOT_TOKEN")
     assert token == {**token, "secret": True, "set": False, "source": None, "editable": True}

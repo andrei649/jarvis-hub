@@ -29,6 +29,8 @@ class VoiceChannel(ChannelAdapter):
 
     #: The hub's own pipeline, as a microphone lease (H247).
     SURFACE = "host:hub"
+    #: How long a start waits for the pipeline to fail. One that listens never returns.
+    SETTLE_SECONDS = 1.0
 
     async def start(self):
         # H247: the hub's always-on listener opens the microphone only with a lease — the
@@ -47,7 +49,19 @@ class VoiceChannel(ChannelAdapter):
 
     async def _run_pipeline(self):
         self.pipeline = VoicePipeline(on_transcription=self.handle_transcription)
-        await self.pipeline.start()
+        await self.set_wake_words(self.wake_words)
+        # H118: the pipeline's start ends when it stops listening, so it runs beside the
+        # channel's own start. What fails at once (no microphone) still fails the start.
+        self._listening = asyncio.create_task(self.pipeline.start())
+        self._listening.add_done_callback(self._listening_ended)
+        done, _ = await asyncio.wait({self._listening}, timeout=self.SETTLE_SECONDS)
+        if done:
+            self._listening.result()
+
+    @staticmethod
+    def _listening_ended(task: asyncio.Task) -> None:
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("Voice pipeline ended: %s", type(task.exception()).__name__)
 
     def _on_lease(self, state: str) -> None:
         if state == "paused":
@@ -107,6 +121,7 @@ class VoiceChannel(ChannelAdapter):
 
     async def set_wake_words(self, words: list[str]):
         self.wake_words = words
-        if self.pipeline and self.pipeline.detector:
-            self.pipeline.detector.WAKE_WORDS = words
+        detector = getattr(self.pipeline, "detector", None)
+        if detector:
+            detector.WAKE_WORDS = words
             logger.info(f"Wake words updated: {words}")

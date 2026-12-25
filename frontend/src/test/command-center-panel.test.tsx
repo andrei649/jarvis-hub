@@ -274,4 +274,19 @@ describe('CommandCenterPanel — one screen: install health + model + first acti
     expect(screen.queryByText('run')).toBeNull();
     expect(screen.getAllByText(/still starting/).length).toBeGreaterThan(0);
   });
+
+  it('leads to the Channels page, where the bot is set up (H118)', async () => {
+    const bot = { key: 'connect_telegram', title: 'Talk to Nerva from your phone (Telegram)', kind: 'page', path: '/v2/console/channels-config',
+      ready: false, reason: 'no bot yet: set one up in Channels' };
+    mockFetch({ '/api/onboarding/command-center': { ...WARM, first_actions: [...WARM.first_actions, bot] } });
+    const aside = vi.fn();
+    render(<CommandCenterPanel onOpenStep={aside} />);
+    const link = await screen.findByRole('link', { name: 'open Channels' });
+    expect(screen.getByText('no bot yet: set one up in Channels')).toBeTruthy();
+    expect(link.getAttribute('href')).toMatch(/\/v2\/console\/channels-config$/);
+    fireEvent.click(link);
+    expect(aside).toHaveBeenCalled();
+    expect(window.location.pathname).toMatch(/\/v2\/console\/channels-config$/);
+    window.history.replaceState(null, '', '/');
+  });
 });

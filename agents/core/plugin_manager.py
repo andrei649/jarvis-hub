@@ -23,6 +23,7 @@ from typing import Any
 
 from agents.core.env_provenance import load_hub_env
 
+from .channel_config import bot_token as _bot_token
 from .env_config import env_str
 from .orchestrator_bindings import bind_external_orchestrator_attribute
 from .plugin_gate import DataScope, NetworkAccess
@@ -327,7 +328,7 @@ class PluginManager:
 
         put("cloud-llm", cloud_llm)
         put("telegram", lambda: _plugin_class("TelegramBotPlugin")(
-            token=env_str("TELEGRAM_BOT_TOKEN"),
+            token=_bot_token("telegram"),
         ))
         _oauth_init()
 

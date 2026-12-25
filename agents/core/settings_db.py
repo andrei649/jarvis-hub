@@ -556,6 +556,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="channels", key="max_inbound_voice_seconds", value=1800, label="Longest incoming voice note, in seconds (1–14400)", kind="number"),
     dict(category="channels", key="unknown_dm", value="pair", label="Telegram direct message from an unknown sender: pair holds it, says so once and asks you; ignore says and files nothing", kind="select", opts=["pair", "ignore"]),
     dict(category="channels",key="web_enabled",      value=True,                  label="Web channel",        kind="toggle"),
+    dict(category="channels", key="telegram_enabled", value=True, label="Telegram bot, when it has a token (Channels turns it on and off without a restart)", kind="toggle"),
+    dict(category="channels", key="voice_enabled", value=True, label="Voice channel of the hub's own computer (Channels turns it on and off without a restart)", kind="toggle"),
     dict(category="channels",key="streaming_replies", value=True,                 label="Write chat replies in place as they are produced (channels that can edit a message)", kind="toggle"),
     dict(category="channels", key="tool_progress", value="quiet", label="While a long Telegram turn runs: quiet says that it still works, tools also names its tools to you, log writes them to channel_tools.jsonl (/verbose sets it for one chat)", kind="select", opts=["quiet", "tools", "log"]),
     dict(category="channels", key="web_detached_seconds", value=1800, label="Web chat: keep a reply going after its page disconnects (seconds, 0–3600; 0 stops it at once)", kind="number"),

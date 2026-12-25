@@ -81,6 +81,7 @@ import { OutsideAgentsPanel } from './panels/outside-agents';
 import { RoomPeersPanel } from './panels/room-peers';
 import { HooksPanel } from './panels/hooks';
 import { ChannelsConfigPanel } from './panels/channels-config';
+import { PairLink, SenderRows } from './panels/channel-senders';
 import { SystemUpdatePanel } from './panels/system-update';
 import { WorkflowTracesPanel } from './panels/workflows-advanced';
 import { PresenceInboxPanel } from './panels/presence-inbox';
@@ -975,9 +976,6 @@ function ReflectionPanel() {
 }
 
 /* ── Trust / Security ───────────────────────────────────── */
-/* H051: the sender store writes ALLOWED = "allowed" (agents/core/channels/pairing.py);
-   'paired' is accepted too so an older reply still reads as approved. */
-const senderApproved = (status) => status === 'allowed' || status === 'paired';
 export function PairingPanel() {
   const { d, e, loading, reload } = useApi('/api/channels/pairing', true, true);
   const senders = arr(d, 'senders');
@@ -1005,19 +1003,7 @@ export function PairingPanel() {
   };
   return <Card title="SENDER PAIRING" live={asLive(d)} sub={d?.summary ? (d.summary.pending ?? senders.length) + ' pending' : senders.length} onReload={reload}>
     <State e={e} loading={loading} n={senders.length} />
-    {senders.slice(0, 10).map((s, i) => { const ok = senderApproved(s.status); return <Row key={i}>
-      <span style={s.name ? noteS : mono}>{s.name || s.sender_id || s.id}</span>
-      <Tag>{s.channel}</Tag>
-      <Tag c={ok ? 'var(--green)' : s.status === 'blocked' ? 'var(--red)' : 'var(--amber)'}>{s.status || 'pending'}</Tag>
-      <span style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>
-        {!ok && <button className="tool-btn" title="approve" onClick={() => decide(s, 'approve')}>✓</button>}
-        {s.status !== 'blocked' && <button className="tool-btn" title="block" onClick={() => decide(s, 'block')}>⛔</button>}
-        {/* reject only drops a *pending* record server-side; an approved or blocked
-            sender is revoked with `unpair` (back to unknown). */}
-        {(s.status || 'pending') === 'pending'
-          ? <button className="tool-btn" title="reject" onClick={() => decide(s, 'reject')}>✕</button>
-          : <button className="tool-btn" title="unpair" onClick={() => decide(s, 'unpair')}>✕</button>}
-      </span></Row>; })}
+    <SenderRows senders={senders} decide={decide} showChannel />
     {pendingCount > 0 && <div style={{ display: 'flex', marginTop: 6 }}>
       <span style={{ marginLeft: 'auto' }}>
         <ConfirmAction tier={RISK_TIER.REVERSIBLE} label="clear pending" title="drop every pending request at once"
@@ -1030,19 +1016,12 @@ export function PairingPanel() {
       <button className="tool-btn" onClick={() => actA('/api/channels/pairing/code', { code: code || null }, () => { setCode(''); reload(); })}>set code</button>
     </div>
     <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
-      <input value={bot} onChange={(ev) => setBot(ev.target.value)} placeholder="bot @username (for the link)" style={{ ...inpS, flex: 1 }} />
+      <input value={bot} onChange={(ev) => setBot(ev.target.value)} placeholder="bot @username (empty: the connected bot)" style={{ ...inpS, flex: 1 }} />
       <button className="tool-btn" title="mint a one-use pairing link" onClick={mintLink}>pair a phone</button>
       {(d?.summary?.deeplinks_outstanding ?? 0) > 0
         && <button className="tool-btn" title="invalidate every outstanding link" onClick={revokeLinks}>revoke links</button>}
     </div>
-    {link && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginTop: 6, wordBreak: 'break-all' }}>
-      <div style={{ ...MONO, color: 'var(--green)' }}>{link.url || link.token}</div>
-      {/* Said plainly: a link that looks reusable gets treated as one. */}
-      <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 3 }}>
-        One use, then dead — whoever opens it first is the one paired. Expires in
-        {' '}{Math.round((link.ttl_seconds || 0) / 60)} min.
-      </div>
-    </div>}
+    {link && <PairLink link={link} />}
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>unknown senders are held until you decide (H12.19)</div>
   </Card>;
 }
@@ -6605,6 +6584,13 @@ export function CommandCenterPanel({ onOpenStep = undefined }: { onOpenStep?: ()
               && <button className="tool-btn" onClick={sayHello}>run</button>}
             {!a.ready && a.reason
               && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{a.reason}</span>}
+            {a.key === 'connect_telegram' && <a className="console-link" href={pageHref('/v2/console/channels-config')} aria-label="open Channels"
+              onClick={(ev) => {
+                if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+                ev.preventDefault();
+                navigatePage('/v2/console/channels-config');
+                if (onOpenStep) onOpenStep();
+              }}>{a.ready ? 'connected' : 'open'} →</a>}
           </span>
         </Row>
       ))}

@@ -717,6 +717,23 @@ def _channel_open_timeout(orch) -> float:
     return channel_connect_timeout(orch.get_setting(CONNECT_TIMEOUT_SETTING, DEFAULT_CONNECT_TIMEOUT))
 
 
+def _build_web_channel(gateway) -> WebChannel:
+    gateway.register_channel("web")
+    channel = WebChannel(handler=gateway.route)
+    channel.pre_turn_interrupt = gateway.pre_lane_interrupt
+    return channel
+
+
+def _build_voice_channel(gateway) -> VoiceChannel:
+    """The voice channel with the wake words set now (H118)."""
+    from agents.core.settings_db import get_value
+
+    gateway.register_channel("voice")
+    channel = VoiceChannel(handler=gateway.route, wake_words=get_value("general", "wake_words", ["jarvis", "hub"]))
+    channel.pre_turn_interrupt = gateway.pre_lane_interrupt
+    return channel
+
+
 def _build_telegram_channel(orch, gateway, token: str) -> TelegramChannel:
     """The Telegram channel as this hub runs it, with the settings in effect now."""
     # SEC-B3 (adversarial audit 2026-07-25): this was constructed with no
@@ -879,10 +896,9 @@ async def lifespan(application: FastAPI):
         command_source_adapter=lambda: (getattr(orch, "channels", None) or {}).get("telegram"),
     )
     gateway.set_rate_limit(int(safe_mode.get_value("channels", "rate_limit", 10)))  # /admin → channels.rate_limit (H490)
-    web_enabled = bool(get_value("channels", "web_enabled", True))        # /admin → channels.web_enabled
-    if web_enabled:
-        gateway.register_channel("web")
-    gateway.register_channel("voice")
+    # /admin → channels.<id>_enabled: a channel the owner turned off is not wired (H151)
+    web_enabled, voice_enabled, telegram_enabled = (
+        bool(get_value("channels", f"{name}_enabled", True)) for name in ("web", "voice", "telegram"))
     gateway.register_channel("telegram")
 
     await orch.load_agents()
@@ -908,27 +924,30 @@ async def lifespan(application: FastAPI):
         metadata={"source": "web", "agents": len(orch.agents)},
     )
 
+    build_web = functools.partial(_build_web_channel, gateway)
+    build_voice = functools.partial(_build_voice_channel, gateway)
     if web_enabled:
-        web_ch = WebChannel(handler=gateway.route)
-        web_ch.pre_turn_interrupt = gateway.pre_lane_interrupt
-        await orch.register_channel(web_ch)
+        await orch.register_channel(build_web())
     else:
         logger.warning("Web chat channel disabled (/admin → channels.web_enabled)")
+    if voice_enabled:
+        await orch.register_channel(build_voice())
+    else:
+        logger.warning("Voice channel disabled (/admin → channels.voice_enabled)")
 
-    voice_ch = VoiceChannel(handler=gateway.route, wake_words=orch.get_setting("general.wake_words", ["jarvis", "hub"]))
-    voice_ch.pre_turn_interrupt = gateway.pre_lane_interrupt
-    await orch.register_channel(voice_ch)
-
-    # H017: the owner can also connect the bot later, without a restart
-    # (POST /api/admin/channels/telegram/activate): the same function builds it.
+    # H017, H118: the owner can also start each channel later, without a restart
+    # (POST /api/admin/channels/{channel_id}/activate): the same functions build them.
     build_telegram = functools.partial(_build_telegram_channel, orch, gateway)
-    application.state.channel_wiring = {"telegram": (
-        build_telegram, functools.partial(_refresh_telegram_channel, orch), asyncio.Lock())}
+    application.state.channel_wiring = {
+        "telegram": (build_telegram, functools.partial(_refresh_telegram_channel, orch), asyncio.Lock()),
+        "web": (build_web, None, asyncio.Lock()), "voice": (build_voice, None, asyncio.Lock())}
 
     # H254: bound to an external source that has no value now, the channel is wired all the
     # same: it stays closed, says why, and opens when the source answers.
     tg_token = env_str("TELEGRAM_BOT_TOKEN")
-    if tg_token or secret_hub.supplied_elsewhere("TELEGRAM_BOT_TOKEN"):
+    if not telegram_enabled:
+        logger.warning("Telegram channel disabled (/admin → channels.telegram_enabled)")
+    elif tg_token or secret_hub.supplied_elsewhere("TELEGRAM_BOT_TOKEN"):
         telegram_ch = build_telegram(tg_token)
         await orch.register_channel(telegram_ch)
         logger.info("Telegram channel wired with bot token")

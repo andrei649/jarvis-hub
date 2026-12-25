@@ -283,7 +283,9 @@ async def _plugins(orch: Any, names: set[str]) -> bool:
     if "TAVILY_API_KEY" in names and hasattr(plugins.get("websearch"), "tavily_api_key"):
         plugins["websearch"].tavily_api_key = env_str("TAVILY_API_KEY")
     if TELEGRAM in names and (bot := plugins.get("telegram")) is not None and hasattr(bot, "adopt_token"):
-        bot.adopt_token(env_str(TELEGRAM))
+        from agents.core.channel_config import bot_token
+
+        bot.adopt_token(await asyncio.to_thread(bot_token, "telegram"))      # none while the owner has it off
     return True
 
 

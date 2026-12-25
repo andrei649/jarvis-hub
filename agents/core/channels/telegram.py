@@ -2130,6 +2130,11 @@ class TelegramChannel(ChannelAdapter):
             backoff = self._backoff = Backoff()
         return backoff
 
+    @property
+    def bot_username(self) -> Optional[str]:
+        """The bot's @name as Telegram gave it; None until the channel has connected."""
+        return self._bot_username
+
     def health_snapshot(self) -> dict:
         row = super().health_snapshot()
         row["circuit"] = self._poll_circuit.snapshot()

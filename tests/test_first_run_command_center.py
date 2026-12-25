@@ -142,7 +142,7 @@ def test_cold_start_shape_is_honest(client):
     # wizard state rides along so the screen is one fetch
     assert [s["key"] for s in body["wizard"]["steps"]][0] == "intro"
     actions = {a["key"]: a for a in body["first_actions"]}
-    assert set(actions) == {"say_hello", "morning_brief", "index_docs"}
+    assert set(actions) == {"say_hello", "morning_brief", "index_docs", "connect_telegram"}
     for a in actions.values():
         assert a["ready"] is False  # nothing is pretended ready cold
         assert a.get("reason")  # and each says why

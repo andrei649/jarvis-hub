@@ -192,7 +192,7 @@ _RESTRICTIVE: dict[str, bool] = {
         | _names("security", "command_scanner_fail_open")
         | _names("memory", "persist")
         | _names("cognition", "honesty_enabled affect_enabled memory_enabled learning_enabled personality_enabled")
-        | _names("channels", "web_enabled")
+        | _names("channels", "web_enabled telegram_enabled voice_enabled")
         | _names("webhooks", "receiver_enabled")
         | _names("mcp", "server_enabled")
         | _names("plugins", "weather news stock-quotes reply-pace cloud-llm telegram gmail google-calendar spotify "

@@ -441,7 +441,11 @@ without a recorded price is counted after the turn, not before it.
   (`http://host:port` or `https://host:port`) in the same place: the bot then goes through it and no other
   way. `nerva channels trial telegram` sends you a few test messages and two test files and says what
   arrived. `nerva channels status`, `test` and `activate` show the connection, check it and start it again after
-  a change. The same is in **Connect → Channels**. A bot reads messages by asking Telegram for them; Nerva
+  a change. The same is in **Connect → Channels**: the Telegram card has the steps, the test, a switch, a link
+  to pair a phone and the people who may write, whom you approve or revoke there. The browser and voice
+  channels have cards of their own. A channel you switch off (`nerva channels deactivate telegram`, `web` or
+  `voice`) stops at once and stays off after a restart. When you set owner ids, the bot answers only those,
+  also when you approve someone else; the card says so. A bot reads messages by asking Telegram for them; Nerva
   has no webhook mode and speaks only to `api.telegram.org`.
 - **Plugins & channels** (weather, news, Telegram, Gmail, …) are **opt-in** and run under a
   declared network/data policy; nothing reaches the cloud unless you enable it.

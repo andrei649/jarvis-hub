@@ -705,6 +705,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/platform_commands.py",
         # H017: name the refusal ChannelManager.activate gave; neither starts a channel in safe mode.
         "agents/core/channels/setup_check.py",
+        # H118: the same words for the browser and voice channels.
+        "agents/core/channels/local_check.py",
         "agents/core/routers/channel_config.py",
         # H507: an owner's off for the code-pattern warnings reads as on in safe mode.
         "agents/core/code_guidance.py",

@@ -19,7 +19,11 @@ in ``agents/core/channel_config.py``:
   ``environment`` or ``direct``), or the kind of failure; never the token or the proxy.
 * ``POST   /api/admin/channels/{channel_id}/activate`` — run the same test with what is stored,
   then start the channel, or reopen it, without restarting the hub (H017). A test that fails
-  changes nothing: a channel that runs keeps running.
+  changes nothing: a channel that runs keeps running. The browser and voice channels need no
+  test: they are started, and voice is opened again with its settings (H118). It is also the
+  "on" of the channel's switch.
+* ``POST   /api/admin/channels/{channel_id}/deactivate`` — the "off" (H151): stop the channel now
+  and leave it out of every later start, until it is activated again. Its settings stay stored.
 * ``POST   /api/admin/channels/{channel_id}/trial`` — the delivery check (H018, H070): send a few
   labelled messages and two files to the owner through the running bot, and answer what Telegram
   confirmed (``channels/live_trial.py``). 409 when it cannot start, with the reason.
@@ -33,6 +37,7 @@ name is 404.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any, Literal
@@ -131,19 +136,24 @@ async def _denied(exc: EnvWriteRefused, channel_id: str) -> Any:
 
 def _health(channel_id: str) -> dict | None:
     """How the channel's connection is, as ``GET /status`` says it; None when it is not wired."""
-    orch = get_orch()
-    adapter = (getattr(orch, "channels", None) or {}).get(channel_id) if orch is not None else None
-    read = getattr(adapter, "health_snapshot", None)
+    read = getattr(_adapter(channel_id), "health_snapshot", None)
     if not callable(read):
         return None
     found = read()
     return {key: found.get(key) for key in ("state", "error", "fatal", "failures", "retry_in_s")}
 
 
+def _adapter(channel_id: str) -> Any:
+    orch = get_orch()
+    return (getattr(orch, "channels", None) or {}).get(channel_id) if orch is not None else None
+
+
 def _listing() -> dict:
     body = cc.listing(_running())
     for row in body["channels"]:
         row["health"] = _health(row["id"])
+        name = getattr(_adapter(row["id"]), "bot_username", None)
+        row["bot"] = name if isinstance(name, str) else None
     return body
 
 
@@ -173,6 +183,8 @@ async def channel_config_put(body: PlainBody, channel_id: str = Path(..., patter
         return nocache_json({"error": "front_door", "detail": str(exc)}, status_code=409)
     except ManagedRefused as exc:
         return await _managed(exc, channel_id)
+    if callable(reload := getattr(get_orch(), "load_runtime_settings", None)):
+        reload()                                    # a row of the settings database is read from there
     await _audit(f"channels: {channel_id} settings set: {result['written']}", "channel_config_set")
     return nocache_json({"ok": True, **result, "channel": _row(channel_id)})
 
@@ -228,10 +240,26 @@ async def _read_again(channel_id: str) -> None:
         logger.warning("the settings of a channel were not read again (type=%s)", type(exc).__name__)
 
 
+async def _checked_here(channel_id: str) -> dict:
+    """The test of a channel that has no token (H118)."""
+    from agents.core.channels import local_check
+
+    adapter = _adapter(channel_id)
+    if channel_id == "web":
+        return await local_check.check_web(adapter)
+    from agents.core.routers.voice import voice_capabilities
+
+    engines = json.loads((await voice_capabilities()).body)
+    return await asyncio.to_thread(local_check.check_voice, adapter, engines)
+
+
 async def _tested(channel_id: str, token: str | None = None, proxy: str | None = None) -> dict:
     from agents.core.channels import setup_check
 
-    found = await setup_check.check(channel_id, token=token, proxy=proxy)
+    if channel_id in setup_check.TOKEN_NAMES:
+        found = await setup_check.check(channel_id, token=token, proxy=proxy)
+    else:
+        found = await _checked_here(channel_id)
     await _audit(f"channels: {channel_id} access test: {found['kind']}, via {found['via']}", "channel_tested")
     return found
 
@@ -273,6 +301,15 @@ async def channel_trial(body: TrialBody | None = None, channel_id: str = Path(..
 
 @router.post("/api/admin/channels/{channel_id}/activate", dependencies=WRITE_GUARDS)
 async def channel_activate(request: Request, channel_id: str = Path(..., pattern=CHANNEL_PATTERN)):
+    return await _switch(request, channel_id, on=True)
+
+
+@router.post("/api/admin/channels/{channel_id}/deactivate", dependencies=WRITE_GUARDS)
+async def channel_deactivate(request: Request, channel_id: str = Path(..., pattern=CHANNEL_PATTERN)):
+    return await _switch(request, channel_id, on=False)
+
+
+async def _switch(request: Request, channel_id: str, *, on: bool) -> Any:
     if cc.channel(channel_id) is None:
         return _not_found()
     orch = get_orch()
@@ -282,8 +319,54 @@ async def channel_activate(request: Request, channel_id: str = Path(..., pattern
         return nocache_json({"error": "not_ready", "detail": "the hub is starting or stopping; try again when it "
                                                              "is ready"}, status_code=503)
     build, refresh, one_at_a_time = wiring
-    async with one_at_a_time:           # each caller is told how its own start went
-        return nocache_json(await _activate(orch, manager, channel_id, build, refresh))
+    try:
+        async with one_at_a_time:           # each caller is told how its own start went
+            if not on:
+                answer = await _deactivate(orch, manager, channel_id)
+            elif refresh is None:
+                answer = await _open(manager, channel_id, build)
+            else:
+                answer = await _activate(orch, manager, channel_id, build, refresh)
+    except ManagedRefused as exc:
+        return await _managed(exc, channel_id)
+    return nocache_json(answer)
+
+
+async def _said(channel_id: str, status: str) -> dict:
+    from agents.core.channels import local_check
+
+    ok, detail = local_check.verdict(channel_id, status)
+    return {"ok": ok, "status": status, "detail": detail, "test": None,
+            "channel": await asyncio.to_thread(_row, channel_id)}
+
+
+async def _deactivate(orch: Any, manager: Any, channel_id: str) -> dict:
+    """H151 — the choice is stored first: a hub that stops in between starts without the channel."""
+    from agents.core.channels import setup_check
+
+    await asyncio.to_thread(cc.set_switch, channel_id, False)
+    setup_check.silence_plugin(orch, channel_id)
+    status = (await manager.deactivate(channel_id))["status"]
+    if status == "stopped":
+        setup_check.after_stop(orch, channel_id)
+    await _audit(f"channels: {channel_id} turned off: {status}", "channel_deactivated")
+    return await _said(channel_id, status)
+
+
+async def _open(manager: Any, channel_id: str, build: Any) -> dict:
+    """H118 — turn on a channel that has no token, with the settings in effect. An open browser
+    window is not disconnected for it; the voice channel is opened again."""
+    from agents.core import safe_mode
+
+    if safe_mode.enabled():
+        return await _said(channel_id, "safe_mode")
+    started_with = await asyncio.to_thread(cc.in_effect, channel_id)
+    await asyncio.to_thread(cc.set_switch, channel_id, True)
+    status = (await manager.open(channel_id, build=build, anew=channel_id == "voice"))["status"]
+    if status == "resumed":
+        await asyncio.to_thread(cc.mark_applied, channel_id, started_with)
+    await _audit(f"channels: {channel_id} activated: {status}", "channel_activated")
+    return await _said(channel_id, status)
 
 
 async def _activate(orch: Any, manager: Any, channel_id: str, build: Any, refresh: Any) -> dict:
@@ -299,6 +382,10 @@ async def _activate(orch: Any, manager: Any, channel_id: str, build: Any, refres
         if not tested["ok"]:
             return {"ok": False, "status": "test_failed", "detail": tested["detail"], "test": tested,
                     "channel": await asyncio.to_thread(_row, channel_id)}
+    from agents.core import safe_mode
+
+    if not safe_mode.enabled():         # refused there: the switch stays as it is too
+        await asyncio.to_thread(cc.set_switch, channel_id, True)
     outcome = await manager.activate(channel_id, token, build=build, refresh=refresh)
     status = outcome["status"]
     if status in ("resumed", "no_credential"):

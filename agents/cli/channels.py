@@ -3,7 +3,8 @@
 ``setup telegram`` is guided: it takes the bot token (typed without echo, or piped), an optional
 proxy and the owner's Telegram id, asks Telegram who the bot is, and only then stores anything;
 last it starts the bot in the running hub and says how the connection stands. ``status``, ``test``
-and ``activate`` are its steps on their own. ``trial`` sends a few labelled messages and two files to
+and ``activate`` are its steps on their own, and take the browser and voice channels too (H118);
+``deactivate`` turns a channel off, now and for later starts (H151). ``trial`` sends a few labelled messages and two files to
 the owner and says what Telegram confirmed (H018, H070). Everything goes through the hub's own admin routes
 (``agents/core/routers/channel_config.py``), the ones the HUD's Channels panel uses. A token or a
 proxy address is never an argument of the command and is never printed.
@@ -39,7 +40,7 @@ _STEPS = """Connect Nerva to a Telegram bot of your own.
 
 
 def register(verbs: Any) -> None:
-    channels = verbs.add_parser("channels", help="connect the Telegram bot: guided setup, test, start (admin)")
+    channels = verbs.add_parser("channels", help="the Telegram bot, the browser and voice: guided setup, test, on, off (admin)")
     actions = channels.add_subparsers(dest="action", required=True, metavar="action")
     status = actions.add_parser("status", help="each channel: its settings, where they come from, its connection")
     status.add_argument("--json", action="store_true")
@@ -58,12 +59,12 @@ def register(verbs: Any) -> None:
     setup.add_argument("--owner-id", metavar="ID",
                        help="your numeric Telegram user id: the bot answers you, and nobody else, at once")
     setup.add_argument("--json", action="store_true")
-    for name, text in (("test", "ask Telegram who the bot is, with the stored settings; changes nothing"),
-                       ("activate", "start the bot, or reopen it, with the stored settings and without a restart")):
+    for name, text in (("test", "ask Telegram who the bot is, or check the browser or voice channel; changes nothing"),
+                       ("activate", "turn a channel on, or reopen it, with the stored settings and without a restart"),
+                       ("deactivate", "turn a channel off: it stops now and stays off after a restart; its settings stay")):
         step = actions.add_parser(name, help=text)
-        step.add_argument("channel", choices=("telegram",))
+        step.add_argument("channel", choices=("telegram", "web", "voice"))
         step.add_argument("--json", action="store_true")
-
 
     trial = actions.add_parser(
         "trial", help="send labelled test messages and two files to yourself, and say what Telegram confirmed",
@@ -97,7 +98,7 @@ _SOURCES = {"env": "set in .env", "hub": "stored in the hub", "managed": "set by
 def _connection(row: dict) -> str:
     health = row.get("health") if isinstance(row.get("health"), dict) else {}
     if not row.get("running"):
-        return "not connected"
+        return "turned off" if row.get("switch") is False else "not connected"
     state = str(health.get("state") or "unknown")
     return state + (f" ({health['error']})" if health.get("error") else "")
 
@@ -156,8 +157,8 @@ def _finish(ns: argparse.Namespace, ctx: Any, reply: dict, extra: dict | None = 
     return EXIT_OK if ok else EXIT_FAILED
 
 
-def _activate(ctx: Any, channel: str) -> dict:
-    reply = ctx.client().post(f"{BASE}/{channel}/activate", timeout=ACTIVATE_SECONDS)
+def _activate(ctx: Any, channel: str, verb: str = "activate") -> dict:
+    reply = ctx.client().post(f"{BASE}/{channel}/{verb}", timeout=ACTIVATE_SECONDS)
     return reply if isinstance(reply, dict) else {}
 
 
@@ -342,4 +343,4 @@ def cmd_channels(ns: argparse.Namespace, ctx: Any) -> int:
         return _trial(ns, ctx)
     if ns.action == "test":
         return _finish(ns, ctx, _test(ctx, ns.channel))
-    return _finish(ns, ctx, _activate(ctx, ns.channel))
+    return _finish(ns, ctx, _activate(ctx, ns.channel, ns.action))
