@@ -378,7 +378,7 @@ describe('the first yes (GAP-0) — one harmless action, both answers, then the 
     hub(DONE, { first: { ...DONE, run: { ...DONE.run, status: 'failed', text: 'made-up failure' }, audit: null } });
     const one = render(<CommandCenterPanel />);
     expect(await screen.findByText(/Morning brief did not run \(failed\)/)).toBeTruthy();
-    expect(screen.getByText('The audit log has no entry for this yes.')).toBeTruthy();
+    expect(screen.getByText('The audit log has no entry of a yes to this job.')).toBeTruthy();
     one.unmount();
     hub(DONE, { first: { ...DONE, audit: { ...DONE.audit, verified: false, reason: 'chain_broken:2' } } });
     render(<CommandCenterPanel />);

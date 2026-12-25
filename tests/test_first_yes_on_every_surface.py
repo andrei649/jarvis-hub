@@ -156,6 +156,25 @@ def test_a_yes_that_cannot_be_written_down_still_stands_and_the_window_says_so(o
     assert said.json()["audit"] is None and said.json()["activation"]["activated"] is False
 
 
+@pytest.mark.asyncio
+async def test_a_blueprint_the_person_fills_in_alone_in_chat_is_no_yes_to_an_offer(owner):
+    await _say(owner.orch, "/blueprint morning_brief")
+    own = await _say(owner.orch, "/blueprint done")
+    said = await _say(owner.orch, re.search(r"/suggestions accept \S+", own)[0])
+    assert said.startswith("Scheduled ") and len(owner.orch.jobs.store.list()) == 1
+    assert _activated(owner) is None and _lines(owner) == []
+
+
+def test_the_window_finds_the_audit_line_of_the_same_brief_accepted_as_a_proposal(owner):
+    made = owner.orch.jobs.propose("morning_brief", {}, agent="jarvis")
+    owner.client.post(f"/api/jobs/proposals/{made['id']}", json={"decision": "accept"}, headers=ADMIN)
+    [line] = _lines(owner)
+    seen = _offer(owner)
+    assert seen["state"] == "accepted" and seen["activation"]["activated"] is True
+    assert (seen["audit"]["seq"], seen["audit"]["action"]) == (line["seq"], "job.proposal.accepted")
+    assert seen["audit"]["verified"] is True
+
+
 def test_a_job_the_person_scheduled_alone_is_shown_without_a_yes(owner):
     owner.client.post("/api/jobs", json={"blueprint": "morning_brief"}, headers=ADMIN)
     seen = _offer(owner)

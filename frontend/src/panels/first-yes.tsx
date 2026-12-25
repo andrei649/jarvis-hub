@@ -60,7 +60,7 @@ function Outcome({ view, onLeave }: { view: FirstYesView; onLeave?: () => void }
     <div>{audit
       ? <>Audit log entry #{audit.seq} · <code>{audit.action}</code> · {audit.verified ? 'signature checked'
         : <span style={{ color: 'var(--red)' }}>the check failed{audit.reason ? ` (${audit.reason})` : ''}</span>}</>
-      : 'The audit log has no entry for this yes.'}</div>
+      : 'The audit log has no entry of a yes to this job.'}</div>
     {activation?.activated && typeof activation.seconds === 'number' && <div>
       The first action you accepted came {waited(activation.seconds)} after {activation.inferred_start ? "Nerva's first start" : 'installation'}.</div>}
     {job && !job.paused_reason && <div>It runs again {job.schedule_text} ({job.timezone}).{' '}

@@ -19,7 +19,8 @@ from .jobs_suggestions import SuggestionConflict
 logger = logging.getLogger("jarvis.autonomy.first_yes")
 
 KEY = "morning_brief"
-ACCEPTED = "job.suggestion.accepted"
+#: The yes that made the job: to this offer, or to the same brief when an agent proposed it.
+ACCEPTED = ("job.suggestion.accepted", "job.proposal.accepted")
 #: The result is kept with the run and sent nowhere.
 OPTIONS = {"deliver": []}
 
@@ -53,7 +54,7 @@ def first_action(orch: Any, path: str, *, started: bool) -> dict:
         suggestions = _runner(orch).store.suggestions
         state = suggestions.row(KEY)["state"]
         if state != "pending":
-            return row | {"state": state, "reason": "you said yes" if state == "accepted" else "you said no"}
+            return row | {"state": state, "reason": "it was accepted or set up before" if state == "accepted" else "you said no"}
         reason = _blocked(orch) if suggestions.view(KEY) is not None else "this version offers nothing"
     except Exception:  # noqa: BLE001 - one line of the screen must not take the rest with it
         logger.warning("the first action could not be read", exc_info=True)
@@ -80,10 +81,10 @@ def _entry(orch: Any, job_id: str) -> dict | None:
     log = getattr(orch, "intent_log", None)
     if log is None:
         return None
-    seq = next((entry["seq"] for entry in log.list(limit=1_000_000)
-                if entry["action"] == ACCEPTED and entry["cause"] == f"job:{job_id}"), None)
-    receipt = build_receipt(log, seq)["receipt"] if seq is not None else None
-    return None if receipt is None else {"seq": seq, "action": ACCEPTED, "at": receipt["at"],
+    line = next((entry for entry in log.list(limit=1_000_000)
+                 if entry["action"] in ACCEPTED and entry["cause"] == f"job:{job_id}"), None)
+    receipt = build_receipt(log, line["seq"])["receipt"] if line is not None else None
+    return None if receipt is None else {"seq": line["seq"], "action": line["action"], "at": receipt["at"],
                                          "verified": receipt["verified"], "reason": receipt["reason"]}
 
 

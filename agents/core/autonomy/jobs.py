@@ -2283,6 +2283,8 @@ class JobRunner:
 
     def accept_proposal(self, proposal_id: str, *, origin: dict | None = None):
         """Schedule what was reviewed, once; *origin* is the chat it was accepted in, if any."""
+        from .jobs_proposals import OWNER
+
         if not re.fullmatch(r"[a-f0-9]{32}", proposal_id):
             raise KeyError(proposal_id)
         # A space cannot appear in a caller-supplied HTTP Idempotency-Key.
@@ -2303,7 +2305,8 @@ class JobRunner:
                          action=proposal["action"], blueprint=proposal["blueprint"],
                          options={} if proposal.get("deliver") == "owner" else {"deliver": []},
                          first_run=False, create_key=key, payload_hash=proposal_id, proposal=proposal, origin=origin)
-        self._owner_accepted("job.proposal.accepted", "the owner accepted a proposed job", proposal_id, armed[0])
+        if proposal["agent"] != OWNER:      # a blueprint they filled in themselves in chat is no offer
+            self._owner_accepted("job.proposal.accepted", "the owner accepted a proposed job", proposal_id, armed[0])
         return armed
 
     def _owner_accepted(self, event: str, why: str, reference: str, job: Job | None, **more: Any) -> None:

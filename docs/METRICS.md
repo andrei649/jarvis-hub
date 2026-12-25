@@ -86,8 +86,9 @@ and within 7 days of installation.
   inferred clock.
 - **Stop.** The first yes a person gives in the approval queue, on a card with session or always
   choices, on Telegram, or to a tool-call card; and the first yes to a job that Nerva suggested or
-  proposed, in the first-run window, under Scheduled jobs, in chat or with `nerva jobs`. A job a
-  person sets up without being asked does not count. What a policy, a standing permission or the
+  proposed, or to a change it proposed to one, in the first-run window, under Scheduled jobs, in chat
+  or with `nerva jobs`. A job a person sets up without being asked does not count, also when they
+  fill it in step by step in chat. What a policy, a standing permission or the
   guardian model lets through does not count.
 - **What a new person is offered.** The first-run window proposes one harmless action, the Morning
   brief: a yes schedules it for every day, runs it once at once and shows the result, the entry in
