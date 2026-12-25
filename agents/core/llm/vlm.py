@@ -405,6 +405,8 @@ class VLMBackend(LLMBackend):
         self.max_image_dim = max_image_dim
         #: H520: the last answer is about smaller copies, because the server refused the size.
         self.sent_smaller = False
+        #: Off where the answer is a place on the picture: it is measured on the size first sent.
+        self.may_send_smaller = True
         self._composer_auth = composer_auth
         # Provenance label consumed by proven-local gates (e.g. the H28
         # desktop fallback); a remote base is honestly not local.
@@ -563,7 +565,7 @@ class VLMBackend(LLMBackend):
         async def smaller_request(status, body) -> dict | None:
             """H520: the same question with smaller copies, when the server refused the first
             request for its size. Any other refusal stands, and so does a second one."""
-            if not image_source.is_size_refusal(status, body):
+            if not self.may_send_smaller or not image_source.is_size_refusal(status, body):
                 return None
             smaller = await image_source.shrunk_messages(messages)
             if smaller is None:

@@ -484,6 +484,7 @@ Paste, drop or choose up to eight pictures of at most 4 MiB each in the desktop 
   asked and nothing enters the conversation.
 - If the model's server refuses the question because the pictures are too large, Nerva sends smaller
   copies once and says so with the answer. After any other refusal the pictures are not sent again.
+  Where the answer is a place on the screen (a click, or finding an element), no smaller copy is sent.
 
 A picture the agent opens with `file_read` goes through the same reader, with the limits of that
 tool, and so do a Telegram photo and the **SCREEN REFLEX** and **VLM · DESCRIBE** panels. An

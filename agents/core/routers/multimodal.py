@@ -211,7 +211,9 @@ async def screen_reflex(body: ScreenReflexBody):
         reflex = ScreenReflex.from_backend(backend, model=config.model)
         # H520: a picture that cannot be read is refused by its own reason, not as a failed model.
         shown = (await admit(image)).data if 0 < len(image) <= reflex.max_image_bytes else image
-        return await reflex.observe(shown, body.question, mode=body.mode)
+        backend.may_send_smaller = body.mode != "ground"        # places are measured on the size first sent
+        seen = await reflex.observe(shown, body.question, mode=body.mode)
+        return {**seen, "size_notice": SMALLER_NOTICE} if getattr(backend, "sent_smaller", False) else seen
 
     try:
         result, policy = await _run_interactive_local_vision(config, observe, resolve_config=resolve_vlm_config)

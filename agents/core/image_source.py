@@ -251,9 +251,11 @@ def _handed_on(image, raw: bytes, found: str, moving: bool, limits: Limits) -> S
     kind = image.format if image.format in ("JPEG", "WEBP") else "JPEG" if image.format == "MPO" else "PNG"
     if not (turned or too_wide or _notes(image) or image.format not in ACCEPTED):
         return SourceImage(raw, ACCEPTED[found], image.width, image.height, changed=False, **original)
-    if upright.mode == "F":
-        raise ValueError("measurement data, not a picture")
-    if kind == "PNG" and upright.mode not in ("1", "L", "LA", "P", "RGB", "RGBA", "I;16", "I"):
+    if upright.mode in ("F", "I"):
+        raise ImageRefused("image_unreadable", "this file holds measurements, not a picture: export it as PNG")
+    if upright.mode == "I;16B":
+        upright = upright.convert("I").convert("I;16")      # to RGB, every grey would become white
+    if kind == "PNG" and upright.mode not in ("1", "L", "LA", "P", "RGB", "RGBA", "I;16"):
         upright = upright.convert("RGBA" if upright.mode in ("RGBa", "La", "PA") else "RGB")
         upright.info.pop("icc_profile", None)       # it described the colours before the change
     data, width, height = _written(upright, kind, limits.max_bytes, limits.fit or max(upright.size))
@@ -364,8 +366,12 @@ _SIZE_WORDS = re.compile(
     r"|payload size exceeds|image[ _](?:is[ _])?too[ _](?:large|big)"
     r"|image[^\n]{0,160}?(?:exceed|too large|too big|larger than|maximum (?:allowed )?(?:size|dimension))"
     r"|(?:exceed|too large)[^\n]{0,80}?image (?:size|dimension)")
-#: About how many pictures or tokens there are: a smaller copy changes nothing there.
-_OTHER_WORDS = re.compile(r"token|context length|number of images|too many images|image count|images? per ")
+#: "Exceeds" alone may speak of a count, a quota or a time: it counts beside a measure of size only.
+_PLAIN_WORDS = re.compile(r"too[ _]?(?:large|big)|payload size exceeds")
+_MEASURE = re.compile(r"size|dimension|resolution|pixel|width|height|bytes|\d ?(?:[kmg]i?b|px)\b")
+#: How many pictures or tokens there are, a quota, or a picture too small: a smaller copy changes nothing.
+_OTHER_WORDS = re.compile(r"token|context length|number of images|too many images|image count|images? per "
+                          r"|quota|rate limit|too small|must be (?:at least|larger|greater|bigger)")
 
 
 def is_size_refusal(status: int | None, text: str = "") -> bool:
@@ -376,7 +382,8 @@ def is_size_refusal(status: int | None, text: str = "") -> bool:
     if status not in (400, 422):
         return False
     words = str(text or "")[:4096].lower()
-    return bool(_SIZE_WORDS.search(words)) and not _OTHER_WORDS.search(words)
+    return bool(_SIZE_WORDS.search(words) and (_PLAIN_WORDS.search(words) or _MEASURE.search(words))
+                and not _OTHER_WORDS.search(words))
 
 
 def _shrink(raw: bytes) -> SourceImage | None:

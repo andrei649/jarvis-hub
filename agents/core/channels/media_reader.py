@@ -345,9 +345,12 @@ class InboundImageReader:
             with unattended_media_request_scope(config, backend, resolve_config=self._current_config,
                                                 frozen=frozen):
                 try:
-                    return await backend.generate_vision_checked(
+                    said = await backend.generate_vision_checked(
                         config.model, prompt, images=images, system=system
                     )
+                    if getattr(backend, "sent_smaller", False) and isinstance(said, str) and said.strip():
+                        return f"(Read from a smaller copy; small text may be wrong.) {said}"      # H520
+                    return said
                 finally:
                     closed = True
                     await backend.aclose()

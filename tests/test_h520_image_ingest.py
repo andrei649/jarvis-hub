@@ -21,6 +21,7 @@ from agents.core.agent_runtime import AgentToolRuntime
 from agents.core.channels import media_reader
 from agents.core.llm import vlm
 from agents.core.llm.egress import llm_async_client
+from agents.core.screen_locator import LocalVLMLocator
 from tests.test_h277_selected_composer import _bind_native_store
 from tests.test_h277_selected_ollama import _review, selected  # noqa: F401
 from tests.test_h277_vision_auto_consumer import route  # noqa: F401
@@ -189,6 +190,7 @@ def test_a_size_refusal_is_answered_once_with_a_smaller_copy_and_kept_once(conve
     (400, {"error": {"message": "invalid model"}}),
     (400, {"error": {"message": "image: prompt is too long: 250000 tokens exceed the maximum"}}),
     (400, {"error": {"message": "the number of images exceeds the limit of 5"}}),
+    (400, {"error": {"message": "image input: your current quota is exceeded"}}),
     (401, TOO_LARGE), (429, TOO_LARGE), (500, TOO_LARGE)])
 def test_no_other_refusal_is_sent_a_second_time(conversation, status, body):
     conversation.replies = [(status, body), (200, _answer("never"))]
@@ -320,6 +322,45 @@ def test_what_is_no_image_source_is_refused_before_the_model(describe, monkeypat
     assert describe.requests == []
 
 
+# ── the screen: an answer may come from a smaller copy, a place on it may not ─
+
+def _screen_model(monkeypatch, says):
+    """A model server that refuses the first picture for its size; ``says(width, height)`` answers the next."""
+    seen = []
+
+    def respond(request):
+        address = json.loads(request.content)["messages"][-1]["content"][1]["image_url"]["url"]
+        seen.append(_opened(base64.b64decode(address.partition(",")[2])).size)
+        if len(seen) == 1:
+            return httpx.Response(413, json={})
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {
+            "role": "assistant", "content": says(*seen[-1])}}]})
+
+    monkeypatch.setattr(vlm, "llm_async_client", lambda provider, **kwargs:
+                        llm_async_client(provider, transport=httpx.MockTransport(respond), **kwargs))
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_no_click_is_aimed_by_a_copy_of_another_size_than_the_one_it_is_measured_on(monkeypatch):
+    seen = _screen_model(monkeypatch, lambda width, height: f"Save at ({width // 2},{height // 2})")
+    config = vlm.VLMConfig(backend="lmstudio", base_url="http://127.0.0.1:1234/v1", model="m", api_key="",
+                           is_local=True, preset="", convention="absolute_resized")
+    found = await LocalVLMLocator(config)(query="Save", screenshot=_saved(_picture(2048, 1024), "PNG"))
+    assert (found["ok"], found.get("reason")) == (False, "vlm_no_answer"), found
+    assert seen == [(1024, 512)]
+
+
+@pytest.mark.parametrize("mode,requests", [("answer", 2), ("ground", 1)])
+def test_the_screen_question_says_that_a_smaller_copy_was_read_and_never_takes_a_place_from_one(
+        describe, monkeypatch, mode, requests):
+    seen = _screen_model(monkeypatch, lambda width, height: "Save at (5,6)")
+    answered = describe.client.post("/api/screen/reflex", json={
+        "image_base64": base64.b64encode(_saved(_picture(900, 600), "PNG")).decode(), "mode": mode}).json()
+    assert len(seen) == requests
+    assert ("smaller copies" in answered.get("size_notice", "")) is (mode == "answer") is answered["ok"], answered
+
+
 # ── a tool's picture in the agent's loop ─────────────────────────────────────
 
 async def _tool_turn(tmp_path, name, data, *replies):
@@ -392,6 +433,15 @@ async def test_a_photo_that_cannot_be_read_says_so_and_asks_no_model(describe, m
 
 
 @pytest.mark.asyncio
+async def test_what_a_photo_shows_says_when_only_a_smaller_copy_was_read(describe, monkeypatch):
+    monkeypatch.setattr("agents.core.llm.data_handling.authorize_role_target", lambda *_a, **_k: None)
+    seen = _screen_model(monkeypatch, lambda width, height: "A red corner.")
+    said = await media_reader.InboundImageReader.from_env()(_saved(_picture(900, 600), "PNG"))
+    assert said.ok and len(seen) == 2
+    assert "A red corner." in said.text and "smaller copy" in said.text
+
+
+@pytest.mark.asyncio
 async def test_many_pictures_at_once_are_decoded_two_at_a_time_beside_the_event_loop(monkeypatch):
     real, lock, running, seen = image_source.normalize, threading.Lock(), set(), []
 
@@ -423,6 +473,12 @@ async def test_many_pictures_at_once_are_decoded_two_at_a_time_beside_the_event_
     (400, "At least one of the image dimensions exceed max allowed size: 8000 pixels", True),
     (400, "Request payload size exceeds the limit: 20971520 bytes.", True),
     (400, '{"code": "image_too_large"}', True), (400, "image is too small", False),
+    (400, "Invalid image: file size (24MB) exceeds the limit", True),
+    (400, "You provided 8 images, which exceeds the maximum of 5", False),
+    (400, "The image length and width are refused: height:5 or width:5 must be larger than 10", False),
+    (400, "Invalid image. You exceeded your current quota", False),
+    (400, "image storage quota of 100 MB exceeded", False),
+    (400, "image URL download exceeded the 10 second limit", False),
     (400, "context length exceeded: 9000 tokens", False), (404, "image exceeds 5 MB maximum", False),
     (200, "image exceeds 5 MB maximum", False)])
 def test_which_answers_are_a_size_refusal(status, text, refused):
@@ -445,6 +501,19 @@ def test_what_a_camera_wrote_beside_the_picture_is_removed_and_nothing_else_chan
 def test_camera_notes_that_cannot_be_read_do_not_stop_the_picture():
     taken = image_source.normalize(_saved(_picture(), "JPEG", exif=b"Exif\x00\x00broken notes"))
     assert taken.changed and b"broken notes" not in taken.data and (taken.width, taken.height) == (60, 40)
+
+
+@pytest.mark.parametrize("order", ["<u2", ">u2"])
+def test_a_scan_of_sixteen_bits_keeps_its_greys_in_either_byte_order(order):
+    pixels = b"".join(value.to_bytes(2, "little" if order[0] == "<" else "big") for value in (10_000, 30_000))
+    raw = _saved(Image.frombytes("I;16" if order[0] == "<" else "I;16B", (2, 1), pixels), "TIFF")
+    shown = _opened(image_source.normalize(raw).data)
+    assert [shown.getpixel((x, 0)) for x in (0, 1)] == [10_000, 30_000]
+
+
+def test_measurements_are_refused_as_what_they_are_and_not_as_damaged():
+    with pytest.raises(image_source.ImageRefused, match="measurements"):
+        image_source.normalize(_saved(Image.new("F", (4, 4)), "TIFF"))
 
 
 def test_a_photo_too_heavy_after_turning_is_made_to_fit():
