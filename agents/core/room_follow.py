@@ -44,9 +44,11 @@ _PARTED = frozenset({"log_divergence", "sequence_gap"})
 
 async def take_page(orch: Any, store: Any, room_id: str, page: dict) -> dict:
     """Take a page into this hub's copy. The room's approval floor travels with it (H484): it may raise this
-    hub's, never lower it, and a page whose floor cannot be kept here is not taken."""
+    hub's, never lower it, and a page whose floor cannot be kept here is not taken. A page this hub refuses
+    leaves the floor alone, so the page is checked first: only one overtaken between the two steps can still raise it."""
     meta = page.get("room_meta") if isinstance(page.get("room_meta"), dict) else {}
     if meta.get("approval_mode") is not None:
+        await asyncio.to_thread(store.check_page, room_id, page)
         floor = approval_mode.read_mode(meta["approval_mode"], where="a replicated room's approval_mode")
         try:
             await asyncio.to_thread(approval_mode.set_room_mode, orch, room_id, floor,

@@ -50,6 +50,8 @@ apart as above.
 | `copy_behind` | another hub took this room over and this copy lacks what was said there. Let it catch up first, or take it with what is here |
 | `copy_only` | you allowed a copy and no more. Invite the hub again, or take it anyway if the first hub is gone for good |
 | `stale_epoch` | the room changed hands since you looked. Look again |
+| `epoch_regression`, `room_is_owner` | the page you pasted has an older number than this hub knows, or this hub holds the room and the number is no newer. It changes nothing |
+| `both_hold_it` | the page names another holder with the same number. Promote the room once more on the hub that should go on |
 | the other hub took this membership back | invite it again |
 
 ## A chat that the other hub answers

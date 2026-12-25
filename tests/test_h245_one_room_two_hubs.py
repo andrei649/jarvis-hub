@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -17,7 +18,7 @@ from agents.core import room_follow
 from agents.core.autonomy import mode as approval_mode
 from agents.core.room_follow import RoomFollow
 from agents.core.room_peers import RoomPeerError
-from agents.core.rooms import RoomAuthorityError, RoomStore
+from agents.core.rooms import RoomAuthorityError, RoomStore, _compute_event_digest
 from agents.core.routers import rooms as rooms_router
 from tests.test_h658_remote_members import (
     HUB_M,
@@ -363,3 +364,161 @@ async def test_a_copy_is_taken_over_only_when_it_may_be_and_is_not_behind_or_at_
     assert (await desk.web.post(f"{path}/promote", json={"confirm": True, "expected_epoch": 1, "force": True})).json()["error"] == "stale_epoch"
     taken = await desk.web.post(f"{path}/promote", json={"confirm": True, "expected_epoch": 2, "force": True})
     assert taken.json()["authority_epoch"] == 3 and told == [1]
+
+
+# ── a page that proves no newer claim ───────────────────────────────────────────────────
+
+
+@pytest.fixture
+def floor_set(monkeypatch):
+    """The approval floors a page got as far as storing."""
+    kept = []
+    monkeypatch.setattr(approval_mode, "set_room_mode", lambda _orch, _room, mode, **_kw: kept.append(mode))
+    return kept
+
+
+def both_promoted(desk) -> tuple[RoomStore, dict, dict]:
+    """The desk holds its room at epoch 2 and so does a hub that copied it before: ``(that hub, its whole
+    page now, the page the desk itself gave out at epoch 1)``."""
+    desk.store.add_message(desk.room, "user", "one")
+    old = desk.store.export_log_page(desk.room)
+    other = RoomStore(None, host_id="laptop", signing_secret="")
+    other.replicate(desk.room, old)
+    for store in (desk.store, other):
+        store.promote(desk.room, confirm=True)
+    return other, other.export_log_page(desk.room), old
+
+
+async def send(desk, body):
+    """As the console and the terminal do it. ``json`` of the client refuses numbers a hostile page may hold."""
+    return await desk.web.post(f"/api/rooms/{desk.room}/replicate", content=json.dumps(body),
+                               headers={"content-type": "application/json"})
+
+
+def signed(room: str, entry: dict, **changed) -> dict:
+    """The entry with something changed, and a digest that fits."""
+    new = {**entry, **changed}
+    return {**new, "digest": _compute_event_digest(room, new)}
+
+
+async def test_a_page_with_no_newer_epoch_leaves_the_room_with_the_hub_that_holds_it(desk, floor_set):
+    other, theirs, old = both_promoted(desk)
+    before, on_disk = desk.store.replica_state(desk.room), desk.store.path.read_bytes()
+    meta = {**theirs["room_meta"], "name": "Theirs", "approval_mode": "ask"}
+    none_new = {**other.export_log_page(desk.room, after_seq=theirs["last_seq"]), "room_meta": meta}
+    assert none_new["entries"] == [] and none_new["authority_epoch"] == 2
+    unstamped = {key: value for key, value in none_new.items() if key != "authority_epoch"}
+    cases = [
+        ({}, 400, "invalid_page"), ({"page": {}}, 400, "invalid_page"), ({"page": unstamped}, 400, "invalid_page"),
+        ({"page": {**unstamped, "entries": theirs["entries"]}}, 400, "invalid_page"),
+        ({"page": none_new}, 409, "room_is_owner"), (none_new, 409, "room_is_owner"),
+        ({"page": theirs}, 409, "room_is_owner"),
+        ({"page": {**none_new, "entries": None}}, 409, "room_is_owner"),
+        ({"page": {**old, "room_meta": meta}}, 409, "epoch_regression"),
+        ({"page": {**old, "room_meta": meta, "entries": []}}, 409, "epoch_regression"),
+        *(({"page": {**none_new, "authority_epoch": wrong}}, 400, "invalid_page")
+          for wrong in (0, -1, None, "", "abc", "9", 9.0, 1e999, True, [9], {"epoch": 9})),
+    ]
+    for body, status, reason in cases:
+        answer = await send(desk, body)
+        assert (answer.status_code, answer.json()["error"]) == (status, reason), body
+        assert desk.store.replica_state(desk.room) == before and desk.store.path.read_bytes() == on_disk, body
+    assert floor_set == []
+    after_restart = RoomStore(desk.store.path, host_id="home", signing_secret="")
+    assert after_restart.add_message(desk.room, "user", "still mine")["epoch"] == 2
+
+    desk.store.promote(desk.room, confirm=True)                                # now the same page is of an old epoch
+    assert (await send(desk, {"page": none_new})).json()["error"] == "epoch_regression"
+
+
+async def test_a_page_that_is_not_one_is_refused_whole_and_makes_no_copy(desk, floor_set):
+    desk.store.add_message(desk.room, "user", "one")
+    good = desk.store.export_log_page(desk.room)
+    good["room_meta"]["approval_mode"] = "ask"
+    desk.store.delete(desk.room)
+    (entry,) = good["entries"]
+
+    wrong = [
+        {**good, "authority_epoch": 0}, {**good, "authority_host": ""}, {**good, "authority_host": None},
+        {**good, "authority_host": ["laptop"]}, {**good, "entries": {}}, {**good, "entries": ["one"]},
+        {**good, "entries": [{**entry, "seq": 1e999}]}, {**good, "entries": [{**entry, "epoch": None}]},
+        {**good, "entries": [{**entry, "ts": "abc"}]}, {**good, "entries": [{**entry, "ts": [1]}]},
+        {**good, "entries": [{**entry, "ts": 10**400}]},
+        {**good, "entries": [{**entry, "text": "\ud800"}]},
+        {**good, "entries": [signed(desk.room, entry, epoch=7)]},                                   # newer than the claim it is under
+        *({**good, "room_meta": {**good["room_meta"], **meta}} for meta in (
+            {"created_at": "abc"}, {"created_at": 10**400}, {"created_at": float("nan")}, {"agents": 5}, {"agents": "jarvis"}, {"agents": [5]},
+            {"name": {"a": 1}}, {"name": "\ud800"}, {"description": 5}, {"default_agent": 5})),
+    ]
+    for page in wrong:
+        answer = await send(desk, {"page": page})
+        assert (answer.status_code, answer.json()["error"]) == (400, "invalid_page"), page
+        assert desk.store.get(desk.room) is None, page
+    assert floor_set == []
+    assert (await send(desk, {"page": good})).json()["applied"] == 1 and floor_set == ["ask"]
+
+
+async def test_a_copy_keeps_its_holder_and_its_name_until_a_newer_claim(hubs):
+    room, link = await join(hubs)
+    hubs.home.store.add_message(room, "user", "one")
+    await hubs.laptop.follow.follow(link, True)
+    hubs.laptop.store.promote(room, confirm=True)
+    await hubs.laptop.follow.sync(link)
+    before, name = hubs.home.store.replica_state(room), hubs.home.store.get(room)["name"]
+    assert (before["authority_role"], before["authority_epoch"], before["authority_host"]) == ("replica", 2, "laptop")
+    page = room_follow.page_of(hubs.laptop.orch, hubs.laptop.store, room, before["last_seq"])
+    page["room_meta"] |= {"name": "HIJACK", "approval_mode": "ask"}
+    unstamped = {key: value for key, value in page.items() if key != "authority_epoch"}
+    for wrong, reason in [
+            ({"room_meta": {"name": "HIJACK"}, "authority_host": "old"}, "invalid_page"), (unstamped, "invalid_page"),
+            ({**page, "authority_epoch": 0}, "invalid_page"), ({**page, "authority_epoch": "abc"}, "invalid_page"),
+            ({**page, "authority_epoch": 1}, "epoch_regression"), ({**page, "authority_host": ""}, "invalid_page"),
+            ({**page, "authority_host": "old"}, "both_hold_it")]:
+        assert (await hubs.laptop.svc.ask(link, "room_push", {"page": wrong}))["reason"] == reason, wrong
+        assert hubs.home.store.replica_state(room) == before and hubs.home.store.get(room)["name"] == name, wrong
+        assert hubs.floors["home"] == {}, wrong
+    # The holder itself may rename the room and make its floor stricter, at the same epoch and with nothing new said.
+    assert (await hubs.laptop.svc.ask(link, "room_push", {"page": page}))["ok"] is True
+    assert hubs.home.store.get(room)["name"] == "HIJACK" and hubs.floors["home"] == {room: "ask"}
+
+
+async def test_a_room_taken_over_while_a_page_is_on_its_way_in_stays_with_this_hub(desk, monkeypatch):
+    """The owner promotes the copy after the page was looked at and before it is taken."""
+    desk.store.add_message(desk.room, "user", "one")
+    page = desk.store.export_log_page(desk.room) | {"authority_host": "laptop"}
+    desk.store.delete(desk.room)
+    assert (await send(desk, {"page": page})).status_code == 200
+    monkeypatch.setattr(approval_mode, "set_room_mode", lambda *_a, **_kw: desk.store.promote(desk.room, confirm=True))
+    late = await send(desk, {"page": {**page, "entries": [], "room_meta": {**page["room_meta"], "approval_mode": "ask"}}})
+    assert (late.status_code, late.json()["error"]) == (409, "epoch_regression")
+    assert desk.store.replica_state(desk.room)["authority_role"] == "owner"
+
+
+async def test_a_page_the_log_refuses_leaves_the_approval_floor_as_it_was(desk, floor_set):
+    desk.store.add_message(desk.room, "user", "one")
+    first = desk.store.export_log_page(desk.room)
+    desk.store.delete(desk.room)
+    assert (await send(desk, {"page": first})).status_code == 200
+    stricter = {**first["room_meta"], "approval_mode": "ask"}
+    (entry,) = first["entries"]
+    for entries, reason in (([{**entry, "text": "forged"}], "log_divergence"), ([signed(desk.room, entry, seq=9)], "sequence_gap")):
+        refused = await send(desk, {"page": {**first, "room_meta": stricter, "entries": entries}})
+        assert (refused.status_code, refused.json()["error"]) == (409, reason) and floor_set == []
+    assert (await send(desk, {"page": {**first, "room_meta": stricter}})).status_code == 200 and floor_set == ["ask"]
+
+
+async def test_a_claim_with_numbers_that_are_none_is_refused_and_not_an_error_of_the_hub(tmp_path, desk):
+    keyed = RoomStore(tmp_path / "keyed.json", host_id="home", signing_secret="k")
+    desk.orch.rooms = keyed
+    keyed.create("Trip", room_id=desk.room)
+    other = RoomStore(None, host_id="laptop", signing_secret="k")
+    other.replicate(desk.room, keyed.export_log_page(desk.room))
+    proof = other.promote(desk.room, confirm=True)["fencing_proof"]
+    event = proof["lineage_event"]
+    for wrong in ({"prev_epoch": "abc"}, {"prev_epoch": None}, {"ts": "abc"}, {"ts": [1]}, {"epoch": 1e999},
+                  {"lineage_event": {**event, "seq": 1e999}}, {"lineage_event": {**event, "text": "\ud800"}}):
+        answer = await desk.web.post(f"/api/rooms/{desk.room}/demote", content=json.dumps({"proof": {**proof, **wrong}}),
+                                     headers={"content-type": "application/json"})
+        assert (answer.status_code, answer.json()["error"]) == (400, "invalid_proof"), wrong
+        assert keyed.replica_state(desk.room)["authority_role"] == "owner"
+    assert (await desk.web.post(f"/api/rooms/{desk.room}/demote", json={"proof": proof})).json()["authority_epoch"] == 2
