@@ -520,6 +520,14 @@ job's configuration and its last attempts.
   either, the bot cannot post there, or the destination is not the chat you read.
   `nerva channels trial telegram` checks more: that a message and two test files arrive once
   each, and that a file that may not leave is refused.
+- **The bot went silent** — `nerva status` and the foot of the desktop name a channel that lost its connection,
+  why, and when it tries again. It waits 1, 2, 5, 10, 30 and then 60 seconds; after five failures it leaves
+  Telegram alone for two minutes. `conflict` means that another program reads the same bot, or that
+  a webhook is set for it: stop that program, or make a new token with @BotFather.
+  `nerva channels trial telegram --steps reconnect` cuts the line on purpose and shows how it comes back.
+- **Nerva does not hear its wake word** — `GET /status` gives the microphone's state under the channel `voice`:
+  `not_consented` (allow **host** under `voice.mic_surfaces`), `mic_busy` or `mic_paused` (another surface has the
+  microphone), `not_installed`, or `device` while a lost microphone is opened again.
 - **A message sent from the shell is `not confirmed`** — Telegram or the hub took the message and its answer
   was lost, so it may be in the chat. Look there before you send it again. A script that may run
   twice gives each delivery a name, such as `--key backup-2026-12-24`: within 24 hours the same

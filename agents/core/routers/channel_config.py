@@ -26,7 +26,9 @@ in ``agents/core/channel_config.py``:
   and leave it out of every later start, until it is activated again. Its settings stay stored.
 * ``POST   /api/admin/channels/{channel_id}/trial`` — the delivery check (H018, H070): send a few
   labelled messages and two files to the owner through the running bot, and answer what Telegram
-  confirmed (``channels/live_trial.py``). 409 when it cannot start, with the reason.
+  confirmed (``channels/live_trial.py``). ``steps`` names other parts of it (H083, H092): formatting and
+  a button, the command menu, a cut line, a pause, and a topic of the group ``topic_chat``.
+  409 when it cannot start, with the reason.
 
 ``.env`` wins (409 ``env_managed``); an administrator's pin or managed mode refuses (409
 ``managed``, audited); a name on the shared denylist for persistent environment writes
@@ -276,8 +278,12 @@ async def channel_test(body: TestBody | None = None, channel_id: str = Path(...,
 
 class TrialBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    #: Which steps to run; absent, all of them.
-    steps: list[Literal["addressed-send", "media"]] | None = Field(default=None, min_length=1, max_length=8)
+    #: Which steps to run; absent, the two that send messages and files.
+    steps: list[Literal["addressed-send", "media", "rich", "menu", "reconnect", "pause", "topics"]] | None = Field(
+        default=None, min_length=1, max_length=8)
+    #: For ``topics``: the number of a group with topics, and of one of its topics (1 is General).
+    topic_chat: int | None = Field(default=None, ge=-(2 ** 53), lt=0)
+    topic_id: int | None = Field(default=None, ge=2, lt=2 ** 31)
 
 
 @router.post("/api/admin/channels/{channel_id}/trial", dependencies=WRITE_GUARDS)
@@ -289,9 +295,10 @@ async def channel_trial(body: TrialBody | None = None, channel_id: str = Path(..
     orch = get_orch()
     if orch is None:
         return nocache_json({"error": "not_ready", "detail": "the hub is starting or stopping"}, status_code=503)
-    steps = tuple(body.steps) if body is not None and body.steps else live_trial.STEPS
+    body = body or TrialBody()
+    steps = tuple(body.steps) if body.steps else live_trial.DEFAULT_STEPS
     try:
-        report = await live_trial.run(orch, channel_id, steps)
+        report = await live_trial.run(orch, channel_id, steps, topic_chat=body.topic_chat, topic_id=body.topic_id)
     except live_trial.Refused as exc:
         return nocache_json({"error": exc.code, "detail": str(exc)}, status_code=409)
     await _audit(f"channels: {channel_id} delivery check, {report['mode']}: "

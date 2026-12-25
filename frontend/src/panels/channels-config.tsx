@@ -12,7 +12,9 @@
    own steps from nothing to a channel that answers (H118), and the Telegram card the people who
    may write (H201, channel-senders.tsx).
    "delivery check" (H018, H070) sends labelled messages and two files to the owner through the
-   running bot and says what Telegram confirmed; it asks once more before it sends. */
+   running bot and says what Telegram confirmed; it asks once more before it sends. "connection
+   check" (H083, H092) checks the formatting and the command menu, cuts the bot's line and watches it
+   come back, and pauses and resumes the bot; the owner presses two buttons in the chat. */
 import React, { useState } from 'react';
 import { apiDelete, apiPost, apiPut } from '../api/client';
 import { Card, Tag, inpS, mono, refusalReason, useApi } from '../panel-kit';
@@ -106,12 +108,21 @@ function FieldEditor({ channel, field, onChanged }: { channel: string; field: Fi
 
 const HEALTH: Record<string, string> = { healthy: 'connected', retrying: 'connection fails', fatal: 'stopped by an error',
   stopped: 'stopped', idle: 'connecting', running: 'running' };
+/** H100: what a failed connection means, where its short name does not say it. */
+const CAUSE: Record<string, string> = { conflict: 'another program reads this bot, or a webhook is set for it',
+  unauthorized: 'Telegram does not accept the bot token', network: 'no network', timeout: 'no answer in time',
+  device: 'the microphone cannot be opened', not_consented: 'the microphone of this computer is not allowed',
+  mic_busy: 'the microphone is used elsewhere', mic_paused: 'the microphone is used elsewhere',
+  not_installed: 'a program for the wake word is not installed' };
 
 function State({ row }: { row: ChannelRow }) {
   const state = row.running ? row.health?.state : undefined;
+  // H100: the browser opens its own line, and a microphone is closed on purpose; the channel runs all the same.
+  if (row.id === 'web' && state === 'idle') return <Tag c="var(--green)">running · no window open</Tag>;
+  if (row.id === 'voice' && state === 'stopped' && row.health?.error) return <Tag c="var(--ink-2)">running · {CAUSE[row.health.error] || row.health.error}</Tag>;
   if (!state) return <Tag c={row.running ? 'var(--green)' : 'var(--ink-2)'}>{row.running ? 'running' : row.switch === false ? 'turned off' : 'not running'}</Tag>;
   const colour = state === 'healthy' || state === 'running' ? 'var(--green)' : state === 'retrying' || state === 'fatal' ? 'var(--amber)' : 'var(--ink-2)';
-  return <Tag c={colour}>{HEALTH[state] || state}{row.health?.error ? ` · ${row.health.error}` : ''}</Tag>;
+  return <Tag c={colour}>{HEALTH[state] || state}{row.health?.error ? ` · ${CAUSE[row.health.error] || row.health.error}` : ''}</Tag>;
 }
 
 /** Chosen off, in Settings or by a stop that was not confirmed, and still there. */
@@ -138,6 +149,8 @@ function Switch({ row, onDone }: { row: ChannelRow; onDone: (msg: string) => voi
   );
 }
 
+const LINE_STEPS = ['rich', 'menu', 'reconnect', 'pause'];
+
 function trialWords(report: any): string {
   const steps: any[] = Array.isArray(report?.steps) ? report.steps : [];
   if (!steps.length) return 'The hub gave no result.';
@@ -147,8 +160,8 @@ function trialWords(report: any): string {
 
 function Connect({ channel, running, onDone, onBot }:
   { channel: string; running: boolean; onDone: (msg: string) => void; onBot: (name: string) => void }) {
-  const [busy, setBusy] = useState<'test' | 'start' | 'trial' | null>(null);
-  const [asked, setAsked] = useState(false);
+  const [busy, setBusy] = useState<'test' | 'start' | 'trial' | 'line' | null>(null);
+  const [asked, setAsked] = useState<'trial' | 'line' | null>(null);
   const run = (step: 'test' | 'start', ask: Promise<any>) => {
     setBusy(step);
     ask.then((reply) => {
@@ -159,11 +172,12 @@ function Connect({ channel, running, onDone, onBot }:
     }).catch((e: any) => onDone(`${step === 'test' ? 'Not tested' : 'Not connected'} · ${why(e)}`))
       .finally(() => setBusy(null));
   };
-  const trial = () => {
-    if (!asked) { setAsked(true); return; }
-    setAsked(false);
-    setBusy('trial');
-    apiPost(`/api/admin/channels/${channel}/trial`, {}, { admin: true, timeoutMs: 300_000 })
+  const trial = (which: 'trial' | 'line') => {
+    if (asked !== which) { setAsked(which); return; }
+    setAsked(null);
+    setBusy(which);
+    apiPost(`/api/admin/channels/${channel}/trial`, which === 'line' ? { steps: LINE_STEPS } : {},
+      { admin: true, timeoutMs: which === 'line' ? 1_200_000 : 300_000 })
       .then((report: any) => onDone(trialWords(report)))
       .catch((e: any) => onDone(`Delivery not checked · ${why(e)}`))
       .finally(() => setBusy(null));
@@ -176,8 +190,11 @@ function Connect({ channel, running, onDone, onBot }:
       <button className="tool-btn" disabled={busy !== null}
         onClick={() => run('start', apiPost(`/api/admin/channels/${channel}/activate`, {}, { admin: true, timeoutMs: 120_000 }))}>
         {busy === 'start' ? 'connecting…' : 'connect now'}</button>
-      {running && channel === 'telegram' && <button className="tool-btn" disabled={busy !== null} onClick={trial}>
-        {busy === 'trial' ? 'checking…' : asked ? 'send 5 messages and 2 files now' : 'delivery check'}</button>}
+      {running && channel === 'telegram' && <button className="tool-btn" disabled={busy !== null} onClick={() => trial('trial')}>
+        {busy === 'trial' ? 'checking…' : asked === 'trial' ? 'send 5 messages and 2 files now' : 'delivery check'}</button>}
+      {running && channel === 'telegram' && <button className="tool-btn" disabled={busy !== null} onClick={() => trial('line')}>
+        {busy === 'line' ? 'open the chat and press the buttons the bot sends…'
+          : asked === 'line' ? 'cut the bot off for half a minute now' : 'connection check'}</button>}
     </div>
   );
 }

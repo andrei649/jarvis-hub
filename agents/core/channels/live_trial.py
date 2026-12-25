@@ -1,4 +1,5 @@
-"""live_trial.py — prove on the running bot what the tests prove with a stand-in for Telegram (H018, H070).
+"""live_trial.py — prove on the running bot what the tests prove with a stand-in for Telegram
+(H018, H070, H083, H092).
 
 ``nerva channels trial telegram`` (and *delivery check* in the Channels panel) sends a few labelled
 messages to the owner through the hub's own paths and judges each step by what went over the wire:
@@ -13,6 +14,10 @@ the requests this hub made to the Bot API and what Telegram answered (``telegram
     passes when each file left once and Telegram confirmed it, when the same turn that names them
     again, or that is handled a second time, uploads nothing, and when a file outside the approved
     folders and a path with ``..`` upload nothing.
+
+``rich``, ``menu``, ``reconnect``, ``pause`` and ``topics`` are in :mod:`.live_trial_steps`. They run only
+when they are asked for: ``reconnect`` and ``pause`` cut the bot's line for a while, and four of them wait
+for the owner. ``complete`` is true when all seven passed in one run, live.
 
 The report holds the bot's name, counts, digests, message numbers and the end of the chat's number:
 no text, path, whole chat number or bot token. ``mode`` is ``live`` only when every answer came over TLS from a
@@ -33,18 +38,26 @@ import struct
 import tempfile
 import time
 import zlib
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from ..kernel import kernel_enabled
 from ..paths import data_path
-from . import outbound, turn_answers
+from . import live_trial_steps, outbound, turn_answers
+from .line import Watch
+from .live_check import Check, HubStops, Trial
+from .live_check import confirmed as _confirmed
+from .live_check import owner as _owner
+from .live_check import unsure as _unsure
 from .telegram import WireCall, wire_log
 
 logger = logging.getLogger("jarvis.channels.live_trial")
 
-STEPS = ("addressed-send", "media")
+#: What runs when no step is named: a few messages and files, and nothing for the owner to do.
+DEFAULT_STEPS = ("addressed-send", "media")
+STEPS = (*DEFAULT_STEPS, "rich", "menu", "reconnect", "pause", "topics")
 CHANNELS = ("telegram",)
 PASSED, FAILED, SKIPPED = "passed", "failed", "skipped"
 #: One at a time: two trials at once would only tell the owner everything twice.
@@ -57,25 +70,6 @@ class Refused(RuntimeError):
     def __init__(self, code: str, detail: str) -> None:
         super().__init__(detail)
         self.code = code
-
-
-@dataclass(frozen=True)
-class Check:
-    """One thing a step claims, whether it held, and the facts it was judged by."""
-
-    ok: bool
-    says: str
-    facts: dict[str, Any]
-
-
-def _confirmed(calls: list[WireCall]) -> list[WireCall]:
-    return [call for call in calls if call.message_id]
-
-
-def _unsure(calls: list[WireCall]) -> list[WireCall]:
-    """Requests that may have arrived although nobody confirmed them."""
-    return [call for call in calls if not call.message_id and not call.never_left
-            and (call.status is None or call.status < 400 or call.status >= 500)]
 
 
 async def _addressed(orch: Any, run: str, log: list[WireCall]) -> list[Check]:
@@ -156,16 +150,6 @@ def _remove_files(files: _Files) -> None:
     shutil.rmtree(files.outside, ignore_errors=True)
 
 
-def _owner(orch: Any) -> Any:
-    """The owner as the speaker of their own private chat, or the sentence that says why not."""
-    chat = outbound._owner_chat_id(orch)
-    if not chat.isdigit():
-        return ("Files go only to the owner's private chat, and autonomy.owner_chat_id does not name one."
-                if chat else f"No owner chat is configured ({outbound.OWNER_CHAT_SETTING}).")
-    principal = orch._channel_principal("telegram", chat, int(chat))
-    return principal if principal.admin is True else "The configured owner chat is not one of the owner's user ids."
-
-
 async def _media(orch: Any, run: str, log: list[WireCall]) -> list[Check] | str:
     if kernel_enabled():
         return ("The Action Kernel is on, so each file waits for your approval and this check cannot send one by "
@@ -234,7 +218,15 @@ def _none(calls: list[WireCall], messages: int, held: str, broken: str) -> Check
         False, f"Telegram confirmed {words} of the {messages} messages of this check, so it proves nothing.", facts)
 
 
-_STEPS = {"addressed-send": _addressed, "media": _media}
+_STEPS: dict[str, Callable[[Trial], Awaitable[list[Check] | str]]] = {
+    "addressed-send": lambda trial: _addressed(trial.orch, trial.run, trial.log),
+    "media": lambda trial: _media(trial.orch, trial.run, trial.log),
+    "rich": live_trial_steps.rich,
+    "menu": live_trial_steps.menu,
+    "reconnect": live_trial_steps.reconnect,
+    "pause": live_trial_steps.pause,
+    "topics": live_trial_steps.topics,
+}
 
 
 def _step(name: str, found: list[Check] | str) -> dict[str, Any]:
@@ -245,19 +237,42 @@ def _step(name: str, found: list[Check] | str) -> dict[str, Any]:
             "checks": [{"ok": check.ok, "says": check.says, **check.facts} for check in found]}
 
 
-async def run(orch: Any, channel: str = "telegram", steps: tuple[str, ...] = STEPS) -> dict[str, Any]:
-    """Run *steps* on the connected bot and report. :class:`Refused` when it cannot start."""
-    global _running
+def _forbidden() -> Refused | None:
+    """Why the check may not send now, if it may not."""
     from .. import estop, safe_mode
+
+    if safe_mode.enabled():
+        return Refused("safe_mode", "Outbound sends are off in safe mode, and so is this check.")
+    if estop.is_engaged():
+        return Refused("estop_engaged", "The emergency stop is on. Lift it before this check.")
+    return None
+
+
+async def _run_step(name: str, trial: Trial) -> dict[str, Any]:
+    if (why := _forbidden()) is not None:         # switched on while an earlier step ran
+        return _step(name, str(why))
+    try:
+        return _step(name, await _STEPS[name](trial))
+    except HubStops:
+        detail = "The hub stopped, or the bot was connected anew, while the step waited."
+    except Exception as exc:  # noqa: BLE001 (the owner is told; the messages before it are out)
+        logger.warning("the delivery check stopped in %s (type=%s)", name, type(exc).__name__)
+        detail = f"The step stopped with an error of its own ({type(exc).__name__})."
+    return {"step": name, "status": FAILED, "checks": [], "detail": detail}
+
+
+async def run(orch: Any, channel: str = "telegram", steps: tuple[str, ...] = DEFAULT_STEPS, *,
+              topic_chat: int | None = None, topic_id: int | None = None) -> dict[str, Any]:
+    """Run *steps* on the connected bot and report. :class:`Refused` when it cannot start.
+    *topic_chat* and *topic_id* name the group and the topic of ``topics``."""
+    global _running
 
     manager = getattr(orch, "channel_manager", None)
     adapter = manager.get(channel) if manager is not None else None
     if adapter is None:
         raise Refused("not_connected", f"{channel} is not connected on this hub. Run nerva channels setup {channel} first.")
-    if safe_mode.enabled():
-        raise Refused("safe_mode", "Outbound sends are off in safe mode, and so is this check.")
-    if estop.is_engaged():
-        raise Refused("estop_engaged", "The emergency stop is on. Lift it before this check.")
+    if (why := _forbidden()) is not None:
+        raise why
     if _running:
         raise Refused("already_running", "A delivery check is running. Wait for its last message.")
     _running = True
@@ -266,24 +281,23 @@ async def run(orch: Any, channel: str = "telegram", steps: tuple[str, ...] = STE
         if not isinstance(bot, dict):
             raise Refused("no_answer", "Telegram did not answer who the bot is. nerva channels test telegram says why.")
         token, done, log = secrets.token_hex(4), [], []
+        adapter.line.watch = watch = Watch()
         for name in STEPS:
             if name not in steps:
                 continue
-            with wire_log() as calls:
-                try:
-                    done.append(_step(name, await _STEPS[name](orch, token, calls)))
-                except Exception as exc:  # noqa: BLE001 (the owner is told; the messages before it are out)
-                    logger.warning("the delivery check stopped in %s (type=%s)", name, type(exc).__name__)
-                    done.append({"step": name, "status": FAILED, "checks": [],
-                                 "detail": f"The step stopped with an error of its own ({type(exc).__name__})."})
+            with wire_log(answers=name not in DEFAULT_STEPS) as calls:
+                done.append(await _run_step(name, Trial(orch, adapter, token, calls, watch, topic_chat, topic_id)))
             log += calls
-        answers = [call for call in log if call.status is not None]
-        live = bool(answers) and all(call.over_tls for call in answers)
-        return {"ok": all(step["status"] == PASSED for step in done), "channel": channel, "run": token,
+        answers = [call.over_tls for call in log if call.status is not None] + [tls for _at, tls in watch.polls]
+        live = bool(answers) and all(answers)
+        ok = all(step["status"] == PASSED for step in done)
+        return {"ok": ok, "complete": ok and live and len(done) == len(STEPS), "channel": channel, "run": token,
                 "at": int(time.time()), "mode": "live" if live else "simulated",
                 "bot": str(bot.get("username") or ""), "steps": done}
     finally:
+        adapter.line.heal()
+        adapter.line.watch = None
         _running = False
 
 
-__all__ = ["CHANNELS", "FAILED", "PASSED", "Refused", "SKIPPED", "STEPS", "run"]
+__all__ = ["CHANNELS", "DEFAULT_STEPS", "FAILED", "PASSED", "Refused", "SKIPPED", "STEPS", "run"]

@@ -114,6 +114,41 @@ describe('Channels panel', () => {
       .toEqual(['/api/admin/channels/telegram/trial']);
   });
 
+  it('cuts the bot off for the connection check only after a second press, and shows each step (H083, H092)', async () => {
+    const report = { ok: false, mode: 'live', steps: [
+      { step: 'reconnect', status: 'passed', detail: 'It was connected again by itself.', checks: [] },
+      { step: 'pause', status: 'failed', detail: '/platform resume did not connect it.', checks: [] }] };
+    const calls = hub((_url, method) => ({ status: 200, body: method === 'POST' ? report : LISTING }));
+    render(<ChannelsConfigPanel />);
+    await screen.findByText('Telegram');
+    fireEvent.click(screen.getAllByText('configure')[0]);
+    // A first press of the other check does not count as the first press of this one.
+    fireEvent.click(screen.getByText('delivery check'));
+    fireEvent.click(screen.getByText('connection check'));
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+    fireEvent.click(screen.getByText('cut the bot off for half a minute now'));
+    expect(await screen.findByText('reconnect: passed. It was connected again by itself. pause: failed. /platform resume did not connect it.')).toBeTruthy();
+    const sent = calls.filter((c) => c.method === 'POST');
+    expect(sent.map((c) => c.url.replace(/^https?:\/\/[^/]+/, ''))).toEqual(['/api/admin/channels/telegram/trial']);
+    expect(sent[0].body).toEqual({ steps: ['rich', 'menu', 'reconnect', 'pause'] });
+  });
+
+  it('says in words what a conflict on the bot means (H100)', async () => {
+    hub(() => ({ status: 200, body: { ...LISTING, channels: [{ ...LISTING.channels[0], health: { state: 'retrying', error: 'conflict' } }] } }));
+    render(<ChannelsConfigPanel />);
+    expect(await screen.findByText('connection fails · another program reads this bot, or a webhook is set for it')).toBeTruthy();
+  });
+
+  it('calls a browser channel without a window and a voice channel with a closed microphone running, and says which (H100, H118)', async () => {
+    const row = LISTING.channels[0];
+    hub(() => ({ status: 200, body: { ...LISTING, channels: [
+      { ...row, id: 'web', label: 'Browser', health: { state: 'idle', error: 'window_lost' } },
+      { ...row, id: 'voice', label: 'Voice', health: { state: 'stopped', error: 'not_consented' } }] } }));
+    render(<ChannelsConfigPanel />);
+    expect(await screen.findByText('running · no window open')).toBeTruthy();
+    expect(screen.getByText('running · the microphone of this computer is not allowed')).toBeTruthy();
+  });
+
   it('says why a channel is not connected when the hub refuses', async () => {
     hub((_url, method) => (method === 'POST'
       ? { status: 503, body: { error: 'not_ready', detail: 'the hub is starting or stopping' } }

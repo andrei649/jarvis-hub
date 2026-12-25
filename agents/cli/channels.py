@@ -5,7 +5,8 @@ proxy and the owner's Telegram id, asks Telegram who the bot is, and only then s
 last it starts the bot in the running hub and says how the connection stands. ``status``, ``test``
 and ``activate`` are its steps on their own, and take the browser and voice channels too (H118);
 ``deactivate`` turns a channel off, now and for later starts (H151). ``trial`` sends a few labelled messages and two files to
-the owner and says what Telegram confirmed (H018, H070). Everything goes through the hub's own admin routes
+the owner and says what Telegram confirmed (H018, H070); ``--all`` checks the formatting, the command
+menu, a lost connection and a group's topics as well (H083, H092). Everything goes through the hub's own admin routes
 (``agents/core/routers/channel_config.py``), the ones the HUD's Channels panel uses. A token or a
 proxy address is never an argument of the command and is never printed.
 """
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import re
 import sys
 from typing import Any
@@ -28,7 +30,15 @@ PROXY = "TELEGRAM_PROXY"
 ACTIVATE_SECONDS = 120.0
 #: The delivery check waits for Telegram's answer to about eight requests, one after the other.
 TRIAL_SECONDS = 300.0
-TRIAL_STEPS = ("addressed-send", "media")
+#: With the steps that wait for the owner and for the bot to come back after a cut.
+TRIAL_ALL_SECONDS = 1200.0
+TRIAL_DEFAULT = ("addressed-send", "media")
+TRIAL_STEPS = (*TRIAL_DEFAULT, "rich", "menu", "reconnect", "pause", "topics")
+_TRIAL_NOTICE = {
+    "rich": "You press a button in the chat with the bot.",
+    "reconnect": "The bot is cut off from Telegram for about 20 seconds, comes back by itself, and asks you to press a button.",
+    "pause": "The bot is cut off, paused and resumed, which takes a few seconds.",
+    "topics": "You send one command in the group's topic."}
 _ID = re.compile(r"[1-9][0-9]{0,19}")
 
 _STEPS = """Connect Nerva to a Telegram bot of your own.
@@ -71,10 +81,21 @@ def register(verbs: Any) -> None:
         description="Checks delivery on the running bot. addressed-send sends one message to the chat that Nerva "
                     "writes to on its own (your home channel, when you set one). media sends four messages and two "
                     "files made for the check to your private chat, and names two files that must be refused. For "
-                    "each step it says what Telegram confirmed. The report has no text, path or whole chat number "
-                    "in it. Exit 0 every step passed, 1 one did not pass or could not run.")
+                    "each step it says what Telegram confirmed. These two run when you name no step. rich checks "
+                    "formatting, a long text, an answer that grows in place and a button. menu compares the command "
+                    "menu Telegram holds with the one Nerva published. reconnect cuts the bot's line to Telegram and "
+                    "watches it come back by itself. pause cuts it again, and pauses and resumes the bot. topics needs "
+                    "--topic-chat: a message and an answer in a topic of that group. Have the chat open: rich, "
+                    "reconnect and topics each wait two minutes for you. The report has no text, path or whole chat "
+                    "number in it. Exit 0 every step passed, 1 one did not pass or could not run.")
     trial.add_argument("channel", choices=("telegram",))
-    trial.add_argument("--steps", metavar="LIST", help=f"a comma-separated part of: {', '.join(TRIAL_STEPS)}")
+    which = trial.add_mutually_exclusive_group()
+    which.add_argument("--steps", metavar="LIST", help=f"a comma-separated part of: {', '.join(TRIAL_STEPS)}")
+    which.add_argument("--all", action="store_true", help="every step, about five minutes with you at the phone")
+    trial.add_argument("--topic-chat", type=int, metavar="NUMBER",
+                       help="the group for topics (a negative number); the bot opens a topic in it")
+    trial.add_argument("--topic-id", type=int, metavar="NUMBER", help="use this topic of the group and open none")
+    trial.add_argument("--out", metavar="FILE", help="write the whole report to this file")
     trial.add_argument("--json", action="store_true", help="print the whole report")
 
 
@@ -100,6 +121,11 @@ def _connection(row: dict) -> str:
     if not row.get("running"):
         return "turned off" if row.get("switch") is False else "not connected"
     state = str(health.get("state") or "unknown")
+    # H100: the browser opens its own line, and a microphone is closed on purpose; the channel runs all the same.
+    if row.get("id") == "web" and state == "idle":
+        return "running, no window open"
+    if row.get("id") == "voice" and state == "stopped" and health.get("error"):
+        return f"running, its microphone is closed ({health['error']})"
     return state + (f" ({health['error']})" if health.get("error") else "")
 
 
@@ -295,8 +321,28 @@ def _trial(ns: argparse.Namespace, ctx: Any) -> int:
     steps = [part.strip() for part in ns.steps.split(",")] if ns.steps is not None else None
     if steps is not None and not set(steps) <= set(TRIAL_STEPS):
         return _refused(ctx, f"--steps takes a comma-separated part of: {', '.join(TRIAL_STEPS)}")
+    steps = list(TRIAL_STEPS) if ns.all else steps
+    if ns.topic_chat is not None and ns.topic_chat >= 0:
+        return _refused(ctx, "--topic-chat takes the number of a group, which is negative")
+    if ns.topic_id is not None and (ns.topic_chat is None or ns.topic_id < 2):
+        return _refused(ctx, "--topic-id takes the number of a topic, 2 or more, and goes with --topic-chat")
+    if ns.topic_chat is not None and "topics" not in (steps or ()):
+        return _refused(ctx, "--topic-chat goes with --all, or with --steps that name topics")
+    if ns.out is not None:
+        try:                    # now, not after ten minutes at the phone
+            with open(ns.out, "a", encoding="utf-8"):
+                pass
+        except OSError as exc:
+            return _refused(ctx, f"the report cannot be written to that file ({type(exc).__name__})")
+    body: dict[str, Any] = {"steps": steps} if steps else {}
+    body.update({name: value for name, value in (("topic_chat", ns.topic_chat), ("topic_id", ns.topic_id))
+                 if value is not None})
+    for step in steps or ():
+        if step in _TRIAL_NOTICE and (step != "topics" or ns.topic_chat is not None):
+            ctx.err.write(f"{step}: {_TRIAL_NOTICE[step]}\n")
+    waits = bool(set(steps or ()) - set(TRIAL_DEFAULT))
     try:
-        report = ctx.client().post(f"{BASE}/{ns.channel}/trial", {"steps": steps} if steps else {}, timeout=TRIAL_SECONDS)
+        report = ctx.client().post(f"{BASE}/{ns.channel}/trial", body, timeout=TRIAL_ALL_SECONDS if waits else TRIAL_SECONDS)
     except HubUnavailable as exc:
         if not exc.reached:
             raise
@@ -311,6 +357,13 @@ def _trial(ns: argparse.Namespace, ctx: Any) -> int:
         return EXIT_FAILED
     if not isinstance(report, dict) or not isinstance(report.get("steps"), list):
         raise HubError(0, "the hub's answer holds no report")
+    if ns.out is not None:
+        try:
+            with open(ns.out, "w", encoding="utf-8", newline="\n") as file:
+                file.write(json.dumps(report, indent=2) + "\n")
+        except OSError as exc:
+            ctx.err.write(f"the report was not written ({type(exc).__name__}); it follows here\n")
+            ns.json = True
     if ns.json:
         ctx.dump(report)
     else:
@@ -323,6 +376,9 @@ def _trial(ns: argparse.Namespace, ctx: Any) -> int:
         ctx.say("The answers came from the server this computer verified as api.telegram.org."
                 if report.get("mode") == "live" else
                 "This was a simulation: the answers did not come from Telegram, so it proves nothing about your bot.")
+        if ns.all:
+            ctx.say("The check is complete: every step passed." if report.get("complete") is True else
+                    "The check is not complete: every step has to pass in one run against Telegram.")
     return EXIT_OK if report.get("ok") is True else EXIT_FAILED
 
 

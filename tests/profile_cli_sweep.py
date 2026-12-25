@@ -294,6 +294,7 @@ r acp --version
 h channels setup telegram --token-stdin --proxy-stdin --owner-id 7
 h channels setup telegram --token-stdin --no-proxy
 h channels trial telegram --steps media
+h channels trial telegram --all --topic-chat -1001234567890 --topic-id 7 --out trial.json
 h send hi --channel telegram --subject s --key k --quiet
 h send --file x --to t
 - desktop status  # looks at this computer

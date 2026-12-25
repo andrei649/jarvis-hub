@@ -199,6 +199,32 @@ Record: date, revision, the output of `python scripts/nerva.py channels trial te
 
 Unblocks: the live half of H070, and a live record for H018.
 
+<a id="step-telegram-connection"></a>
+### Telegram connection - formatting, topics, the command menu and a lost connection on the real bot
+
+About 10 minutes, after the [Telegram delivery step](#step-telegram-delivery). Why this is yours: it needs your bot, a group of yours and your phone. The repository's tests run the same check against a stand-in for Telegram.
+
+1. In Telegram, create a private group with only you and the bot in it. In the group's settings switch **Topics** on, and make the bot an administrator that may manage topics. Do not send as an anonymous administrator: Nerva must see that it is you.
+2. Find the group's number. Open the group in Telegram Web (`web.telegram.org/a`): the address ends in it, a minus sign and digits, such as `-1001234567890`.
+3. If **Console**, **Settings**, group **Channels**, limits the bot to certain chats (`TELEGRAM_ALLOWED_CHAT_IDS`), add that number and press **connect now**.
+4. The kernel switch must be off, as in the delivery step. Do not talk to the bot while the check runs: it cuts the bot off from Telegram twice, for about 20 seconds and for a few seconds.
+5. With the hub running, the phone in your hand and the number of your group in place of the example, run:
+   ```powershell
+   python scripts/nerva.py channels trial telegram --all --topic-chat -1001234567890 --out telegram-trial.json
+   ```
+6. When the bot asks for it, press the button **I see it**, then the button **It works**, and in the group's new topic **Nerva delivery check** send the command that the message names. You have two minutes for each.
+7. Look at the chat. The first formatting message must show bold, slanted and code text and a link, and no `<b>`. The long text must come in two parts, in order.
+
+It worked if every step prints `passed`, the last line says `The check is complete: every step passed.`, and the chat shows what step 7 says.
+
+If a step says `failed`, the line marked `NOT OK` says which part did not hold. If the bot stays paused, run `python scripts/nerva.py channels activate telegram`. One step can be run alone, for example `--steps reconnect`; the record needs all of them in one run.
+
+To undo: delete the group, or only the topic.
+
+Record: date, revision, the file `telegram-trial.json`, and yes or no for step 7. The file names your bot. It holds no text, no path, no token and only the last four digits of a chat's number.
+
+Unblocks: the live half of H083 and H092, and the parts of P16, P20 and P22 below that this check covers: a command in a group, a long and badly formatted reply, and a reply that grows in place.
+
 <a id="step-nws-21"></a>
 ### NWS-21 - the pilot can be installed at a company from a version you approved
 
