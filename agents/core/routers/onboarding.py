@@ -6,14 +6,17 @@ folder (selected by key, never a raw request path) into memory, offline.
 
 import asyncio
 import time
+from typing import Literal
 
 from fastapi import APIRouter, Depends
-from agents.core.routers._deps import user_guard
-from pydantic import BaseModel, Field
+from agents.core.routers._deps import admin_guard, user_guard
+from pydantic import BaseModel, ConfigDict, Field
 
+from agents.core.autonomy import first_yes
+from agents.core.autonomy.jobs_suggestions import SuggestionConflict
 from agents.core.llm.local_model_inventory import get_local_model_inventory
 from agents.core.onboarding_steps import WIZARD_STEPS
-from agents.core.web_helpers import nocache_json
+from agents.core.web_helpers import nocache_json, shown_json
 from agents.core.app_state import get_orch
 
 
@@ -565,7 +568,8 @@ async def command_center():
     ``readiness_snapshot``), the model backend truth, the H23.20 wizard state,
     honest FIRST ACTIONS whose ``ready`` flags derive from live state, and three
     bounded consumer outcomes with setup/privacy/effect truth — a
-    chat action is never presented ready without a model, and the local-docs
+    chat action is never presented ready without a model, the one harmless action to
+    say yes to (GAP-0) is read and answered at ``/api/onboarding/first-yes``, and the local-docs
     action stays not-ready (with the reason) until the owner configures a
     folder. The actions point at existing governed endpoints and the outcome
     projection never reads or returns credential values; the model block, though,
@@ -603,6 +607,7 @@ async def command_center():
     folders = sorted(_configured_doc_folders())
     phone_ready, phone_reason = await asyncio.to_thread(_telegram_state)
     first_actions = [
+        first_yes.first_action(get_orch(), "/api/onboarding/first-yes", started=bool(install["ready"])),
         {
             "key": "say_hello",
             "title": "Say hello",
@@ -654,6 +659,44 @@ async def command_center():
             "starter_outcomes": starter_outcomes,
         }
     )
+
+
+class FirstYesBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["accept", "dismiss"]
+    #: The ``revision`` of the offer on screen; required to accept it.
+    revision: str | None = Field(default=None, max_length=64)
+
+
+@router.get("/api/onboarding/first-yes", dependencies=[Depends(admin_guard)])
+async def first_yes_read():
+    """GAP-0: the one harmless action offered to a new person, or what came of the answer."""
+    view = await first_yes.view(get_orch())
+    return shown_json(view, status_code=503 if view["state"] == "unavailable" else 200)
+
+
+@router.post("/api/onboarding/first-yes", dependencies=[Depends(admin_guard)])
+async def first_yes_decide(body: FirstYesBody):
+    """Accept it (scheduled, run once now, its result in the answer) or refuse it for good.
+    A repeated answer gets the same view and does nothing again."""
+    orch = get_orch()
+    if not first_yes.available(orch):
+        return nocache_json({"error": "owner jobs are not available on this hub"}, status_code=503)
+    if body.decision == "accept" and not body.revision:
+        return nocache_json({"error": "send the revision of the offer you read"}, status_code=422)
+    try:
+        if body.decision == "accept":
+            await first_yes.accept(orch, body.revision)
+        else:
+            first_yes.dismiss(orch)
+    except KeyError:
+        return nocache_json({"error": "nothing is offered on this hub"}, status_code=404)
+    except SuggestionConflict as exc:
+        return nocache_json({"error": str(exc)}, status_code=409)
+    except ValueError as exc:
+        return nocache_json({"error": str(exc)}, status_code=422)
+    return shown_json(await first_yes.view(orch))
 
 
 class FunnelBody(BaseModel):

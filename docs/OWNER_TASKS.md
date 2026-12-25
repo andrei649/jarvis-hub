@@ -857,7 +857,7 @@ Why this is yours: only you can invite people, watch the first install and ask f
 
 1. Confirm the measure in one sentence. Proposed: "share of installs with a first action accepted by a person within 30 minutes of installation".
 2. Choose 3 to 5 people. The invitation and four screening questions are in [INVITE_MESSAGE.md](../marketing/alpha-testing/INVITE_MESSAGE.md).
-3. Ask each to install from [INSTALL.md](INSTALL.md) on their own computer. Watch without helping for 30 minutes and write down where they stop. Your note is the main evidence. The file only supports it.
+3. Ask each to install from [INSTALL.md](INSTALL.md) on their own computer. Watch without helping for 30 minutes and write down where they stop. The first-run window offers them one harmless action, the Morning brief, with **Yes, run it now** and **No, do not offer it again**. It works without a model or a key. Note whether they press yes, no or neither: a yes there is a first accepted action. In a version without those two buttons, a yes to a suggested job did not count. Your note is the main evidence. The file only supports it.
 4. After one week, with the hub running, ask them to run this in the Nerva folder:
    ```powershell
    .venv\Scripts\python.exe scripts\export_partner_feedback.py .\partner-packet

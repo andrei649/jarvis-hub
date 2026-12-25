@@ -52,7 +52,7 @@ and locks never above the approval queue: those are the constraints *and* the mo
 | Approval / safety | smart approvals (LLM-reviewed), YOLO mode | kernel GRANT/QUEUE/DENY, contracts, taint escalation, hard floors | ahead |
 | Audit | none tamper-evident (declined) | Merkle chain + verify_chain | ahead |
 | House / physical | HA as four tools | house model with per-device risk tiers, cameras read-only | ahead |
-| Install / onboarding | one-line install, wizard, doctor, importers | four install paths, three first-run mechanisms, none ends in an accepted action | behind |
+| Install / onboarding | one-line install, wizard, doctor, importers | four install paths, three first-run mechanisms; the first-run window ends in one accepted action | behind |
 | Ecosystem | 88k+ indexed skills, 50+ MCP vendors | 78 pinned Hermes skills, signed marketplace | behind |
 
 **Do not copy:** global approval bypasses ("YOLO", "skip confirmations"), a reviewer LLM as the

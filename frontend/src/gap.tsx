@@ -89,6 +89,7 @@ import { PresenceInboxPanel } from './panels/presence-inbox';
 import { ReviewQualityPanel } from './panels/review-quality';
 import { TrustOpsPanel } from './panels/trust-ops';
 import { WritebackDigestPanel } from './panels/writeback-digest';
+import { FirstYes } from './panels/first-yes';
 import { SupportVoicePanel } from './panels/support-voice';
 import { AgentsArenaPanel } from './panels/agents-arena';
 import { MissionCanvasPanel } from './panels/mission-canvas';
@@ -6475,14 +6476,16 @@ export function SystemProfilePanel() {
    contract: every first action carries a backend-derived `ready` flag with the reason
    when held — nothing is presented runnable that can't actually run. "Say hello" drives
    a real /chat turn and records the wizard's test_chat funnel step: `start` when it is
-   pressed, `complete` on success. The other open steps link to where they are done;
+   pressed, `complete` on success. The one harmless action to say yes or no to is
+   panels/first-yes.tsx (GAP-0). The other open steps link to where they are done;
    `onOpenStep` lets the first-run gate step aside. */
 export function CommandCenterPanel({ onOpenStep = undefined }: { onOpenStep?: () => void } = {}) {
   const { d, e, loading, reload } = useApi('/api/onboarding/command-center');
   const install = (d && d.install) || {};
   const model = (d && d.model) || {};
   const wizard = (d && d.wizard) || {};
-  const actions = arr(d && d.first_actions);
+  const firstYes = arr(d && d.first_actions).find((a) => a.key === 'first_yes');
+  const actions = arr(d && d.first_actions).filter((a) => a.key !== 'first_yes');
   const outcomes = arr(d && d.starter_outcomes);
   const safeModelId = (value) => {
     const modelId = typeof value === 'string' ? value.trim() : '';
@@ -6562,6 +6565,7 @@ export function CommandCenterPanel({ onOpenStep = undefined }: { onOpenStep?: ()
         </span>
       </Row>
       {d && wizard.hint && <Row><span style={{ color: 'var(--amber)', fontSize: 'var(--n-fs-meta)' }}>⚠ {wizard.hint}</span></Row>}
+      {firstYes && <FirstYes entry={firstYes} onLeave={onOpenStep} />}
       {steps.length > 0 && (
         <Row>
           <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>onboarding</span>

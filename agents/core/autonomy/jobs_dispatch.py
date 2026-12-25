@@ -237,8 +237,11 @@ class ManualDispatch:
             s._conn.execute("UPDATE job_requests SET status='running' WHERE id=?", (request_id,))
             return row["origin"] or "manual"
 
-    async def drain(self, runner):
+    async def drain(self, runner, *, job_id=None):
+        """Run what is queued, or only what is queued for *job_id*."""
         for row in self.outstanding():
+            if job_id is not None and row["job_id"] != job_id:
+                continue
             if row["status"] == "waiting":
                 current = self.get(row["id"])
                 if current is not None and current["status"] != "waiting":

@@ -623,6 +623,10 @@ Ask every 🤖 prompt in **RO and EN** — run 1's fabrications appeared in both
     LM Studio or Ollama, or add a cloud API key in Admin → settings.`;
     with an unverifiable backend: `Model readiness could not be verified — check the model server and
     refresh.`,
+  - `Say yes to one harmless action` → `Nerva proposes: Morning brief, once now and then every day at
+    7:00 (<time zone>)` with `Yes, run it now` and `No, do not offer it again`, also with no model.
+    After a yes: the brief, `Audit log entry #<n> · job.suggestion.accepted · signature checked` and
+    the time since installation; after a no: `You said no. Nothing was scheduled.`,
   - `onboarding` → a dial of ●/○ and `0/5` — **5** wizard steps on this build
     (`agents/core/routers/onboarding.py`: intro, model, test_chat, autonomy, product_posture),
   - `WHAT NERVA CAN DO FOR YOU` → exactly 3 outcomes — `Plan my day`, `Use my private documents`,

@@ -85,8 +85,14 @@ and within 7 days of installation.
   run of the installer never resets a clock. Erasing the data does: that install then has an
   inferred clock.
 - **Stop.** The first yes a person gives in the approval queue, on a card with session or always
-  choices, on Telegram, or to a tool-call card. What a policy, a standing permission or the
+  choices, on Telegram, or to a tool-call card; and the first yes to a job that Nerva suggested or
+  proposed, in the first-run window, under Scheduled jobs, in chat or with `nerva jobs`. A job a
+  person sets up without being asked does not count. What a policy, a standing permission or the
   guardian model lets through does not count.
+- **What a new person is offered.** The first-run window proposes one harmless action, the Morning
+  brief: a yes schedules it for every day, runs it once at once and shows the result, the entry in
+  the signed audit log and the time since installation. It needs no model, key or network. A no
+  schedules nothing, is remembered, and leaves the clock running.
 - **One install.** The Observe page and `GET /api/metrics/north-star` say how long the first
   accepted action took, or how long the install has waited for it.
 - **Several installs.** Each partner runs `scripts/export_partner_feedback.py ./partner-packet`

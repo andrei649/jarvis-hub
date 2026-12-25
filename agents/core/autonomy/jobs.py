@@ -45,13 +45,16 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from agents.core import owner_clock, reply_attachments
+from agents.core.first_action import note_decision
 from agents.core.paths import data_path
 
 from ..channels import media_delivery
 from ..security.store_seal import SealedConnection, seal_earlier, unopened
+from .audit_sink import ActionAuditSink
 from .nl_schedule import parse_schedule
 from .schedule_timezone import app_schedule_timezone
 
@@ -2239,7 +2242,11 @@ class JobRunner:
         return self.store.proposals.propose_change(operation, job, changes, agent=agent)
 
     def apply_change(self, proposal_id: str, operation: str):
-        return self.store.proposals.apply_change(self, proposal_id, operation)
+        job, done, replayed = self.store.proposals.apply_change(self, proposal_id, operation)
+        if not replayed:
+            self._owner_accepted("job.change.accepted", "the owner accepted a proposed change to a job",
+                                 proposal_id, job, operation=operation)
+        return job, done, replayed
 
     def after_change(self, operation: str, job_id: str, job: Job | None, *, key: str) -> None:
         """Make the scheduler agree with a reviewed change that was just written; *key* is the
@@ -2292,10 +2299,23 @@ class JobRunner:
             self._scheduled_agent(proposal["action"])
         # Resolve relative times only when proposing. An expired instant fails normal validation.
         at = run_at(proposal["cron"])
-        return self.arm(name=proposal["name"], schedule_text=at.isoformat() if at else proposal["schedule_text"],
-                        action=proposal["action"], blueprint=proposal["blueprint"],
-                        options={} if proposal.get("deliver") == "owner" else {"deliver": []},
-                        first_run=False, create_key=key, payload_hash=proposal_id, proposal=proposal, origin=origin)
+        armed = self.arm(name=proposal["name"], schedule_text=at.isoformat() if at else proposal["schedule_text"],
+                         action=proposal["action"], blueprint=proposal["blueprint"],
+                         options={} if proposal.get("deliver") == "owner" else {"deliver": []},
+                         first_run=False, create_key=key, payload_hash=proposal_id, proposal=proposal, origin=origin)
+        self._owner_accepted("job.proposal.accepted", "the owner accepted a proposed job", proposal_id, armed[0])
+        return armed
+
+    def _owner_accepted(self, event: str, why: str, reference: str, job: Job | None, **more: Any) -> None:
+        """A person's yes to a job Nerva offered, on whichever surface it was given: a signed
+        line in the audit log, and the first of them stops the activation clock (GAP-0).
+        The decision has already been applied, so neither can undo it."""
+        about = {"job_id": job.id, "job": job.name, "schedule": job.schedule_text} if job is not None else {}
+        ActionAuditSink(getattr(self._orch, "intent_log", None), default_actor="owner").log(
+            event, {"reason": why, "kind": f"job:{job.id}" if job is not None else f"proposal:{reference}",
+                    "reference": reference, **about, **more})
+        note_decision(SimpleNamespace(id=job.id if job is not None else reference, kind=event,
+                                      decided_by="owner", decision="accept"))
 
     def suggestions(self) -> list[dict]:
         """The suggested automations waiting for the owner, each with where its result goes."""
@@ -2309,11 +2329,13 @@ class JobRunner:
         targets = {row["id"]: row for row in self.text_delivery.targets()}
         return [targets[name] for name in text_targets({}, None) if name in targets]
 
-    def accept_suggestion(self, key: str, revision: str, *, origin: dict | None = None) -> tuple[Job, bool, str]:
+    def accept_suggestion(self, key: str, revision: str, *, origin: dict | None = None,
+                          options: dict | None = None, first_run: bool = False) -> tuple[Job, bool, str]:
         """Schedule a suggestion the owner has read, once: (job, already scheduled, confirmation).
 
-        *revision* names the content that was shown. KeyError for an unknown key,
-        SuggestionConflict when it was dismissed, has changed or its job is gone.
+        *revision* names the content that was shown. *options* and *first_run* are what the
+        asking screen said besides it. KeyError for an unknown key, SuggestionConflict when it
+        was dismissed, has changed or its job is gone.
         """
         from .jobs_suggestions import SuggestionConflict, SuggestionSettled
 
@@ -2324,10 +2346,13 @@ class JobRunner:
             try:
                 job, _receipt, confirmation = self.arm(
                     name=shown["name"], schedule_text=shown["schedule_text"], action=shown["action"],
-                    blueprint=shown["blueprint"], first_run=False, suggestion=shown, origin=origin)
-                return job, False, confirmation
+                    blueprint=shown["blueprint"], first_run=first_run, options=options, suggestion=shown,
+                    origin=origin)
             except SuggestionSettled:
                 pass   # another window decided between the two reads; answer with its decision
+            else:
+                self._owner_accepted("job.suggestion.accepted", "the owner accepted a suggested job", key, job)
+                return job, False, confirmation
         row = self.store.suggestions.row(key)
         if row["state"] == "dismissed":
             raise SuggestionConflict("You dismissed this suggestion; nothing was scheduled. "

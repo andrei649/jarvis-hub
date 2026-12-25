@@ -41,6 +41,9 @@ noticeably change after this session vs. before — that's finding #1, write it 
 2. **Should happen:** a "FIRST RUN" panel lands front-and-center (the Command Center):
    install ready ✓, your model named, wizard progress dots, first actions with honest
    ready/held states. *(New since your feedback — if you don't see it, blocker.)*
+   The panel also proposes one harmless action, the Morning brief. **Yes, run it now** should
+   show its result, its audit log entry and how long after the installation this first yes came;
+   it needs no model.
 3. Click **run** on "Say hello". **Should happen:** a real reply appears in the panel and
    the wizard's test_chat step ticks.
 4. "Continue to cockpit", then reload. **Should happen:** the gate does NOT reappear
