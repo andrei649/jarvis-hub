@@ -20697,6 +20697,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/channels/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Channel Rules
+         * @description Every place with a rule of its own, and what holds there.
+         */
+        get: operations["channel_rules_api_admin_channels_rules_get"];
+        /** Channel Rules Put */
+        put: operations["channel_rules_put_api_admin_channels_rules_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/channels/{channel_id}/test": {
         parameters: {
             query?: never;
@@ -27700,6 +27721,15 @@ export interface components {
             params?: {
                 [key: string]: unknown;
             };
+        };
+        /** RuleBody */
+        RuleBody: {
+            /** Place */
+            place: string;
+            /** Rule */
+            rule: {
+                [key: string]: unknown;
+            } | null;
         };
         /** RuntimeIdentity */
         RuntimeIdentity: {
@@ -61773,6 +61803,59 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    channel_rules_api_admin_channels_rules_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    channel_rules_put_api_admin_channels_rules_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

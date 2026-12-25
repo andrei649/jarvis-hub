@@ -658,8 +658,8 @@ def topic_id(msg) -> Optional[int]:
 
 def _written_at(msg) -> Optional[float]:
     """When *msg* was written or last changed, by Telegram's clock; None when it does not say."""
-    for field in ("edit_date", "date"):
-        at = msg.get(field)
+    for stamp in ("edit_date", "date"):
+        at = msg.get(stamp)
         if type(at) is int and 0 < at < 1 << 40:
             return float(at)
     return None
