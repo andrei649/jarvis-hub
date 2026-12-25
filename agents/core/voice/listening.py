@@ -22,10 +22,12 @@ voice paths publish what they are doing, and anything can read or follow it:
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 
 logger = logging.getLogger("jarvis.voice.listening")
 
@@ -36,6 +38,8 @@ ORDER = ("listening", "armed", "thinking", "speaking", "off")
 MIC_OPEN = frozenset({"armed", "listening"})
 TRANSIENT = frozenset({"listening", "thinking", "speaking"})
 STALE_SECONDS = 120.0
+#: How often a state that is still true is said again (:func:`holding`).
+REFRESH_SECONDS = 30.0
 MAX_SOURCES = 32
 MAX_SOURCE_LEN = 80
 
@@ -120,6 +124,23 @@ def set_state(source: str, state: str) -> bool:
     return STATE.set_state(source, state)
 
 
+@contextlib.asynccontextmanager
+async def holding(source: str, state: str) -> AsyncIterator[None]:
+    """*source* is in *state* for as long as the block runs, also past :data:`STALE_SECONDS` (H105:
+    a long answer is still being thought about). The caller sets what comes after it."""
+    async def again() -> None:
+        while True:
+            await asyncio.sleep(REFRESH_SECONDS)
+            set_state(source, state)
+
+    set_state(source, state)
+    refresh = asyncio.create_task(again(), name="listening-state")
+    try:
+        yield
+    finally:
+        refresh.cancel()
+
+
 def snapshot() -> dict:
     return STATE.snapshot()
 
@@ -139,6 +160,6 @@ def satellite_source(satellite_id: object) -> str:
 
 
 __all__ = [
-    "HUB", "MIC_OPEN", "ORDER", "STALE_SECONDS", "STATE", "STATES", "ListeningState", "satellite_source",
+    "HUB", "MIC_OPEN", "ORDER", "STALE_SECONDS", "STATE", "STATES", "ListeningState", "holding", "satellite_source",
     "set_state", "snapshot", "subscribe", "unsubscribe",
 ]

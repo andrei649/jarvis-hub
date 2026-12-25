@@ -10,6 +10,8 @@ orchestrator for routing. What a conversation needs on every channel lives here 
   surely did not arrive and waiting helps, at most twice.
 * **One typing sign** (:meth:`ChannelAdapter.typing`): shown again and again while a turn runs, on
   a channel whose descriptor says it can.
+* **One sign on the message itself** (:meth:`ChannelAdapter.show_turn_sign`): that its turn runs, and
+  how it ended, on a channel whose descriptor says it can (:mod:`.turn_sign`).
 * **One reply written in place** (:meth:`ChannelAdapter.begin_stream`) and one line that says a long
   turn still works (:meth:`ChannelAdapter.show_progress`), on a channel that can edit a message.
 * **One conversation at a time** (:meth:`ChannelAdapter.in_session`): the turns of one conversation
@@ -262,6 +264,17 @@ class ChannelAdapter(ABC):
             except Exception as exc:
                 logger.debug("Channel %s: no typing sign (%s)", self.channel_id, type(exc).__name__)
 
+    # ── the sign on a message (H105) ─────────────────────────────────────────────
+
+    def turn_sign_target(self, options: dict) -> Optional[tuple[Any, int]]:
+        """``(chat, message id)`` of the message received with *options*, or None for no sign."""
+        return None
+
+    async def show_turn_sign(self, chat: Any, message_id: int, state: Optional[str]) -> bool:
+        """Put the sign for *state* on that message, in place of the one there; None takes it off.
+        False only when the platform may take it a little later."""
+        return True
+
     # ── a reply written in place (H068) ──────────────────────────────────────────
 
     def begin_stream(self, chat_id=None, **options) -> Any:
@@ -361,5 +374,12 @@ class ChannelAdapter(ABC):
         return await self.in_session(key, lambda: self._answer(text, kwargs))
 
     async def _answer(self, text: str, options: dict):
-        async with self.typing(self.typing_target(options)):
-            return await self.handler(text, channel=self.channel_id, **options)
+        from . import turn_sign
+
+        target = self.turn_sign_target(options) if self.descriptor.supports_reactions else None
+        async with turn_sign.shown(self, target, after=TYPING_AFTER_S) as sign:
+            async with self.typing(self.typing_target(options)):
+                answer = await self.handler(text, channel=self.channel_id, **options)
+            if sign is not None and sign.state is None and answer is not None:
+                sign.state = turn_sign.DONE
+            return answer

@@ -60,6 +60,8 @@ class ChannelDescriptor:
     supports_threads: bool = False
     #: Can the channel show that an answer is being worked on? (``ChannelAdapter.typing``)
     supports_typing: bool = False
+    #: Can the channel put a sign on a person's own message? (:mod:`.turn_sign`)
+    supports_reactions: bool = False
     #: The governed kinds (:data:`SEND_KINDS`) this channel sends under. Empty: it cannot be
     #: registered (``ChannelManager.register``), so nothing reaches a transport undeclared.
     send_kinds: tuple[str, ...] = ()

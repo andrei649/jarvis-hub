@@ -1898,7 +1898,9 @@ built on your Windows box:
       `TelegramDraft.finish`. Before the first word, a turn silent for twenty seconds shows one
       quiet line, "Working on it.", then "Still working, 1 min."; send `/verbose tools` and ask for
       a web search: the line must name the tool. A line that stays after the answer, or that rings
-      the phone, is a finding against `agents/core/channels/turn_progress.py`.
+      the phone, is a finding against `agents/core/channels/turn_progress.py`. Your own message must get
+      the reaction 👀 a second or two after you sent it and 👍 when the answer is there; one that keeps
+      👀 is a finding against `agents/core/channels/turn_sign.py`.
 
 - [ ] **P23 — A buzz on the phone through a real ntfy server** *(covers `HA-4g`)*
       The channel is proven against a fake client. Install the ntfy app, subscribe to a topic

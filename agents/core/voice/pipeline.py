@@ -55,23 +55,20 @@ class VoicePipeline:
             audio_path = await self._record_audio()
             if not audio_path:
                 return
-            listening.set_state(listening.HUB, "thinking")
+            async with listening.holding(listening.HUB, "thinking"):
+                try:
+                    text = await self.stt.transcribe_async(audio_path)
+                finally:
+                    discard_clip(audio_path)    # what the microphone heard is kept as text or not at all
+                if not text or text == "[silence]":
+                    return
 
-            try:
-                text = await self.stt.transcribe_async(audio_path)
-            finally:
-                discard_clip(audio_path)        # what the microphone heard is kept as text or not at all
-            if not text or text == "[silence]":
-                return
-
-            logger.info(f"STT: {text}")
-            if self.on_transcription:
-                response = await self.on_transcription(text)
-                if response:
-                    audio_out = await self.tts.speak(response)
-                    if audio_out:
-                        listening.set_state(listening.HUB, "speaking")
-                        await self._play_audio(audio_out)
+                logger.info(f"STT: {text}")
+                response = await self.on_transcription(text) if self.on_transcription else None
+                audio_out = await self.tts.speak(response) if response else None
+            if audio_out:
+                async with listening.holding(listening.HUB, "speaking"):
+                    await self._play_audio(audio_out)
         finally:
             listening.set_state(listening.HUB, "armed" if self.detector.running else "off")
 

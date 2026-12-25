@@ -246,6 +246,13 @@ class TurnOutcomeCollector:
 
             return turn_end_surface(kind)
 
+    def ended_as(self) -> str | None:
+        """How the settled turn ended (a key of ``_EXPLANATIONS``), for its sign on a channel (H105):
+        ``pending_approval`` also for an answer that leaves an action waiting. None: not settled."""
+        with self._lock:
+            kind = self._completion.kind if self._completion is not None else None
+            return 'pending_approval' if self._queued and kind in ('answered', 'command') else kind
+
     def visible_output(self, piece: str) -> bool:
         with self._lock:
             if self._closed or type(piece) is not str:

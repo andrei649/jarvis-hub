@@ -24,7 +24,7 @@ import logging
 import re
 from typing import Any
 
-from . import delivery_ledger, turn_key, turn_progress
+from . import delivery_ledger, turn_key, turn_progress, turn_sign
 from .ephemeral import EphemeralReply
 from .media_delivery import extract_directives
 from .outbound_safety import sanitize_outbound
@@ -152,6 +152,7 @@ async def run(manager: Any, ready, going) -> None:
             return
         try:
             await turn_progress.clear_left(manager, ready, _held)       # H068: "Still working", says a dead hub
+            await turn_sign.clear_left(manager, ready, _held)           # H105: so does its sign on a message
             await sweep(manager, ready)
         except Exception:
             logger.warning("Interrupted replies could not be sent again", exc_info=True)

@@ -13,7 +13,7 @@ from ..action_origin import origin_for_channel
 from ..log_safe import log_safe
 from ..security import taint
 from ..security.quarantine import detect_injection_normalized
-from . import inbound_policy, turn_answers
+from . import inbound_policy, turn_answers, turn_sign
 from .pairing import HeldReply
 
 logger = logging.getLogger("jarvis.gateway")
@@ -206,6 +206,7 @@ class Gateway:
         # and all of them together.
         if not observe_only and not self._check_rate_limit(channel):
             logger.warning("Gateway: rate limit exceeded for channel '%s'", log_safe(channel))
+            turn_sign.ended(turn_sign.NOT_DONE)      # H105: this reply is not sent to a chat
             return "Rate limit exceeded. Please wait before sending another message."
 
         self._channels[channel]["message_count"] += 1
@@ -268,6 +269,7 @@ class Gateway:
         except Exception as e:
             self._channels[channel]["error_count"] += 1
             logger.error("Gateway: handler error on channel '%s': %s", log_safe(channel), e)
+            turn_sign.ended(turn_sign.NOT_DONE)
             return None
 
     def _judge(self, text: str, channel: str, about: dict):

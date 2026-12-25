@@ -69,7 +69,7 @@ from .inbound_document import REASON_DOWNLOAD as DOCUMENT_REASON_DOWNLOAD
 from .inbound_document import REASON_TOO_LARGE as DOCUMENT_REASON_TOO_LARGE
 from .inbound_document import note as document_note
 from .inbound_document import turn_text as document_turn_text
-from . import voice_mode
+from . import turn_sign, voice_mode
 from .batching import Coalescer, configured, is_command
 from .inbound_voice import (
     AUDIO_CUT_LINE,
@@ -126,16 +126,24 @@ VOICE_SUFFIX = {"audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/wav": "wav", "au
 #: Seconds between two edits of a streaming draft — Telegram's per-message edit budget is
 #: about one a second; going faster earns a 429 and a frozen message.
 STREAM_EDIT_INTERVAL = 1.2
+#: The rest after a 429 that does not say how long.
+SIGNS_REST_S = 5.0
 _STREAM_CURSOR = " ▍"
+#: H105: the sign for each state of a turn. Telegram takes only the reactions of its own list, which
+#: has no check mark and no cross.
+TURN_SIGNS = {turn_sign.WORKING: "👀", turn_sign.DONE: "👍", turn_sign.SILENT: "👍",
+              turn_sign.WAITING: "🙏", turn_sign.NOT_DONE: "👎"}
 
 
 class _TurnScope:
     """One turn of one chat while it runs (see :data:`_RUNNING_TURN`)."""
 
-    __slots__ = ("channel", "chat_id", "running", "message_thread_id", "turn_id")
+    __slots__ = ("channel", "chat_id", "running", "message_thread_id", "turn_id", "message_id")
 
-    def __init__(self, channel, chat_id, message_thread_id=None) -> None:
+    def __init__(self, channel, chat_id, message_thread_id=None, message_id=None) -> None:
         self.channel, self.chat_id, self.running = channel, chat_id, True
+        #: H105: the message the turn answers (the last one of a burst), when it is known.
+        self.message_id = message_id
         self.message_thread_id = message_thread_id
         #: G16: keys this turn's attachments, so a retry within the turn sends a file once
         #: and the owner asking for it again in a later turn gets it again.
@@ -729,6 +737,8 @@ class TelegramChannel(ChannelAdapter):
         # question) is held for the batch window and handed over as one turn.
         self._batch = Coalescer(*configured())
         self._batch_session_meta: dict = {}
+        #: Until when no typing sign and no reaction goes to a chat that Telegram asked to wait for.
+        self._signs_rest: dict = {}
         self.token = token
         self.api_base = f"https://{TELEGRAM_API_HOST}/bot{token}"
         self._connect_timeout_seconds = channel_connect_timeout(connect_timeout_seconds)
@@ -2159,12 +2169,46 @@ class TelegramChannel(ChannelAdapter):
 
     async def send_action(self, chat_id: int, action: str = "typing"):
         try:
-            await self._post(
-                f"{self.api_base}/sendChatAction",
-                json={"chat_id": chat_id, "action": action, **self._topic_args(chat_id)},
-            )
+            await self._post_sign(chat_id, "sendChatAction", {"action": action, **self._topic_args(chat_id)})
         except Exception as e:
             logger.debug("Telegram sendChatAction failed (cosmetic): %s", type(e).__name__)
+
+    async def _post_sign(self, chat_id, method: str, body: dict):
+        """A call that only shows something. After a 429 the chat gets none for as long as Telegram
+        asked, so that the signs do not use up what the answer needs: None, and nothing was sent."""
+        now = time.monotonic()
+        if now < self._signs_rest.get(chat_id, 0.0):
+            return None
+        self._signs_rest.pop(chat_id, None)
+        resp = await self._post(f"{self.api_base}/{method}", json={"chat_id": chat_id, **body})
+        if resp.status_code == 429:
+            self._signs_rest[chat_id] = now + (self._flood_wait(resp) or SIGNS_REST_S)
+        return resp
+
+    def turn_sign_target(self, options: dict):
+        """The message this turn answers, when ``channels.turn_reactions`` wants a sign on it and
+        Nerva answers its sender (as for the typing sign)."""
+        try:
+            where = get_value("channels", "turn_reactions", "private")
+        except Exception:
+            return None                         # a sign never stops a turn
+        scope = _RUNNING_TURN.get()
+        in_room = options.get("chat_type", "private") != "private"
+        chat_id = self.typing_target(options)
+        if (chat_id is None or scope is None or not scope.answers(self, chat_id) or type(scope.message_id) is not int
+                or where not in ("private", "everywhere") or (in_room and where != "everywhere")):
+            return None
+        return chat_id, scope.message_id
+
+    async def show_turn_sign(self, chat, message_id: int, state) -> bool:
+        reaction = [{"type": "emoji", "emoji": TURN_SIGNS[state]}] if state is not None else []
+        try:
+            resp = await self._post_sign(chat, "setMessageReaction", {"message_id": message_id, "reaction": reaction})
+        except Exception as exc:
+            logger.debug("Telegram reaction not set: %s", type(exc).__name__)
+            return False                        # setting the same reaction again changes nothing
+        # A refusal (reactions are off in this chat, the message is gone) stays one.
+        return resp is not None and resp.status_code != 429 and resp.status_code < 500
 
     def typing_target(self, options: dict):
         """The chat of a turn whose sender Nerva answers. A message that is only observed and a
@@ -2980,6 +3024,7 @@ class TelegramChannel(ChannelAdapter):
                 self.pre_turn_interrupt(
                     channel="telegram", sender=str(uid), chat_id=chat_id,
                     message_thread_id=topic, text=decision.text, chat_type=chat.get("type", "private"))
+        session_meta["_message_id"] = msg.get("message_id")
         turn = decision.text
         held = (closed or attachment is not None) and self._held_sender(uid)
         if attachment is not None and (closed or held):
@@ -3044,6 +3089,7 @@ class TelegramChannel(ChannelAdapter):
         if session_meta.get("pending_input_eligible", True) is not True:
             # Coalescing must never erase the restriction on any included piece.
             metadata["pending_input_eligible"] = False
+        metadata["_message_id"] = session_meta.get("_message_id")
         if self._batch.add(key, turn):
             await self._flush_turn(key)
 
@@ -3132,7 +3178,7 @@ class TelegramChannel(ChannelAdapter):
     async def _run_turn(self, chat_id, uid, turn: str, *, spoken: bool = False, **session_meta) -> None:
         # Only this turn's own replies (sent in its context, see _RUNNING_TURN) may take the
         # chat's voice mark, and only while it runs.
-        scope = _TurnScope(self, chat_id, session_meta.get("message_thread_id"))
+        scope = _TurnScope(self, chat_id, session_meta.get("message_thread_id"), session_meta.pop("_message_id", None))
         token = _RUNNING_TURN.set(scope)
         topic_token = _TOPIC_REPLY.set(scope)
         owner_source = OwnerReplySource(

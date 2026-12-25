@@ -94,6 +94,7 @@ from . import held_input  # H060: what waits unsent after a Stop
 from . import turn_interrupts  # H060: the turns a Stop can end
 from . import project_context  # H594: the project's convention files
 from .channels import turn_key  # H081: the key of each message a turn sends
+from .channels import turn_sign  # H105: the sign on the message that says how its turn ended
 from . import power  # H182: keep awake while a turn runs
 from . import mem_trim  # H448: give freed heap pages back after a turn
 from . import session_access  # H435: who may read a kept conversation
@@ -2873,6 +2874,7 @@ class Orchestrator:
         if lease is None:
             # No model, pending-input mutation or outbound side effect is admitted.
             # A caller which displays handler results can show this fixed refusal.
+            turn_sign.ended(turn_sign.NOT_DONE)
             return "Nerva is preparing to restart; try again shortly."
         try:
             with lease.bind():
@@ -2999,8 +3001,10 @@ class Orchestrator:
                 reset = service.reset_requested(text)
                 change, malformed = self._channel_session_change(text, reset=reset)
                 if denied is not None:
+                    turn_sign.ended(turn_sign.NOT_DONE)
                     response = denied.reply
                 elif (reset or change or malformed) and not observe_only and not current_principal().admin:
+                    turn_sign.ended(turn_sign.NOT_DONE)
                     refused = await self._slash_access_denial(text.strip(), reset_trigger=reset)   # H058
                     response = refused.reply if refused is not None else (
                         f"{text.split()[0]} is an owner command — send it from the owner's channel or with an admin token.")
@@ -3038,7 +3042,10 @@ class Orchestrator:
                 progress.stop()
             if observe_only:
                 return None
+            if response in (TURN_BUSY_REPLY, UNAVAILABLE, FAILED_TURN_REPLY) or turn_runtime.not_answered(response):
+                turn_sign.ended(turn_sign.NOT_DONE)
             if is_silence(response):
+                turn_sign.ended(turn_sign.SILENT)
                 # H069: the agent's choice to send nothing. A reply written in place never
                 # started (the draft waits while the text may still be the token).
                 logger.info("channel turn on %s ended silent by the agent's choice", channel)
@@ -3048,7 +3055,7 @@ class Orchestrator:
             if draft is not None and draft.started:
                 # A confirmed or uncertain transport attempt owns delivery. Never
                 # replay the whole reply when the draft's acknowledgement was lost.
-                await draft.finish(response)
+                turn_sign.delivered(await draft.finish(response))
                 return response
 
             # DRA-08: whether to reply is the router's call (empty/silent/local-only
@@ -3060,7 +3067,8 @@ class Orchestrator:
                 # H065: what the owner approves by is sent exactly as it stands.
                 exact = {"voice": False, "plain": True} if form["literal"] else {}
                 with turn_key.replying():
-                    await self.channel_manager.send(decision.target.channel, response, **{**kwargs, **exact})
+                    turn_sign.delivered(
+                        await self.channel_manager.send(decision.target.channel, response, **{**kwargs, **exact}))
             return response
         finally:
             try:
@@ -3750,6 +3758,7 @@ class Orchestrator:
             else:
                 waiting = entry.admit(self.session_id)
             if waiting is not None:
+                turn_sign.ended(turn_sign.WAITING)
                 return waiting.text
             live = turn_interrupts.register(f"channel:{self.session_id}", self.session_id)
             if live is not None:
@@ -3769,10 +3778,11 @@ class Orchestrator:
             # (the HUD's StatusStrip reads the same one), opened here only when this turn's
             # reply carries a footer and no caller opened one already.
             from .turn_outcome import current_turn_outcome, open_turn_outcome, reset_turn_outcome
-            outcome_sink, outcome_token = (current_turn_outcome() if carries else None), None
-            if carries and outcome_sink is None:
+            # H105: how the turn ended is read from it on every channel, for the sign on the message.
+            outcome_sink, outcome_token = current_turn_outcome(), None
+            if outcome_sink is None:
                 outcome_sink, outcome_token = open_turn_outcome()
-            if outcome_sink is not None and callable(getattr(draft, "show_footer", None)):
+            if carries and callable(getattr(draft, "show_footer", None)):
                 # Hermes shows the line right after the prefetch, not with the reply: a reply
                 # written in place carries it from its first frame (a later prefetch's line
                 # from the next one). Called from whichever thread the prefetch ran on.
@@ -3788,12 +3798,14 @@ class Orchestrator:
                             raise
                         written = getattr(draft, "text", "") if getattr(draft, "started", False) else ""
                         reply = (f"{written.rstrip()}\n\n" if written.strip() else "") + CHANNEL_STOPPED
+                        turn_sign.ended(turn_sign.NOT_DONE)
                 if session_commands.retry_lead.get():
                     await session_commands.note_retry(self, self.session_id, session_commands.retry_lead.get())
             finally:
                 turn_interrupts.unregister(live)
-                recall = outcome_sink.recall() if outcome_sink is not None else []
-                failure = outcome_sink.failure() if outcome_sink is not None else None
+                turn_sign.ended_as(outcome_sink.ended_as())
+                recall = outcome_sink.recall() if carries else []
+                failure = outcome_sink.failure() if carries else None
                 if outcome_token is not None:
                     outcome_sink.close()
                     reset_turn_outcome(outcome_token)
@@ -3813,6 +3825,7 @@ class Orchestrator:
                 # H069: a turn whose model produced no text is answered, not dropped.
                 logger.warning("%s turn produced no reply text; the sender is told", channel)
                 reply = outbound_safety.EMPTY_TURN_REPLY
+                turn_sign.ended(turn_sign.NOT_DONE)
             return self._with_channel_notices(reply, notices, recall=recall, failure=failure)
 
     async def _channel_reply(self, entry, channel: str, draft):
@@ -4881,6 +4894,7 @@ class Orchestrator:
 
         outcome = await self._dispatch_preappend_command(text)
         if outcome is not None:
+            turn_sign.command_ended(outcome.status)
             self.last_cognition = self._command_cognition(outcome)
             record_turn_completion("command")
             return outcome.reply
@@ -4916,6 +4930,7 @@ class Orchestrator:
             task = getattr(outcome.continuation, "task", None)
             text, outcome, bundle_loaded = self._continue_command_turn(outcome), None, True
         if outcome is not None:
+            turn_sign.command_ended(getattr(outcome, "status", "answered"))
             await Orchestrator._store_command_reply(self, outcome.reply, "commands",
                                                     getattr(outcome, "taint", "command_reply"))
             self.last_cognition = self._command_cognition(outcome)

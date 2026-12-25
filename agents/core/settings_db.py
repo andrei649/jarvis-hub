@@ -564,6 +564,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="channels", key="voice_enabled", value=True, label="Voice channel of the hub's own computer (Channels turns it on and off without a restart)", kind="toggle"),
     dict(category="channels",key="streaming_replies", value=True,                 label="Write chat replies in place as they are produced (channels that can edit a message)", kind="toggle"),
     dict(category="channels", key="tool_progress", value="quiet", label="While a long Telegram turn runs: quiet says that it still works, tools also names its tools to you, log writes them to channel_tools.jsonl (/verbose sets it for one chat)", kind="select", opts=["quiet", "tools", "log"]),
+    dict(category="channels", key="turn_reactions", value="private", label="Mark a Telegram message that takes a while (working, then done, waiting for you, or not done) with a reaction: off, in private chats, or everywhere the bot answers", kind="select", opts=["off", "private", "everywhere"]),
     dict(category="channels", key="web_detached_seconds", value=1800, label="Web chat: keep a reply going after its page disconnects (seconds, 0–3600; 0 stops it at once)", kind="number"),
     dict(category="channels", key="hold_after_stop", value=True, label="After Stop, keep new messages in that chat waiting until you send them or resume it", kind="toggle"),
     dict(category="channels", key="keep_interrupted_replies", value=True, label="Keep on this hub the words of a chat reply that was cut off, for you to read when you open the chat again", kind="toggle"),

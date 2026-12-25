@@ -184,23 +184,23 @@ TOOL_LOG = ToolLog()
 # ── the lines on screen, for the hub that starts after a crash ───────────────
 
 
-def _on_screen(store: Any) -> list[list]:
+def _on_screen(store: Any, cursor: str = _CURSOR) -> list[list]:
     try:
-        rows = json.loads(store.cursor(_CURSOR) or "[]")
+        rows = json.loads(store.cursor(cursor) or "[]")
     except ValueError:
         return []
     return [row for row in (rows if isinstance(rows, list) else ())
             if isinstance(row, list) and len(row) == 4 and isinstance(row[1], str) and type(row[3]) is int]
 
 
-def _note_screen(row: list, *, shown: bool) -> None:
+def note_screen(row: list, *, shown: bool, cursor: str = _CURSOR) -> None:
     """*row*: the hub's boot, the channel, the chat and the message."""
     try:
         store = delivery_ledger.store()
         if store is None:
             return
-        rows = [other for other in _on_screen(store) if other != row]
-        store.set_cursor(_CURSOR, json.dumps([*rows, row][-_MAX_SHOWN:] if shown else rows))
+        rows = [other for other in _on_screen(store, cursor) if other != row]
+        store.set_cursor(cursor, json.dumps([*rows, row][-_MAX_SHOWN:] if shown else rows))
     except Exception:
         logger.warning("a progress line on screen could not be noted", exc_info=True)
 
@@ -208,15 +208,21 @@ def _note_screen(row: list, *, shown: bool) -> None:
 async def clear_left(manager: Any, ready: Any, held: Any) -> int:
     """Remove the lines a dead hub left on each channel that is *ready*, each tried once, and none
     while nothing may leave (*held*)."""
+    return await clear_rows(manager, ready, held, _CURSOR,
+                            lambda adapter, chat, message: adapter.clear_progress(chat, message, INTERRUPTED))
+
+
+async def clear_rows(manager: Any, ready: Any, held: Any, cursor: str, clear: Any) -> int:
+    """:func:`clear_left` for the messages noted under *cursor*, each taken back with *clear*."""
     store = delivery_ledger.store()
     cleared = 0
-    for row in _on_screen(store) if store is not None else ():
+    for row in _on_screen(store, cursor) if store is not None else ():
         boot, channel, chat, message_id = row
         if boot == delivery_ledger.this_boot() or not ready(channel) or held():
             continue
-        _note_screen(row, shown=False)
+        note_screen(row, shown=False, cursor=cursor)
         with contextlib.suppress(Exception):
-            cleared += bool(await manager.get(channel).clear_progress(chat, message_id, INTERRUPTED))
+            cleared += bool(await clear(manager.get(channel), chat, message_id))
     return cleared
 
 
@@ -367,7 +373,7 @@ class TurnProgress:
                 self._given_up = shown is None      # it may stand there without an id: never a second one
                 return False
             self._message = shown
-            _note_screen(self._row(), shown=True)
+            note_screen(self._row(), shown=True)
         return bool(shown)
 
     def _row(self) -> list:
@@ -378,7 +384,7 @@ class TurnProgress:
             return
         self._given_up, self._line = True, ""
         if await self._adapter.clear_progress(self._chat, self._message, OVER):
-            _note_screen(self._row(), shown=False)
+            note_screen(self._row(), shown=False)
             self._message = None
 
     async def _write_log(self) -> None:
@@ -401,4 +407,4 @@ def begin(adapter: Any, chat: Any, **options: Any) -> TurnProgress | None:
 
 
 __all__ = ["DESCRIPTIONS", "LEVELS", "LOG", "QUIET", "SETTING", "TOOLS", "TOOL_LOG", "ProgressLevels", "ToolLog",
-           "TurnProgress", "begin", "clear_left", "level_for", "levels"]
+           "TurnProgress", "begin", "clear_left", "clear_rows", "level_for", "levels", "note_screen"]
