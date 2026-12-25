@@ -54,8 +54,8 @@ accepted.
 
 `nerva hooks review` goes through the hooks that wait, one after another, without opening the HUD. It
 prints each card whole (when the hook runs, the exact command, and every file with its size and sha256)
-and asks for that hook alone: accept, reject, defer, or Enter to leave it waiting. It needs a terminal
-with a person at it. Piped input approves nothing.
+and asks for that hook alone: accept, reject, defer, or Enter to leave it waiting. A hook you
+deferred is asked about again the next time. It needs a terminal with a person at it. Piped input approves nothing.
 
 Hermes also has `--accept-hooks`, which approves every hook nobody has seen. Nerva has no such switch on
 any command, and this is a decision (H021), not a gap: a hook is a program that runs on every matching

@@ -114,13 +114,61 @@ def test_a_script_that_changed_after_its_card_is_not_switched_on(hub, owner):  #
     assert listed.count("its files changed after the card was made") == 1
 
 
-def test_no_command_takes_a_switch_that_approves_hooks_unseen():
-    def options(parser):
-        for action in parser._actions:
-            yield from action.option_strings
-            if isinstance(action, argparse._SubParsersAction):
-                for child in action.choices.values():
-                    yield from options(child)
+def test_a_postponed_hook_is_asked_about_again_until_it_gets_an_answer(hub, owner):  # noqa: F811
+    code, out, _shown = owner.nerva("hooks", "review", typed="d\nr\nr\n")
+    assert code == 1 and out.splitlines()[0].endswith("still waits, and does not run")
+    # Nobody at the terminal: it is still counted as waiting, not as nothing to do.
+    code, _out, err = owner.nerva("hooks", "review")
+    assert code == 1 and err.startswith("1 hook(s) wait.")
+    code, _out, shown = owner.nerva("hooks", "review", typed="a\n")
+    assert code == 0 and str(owner.scripts[0]) in shown and str(owner.scripts[1]) not in shown
+    assert owner.status("active", "pending", "pending") == ("active", "pending", "pending")
 
-    assert not {name for name in options(nerva.build_parser()) if "hook" in name}
+
+@pytest.fixture
+def crowded(hub):  # noqa: F811
+    """More decisions of other kinds than one page of the inbox holds, all older than the hooks."""
+    queue = hub.orch.autonomy_queue
+    made = [queue.enqueue("jarvis", "test.other", f"other decision {number}") for number in range(101)]
+    yield
+    for ident in made:
+        assert hub.post(f"/autonomy/tasks/{ident}/decision", json={"action": "reject"}).status_code == 200
+
+
+def test_a_hook_behind_a_full_inbox_is_still_asked_about(hub, crowded, owner):  # noqa: F811
+    code, _out, shown = owner.nerva("hooks", "review", typed="r\nr\nr\n")
+    assert code == 0 and all(str(script) in shown for script in owner.scripts)
+    assert "other decision" not in shown
+
+
+def _options(parser, words=()):
+    """Every option of every command, as (the command's words, the option)."""
+    for action in parser._actions:
+        yield from ((words, name) for name in action.option_strings)
+        if isinstance(action, argparse._SubParsersAction):
+            for word, child in action.choices.items():
+                yield from _options(child, (*words, word))
+
+
+#: Options with the word in their name that are about something else. ``provider package stage --hook``
+#: names the request-shaping functions a model provider's package offers; the package waits for its own
+#: approval by hash and no owner hook is defined or approved by it (H361).
+OTHER_HOOKS = {(("provider", "package", "stage"), "--hook")}
+
+
+def test_no_command_takes_a_switch_that_approves_hooks_unseen():
+    options = set(_options(nerva.build_parser()))
+    assert {row for row in options if "hook" in row[1]} == OTHER_HOOKS
+    # Nor one under another name: these are all the options the hook commands take.
+    assert {name for words, name in options if words[:1] == ("hooks",)} == {
+        "-h", "--help", "--json", "--matcher", "--guard", "--timeout", "--name", "--replaces", "--tool",
+        "--payload-file"}
     assert ADMIN["X-Admin-Token"]                          # the hub above asks for the owner's credential
+
+
+@pytest.mark.parametrize("words", [["hooks", "review"], ["chat"], ["mcp", "catalog"], ["acp"]])
+def test_the_reference_products_switch_is_refused_as_typed(words, capsys):
+    with pytest.raises(SystemExit) as stopped:
+        nerva.build_parser().parse_args([*words, "--accept-hooks"])
+    assert stopped.value.code == 2
+    assert "unrecognized arguments: --accept-hooks" in capsys.readouterr().err

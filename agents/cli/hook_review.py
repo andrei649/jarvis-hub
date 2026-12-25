@@ -15,6 +15,9 @@ from typing import Any
 
 from .chat_prompts import card_safe, decide_queued
 
+#: Only the hooks' cards, so a full inbox hides none, with the ones the owner postponed.
+CARDS = "/autonomy/approvals?kind=hooks.define&postponed=true"
+
 ANSWERS = {"accept": "allowed: the hub switches it on within a minute, unless its files changed since the card was made",
            "reject": "not allowed", None: "still waits, and does not run"}
 
@@ -23,7 +26,7 @@ def run(ns: argparse.Namespace, ctx: Any) -> int:
     client = ctx.client()
     # The card of a hook that was removed since, or asked for again, is not one to answer.
     asked = {row.get("task_id"): row for row in (client.get("/api/hooks") or {}).get("hooks") or [] if row.get("pending_card")}
-    cards = {task.get("id") for task in (client.get("/autonomy/approvals") or {}).get("pending") or []}
+    cards = {task.get("id") for task in (client.get(CARDS) or {}).get("pending") or []}
     waiting = {ident: row for ident, row in asked.items() if type(ident) is int and ident in cards}
     if not waiting:
         ctx.say("no hook waits for your approval")
@@ -32,7 +35,7 @@ def run(ns: argparse.Namespace, ctx: Any) -> int:
         ctx.err.write(f"{len(waiting)} hook(s) wait. Each needs its own answer from a person at a terminal, "
                       "so nothing was approved.\n")
         return 1
-    decided = decide_queued(ctx, list(waiting))
+    decided = decide_queued(ctx, list(waiting), listed_at=CARDS)
     for ident, row in waiting.items():
         answer = decided.get(ident) if decided.get(ident) in ANSWERS else None
         ctx.say(f"{card_safe(row.get('id'))}  {card_safe(row.get('event'))}  {ANSWERS[answer]}")

@@ -489,14 +489,15 @@ def render_card(ctx, task: dict) -> None:
         _say(ctx, GUTTER + _bounded(card_safe(rollback.get("description")), 300))
 
 
-def decide_queued(ctx, pending_ids: list[Any]) -> dict[int, str]:
-    """Show each approval card this turn queued and decide it here, one at a time."""
+def decide_queued(ctx, pending_ids: list[Any], *, listed_at: str = "/autonomy/approvals") -> dict[int, str]:
+    """Show each approval card this turn queued and decide it here, one at a time. *listed_at* is
+    where the hub lists the cards."""
     ids = [i for i in pending_ids if type(i) is int and i > 0]
     if not ids:
         return {}
     client = ctx.client()
     try:
-        listing = client.get("/autonomy/approvals")
+        listing = client.get(listed_at)
     except HubError as exc:
         if exc.status in (401, 403):
             _say(ctx, "approvals need the owner's admin credential; they stay queued — "

@@ -886,15 +886,19 @@ def _approval_projection(task, judge=None) -> dict:
 
 
 @router.get("/autonomy/approvals", dependencies=[Depends(admin_guard)])
-async def autonomy_approvals():
-    """Pending approvals split into reversible vs irreversible buckets (H12.1)."""
+async def autonomy_approvals(kind: Annotated[str | None, Query(max_length=100)] = None, postponed: bool = False):
+    """Pending approvals split into reversible vs irreversible buckets (H12.1). ``kind`` asks for the
+    cards of one kind only, however many others wait before them, and ``postponed`` adds the deferred
+    ones, which can still be answered (H021)."""
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     from agents.core.autonomy import approval_contract
     from agents.core.autonomy import mode as approval_mode
+    from agents.core.autonomy.irreversible import PENDING_MAX
 
-    pending = orch.autonomy_queue.pending_decisions()
+    pending = (orch.autonomy_queue.pending_decisions(kind=kind, postponed=postponed, limit=PENDING_MAX)
+               if kind or postponed else orch.autonomy_queue.pending_decisions())
     # H484: every card says which mode applies to its agent right now (_mode_projection).
     annotated = [{**_approval_projection(t, _task_judge(orch)),
                   **_consent_projection(orch.autonomy_queue, t),
