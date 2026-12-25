@@ -39,7 +39,11 @@ class AuxiliaryConfigError(ValueError):
 
 
 class AuxiliaryBackendFailure(RuntimeError):
-    """The local backend answered a one-shot with its fixed failure text, not an answer."""
+    """The local backend answered a one-shot with its fixed failure text (*reply*), not an answer."""
+
+    def __init__(self, message: str, reply: str = ""):
+        super().__init__(message)
+        self.reply = reply
 
 
 class TaskServerUnavailable(RuntimeError):
@@ -566,7 +570,7 @@ async def run_oneshot(
         from .base import is_backend_failure_reply
 
         if is_backend_failure_reply(answer):
-            raise AuxiliaryBackendFailure("the local model did not answer")
+            raise AuxiliaryBackendFailure("the local model did not answer", answer)
     except asyncio.CancelledError:
         raise            # a cancelled call is neither answered nor refused
     except Exception:

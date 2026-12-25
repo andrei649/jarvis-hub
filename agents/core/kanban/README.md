@@ -109,7 +109,8 @@ out; an unknown agent becomes the default assignee, a repeated title or a need o
 is the one way there for the routes, the CLI, `/kanban` and the hub's own pass: it reads the card, spends one request of
 `llm.kanban_planning_daily`, asks, and writes only when title and body are still the ones that were read (compared
 inside the write). The count is one row of `nerva_board_state` in the default board, taken before the request and given
-back when nothing reached a model (`PlannerUnavailable.asked`). `AutoPass` runs at the end of
+back when no model server was reached with it (`PlannerUnavailable.counts`). A model that thought until its answer was
+used up, or that failed on its server, was reached. `AutoPass` runs at the end of
 `KanbanDispatcher.tick()` when `auto_decompose` is on, asks `_admission_limits` before each card and again before
 the write, and skips cards with a run, a block or an earlier plan. A card it has no plan for gets `triage_declined` with a
 digest of its text and is left alone while that is the same; an import marks every card in triage that way. Without a

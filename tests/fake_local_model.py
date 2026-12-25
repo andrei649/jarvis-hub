@@ -13,7 +13,8 @@ from types import SimpleNamespace
 def fake_local_model(*, model: str = "synthetic-model", reply: str = "ready", status: int = 200,
                      ollama: bool = False):
     """Yield ``url`` and the ``requests`` the server saw, as ``(path, body)`` pairs. *reply* may be
-    a function of the request's body."""
+    a function of the request's body. In LM Studio's dialect it may also be a whole choice (a dict)
+    or an HTTP status (an int)."""
     seen: list[tuple[str, dict]] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -41,6 +42,8 @@ def fake_local_model(*, model: str = "synthetic-model", reply: str = "ready", st
             if status != 200:
                 return self._answer(status, b'{"error": "synthetic failure"}')
             said_now = reply(body) if callable(reply) else reply
+            if isinstance(said_now, int):
+                return self._answer(said_now, b'{"error": "synthetic failure"}')
             if ollama:
                 said = {"message": {"content": said_now}} if self.path == "/api/chat" else {"response": said_now}
                 return self._answer(200, json.dumps({
@@ -53,7 +56,8 @@ def fake_local_model(*, model: str = "synthetic-model", reply: str = "ready", st
                 return self._answer(200, lines.encode(), "text/event-stream")
             return self._answer(200, json.dumps({
                 "model": model, "usage": usage,
-                "choices": [{"index": 0, "finish_reason": "stop",
+                "choices": [said_now if isinstance(said_now, dict) else
+                            {"index": 0, "finish_reason": "stop",
                              "message": {"role": "assistant", "content": said_now}}]}).encode())
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

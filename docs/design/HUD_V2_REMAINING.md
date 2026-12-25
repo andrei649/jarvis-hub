@@ -1168,7 +1168,7 @@ controls remain open. This is not full Hermes parity.
 
 The drawer reviews a card (`POST /api/kanban/tasks/{task_id}/review`, 2026-12-24): hand in, request changes, reopen,
 accept, and take a card from its worker with a reason. Orchestration saves the default assignee and the orchestrator;
-automatic decomposition stays off and says so.
+automatic decomposition (`auto_decompose`, H469) is a box there, off as shipped.
 
 A warning of a card shows its buttons on the card and in the board's list (`POST
 /api/kanban/tasks/{task_id}/diagnostic-action`, 2026-12-24); the server says which can be pressed now and why not.

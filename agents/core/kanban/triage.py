@@ -142,7 +142,7 @@ def _count(day: str, most: int | None) -> bool:
 
 async def within_budget(orch, ask: Callable):
     """``await ask()``, one request to the local model, when today's limit has room for it. Counted
-    before it is made, and taken back when nothing reached a model."""
+    before it is made, and taken back when no model server was reached with it."""
     most, day = limit(orch, DAILY), _today()
     try:
         granted = await asyncio.to_thread(_count, day, most)
@@ -154,7 +154,7 @@ async def within_budget(orch, ask: Callable):
     try:
         return await ask()
     except planner.PlannerUnavailable as exc:
-        if not exc.asked:
+        if not exc.counts:
             await asyncio.to_thread(_count, day, None)
         raise
 

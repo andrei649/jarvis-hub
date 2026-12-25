@@ -305,6 +305,32 @@ async def test_a_request_that_reached_no_model_costs_nothing(desk, model):
     assert (await desk.budget())["used"] == 0 and desk.whole(tid) == before
 
 
+async def test_a_card_that_is_too_long_to_send_costs_nothing(desk, model):
+    await desk.ready()
+    tid = await desk.ask(body="x" * 60_000)
+    refused = await desk.post(f"/tasks/{tid}/decompose")
+    assert refused.status_code == 503 and "too long" in refused.json()["detail"], refused.text
+    assert seen(model) == 0 and (await desk.budget())["used"] == 0
+
+
+#: A model that thinks until its answer is used up, as LM Studio reports it.
+THOUGHT_ONLY = {"index": 0, "finish_reason": "length",
+                "message": {"role": "assistant", "content": "", "reasoning_content": "First, the garage."}}
+
+
+@pytest.mark.parametrize("said, why", [(THOUGHT_ONLY, "used up its answer"), (500, "did not answer")])
+async def test_a_model_that_worked_without_an_answer_costs_its_request(desk, model, said, why):
+    await desk.ready()
+    desk.settings["llm.kanban_planning_daily"] = 2
+    tid = await desk.ask()
+    model.answer = lambda _body: said
+    for verb in ("decompose", "specify"):
+        refused = await desk.post(f"/tasks/{tid}/{verb}")
+        assert refused.status_code == 503 and why in refused.json()["detail"], refused.text
+    assert (await desk.budget())["used"] == 2
+    assert (await desk.post(f"/tasks/{tid}/decompose")).status_code == 429 and seen(model) == 2
+
+
 # ── the hub's own pass ──────────────────────────────────────────────────────
 
 
@@ -409,6 +435,16 @@ async def test_the_pass_comes_to_rest(desk, model, monkeypatch):
     for ahead in (0, 1, 299, 301, 302, 850, 902):         # noqa: B007 -- the clock above reads it
         await desk.controller.tick()
     assert len(tries) == 3 and desk.whole(other) == before and (await desk.budget())["used"] == 4
+
+
+async def test_a_card_the_model_only_thinks_about_does_not_hold_up_the_others(desk, model):
+    await desk.ready(auto_decompose=True)
+    cards = [await desk.ask(title=f"idea {number}") for number in range(2)]
+    desk.made_in_order(cards)
+    model.answer = lambda body: THOUGHT_ONLY if "idea 0" in body["messages"][1]["content"] else ONE
+    for _pass in range(3):
+        await desk.controller.tick()
+    assert [desk.status(tid) for tid in cards] == ["triage", "ready"] and seen(model) == 2
 
 
 async def test_a_card_that_stopped_in_triage_for_the_owner_is_left_to_the_owner(desk, model):

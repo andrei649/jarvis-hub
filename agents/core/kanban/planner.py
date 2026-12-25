@@ -50,11 +50,13 @@ class PlannerUnavailable(RuntimeError):
     """Nobody could answer: no local model, or no answer that can be used.
 
     *asked*: the model worked on it, or the card itself is what it cannot take, so the same request
-    has the same end. Without it nothing reached a model, and later may go better."""
+    has the same end. Without it later may go better. *counts*: a model server was reached, so it is
+    one of the day's requests, whatever came back."""
 
-    def __init__(self, message: str, *, asked: bool = False):
+    def __init__(self, message: str, *, asked: bool = False, counts: bool | None = None):
         super().__init__(message)
         self.asked = asked
+        self.counts = asked if counts is None else counts
 
 
 class CardChanged(RuntimeError):
@@ -74,17 +76,26 @@ class Plan:
 async def _ask(router, purpose: str, system: str, card: dict, read):
     if router is None:
         raise PlannerUnavailable("this hub has no local model")
-    from agents.core.llm.auxiliary_text import resolve_btw_fork_budget, run_oneshot
+    from agents.core.llm.auxiliary_text import (
+        AuxiliaryBackendFailure,
+        resolve_btw_fork_budget,
+        run_oneshot,
+    )
+    from agents.core.llm.base import is_unreached_reply, is_worked_out_reply
 
     prompt = fence_text(json.dumps(card, ensure_ascii=False), source="kanban_card")
     if len(prompt) + len(system) > min(await resolve_btw_fork_budget(router), judge.MAX_CARD_CHARS * 2):
-        raise PlannerUnavailable("the card is too long for the local model", asked=True)
+        raise PlannerUnavailable("the card is too long for the local model", asked=True, counts=False)
     try:
         async with asyncio.timeout(judge.ANSWER_SECONDS):
             answer = await run_oneshot(router, prompt, system=system, purpose=purpose, max_tokens=_TOKENS,
                                        temperature=0.0)
     except TimeoutError as exc:
         raise PlannerUnavailable("the local model did not answer in time", asked=True) from exc
+    except AuxiliaryBackendFailure as exc:
+        if is_worked_out_reply(exc.reply):
+            raise PlannerUnavailable("the local model used up its answer or its time before it wrote one", asked=True) from exc
+        raise PlannerUnavailable("the local model did not answer", counts=not is_unreached_reply(exc.reply)) from exc
     except Exception as exc:  # noqa: BLE001 -- whatever went wrong, there is no answer
         logger.warning("the local model did not help with a board card: %s", type(exc).__name__)
         raise PlannerUnavailable("the local model did not answer") from exc

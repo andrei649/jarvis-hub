@@ -321,6 +321,19 @@ def is_backend_failure_reply(text: object) -> bool:
                                       or _NO_BACKEND_MARKER.fullmatch(text.strip()) is not None)
 
 
+def is_unreached_reply(text: str) -> bool:
+    """Of the failure replies above, one that says that no model server was reached."""
+    return (text.startswith((NOTHING_SENT_PREFIX, "⚠️ No local language model is available.", "⚠️ I can't reach the local "))
+            or _NO_BACKEND_MARKER.fullmatch(text.strip()) is not None)
+
+
+def is_worked_out_reply(text: str) -> bool:
+    """Of the failure replies above, one that the same request would very likely get again: the model
+    used its answer up, went silent, or cannot read this much. A server's error is not one."""
+    return text in (THINKING_EXHAUSTED_REPLY, NO_VISIBLE_ANSWER_REPLY, OUTPUT_LIMIT_REPLY) or (
+        text.startswith("⚠️ The local ") and ("stopped answering before it finished" in text or "cannot read this much" in text))
+
+
 def is_degraded_reply(text: object) -> bool:
     """True if *text* is a backend failure/degraded reply, not a real answer.
 

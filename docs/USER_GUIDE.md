@@ -549,7 +549,7 @@ In a terminal or your own chat (`/kanban …`): `nerva kanban request-review <ca
   or description; its history says why. While the model reads a card, the hub starts no other approved work.
 - **The limit.** Estimate, Specify, Decompose and the hub's own pass may ask the model `llm.kanban_planning_daily`
   times a day together (40; 0 switches them off). **Orchestration** shows how many are used. A request that reached no
-  model is not counted.
+  model is not counted, nor is a card that is too long to send; one that the model was asked and did not answer is.
 - **In a terminal or your own chat**: `nerva kanban create "sort out the garage sale" --triage`, then
   `nerva kanban decompose <card>` or `specify <card>`. `--all` takes the ten oldest cards in Triage.
 
