@@ -390,7 +390,9 @@ class ChannelReplyBroker:
                     origin=origin,
                 ))
                 if verdict.verdict is Verdict.DENY:
-                    return {"ok": False, "reason": verdict.reason, "kind": CHANNEL_REPLY_TASK_KIND}
+                    from .autonomy.queue import kernel_refusal
+
+                    return {"ok": False, **kernel_refusal(verdict.reason), "kind": CHANNEL_REPLY_TASK_KIND}
                 if verdict.verdict is Verdict.GRANT:
                     autonomy_level = "act"
         if self._enqueue is None:

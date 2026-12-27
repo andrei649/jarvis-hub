@@ -15,7 +15,6 @@ docs/SECRET_SOURCES.md): nothing here can add a reference, a program or an adapt
 from __future__ import annotations
 
 import asyncio
-import contextlib
 
 from fastapi import APIRouter, Depends
 
@@ -50,6 +49,4 @@ async def secret_sources_refresh():
     if not leases.running():
         return nocache_json({"error": "not_running"}, status_code=409)
     changed = await hub.ask_again(get_orch())
-    with contextlib.suppress(Exception):     # an unreadable store: the listing below says so
-        await asyncio.to_thread(leases.LEASES.check_handles)
     return nocache_json({"ok": True, "changed": sorted(changed), **await _listing()})

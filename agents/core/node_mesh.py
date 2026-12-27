@@ -171,7 +171,9 @@ class NodeMesh:
                            scope=f"node:{node_id}", origin=current_action_origin()),
                     Capability(token_id=rec.get("token_id", ""), name=capability))
                 if decision.verdict is Verdict.DENY:
-                    return {"ok": False, "reason": decision.reason}
+                    from .autonomy.queue import kernel_refusal
+
+                    return {"ok": False, **kernel_refusal(decision.reason)}
                 if decision.verdict is Verdict.GRANT:
                     autonomy_level = "act"
         if not kernel_ran:

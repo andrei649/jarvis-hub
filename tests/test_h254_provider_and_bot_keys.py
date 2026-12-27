@@ -417,6 +417,49 @@ def test_a_key_revoked_while_the_vault_hangs_is_not_sent_again(hub, when):
     assert env_str(SEARCH) == SEARCH_1 and not hub.channel()._running
 
 
+def test_a_key_revoked_while_many_ask_a_vault_that_hangs_is_not_sent_again(hub):
+    """Each press of "ask the sources again" held a thread of the pool, until none was left to notice the revocation."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from agents.core.security.secret_sources import leases
+
+    async def pool_of_four():
+        import asyncio
+
+        loop = asyncio.get_running_loop()
+        before = getattr(loop, "_default_executor", None)
+        loop.set_default_executor(ThreadPoolExecutor(4))
+        return before
+
+    assert nerva("vault", "set", SEARCH, "secret/search/tavily#key")[0] == 0
+    hub.ask_again()
+    hub.call(pool_of_four)
+    asked = len(hub.vault.asked)
+    hub.vault.open.clear()
+    presses = [hub.client.portal.start_task_soon(_press, hub) for _ in range(12)]
+    try:
+        assert until(lambda: len(hub.vault.asked) > asked)
+        assert nerva("vault", "revoke", BOT)[0] == 0
+        assert until(lambda: not leases.LEASES.read(BOT)[1], 5)
+        assert until(lambda: hub.channel().token == "", 5)
+    finally:
+        hub.vault.open.set()
+    answers = [press.result(30) for press in presses]
+    assert {status for status, _ in answers} == {200} and all(BOT in changed for _, changed in answers)
+    # They shared the look that was under way and the one after it.
+    assert len(hub.vault.asked) - asked <= 3 * (len(hub.rows()) + 1)
+
+
+async def _press(hub) -> tuple[int, list]:
+    import httpx
+
+    from agents import web
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app, client=LOOPBACK), base_url="http://testserver") as client:
+        answer = await client.post("/api/admin/secret-sources/refresh", json={}, timeout=60)
+    return answer.status_code, answer.json().get("changed", [])
+
+
 def test_a_bound_key_cannot_be_given_a_second_home_in_the_hud(hub):
     put = hub.client.put("/api/admin/integrations/model.openrouter/key", json={"value": "typed-key-000000000000"})
     assert put.status_code == 409 and put.json()["error"] == "external_source"

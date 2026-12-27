@@ -318,6 +318,7 @@ def guest_turn(channel: str, sender: str, chat: str, *, door: str, scope: str = 
         reset_action_origin,
     )
     from agents.core.commands import Principal
+    from agents.core.kernel.budget import one_caller
     from agents.core.kernel.unattended import through_door
     from agents.core.orchestrator import bind_turn_principal, reset_turn_principal
 
@@ -325,11 +326,27 @@ def guest_turn(channel: str, sender: str, chat: str, *, door: str, scope: str = 
     p_token = bind_turn_principal(principal)
     o_token = bind_action_origin(INBOUND_ACTION_ORIGIN)
     try:
-        with through_door(door):      # H676: nobody on this hub is there to answer
+        # H676: nobody on this hub is there to answer. Each sender is counted by itself.
+        with through_door(door), one_caller(f"{door}:{sender}"):
             yield
     finally:
         reset_action_origin(o_token)
         reset_turn_principal(p_token)
+
+
+def _asks_kernel_as(member: dict):
+    """The kernel counts a member's calls for that member: one that asks too often is refused
+    alone, and the hub's loop breaker stays closed."""
+    from agents.core.kernel.budget import one_caller
+
+    return one_caller(f"room-peer:{member.get('principal') or ''}")
+
+
+def _denied_code(reason: str) -> tuple[str, int]:
+    """The code and the HTTP status another hub gets for a kernel denial."""
+    from agents.core.kernel.budget import CALLER_TOO_OFTEN
+
+    return ("called_too_often", 429) if reason == CALLER_TOO_OFTEN else ("kernel_denied", 403)
 
 
 @contextlib.contextmanager
@@ -1306,16 +1323,17 @@ class RoomPeerService:
         if kernel is None:
             raise RoomPeerError("kernel_unavailable", 503)
         self._take_call_budget(member)
-        decision = kernel(
-            Action(kind=KERNEL_KIND, agent=member["principal"], scope=f"room:{member['room_id']}", origin="room_peer",
-                   title=f"Remote member {member['member_id']} writes in room {member['room_id']}",
-                   payload={"room": member["room_id"], "member": member["member_id"], "member_hub": member["member_hub"],
-                            "tool": "message", "target": "message", "characters": size, "risk_tier": 0}),
-            Capability(token_id=self._broker_token(member), name="room.message"))
+        with _asks_kernel_as(member):
+            decision = kernel(
+                Action(kind=KERNEL_KIND, agent=member["principal"], scope=f"room:{member['room_id']}", origin="room_peer",
+                       title=f"Remote member {member['member_id']} writes in room {member['room_id']}",
+                       payload={"room": member["room_id"], "member": member["member_id"], "member_hub": member["member_hub"],
+                                "tool": "message", "target": "message", "characters": size, "risk_tier": 0}),
+                Capability(token_id=self._broker_token(member), name="room.message"))
         if decision.verdict is not Verdict.GRANT:
             self._record("roompeer.kernel_denied", "message", membership=member["id"], principal=member["principal"],
                          reason=decision.reason)
-            raise RoomPeerError("kernel_denied", 403)
+            raise RoomPeerError(*_denied_code(decision.reason))
 
     def _take_call_budget(self, member: dict) -> None:
         now = self._now()
@@ -1373,11 +1391,13 @@ class RoomPeerService:
                         title=f"Remote member {member['member_id']} in room {member['room_id']}: {tool}",
                         payload=payload, scope=f"room:{member['room_id']}", origin="room_peer")
         cap = Capability(token_id=self._broker_token(member), name=f"room.tool:{tool}")
-        decision = kernel(action, cap)
+        with _asks_kernel_as(member):
+            decision = kernel(action, cap)
         if decision.verdict is Verdict.DENY:
             self._record("roompeer.kernel_denied", tool, membership=member["id"],
                          principal=principal, reason=decision.reason)
-            return 403, {"ok": False, "reason": "kernel_denied", "detail": decision.reason}
+            code, status = _denied_code(decision.reason)
+            return status, {"ok": False, "reason": code, "detail": decision.reason}
         if decision.verdict is Verdict.GRANT and not prof["gated"]:
             return await self._run_inline(member, tool, args)
         return 202, self._queue_call(member, tool, args, decision.reason)

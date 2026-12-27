@@ -514,6 +514,28 @@ describe('DecisionInboxPanel — the north-star resolve action is live', () => {
   });
 });
 
+it.each([
+  [{ only: ['azure', 'openai'], ignore: ['deepinfra'], order: ['openai'], sort: 'price', data_collection: 'deny' },
+    'Provider limits · only azure, openai · never deepinfra · first openai · ranked by price · never a provider that stores or trains on prompts'],
+  [{ data_collection: 'allow', require_parameters: true, zdr: true },
+    'Provider limits · also providers that store or train on prompts · only providers that apply every setting of the request · zdr: true'],
+  [{}, 'Provider limits · none'],
+  [undefined, 'Provider limits · unavailable'],
+])('shows the provider limits an OpenRouter image approval is bound to: %j', async (provider_routing, line) => {
+  mockFetch({tasks:[{id:24,kind:'plugin.egress',title:'Image',payload:{plugin:'cloud-image-openrouter',method:'POST',
+    url:'https://openrouter.ai/api/v1/images',image:{body:{model:'openai/gpt-image-2',prompt:'a limited picture',size:'1024x1024'},provider_routing}}}]});
+  render(<DecisionInboxPanel/>);
+  await screen.findByText('a limited picture');
+  expect(screen.getByText(line)).toBeTruthy();
+});
+
+it('names no provider limits on a picture that does not go through OpenRouter', async () => {
+  mockFetch({tasks:[{id:25,kind:'plugin.egress',title:'Paid image',payload:{plugin:'cloud-image',method:'POST',url:'https://api.openai.com/v1/images/generations',image:{body:{model:'gpt-image-1.5',prompt:'a direct picture',size:'1024x1024'}}}}]});
+  render(<DecisionInboxPanel/>);
+  await screen.findByText('a direct picture');
+  expect(screen.queryByText(/Provider limits/)).toBeNull();
+});
+
 it('shows exact paid cloud proposal and immutable task return link',async()=>{
   window.__NERVA_BASE_PATH__='/nerva';
   try {

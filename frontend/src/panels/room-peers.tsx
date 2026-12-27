@@ -42,6 +42,7 @@ const PROBLEMS: Record<string, string> = {
   room_is_owner: 'this hub has a room of its own with this id', entry_too_large: 'one message is too large to copy',
   log_divergence: 'the two logs have nothing in common any more: delete the copy and follow the room again',
   more_to_copy: 'still copying', ops_budget_exhausted: 'too many requests this hour; it goes on by itself',
+  called_too_often: 'asked too often within a minute; try again in a minute',
   chat_already_given: 'another link answers this chat already', bad_chat: 'write it as telegram:1000',
   already_away: 'it is at another hub already', still_owed: 'the hub it was at before has yet to hear that it is over',
   conversation_too_large: 'it is too long to be handed over', source_busy: 'it is being answered now; try again in a moment',

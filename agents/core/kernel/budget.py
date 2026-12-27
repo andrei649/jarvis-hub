@@ -182,13 +182,34 @@ def one_request() -> Iterator[None]:
         _ONE_REQUEST.reset(token)
 
 
+_CALLER: ContextVar[str] = ContextVar("nerva_loop_caller", default="")
+#: Why an outside caller was refused while the breaker itself is closed.
+CALLER_TOO_OFTEN = "this caller asked for the same thing too often within a minute"
+
+
+@contextmanager
+def one_caller(name: str) -> Iterator[None]:
+    """Count what an outside caller makes the hub do under that caller's *name*.
+
+    Past the limit that caller alone is refused, until its earlier requests are out of the
+    window. It never opens the breaker, which would refuse the owner's work too until an
+    administrator resets it. An open breaker still refuses every caller.
+    """
+    token = _CALLER.set(name)
+    try:
+        yield
+    finally:
+        _CALLER.reset(token)
+
+
 @dataclass
 class LoopDetector:
     """Loop-wide circuit breaker. If the same action *signature* is recorded more than
     ``max_repeats`` times within ``window_seconds``, the breaker **trips** (opens) and
     stays open until :meth:`reset` — so a runaway loop is halted at the front door rather
     than spinning. (Per-plugin breakers already exist in ``resilience.py``; this is the
-    loop-wide one the audit/H23.1 flagged as missing.)
+    loop-wide one the audit/H23.1 flagged as missing.) An outside caller is counted apart
+    and refused by itself: :func:`one_caller`.
     """
     max_repeats: int = 10
     window_seconds: float = 60.0
@@ -197,23 +218,26 @@ class LoopDetector:
 
     def record(self, signature: str, now: float | None = None) -> bool:
         """Record one action. Returns True while healthy, False once the breaker is open
-        (including every call after it trips)."""
+        (including every call after it trips), or for an outside caller that asks too often."""
         if self._tripped:
             return False
         counted = _ONE_REQUEST.get()
-        if counted is not None:
-            if signature in counted:
-                return True
-            counted.add(signature)
+        if counted is not None and signature in counted:
+            return True
         now = time.time() if now is None else now
-        self._events.append((signature, now))
         cutoff = now - self.window_seconds
         while self._events and self._events[0][1] < cutoff:
             self._events.popleft()
-        if sum(1 for s, _ in self._events if s == signature) > self.max_repeats:
+        caller = _CALLER.get()
+        event = (signature, caller)
+        if sum(1 for seen, _ in self._events if seen == event) >= self.max_repeats:
+            if caller:
+                return False            # not recorded: it may ask again when the window has moved on
             self._tripped = True
-            return False
-        return True
+        elif counted is not None:
+            counted.add(signature)
+        self._events.append((event, now))
+        return not self._tripped
 
     @property
     def tripped(self) -> bool:

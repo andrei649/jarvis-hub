@@ -306,7 +306,9 @@ class CallBroker:
                                                title=title, payload=payload,
                                                origin=current_action_origin()))
                 if decision.verdict is Verdict.DENY:
-                    return {"ok": False, "reason": decision.reason, "kind": self.KIND}
+                    from .queue import kernel_refusal
+
+                    return {"ok": False, **kernel_refusal(decision.reason), "kind": self.KIND}
                 if decision.verdict is Verdict.GRANT:
                     autonomy_level = "act"
         if self._enqueue is None:

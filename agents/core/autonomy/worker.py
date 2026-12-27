@@ -1415,8 +1415,7 @@ class AutonomyWorker:
                 })
             except Exception:
                 logger.warning("Autonomy audit log failed for an unattended refusal", exc_info=True)
-        raise UnattendedRefused(f"{door.reason}: refused, nothing was queued. "
-                                "Go on without this action, or find a way that needs no approval.")
+        raise UnattendedRefused.at(door.reason)
 
     def _mark_payload_for_origin(self, payload: dict | None, origin: str) -> tuple[dict, bool]:
         # This legacy caller-controlled marker has no authority and must never

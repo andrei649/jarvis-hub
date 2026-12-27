@@ -75,9 +75,10 @@ from ..action_origin import (
     current_unattended_door,
     reset_unattended_door,
 )
+from .budget import one_caller
 
 __all__ = ["CHANNEL_DOORS", "DENY", "FULL", "MAX_WAITING", "QUEUE", "SETTING", "TURN_DOORS", "UNATTENDED_DOORS",
-           "UnattendedDoor", "bound_door", "check_only", "door_title", "is_check_only", "named_door",
+           "UnattendedDoor", "bound_door", "check_only", "closed_door", "door_title", "is_check_only", "named_door",
            "policy_problem", "through_channel", "through_door", "unattended_door", "with_policy"]
 
 QUEUE = "queue"
@@ -175,6 +176,11 @@ def unattended_door(origin: object) -> UnattendedDoor | None:
     return _UNKNOWN_SCHEDULER_LABEL
 
 
+def closed_door(reason: object) -> bool:
+    """Whether *reason*, of a kernel denial, is a door's (:attr:`UnattendedDoor.reason`)."""
+    return isinstance(reason, str) and reason.startswith("unattended origin (")
+
+
 # ── the door bound on the turn ───────────────────────────────────────────────
 
 def named_door(name: str) -> UnattendedDoor | None:
@@ -193,14 +199,17 @@ def through_door(name: str) -> Iterator[None]:
 
     An outside door stays over whatever it starts, so a webhook's workflow step is still the
     webhook's. ``""`` takes the door off, for work a decision has already released.
+    What an outside door asks for is counted for that door, so it cannot open the hub's loop breaker.
     """
     outer = bound_door()
     if name and outer is not None and not outer.own_work:
         yield
         return
+    door = named_door(name)
     token = bind_unattended_door(name)
     try:
-        yield
+        with one_caller("" if door is None or door.own_work else name):
+            yield
     finally:
         reset_unattended_door(token)
 

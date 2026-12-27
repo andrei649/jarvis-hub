@@ -45,8 +45,11 @@ for the hub's own notices. A kernel that fails to answer counts as a denial. Thr
   eleventh file delete. From then on every new task is refused, of any kind, until you reset it in
   Trust, Loop Breaker (`POST /api/security/loop-breaker/reset`) or restart the hub. One meeting
   transcript, one import, one pass of the hub's watchers and one pass of the learning jobs each
-  count as one request per kind. Tasks from another hub count too: a peer that sends more than ten
-  in a minute opens the breaker for this whole hub.
+  count as one request per kind. Callers from outside cannot open it: each remote room member
+  and each other agent (A2A) is counted by itself, webhooks as one caller, and so are website
+  visitors, guests of the API and guests of MCP. A caller that asks for more than ten things of one
+  kind in a minute is refused until its earlier ones are a minute old, and everybody else goes on.
+  While the breaker is open they are refused too.
 - **A budget** (`JARVIS_BUDGET_MAX_TOKENS` and its siblings).
 
 A card that was already waiting when the denial came is not touched.

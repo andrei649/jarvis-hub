@@ -60,6 +60,7 @@ from agents.core.autonomy.mediation import (
     verify_receipt,
 )
 from agents.core.env_config import env_str
+from agents.core.kernel.budget import CALLER_TOO_OFTEN
 from agents.core.live_changes import asked_under
 from agents.core.paths import data_path
 
@@ -314,6 +315,12 @@ class UnattendedRefused(IntakeRefused):
 
     REASON = "unattended_origin_denied"
 
+    @classmethod
+    def at(cls, door: str) -> UnattendedRefused:
+        """The refusal of the closed door whose reason is *door*."""
+        return cls(f"{door}: refused, nothing was queued. "
+                   "Go on without this action, or find a way that needs no approval.")
+
 
 class KernelRefused(IntakeRefused):
     """The Action Kernel denied this exact request, with task mediation on or off. A denial
@@ -323,6 +330,7 @@ class KernelRefused(IntakeRefused):
     _LIFTED_BY = (
         ("kill-switch engaged", "The owner can lift it in Trust, Emergency stop."),
         ("loop circuit breaker", "The owner can reset it in Trust, Loop Breaker."),
+        (CALLER_TOO_OFTEN, "It can ask again in a minute."),
     )
 
     def __init__(self, reason: str = "") -> None:
@@ -336,6 +344,15 @@ def broker_refusal(exc: Exception) -> dict:
     """What a broker answers when its card was not queued: ``enqueue_failed``, or the intake's
     own refusal with its reason (H676, a kernel denial)."""
     return intake_refusal(exc) if isinstance(exc, IntakeRefused) else {"reason": "enqueue_failed"}
+
+
+def kernel_refusal(reason: str) -> dict:
+    """What a broker answers when the Action Kernel denied its request before the intake saw it.
+    A door that is closed (H676) has the intake's own code and words, so the answer is the same with
+    the kernel on and off; any other denial is the kernel's reason."""
+    from ..kernel.unattended import closed_door
+
+    return broker_refusal(UnattendedRefused.at(reason)) if closed_door(reason) else {"reason": reason}
 
 
 class EditHoldsMask(TaskQueueError):

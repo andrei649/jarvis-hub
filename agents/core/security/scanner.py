@@ -27,7 +27,7 @@ from .types import ScanFinding, ScanResult, ThreatLevel
 logger = logging.getLogger("jarvis.scanner")
 
 _EXTRA_PATTERNS_ENV = "JARVIS_SCANNER_EXTRA_PATTERNS"
-SCANNER_RULESET_VERSION = "2026-12-24.2"
+SCANNER_RULESET_VERSION = "2026-12-27.1"
 
 
 def _extra_patterns_from_env(env=None) -> dict:
@@ -105,14 +105,22 @@ _MOST_MARKS = 16
 _ENDS_IN_SECRET = re.compile(
     r"(?:" + _SECRET_WORDS + r"|(?<=[_-])(?:pass|pw|auth)|requirepass|masterauth)(?:\s*\([^()\n]{0,40})?$", re.IGNORECASE)
 # the password for the old laptop is VALUE, parola mea este VALUE, key_id=VALUE, dbPass: VALUE
-_SAYS_WHAT_FOLLOWS = re.compile(r"\b(?:is|was|are|este|e|era)$", re.IGNORECASE)
+_SAYS_WHAT_FOLLOWS = re.compile(r"\b(?:is|was|are|este|e|era)(?:\s+(?:still|now|just|again|acum|tot))?$", re.IGNORECASE)
 _NAMES_WHAT_FOLLOWS = re.compile(
-    r"(?:" + _SECRET_WORDS + r"|pass|(?<![A-Za-z])pw|auth|chei[ae]?|seed|recuperare)(?![a-z])", re.IGNORECASE)
+    r"(?:" + _SECRET_WORDS + r"|pass|(?<![A-Za-z])(?:pw|pin)|auth|chei[ae]?|seed|recuperare)(?![a-z])", re.IGNORECASE)
 _OPTION_FOR_A_SECRET = re.compile(
     # -p VALUE, as sshpass, docker login and unzip take it (mkdir -p takes a folder); -k and -a of two others
     r"""(?P<p>(?<!mkdir)\s-[pP]\s*["']?)$|\b(?:redis-cli|openssl)\b[^\n]{0,80}\s-[akK]\s*["']?$"""
     # curl -u name:VALUE, smbclient -U name%VALUE
     r"""|\s(?:-[uU]|--(?:proxy-)?user)[\s=]*["']?[^\s:"'%]+[:%]$""")
+# Programs that take the password as a word of its own, or behind an option no other rule knows.
+_PROGRAM_FOR_A_SECRET = re.compile(
+    r"\b(?:vault\s+(?:login|operator\s+unseal)|bw\s+(?:unlock|login\s+\S+)|rclone\s+obscure"
+    r"|ansible-vault\s+encrypt_string|wpa_passphrase\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\S+)"
+    r"|htpasswd\b[^\n|;&]{0,80}\s-[A-Za-z]*b[A-Za-z]*\s[^\n|;&]*?|convertto-securestring(?:\s+-string)?"
+    r"|(?:ldap[a-z]+\b[^\n|;&]{0,80}\s-[wsa]|ssh-keygen\b[^\n|;&]{0,80}\s(?-i:-N)|security\b[^\n|;&]{0,80}\s-w"
+    r"|(?:keytool|jarsigner)\b[^\n|;&]{0,80}\s-[a-z]*(?:store|key)pass)"
+    r"|(?:cryptsetup|passwd|gpg|docker|podman|sudo|su|vault|bw|keepassxc-cli|pass)\b[^\n|;&]{0,80}<<<)\s*[\"']?$", re.IGNORECASE)
 # The same words, and code, with up to 40 characters of the same line in between
 _VALUE_LATER = re.compile(
     r"(?:" + _SECRET_WORDS + r"""|pass|recuperare|(?<![A-Za-z])(?:cod(?:e|es|ul)?|chei[ae]?))\b[^\n]{0,39}[\s"'`=:(]$""", re.IGNORECASE)
@@ -123,7 +131,12 @@ _IN_A_LOGIN = re.compile(r"://[^\s/@]*$"), re.compile(r"[^\s/@]{0,80}@")
 _GLUED_TO_ITS_OPTION = re.compile(r"-[pP][^/]+")
 # echo VALUE | docker login --password-stdin
 _READ_AS_A_PASSWORD = re.compile(
-    r"""["']?\s*\|[^\n|]{0,120}?(?:password-stdin|passphrase-fd|passwd|sudo\s[^\n|]{0,40}?-S\b)""")
+    r"""["']?\s*\|[^\n|]{0,120}?(?:password-stdin|passphrase-fd|passwd|sudo\s[^\n|]{0,40}?-S\b"""
+    r"""|\bcryptsetup\b|\b(?:docker|podman)\s+secret\s+create\b|\bpass\s+insert\b|\bkeepassxc-cli\b)""")
+# echo VALUE > pass.txt, printf VALUE | tee -a ~/.vault-password
+_KEPT_AS_A_PASSWORD = re.compile(
+    r"""["']?\s*(?:>{1,2}|\|\s*tee(?:\s+-a)?\s)\s*["']?[^\s"'|;&]{0,120}?"""
+    r"""(?:(?<!com)(?<!by)pass(?:word|phrase|code|wd)?s?|(?<![A-Za-z])(?:pin|pwd?|secrets?|keys?|tokens?)|parol[a\u0103])(?![A-Za-z])""", re.IGNORECASE)
 
 
 def shannon_entropy(value: str) -> float:
@@ -352,7 +365,8 @@ def _is_a_stated_value(text: str, start: int, run: str) -> bool:
     option = _OPTION_FOR_A_SECRET.search(before)
     if option and not ("/" in run and option.group("p")):
         return True
-    return "/" not in run and bool(_READ_AS_A_PASSWORD.match(after))
+    return "/" not in run and bool(_READ_AS_A_PASSWORD.match(after) or _KEPT_AS_A_PASSWORD.match(after)
+                                   or _PROGRAM_FOR_A_SECRET.search(before))
 
 
 def states_a_secret(text: str) -> bool:

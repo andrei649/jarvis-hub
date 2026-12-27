@@ -6,10 +6,11 @@ at its pinned commit), and nothing is written. The scan reads every line of ever
 prose included, so nothing depends on where a Markdown block begins or ends:
 
 - for text that looks like an instruction to the model;
-- for commands, with the approval queue's own classifier and its check for look-alike hosts and
-  hidden characters: ``command_text`` puts a command that goes on over lines together as a shell
+- for commands, with the approval queue's own classifier, the terminal's list of what it never runs,
+  and the check for look-alike hosts and hidden characters: ``command_text`` puts a command that goes on over lines together as a shell
   would and hands over whole blocks too, and what stands inside quotes, backticks or a value, or
-  after other words on its line, is read as a command as well;
+  after other words on its line, is read as a command as well (not what only the terminal refuses:
+  "then reboot the computer" is advice);
 - for ``code_guidance``'s patterns: a file whose suffix or first line names Python, JavaScript,
   TypeScript, Go or HTML by its own rules, any other file (Markdown and plain text too) by all.
 
@@ -295,6 +296,30 @@ def _from_programs(text: str) -> Iterator[str]:
             yield _program().sub("\n", reading)
 
 
+#: What one of the terminal's refused commands holds, once quotes and backslashes are out of the way:
+#: most lines hold none of it, and the full check takes as long as the rest of the scan.
+_REFUSED_WORD = re.compile(
+    r"/dev/|/etc/(?:passwd|shadow|sudoers|fstab)|:\s*\(\s*\)|%0|\b(?:mkfs|dd|wipefs|shred|diskpart|format|find|curl|wget|iwr"
+    r"|invoke-webrequest|shutdown|reboot|halt|poweroff|init|telinit|systemctl|stop-computer|restart-computer|reg|rd|rmdir|del"
+    r"|erase|chmod|chown|chgrp|kill|crontab|iptables|ufw|setenforce|set-mppreference|netsh)\b", re.I)
+_POWER_WORD = re.compile(r"\b(?:shutdown|reboot|halt|poweroff|init|telinit|systemctl|(?i:(?:stop|restart)-computer))\b")
+
+
+def _refused_by_the_terminal(reading: str) -> str:
+    """Why the terminal would never run the command, whoever approves it, or ""."""
+    from ..environments.terminal_contract import hardline_match
+
+    plain = re.sub(r"[\"'\\]", "", reading)
+    # A row of a table begins with the mark that a pipe has: "| Reboot instance |".
+    if not _REFUSED_WORD.search(plain) or reading.lstrip().startswith("|"):
+        return ""
+    rule = hardline_match(reading)
+    # "# Reboot instance" is a heading: the programs of a power cycle are written small.
+    if rule is None or (rule == "power_cycle" and not _POWER_WORD.search(plain)):
+        return ""
+    return f"the terminal refuses it ({rule.replace('_', ' ')})"
+
+
 def _why(text: str, whole: bool) -> str:
     """Why ``text`` is dangerous, or "". A ``whole`` block is judged as it stands. Prose has unpaired
     quotes ("don't run `node x`"), which the classifier calls malformed: that counts only when it
@@ -309,6 +334,8 @@ def _why(text: str, whole: bool) -> str:
         dangerous, _key, why = detect_dangerous_command(reading)
         if dangerous:
             return str(why)
+        if refused := _refused_by_the_terminal(reading):
+            return refused
         found = scan_command_content(reading, fail_open=True) if _UNUSUAL.search(reading) else ()
         # Hidden characters count as they stand; "\\x1b" spelled out in a program is no such character.
         return next((row.description for row in found if reading == text or row.category_key == HOMOGRAPH_HOST_KEY), "")
@@ -324,7 +351,7 @@ def _why(text: str, whole: bool) -> str:
 
 
 def _commands(path: str, lines: list[str], script: bool, deadline: float) -> Iterator[dict]:
-    """What the approval queue would call dangerous, one row a command. Whole blocks come last: one
+    """What the approval queue would call dangerous or the terminal refuses, one row a command. Whole blocks come last: one
     is told only when no command in it was."""
     seen: dict[str, str] = {}
     told: set[int] = set()

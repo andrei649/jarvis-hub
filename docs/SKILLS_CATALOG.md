@@ -80,7 +80,9 @@ the admin token.
   the commit its source names, checks each file against the listed digest, scans it and writes
   nothing. The scan reads every line of every text file, prose too, for text that reads like an
   instruction to the model and for commands the approval queue would call dangerous, also when
-  they go on over several lines or stand in quotes, after a prompt or inside a sentence. An address
+  they go on over several lines or stand in quotes, after a prompt or inside a sentence. A command
+  that the terminal never runs, such as `shutdown` or one that writes over a disk, is a finding where
+  it stands as a command, not in a sentence such as "reboot the computer". An address
   with look-alike letters and a hidden character in a line are findings too, as they are in the
   queue. Lines are put together as a shell would, and
   a script, a Markdown block and a paragraph are each read as one command too (one of over 16,000

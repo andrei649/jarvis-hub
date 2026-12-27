@@ -57,6 +57,7 @@ REFUSED = {
     "room_not_authority": "Another hub holds the room this chat goes to. Its owner has to give this chat to that hub.",
     "room_fenced": "Another hub holds the room this chat goes to. Its owner has to give this chat to that hub.",
     "call_budget_exhausted": "This chat has asked the other hub as often as it may within an hour. Try again later.",
+    "called_too_often": "This chat has asked the other hub too often within a minute. Send your message again in a minute.",
     "kill_switch_engaged": "Nerva is stopped by its kill switch.",
 }
 BROKEN = "This chat is answered by another hub, and the link to it no longer works. The owner can renew it on Remote Members."

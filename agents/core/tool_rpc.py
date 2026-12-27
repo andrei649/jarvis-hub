@@ -62,6 +62,7 @@ from .automation_contracts import ContractTemplate, predicate
 from .autonomy.consent_registration import trusted_registration_key
 from .autonomy.queue import KernelRefused, TaskNotSignable, UnattendedRefused
 from .capability_manifests import RISK_LEVELS, RollbackContract
+from .kernel.unattended import closed_door
 from .security.quarantine import (
     IRREVERSIBLE_DEFAULT,
     QuarantinePolicy,
@@ -1317,6 +1318,8 @@ class ToolRPCServer:
                     f"{name}: {denied}",
                     agent=effective_actor,
                 )
+                if closed_door(denied):      # H676: the answer the intake gives with the kernel off
+                    return refused(UnattendedRefused.REASON, detail=str(UnattendedRefused.at(denied)))
                 return refused("kernel_denied", detail=denied)
             if self._enqueue is None:
                 return {"ok": False, "reason": "approval_required", "tool": name}

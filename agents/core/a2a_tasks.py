@@ -99,6 +99,7 @@ class A2ATasks:
         """Ask the owner about a task that was just accepted. Raises what the approval queue raises when it takes no
         card; the caller then takes the task back out of the inbox."""
         from .autonomy.irreversible import card_title
+        from .kernel.budget import one_caller
         from .kernel.unattended import through_door
 
         row = self._row(ident)
@@ -106,7 +107,8 @@ class A2ATasks:
             raise A2ATaskError("approval_queue_unavailable", 503)
         peer, agent = self._registry().peer_name(row["peer_id"]), self._agent(row)
         title = f"{peer} asks {agent}: {' '.join(plain_text(row).split())[:120]}"
-        with through_door("a2a"):                        # H676: nobody on this hub asked for it
+        # H676: nobody on this hub asked for it. Each peer is counted by itself.
+        with through_door("a2a"), one_caller(f"a2a:{row['peer_id']}"):
             card = self._enqueue("jarvis", KIND, card_title(title),
                                  payload={"inbox_id": ident, "peer_id": row["peer_id"], "agent": agent,
                                           "text": row["view"], "target": f"a2a:{row['peer_id']}"},

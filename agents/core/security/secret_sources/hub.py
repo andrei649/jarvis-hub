@@ -11,6 +11,7 @@ tried again until it succeeds (:class:`_Unapplied`), and the owner's list says s
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import threading
 import time
@@ -39,6 +40,7 @@ async def open_leases(wait: float = START_WAIT_SECONDS) -> None:
     from agents.core import integration_keys
 
     UNAPPLIED.reset()
+    ASKS.reset()
     leases.start()
     work = asyncio.ensure_future(asyncio.to_thread(leases.LEASES.refresh))
     done, _ = await asyncio.wait({work}, timeout=wait)
@@ -125,13 +127,42 @@ async def ask_again(orch: Any) -> set[str]:
     """Ask every source now and apply what changed, and what an earlier try left. The names
     the hub reads differently now, those :func:`_keep` noticed meanwhile included."""
     before = leases.LEASES.readings()
-    changed = await asyncio.to_thread(_look, now=True)
-    if changed:
-        await _audit(orch, changed)
-    await _settle(orch)
+    changed = await ASKS.answer(orch)
     after = leases.LEASES.readings()
     return changed | {name for name in before.keys() | after.keys()
                       if (name in before, before.get(name)) != (name in after, after.get(name))}
+
+
+class _Asks:
+    """The owner's presses of "ask the sources again". A source that hangs holds one thread of the
+    pool, however often it is pressed: those that wait share the next look, which begins after
+    each of them asked. The threads that are left take in what the owner ends meanwhile."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._turn = asyncio.Lock()
+        self._next: asyncio.Task | None = None
+
+    async def answer(self, orch: Any) -> set[str]:
+        if self._next is None or self._next.done():
+            self._next = asyncio.create_task(self._ask(orch))
+        return await asyncio.shield(self._next)      # one that goes away does not end it for the others
+
+    async def _ask(self, orch: Any) -> set[str]:
+        async with self._turn:
+            self._next = None
+            changed = await asyncio.to_thread(_look, now=True)
+            if changed:
+                await _audit(orch, changed)
+            await _settle(orch)
+            with contextlib.suppress(Exception):     # an unreadable store: the owner's list says so
+                await asyncio.to_thread(leases.LEASES.check_handles)
+            return changed
+
+
+ASKS = _Asks()
 
 
 def _look(*, now: bool = False) -> set[str]:

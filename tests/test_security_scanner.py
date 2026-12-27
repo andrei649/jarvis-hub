@@ -453,6 +453,12 @@ STATED = [
     "curl -u ana:{} https://nas.lan/", "smbclient -U ana%{} //nas/x", "echo {} | docker login --password-stdin",
     "echo '{}' | sudo -S reboot", "**Password**: {}", "password (old): {}", "password -> {}", "KEY == {}", "--secret-id={}",
     "key={{{}}}", "{{'token': u'{}'}}", "parola mea este {}", "codul de recuperare este {}", "fraza de recuperare: {}", "the password for the old laptop is {}", "password:\n  {}",
+    "vault login {}", "vault operator unseal {}", "bw unlock {}", "bw login ana@example.com '{}'", "rclone obscure {}",
+    "ansible-vault encrypt_string {}", 'ConvertTo-SecureString "{}"', "wpa_passphrase 'My home' {}", "ldapsearch -x -D cn=a -w {}",
+    "ssh-keygen -t ed25519 -N {}", "keytool -list -storepass {}", "htpasswd -bc users ana {}", "security add-generic-password -s nas -w {}",
+    "cryptsetup open /dev/sda1 x <<< {}", "echo {} | cryptsetup luksOpen /dev/sda1 x", "printf {} | docker secret create db -",
+    "echo {} | pass insert -e mail", "echo {} > pass.txt", "echo '{}' | tee -a ~/.vault-password", "the PIN is {}",
+    "codul PIN: {}", "the wifi password at home is still {}",
     "| password | {} |", "<passphrase>{}</passphrase>", "https://nas.lan/login?token={}&x=1", 'dbPass: "{}"']
 
 
@@ -473,6 +479,14 @@ def test_a_path_after_the_same_words_is_shown(line):
     assert SecretScanner().redact(line) == line
     folder = "mkdir -p Invoices-Raiffeisen-2026-December && git log -p feature/h065-approval-contract-telegram"
     assert SecretScanner().redact(folder) == folder
+
+
+@pytest.mark.parametrize("line", [
+    "echo {} > list.txt", "ls {} | tee out.log", "git log {} > compass.txt", "vault read {}", "bw get {}", "rclone copy {} nas:",
+    "ssh-keygen -f {}", "docker run {}", "cat {} | docker build -", "cryptsetup open /dev/sda1 {}", "the pinned file is {}"])
+def test_a_name_given_to_the_same_programs_is_shown(line):
+    line = line.format("Invoices-Holiday-2026-December-paid")
+    assert SecretScanner().redact(line) == line
 
 
 def test_one_random_part_makes_the_whole_path_a_secret_again():

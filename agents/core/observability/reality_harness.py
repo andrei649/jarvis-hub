@@ -25,9 +25,12 @@ snapshot the deployed board reads is **V3** (the readiness-matrix gate) — not 
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
-from collections.abc import Mapping
+import threading
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 from agents.core import owner_clock
@@ -79,6 +82,22 @@ def reality_coverage_gaps(records: list, cases: list[RealityCase]) -> dict[str, 
     return gaps
 
 
+_ONE_CASE = threading.Lock()
+
+
+@asynccontextmanager
+async def _one_case_at_a_time() -> AsyncIterator[None]:
+    """Many probes set ``JARVIS_ACTION_KERNEL`` and other names in ``os.environ`` and put back what they
+    found. Two at once would put back each other's values, and a hub can run a case while it serves.
+    A thread lock, tried again and again: a run may be on another event loop."""
+    while not _ONE_CASE.acquire(blocking=False):
+        await asyncio.sleep(0.01)
+    try:
+        yield
+    finally:
+        _ONE_CASE.release()
+
+
 async def run_reality(
     cases: list[RealityCase], *, promote: bool = True, now: str | None = None, live: bool | None = None
 ) -> dict:
@@ -104,7 +123,8 @@ async def run_reality(
             )
             continue
         try:
-            probe_result = await case.probe()
+            async with _one_case_at_a_time():
+                probe_result = await case.probe()
             probe_metadata = {}
             if isinstance(probe_result, Mapping):
                 passed = probe_result.get("passed") is True

@@ -235,7 +235,59 @@ def test_with_the_action_kernel_on_a_webhook_is_queued_or_denied_the_same(hub, m
     if choice == "queue":
         assert out["queued"] is True and len(hub.cards()) == 1
     else:
-        assert out["ok"] is False and SETTING in out["reason"] and hub.cards() == []
+        assert out["ok"] is False and SETTING in out["detail"] and hub.cards() == []
+        assert out["reason"] == "unattended_origin_denied"
+
+
+@pytest.mark.parametrize("door", ["webhook", "job-turn"])
+def test_a_closed_door_has_one_code_and_one_sentence_at_every_broker_with_the_kernel_on_and_off(hub, monkeypatch, door):
+    orch = hub.orch
+    orch.node_mesh.register_node("shed", ["light.set"])
+    thread = orch.channel_inbox.record_inbound("telegram", "Hello", sender="A guest", metadata={"chat_id": 4242})["thread_id"]
+    orch.tool_rpc.register_tool("door_probe", lambda _args: {}, gated=True)
+    asks = {
+        "writeback": lambda: orch.writeback.request("github", "create_issue", {"repo": "acme/widgets", "title": "Asked by a job"}),
+        "social": lambda: orch.social.request("x", "post", {"text": "Asked by a job"}),
+        "call": lambda: orch.call_broker.request("+40700000000", "Asked by a job"),
+        "node": lambda: orch.node_mesh.dispatch("shed", "light.set"),
+        "reply": lambda: orch.channel_replies.request(thread, "Asked by a job"),
+    }
+
+    if door == "job-turn":      # the owner's own work: with the kernel on, the owner's policy lets these three through
+        for name in ("social", "call", "reply"):
+            del asks[name]
+
+    async def answers():
+        with through_door(door):
+            said = {name: ask() for name, ask in asks.items()}
+            said["tool"] = await orch.tool_rpc.handle({"tool": "door_probe", "args": {}})
+        return {name: (answer["ok"], answer.get("reason"), answer.get("detail")) for name, answer in said.items()}
+
+    assert hub.policy({door: "deny"}).status_code == 200
+    try:
+        off = hub.client.portal.call(answers)
+        monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
+        assert hub.client.portal.call(answers) == off
+    finally:
+        orch.tool_rpc._tools.pop("door_probe")
+        orch.node_mesh.revoke("shed")
+    assert {(ok, reason) for ok, reason, _detail in off.values()} == {(False, "unattended_origin_denied")}
+    assert all(SETTING in detail and "nothing was queued" in detail for _ok, _reason, detail in off.values())
+
+
+def test_an_outside_door_that_asks_too_often_is_refused_alone_and_the_owner_goes_on(hub, monkeypatch):
+    """Eleven requests of one kind in a minute open the hub's loop breaker, which refuses the owner's work too."""
+    monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
+    hub.orch.loop_detector.reset()
+    hub.calls = 25
+    webhook_agent(hub)
+    taken = [out["ok"] for out in hub.asked]
+    assert taken == sorted(taken, reverse=True) and 5 <= sum(taken) <= 10, hub.asked
+    assert "too often within a minute" in hub.asked[-1]["reason"] and hub.orch.loop_detector.tripped is False
+    hub.calls = 1
+    widget(hub)
+    assert hub.client.post("/chat", json={"message": "open an issue"}, headers=ADMIN).status_code == 200
+    assert [out["ok"] for out in hub.asked[-2:]] == [True, True]
 
 
 def test_an_outside_door_cannot_fill_the_inbox(hub, monkeypatch):

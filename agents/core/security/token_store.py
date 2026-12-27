@@ -265,6 +265,8 @@ def _main(argv: Optional[list[str]] = None) -> int:
 
     ns = parser.parse_args(argv)
     store = get_token_store()
+    from agents.core import owner_clock
+
     from .auth_audit import wait_pending
 
     if ns.cmd in ("issue", "rotate"):
@@ -281,9 +283,7 @@ def _main(argv: Optional[list[str]] = None) -> int:
         return 0
     if ns.cmd == "list":
         for t in store.list_tokens():
-            exp = "never" if t["expires_at"] is None else time.strftime(
-                "%Y-%m-%d", time.localtime(t["expires_at"])
-            )
+            exp = "never" if t["expires_at"] is None else owner_clock.shown(t["expires_at"], "%Y-%m-%d")
             print(f"{t['scope']:<6} {t['hash_prefix']}  expires={exp}  {t['label']}")
         return 0
     return 1

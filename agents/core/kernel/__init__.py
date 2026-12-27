@@ -27,7 +27,7 @@ from enum import StrEnum
 
 from ..security.capability import authorize as _capability_authorize
 from ..security.taint import is_tainted, is_untrusted_source
-from .budget import BudgetDimension, BudgetLedger, BudgetLimits, LoopDetector
+from .budget import CALLER_TOO_OFTEN, BudgetDimension, BudgetLedger, BudgetLimits, LoopDetector
 from .flags import kernel_enabled
 from .metrics import KERNEL_METRICS
 from .unattended import QUEUE as _UNATTENDED_QUEUE
@@ -232,7 +232,9 @@ def authorize(action: Action,
     if loop_detector is not None and not (
         not loop_detector.tripped if _non_consuming else loop_detector.record(action.kind, now)
     ):
-        decision = Decision(Verdict.DENY, reason="loop circuit breaker tripped (runaway)")
+        # An outside caller past its own limit is refused while the breaker stays closed.
+        decision = Decision(Verdict.DENY, reason="loop circuit breaker tripped (runaway)"
+                            if loop_detector.tripped else CALLER_TOO_OFTEN)
         if not _non_consuming:
             _emit_audit(audit, action, decision)
         return decision

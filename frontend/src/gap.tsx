@@ -137,6 +137,7 @@ import { IDENT, LABEL, MONO } from './theme/type';
 /* DecisionInboxPanel (PHASE_B_PLAN.md §5.4): it decides through the one decision client and
    grades its friction as the docket does, so it cannot be used to go around the docket. */
 import { decide as decideRequest, decideConsent as consentRequest, demoActive, preview as previewRequest, rejectGroup as rejectGroupRequest } from './api/decisions';
+import { providerLimits } from './provider-limits';
 import { isCatalogRefreshProposal, isCloudImageProposal, isImageProposal, isKreaEnhanceProposal, isKreaResumeProposal, kreaEnhanceDetails } from './docket/special';
 import { DOCKET_FEED_PATH } from './docket/types';
 import { isSvg, rasterizeSvg } from './picture';
@@ -5068,6 +5069,7 @@ export function DecisionInboxPanel() {
                 {' · '}{isKreaResumeProposal(t) ? 'saved job status GET after approval; no generation POST.'
                   : isKreaEnhanceProposal(t) ? 'Enhance 2× potentially paid after approval.'
                   : t.payload.plugin === 'cloud-image-codex' ? 'configured Codex account after approval.' : 'potentially paid after approval.'}</p>
+              {t.payload.plugin === 'cloud-image-openrouter' && <p style={{ overflowWrap: 'anywhere' }}>Provider limits · {providerLimits(t.payload.image.provider_routing)}</p>}
               {isKreaResumeProposal(t) && <p>Resume saved Krea job {t.payload.image.resume.job_id} from image task {t.payload.image.resume.task_id}.</p>}
               {kreaEnhanceDetails(t) && <>
                 <p>Enhance 2× may alter detail. Source image task {t.payload.image.enhance.task_id} · artifact {t.payload.image.enhance.artifact_id}.</p>
