@@ -14,6 +14,7 @@ import os
 import stat
 from pathlib import Path
 
+from .autonomy.queue import KernelRefused
 from .checkpoint_inventory import CheckpointInventory
 from .checkpoint_maintenance import CheckpointMaintenance
 from .checkpoint_operations import CheckpointOperationStore
@@ -168,6 +169,8 @@ class CheckpointController:
                     return {**_refused("operation_binding_failed"), "task_id": task_id}
                 return {"ok": True, "status": "queued", "task_id": task_id,
                         "request_id": record["request_id"], "preview": preview}
+        except KernelRefused as exc:
+            return {**_refused("kernel_denied"), "detail": str(exc)}
         except Exception as exc:  # noqa: BLE001 — dependency failures must never fall through to effects
             logger.warning("Checkpoint request refused (%s)", type(exc).__name__)
             return _refused("checkpoint_request_refused")

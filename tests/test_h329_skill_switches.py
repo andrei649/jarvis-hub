@@ -390,6 +390,24 @@ def test_the_route_switches_on_one_channel(monkeypatch, tmp_path):
 
 
 
+def test_a_switch_the_action_kernel_denies_names_the_stop_and_the_way_out(monkeypatch, tmp_path):
+    from agents.core.autonomy.queue import KernelRefused
+
+    monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
+    client, orch = _client(monkeypatch, tmp_path)
+    _store(disabled=["Weather Intel"])
+    _ready_approval(monkeypatch, tmp_path, orch)
+
+    def denied(**_kwargs):
+        raise KernelRefused("loop circuit breaker tripped (runaway)")
+
+    orch.autonomy = SimpleNamespace(govern_enqueue=denied)
+    answer = _post(client, {"skill": "weather", "enabled": True})
+    assert (answer.status_code, answer.json()["reason"]) == (503, "approval_unavailable")
+    assert "loop circuit breaker tripped" in answer.json()["error"] and "Trust, Loop Breaker" in answer.json()["error"]
+    assert switches.state()["disabled"] == ["Weather Intel"]
+
+
 def test_the_route_switches_a_category_but_not_its_essential_skill(monkeypatch, tmp_path):
     client, orch = _client(monkeypatch, tmp_path)
     body = _post(client, {"category": "INFO", "enabled": False}).json()

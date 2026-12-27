@@ -110,6 +110,8 @@ async def room_peers_invite(request: Request, body: InviteBody):
         out = svc.invite(body.room_id, body.member_id, body.tools, target_url=body.target_url,
                          permissions=body.permissions, max_calls_per_hour=body.max_calls_per_hour)
     except RoomPeerError as exc:
+        if exc.detail:
+            return nocache_json({"ok": False, "reason": exc.reason, "detail": exc.detail}, status_code=exc.status)
         return _refusal(exc)
     return nocache_json({"ok": True, **out})
 

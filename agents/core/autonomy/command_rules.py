@@ -108,9 +108,9 @@ PAUSED = {
 class CommandRuleRefused(ValueError):
     """A rule that cannot be asked for; ``reason`` is a key of :data:`REFUSALS`."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, detail: str = "") -> None:
         self.reason = reason if reason in REFUSALS else "refused"
-        super().__init__(REFUSALS[self.reason])
+        super().__init__(detail or REFUSALS[self.reason])
 
 
 # ── what can never be a rule ─────────────────────────────────────────────────
@@ -604,7 +604,7 @@ class CommandRules:
                                   reason=f"imported from {came_from}" if came_from else "")
         except PermissionRequestError as exc:
             logger.warning("a command rule was refused: %s", exc.reason)
-            raise CommandRuleRefused("refused") from None
+            raise CommandRuleRefused("refused", exc.kernel_detail) from None
 
     def standings(self) -> dict[str, tuple[str, Any]]:
         """By terms key, what the owner's last answer to each rule is: ``active`` with its grant,

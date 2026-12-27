@@ -606,3 +606,14 @@ def test_a_first_key_that_cannot_be_written_names_the_reason_and_the_folder(hub)
     shutil.rmtree(signing)
     hub.boot()
     assert hub.post("/api/acquisition/signing-key") == {"status": "created"}
+
+
+def test_an_answer_the_action_kernel_denies_names_the_reason_on_the_page(hub):
+    hub.post("/api/acquisition/signing-key")
+    hub.worker.approval_expiry = lambda: 3600
+    driven = hub.propose()
+    hub.queue.expire_pending_approvals(now=datetime.now(UTC) + timedelta(hours=2))
+    hub.halted = True
+    refused = hub.decide(driven["proposal_id"], status=409)
+    assert refused["reason"] == "approval_queue_refused" and "kill-switch engaged" in refused["detail"]
+    assert hub.row(driven["proposal_id"])["status"] == "pending"

@@ -358,8 +358,9 @@ async def switch_skill(body: SkillSwitchBody):
                                 status_code=503)
         reason = ("approval_unavailable" if isinstance(exc, PermissionRequestError) else
                   "switches_unavailable" if isinstance(exc, SettingsUnreadable) else "write_failed")
-        return JSONResponse({"error": "the skill switch could not be requested or saved", "reason": reason},
-                            status_code=503)
+        denied = exc.kernel_detail if isinstance(exc, PermissionRequestError) else ""
+        return JSONResponse({"error": denied or "the skill switch could not be requested or saved",
+                             "reason": reason}, status_code=503)
     if body.skill and not outcome.get("changed") and outcome.get("status") != "pending":
         name = targets[0].name
         if outcome["off_everywhere"]:

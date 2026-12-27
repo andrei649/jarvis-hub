@@ -235,6 +235,23 @@ async def test_a_goal_and_a_permission_refused_only_by_the_loop_breaker_keep_the
     assert hub.queue.list() == []
 
 
+async def test_a_denied_memory_removal_names_the_stop_and_the_way_out(hub):
+    from agents.core.memory import removal
+    from agents.core.memory.decay import DecayMemory
+
+    hub.orch.decay = DecayMemory(path=None)
+    hub.orch.decay.add("old")
+    _, plan = await removal.request(hub.orch, "old", None)
+    for _ in range(12):
+        hub.breaker.record("runaway")
+    code, answer = await removal.request(hub.orch, "old", plan["review"])     # only the intake holds the breaker
+    assert code == 503 and "loop circuit breaker" in answer["error"] and "Trust, Loop Breaker" in answer["error"]
+    hub.stop.engage("global", reason="check")
+    code, answer = await removal.request(hub.orch, "old", plan["review"])
+    assert code == 403 and "kill-switch engaged" in answer["error"] and "Trust, Emergency stop" in answer["error"]
+    assert hub.queue.list() == [] and hub.orch.decay.ranking()
+
+
 async def test_a_kernel_that_fails_to_answer_stores_nothing(hub):
     def failing(_action):
         raise RuntimeError("no answer")

@@ -135,9 +135,9 @@ REFUSALS = {
 class ChatEditRefused(ValueError):
     """A request that cannot be filed; ``reason`` is a key of :data:`REFUSALS`."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, detail: str = "") -> None:
         self.reason = reason if reason in REFUSALS else "refused"
-        super().__init__(REFUSALS[self.reason])
+        super().__init__(detail or REFUSALS[self.reason])
 
 
 def _within(path: Path, folder: Path) -> bool:
@@ -388,7 +388,7 @@ class ChatEdits:
             )
         except PermissionRequestError as exc:
             logger.warning("the file-edit permission was refused: %s", exc.reason)
-            raise ChatEditRefused("refused") from None
+            raise ChatEditRefused("refused", exc.kernel_detail) from None
 
     # ── using it ─────────────────────────────────────────────────────────
 

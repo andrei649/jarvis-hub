@@ -32,9 +32,11 @@ inbox (`agents/core/autonomy/worker.py:643`).
 
 **A denial is no task.** A request for a new task that the kernel denies is refused where it is
 made, with `JARVIS_TASK_MEDIATION` on or off. No card is stored, so neither the policy nor your
-approval can run it later, and whoever asked gets the kernel's reason. This holds for your own
-requests that cannot be undone, for a scheduled job's task and for the hub's own notices. A kernel
-that fails to answer counts as a denial. Three denials to know:
+approval can run it later. The screens and most commands show the kernel's reason. A few answers say
+only that the request was refused: agent tools such as the terminal, the browser and the file tools
+(`kernel_denied`), and `/restart` in Telegram. Another hub hears only that its request was not
+taken. The rule holds for your own requests that cannot be undone, for a scheduled job's task and
+for the hub's own notices. A kernel that fails to answer counts as a denial. Three denials to know:
 
 - **The emergency stop** (Trust, Emergency stop). A notice the hub would have sent you meanwhile is
   not kept and does not come after the release. A problem that is still open stays in the
@@ -43,7 +45,8 @@ that fails to answer counts as a denial. Three denials to know:
   eleventh file delete. From then on every new task is refused, of any kind, until you reset it in
   Trust, Loop Breaker (`POST /api/security/loop-breaker/reset`) or restart the hub. One meeting
   transcript, one import, one pass of the hub's watchers and one pass of the learning jobs each
-  count as one request per kind.
+  count as one request per kind. Tasks from another hub count too: a peer that sends more than ten
+  in a minute opens the breaker for this whole hub.
 - **A budget** (`JARVIS_BUDGET_MAX_TOKENS` and its siblings).
 
 A card that was already waiting when the denial came is not touched.

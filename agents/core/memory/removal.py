@@ -96,19 +96,22 @@ def _payload(plan):
             "unread_places": plan["unread_places"]}
 
 
-def _denied(orch, payload):
+def _denied(orch, payload) -> str:
+    """Why the Action Kernel refuses this removal, or "" when it does not."""
+    from agents.core.autonomy.queue import KernelRefused
     from agents.core.kernel import Action, Verdict, kernel_enabled
     from agents.core.kernel.binding import make_action_kernel
 
     if not kernel_enabled():
-        return False
+        return ""
     kernel = make_action_kernel(orch)
     if kernel is None:
-        return True
+        return str(KernelRefused("the kernel is not available"))
     action = Action(kind=KIND, agent="owner", title="Remove reviewed memory records",
                     payload={**payload, "risk_tier": irreversible.RISK_TIER, "reversible": False},
                     origin="manual")
-    return kernel(action).verdict is Verdict.DENY
+    decision = kernel(action)
+    return str(KernelRefused(getattr(decision, "reason", ""))) if decision.verdict is Verdict.DENY else ""
 
 
 async def request(orch, item_id, review):
@@ -124,8 +127,8 @@ async def request(orch, item_id, review):
 
 
 def _ask(orch, payload):
-    if _denied(orch, payload):
-        return 403, {"error": "Memory removal denied."}
+    if why := _denied(orch, payload):
+        return 403, {"error": f"Memory removal denied: {why}"}
     card = _card(payload)
     for task in irreversible.pending(orch, KIND):
         if (all(task.payload.get(k) == v for k, v in payload.items())
@@ -136,7 +139,7 @@ def _ask(orch, payload):
              + (f" with {others} made from them" if others else ""))
     queued = irreversible.enqueue(orch, KIND, title=title, payload=payload, preview=card)
     if "pending" not in queued:
-        return 503, {"error": "Memory approval queue unavailable."}
+        return 503, {"error": queued.get("detail") or "Memory approval queue unavailable."}
     return 202, {"ok": True, "pending": str(queued["pending"])}
 
 

@@ -356,3 +356,14 @@ def test_disabled_plugin_or_mismatched_queue_refuses_proposal(rig):
         assert adapter.submit({"task_id": "example", "url": "https://example.com/"})["ok"] is False
     orch.autonomy_queue = queue
     assert requests == []
+
+
+def test_a_proposal_the_action_kernel_denies_answers_with_its_reason(rig):
+    from agents.core.kernel import Decision, Verdict
+
+    _, orch, _, requests, _, _ = rig
+    orch.autonomy._mediation_kernel = lambda action, **kw: Decision(
+        Verdict.DENY, reason="loop circuit breaker tripped (runaway)")
+    _, answer = propose(rig)
+    assert answer["reason"] == "kernel_denied" and "Trust, Loop Breaker" in answer["detail"], answer
+    assert orch.autonomy_queue.list() == [] and requests == []

@@ -464,6 +464,14 @@ class PermissionRequestError(ValueError):
         self.reason = reason
         super().__init__(reason)
 
+    @property
+    def kernel_detail(self) -> str:
+        """For a request the Action Kernel denied: why, and what lifts the stop. Else ""."""
+        from agents.core.autonomy.queue import KernelRefused
+
+        code, _, why = self.reason.partition(":")
+        return str(KernelRefused(why)) if code == "kernel_denied" else ""
+
 
 # ── records ──────────────────────────────────────────────────────────────────
 

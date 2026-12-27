@@ -270,6 +270,7 @@ def test_an_invitation_the_queue_refuses_is_a_named_reason_and_leaves_nothing(hu
     hub.halted = True
     answer = _invite(hub)
     assert (answer.status_code, answer.json()["reason"]) == (503, "approval_queue_refused")
+    assert "kill-switch engaged" in answer.json()["detail"]
     assert hub.queue.list() == [] and hub.orch.room_peers.status()["invitations"] == []
 
 

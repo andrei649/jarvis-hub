@@ -1545,7 +1545,9 @@ def test_worker_refuses_classified_task_when_authority_is_unavailable(
 
     queue, worker, _bridge = _mediated_worker(tmp_path / failure, kernel)
 
-    with pytest.raises(TaskQueueError, match="mediation"):
+    # A kernel that raises has denied the request; one that is not there gave no answer at all.
+    said = "the kernel could not decide" if failure == "raised" else "mediation authority is unavailable"
+    with pytest.raises(TaskQueueError, match=said):
         worker.govern_enqueue(
             "ultron", "filesystem.write", "Write bounded report", payload=_worker_payload()
         )
@@ -1560,7 +1562,7 @@ def test_worker_persists_kernel_deny_without_creating_task(tmp_path, monkeypatch
         tmp_path, _kernel_decision(Verdict.DENY, reason="halted")
     )
 
-    with pytest.raises(TaskQueueError, match="kernel denied"):
+    with pytest.raises(TaskQueueError, match="the Action Kernel refused it: halted"):
         worker.govern_enqueue(
             "ultron", "filesystem.write", "Write bounded report", payload=_worker_payload()
         )

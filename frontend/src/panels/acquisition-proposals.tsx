@@ -44,6 +44,7 @@ export const visibleText = (text: unknown): string =>
 const refusal = (error: any): string => {
   const reason = error?.body?.reason || error?.message || 'the hub did not answer';
   if (reason === 'signing_store_unavailable' && error?.body?.needs?.[0]) return String(error.body.needs[0]);
+  if (typeof error?.body?.detail === 'string' && error.body.detail) return error.body.detail;
   return WHY[reason] || String(reason);
 };
 

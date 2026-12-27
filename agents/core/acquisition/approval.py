@@ -49,10 +49,12 @@ _CARDS_MAX = 1000
 
 
 class DecisionRefused(Exception):
-    """An answer that was not applied. ``reason`` is stable; ``needs`` names what is missing."""
+    """An answer that was not applied. ``reason`` is stable; ``needs`` names what is missing, and
+    ``detail`` is a sentence for the owner."""
 
-    def __init__(self, reason: str, *, needs: tuple[str, ...] = (), status_code: int = 409):
+    def __init__(self, reason: str, *, needs: tuple[str, ...] = (), status_code: int = 409, detail: str = ""):
         super().__init__(reason)
+        self.detail = detail
         self.reason = reason
         self.needs = needs
         self.status_code = status_code
@@ -281,7 +283,8 @@ async def decide(orch: Any, runtime: Any, proposal_id: str, *, approve: bool, pa
         raise DecisionRefused("managed_signing_key_required", needs=("a signing key: create it on this page",))
     asked = request_card(orch, broker, found)
     if "pending" not in asked:
-        raise DecisionRefused(str(asked.get("refused") or "approval_queue_unavailable"))
+        raise DecisionRefused(str(asked.get("refused") or "approval_queue_unavailable"),
+                              detail=str(asked.get("detail") or ""))
     task_id = asked["pending"]
     try:
         await worker.apply_decision(task_id, "accept", decided_by="admin", reason=reason)

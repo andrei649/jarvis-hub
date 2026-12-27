@@ -1612,3 +1612,14 @@ def test_a_chat_that_left_memory_while_it_was_idle_can_still_ask(hub):
     assert session in hub.orch.memory.conversation.evicted
     assert hub.state(session)["offer"]["available"] is True
     assert hub.ask(session).status_code == 200
+
+
+def test_a_request_the_action_kernel_denies_names_the_stop_and_the_way_out(hub):
+    hub.orch.kill_switch.engage("global", reason="test")
+    try:
+        refused = hub.ask()
+    finally:
+        hub.orch.kill_switch.disengage("global")
+    said = refused.json()
+    assert (refused.status_code, said["reason"]) == (409, "refused") and hub.state()["waiting"] == []
+    assert "kill-switch engaged" in said["message"] and "Trust, Emergency stop" in said["message"]

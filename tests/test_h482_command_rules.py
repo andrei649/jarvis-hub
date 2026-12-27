@@ -580,3 +580,14 @@ def test_a_pattern_reads_back_as_it_was_written():
                                                                      if text.endswith(" *") else text))
     with pytest.raises(CommandRuleRefused):
         parse_pattern(None)
+
+
+def test_a_rule_the_action_kernel_denies_names_the_stop_and_the_way_out(hub):
+    hub.orch.kill_switch.engage("global", reason="test")
+    try:
+        refused = hub.ask_rule("cargo test")
+    finally:
+        hub.orch.kill_switch.disengage("global")
+    said = refused.json()
+    assert (refused.status_code, said["reason"]) == (409, "refused") and hub.state()["waiting"] == []
+    assert "kill-switch engaged" in said["message"] and "Trust, Emergency stop" in said["message"]

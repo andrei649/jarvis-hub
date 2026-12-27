@@ -157,6 +157,9 @@ _TOOL = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 class RoomPeerError(ValueError):
     """A refusal with a stable reason code (and the HTTP status it maps to)."""
 
+    #: The Action Kernel's reason, for the owner of this hub only; another hub hears the code.
+    detail = ""
+
     def __init__(self, reason: str, status: int = 400) -> None:
         super().__init__(reason)
         self.reason = reason
@@ -333,6 +336,7 @@ def guest_turn(channel: str, sender: str, chat: str, *, door: str, scope: str = 
 def refusals_named():
     """A card the approval queue refuses is a named reason, not a server error."""
     from agents.core.autonomy.queue import (
+        KernelRefused,
         TaskNotSignable,
         TaskQueueError,
         UnattendedRefused,
@@ -343,9 +347,11 @@ def refusals_named():
         yield
     except TaskQueueError as exc:
         logger.warning("room peer card refused", exc_info=True)
-        raise RoomPeerError(intake_refusal(exc)["reason"],
-                            422 if isinstance(exc, TaskNotSignable)
-                            else 403 if isinstance(exc, UnattendedRefused) else 503) from None
+        refused = RoomPeerError(intake_refusal(exc)["reason"],
+                                422 if isinstance(exc, TaskNotSignable)
+                                else 403 if isinstance(exc, UnattendedRefused) else 503)
+        refused.detail = str(exc) if isinstance(exc, KernelRefused) else ""
+        raise refused from None
 
 
 def withdraw_queued_task(queue: Any, task_id: int, reason: str) -> bool:

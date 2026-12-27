@@ -91,6 +91,16 @@ describe('generated capabilities on the Acquisition page (H353)', () => {
     expect(screen.getByRole('button', { name: 'Close acme_parser' })).toBeTruthy();
   });
 
+  it('shows the reason of the Action Kernel when it denied the answer', async () => {
+    const detail = 'the Action Kernel refused it: loop circuit breaker tripped (runaway). Nothing was queued.';
+    hub.decision = () => reply({ status: 'refused', reason: 'approval_queue_refused', detail }, 409);
+    render(<AcquisitionPanel />);
+    await readIt();
+    fireEvent.click(screen.getByRole('button', { name: 'Reject acme_parser' }));
+    fireEvent.click(screen.getByText('confirm reject', { exact: false }));
+    await waitFor(() => expect(screen.getByText(`not done · ${detail}`)).toBeTruthy());
+  });
+
   it('creates the signing key a hub does not have yet, once the owner confirms', async () => {
     hub.signing_key = false;
     render(<AcquisitionPanel />);

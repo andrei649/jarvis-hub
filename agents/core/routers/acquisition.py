@@ -181,6 +181,8 @@ def _decision_refused(refused: approval.DecisionRefused):
     body: dict[str, Any] = {"status": "refused", "reason": refused.reason}
     if refused.needs:
         body["needs"] = list(refused.needs)
+    if refused.detail:
+        body["detail"] = refused.detail
     return nocache_json(body, status_code=refused.status_code)
 
 
@@ -514,6 +516,7 @@ async def acquisition_drive(request_id: _RequestId, body: AcquisitionDriveBody):
             "request_status": "approval_pending",
             "task_id": asked.get("pending"),
             **({"card_refused": asked["refused"]} if "refused" in asked else {}),
+            **({"card_detail": asked["detail"]} if asked.get("detail") else {}),
         }
     )
 

@@ -524,3 +524,15 @@ async def test_memory_rewire_revokes_effect_and_discards_ticket_from_original_ma
     assert note.read_text() == "after"
     assert not original_memory._rollback_tickets
     assert len(await original_memory.get_history(sid)) == 4
+
+
+@checkpoint_history_posix
+@pytest.mark.asyncio
+async def test_a_restore_the_action_kernel_denies_answers_with_its_reason(pipeline):
+    orch, root, snapshots, _sid = pipeline
+    _, cid = await checkpoint(root, snapshots)
+    orch.kill_switch.engage("global", reason="check")
+    outcome, notices = await command(orch, f"/checkpoints restore {cid} --execute")
+    answer = json.loads(outcome.reply)
+    assert [n["code"] for n in notices] == ["checkpoint.refused"] and answer["reason"] == "kernel_denied", answer
+    assert "kill-switch engaged" in answer["detail"] and orch.autonomy_queue.list() == []

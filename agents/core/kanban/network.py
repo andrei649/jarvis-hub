@@ -14,7 +14,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 from agents.core import estop
 from agents.core.autonomy.executor import ExecutionGuardDeclined
 from agents.core.autonomy.jobs_url import screen_url
-from agents.core.autonomy.queue import TaskQueue
+from agents.core.autonomy.queue import KernelRefused, TaskQueue
 from agents.core.http_client import PluginHTTPClient
 from agents.core.kernel import Action, Verdict, kernel_enabled
 
@@ -206,6 +206,8 @@ class NetworkAttachmentAdapter:
             payload = {"plugin": PLUGIN, "method": "GET", "url": url,
                        "representation": "binary-identity", "attachment": att}
             return self._enqueue(payload)
+        except KernelRefused as exc:
+            return {"ok": False, "reason": "kernel_denied", "detail": str(exc)}
         except Exception:
             return {"ok": False, "reason": "kanban_url_refused"}
 
