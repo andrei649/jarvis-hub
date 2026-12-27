@@ -161,10 +161,7 @@ class WriteBehind:
 
     def document(self) -> Document:
         """This data folder's numbers, the ones still in memory added. Raises :class:`StoreUnreadable`."""
-        with self._lock:
-            waiting = bool(self._pending)
-        if waiting:
-            self.flush()
+        self.flush()        # also when nothing waits: the writer may hold what the file does not have yet
         path = self.path()
         stored = self.read(path)
         with self._lock:

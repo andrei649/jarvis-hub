@@ -5,9 +5,8 @@ it measures stays on this computer. This says, for each record the insights and 
 pages are read from, whether it is being kept, since when, when it was last written, and why
 not when it is not. It reads and counts; it repairs nothing and calls nobody.
 
-``status`` of a record is ``ok``, ``degraded`` (it exists and some of it is lost, unreadable or
-late; ``detail`` says what and what to do) or ``off`` (this hub does not keep it). The whole is
-``degraded`` when any record is.
+``status`` of a record is ``ok`` or ``degraded`` (it did not start, or some of it is lost, unreadable
+or late; ``detail`` says what and what to do). The whole is ``degraded`` when any record is.
 """
 
 from __future__ import annotations
@@ -29,8 +28,8 @@ def _iso(epoch: float | None) -> str | None:
 
 
 def _row(name: str, *, kept: str, since: Any = None, last: Any = None, problem: str | None = None,
-         detail: str = "", status: str | None = None) -> dict[str, Any]:
-    return {"name": name, "status": status or ("degraded" if problem else "ok"), "kept": kept, "since": since,
+         detail: str = "") -> dict[str, Any]:
+    return {"name": name, "status": "degraded" if problem else "ok", "kept": kept, "since": since,
             "last": last, "detail": problem or detail}
 
 

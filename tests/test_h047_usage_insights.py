@@ -12,6 +12,7 @@ import io
 import json
 import multiprocessing
 import os
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -258,6 +259,22 @@ def test_two_programs_on_one_data_folder_lose_no_call(hub):
     other.join(60)
     assert other.exitcode == 0
     assert hub.insights()["tool_outcomes"]["calls"] == here + 40
+
+
+def test_a_report_made_while_the_counts_are_being_written_has_them_all(hub):
+    """The writer has taken them from memory and the file does not have them yet."""
+    save, writing, go_on = write_behind.WriteBehind._save, threading.Event(), threading.Event()
+
+    def held(path, document):
+        writing.set()
+        assert go_on.wait(10)
+        save(path, document)
+
+    hub.patch.setattr(write_behind.WriteBehind, "_save", staticmethod(held))
+    ended("file_read")
+    assert writing.wait(10)
+    threading.Timer(0.2, go_on.set).start()
+    assert tool_stats.TOOL_STATS.report(1)["calls"] == 1
 
 
 # ── is the measuring working ─────────────────────────────────────────────────

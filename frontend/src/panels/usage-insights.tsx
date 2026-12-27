@@ -35,7 +35,7 @@ type Ended = { calls: number; failed: number; waiting: number; repeated: number;
 type EndedTool = Ended & { tool: string; last_failed: string | null; reasons: { reason: string; count: number }[] };
 type EndedDay = Ended & { day: string; recorded: boolean };
 type Outcomes = Ended & { counted_since: string | null; by_tool: EndedTool[]; by_day: EndedDay[] };
-type Kept = { name: string; status: 'ok' | 'degraded' | 'off'; since: string | null; last: string | null; detail: string };
+type Kept = { name: string; status: 'ok' | 'degraded'; since: string | null; last: string | null; detail: string };
 
 type Counted = { calls: number; input_tokens: number; output_tokens: number; cost_usd: number; unpriced_calls: number;
   provider_usage_calls: number; estimated_calls: number; usage_source_unknown_calls: number };
