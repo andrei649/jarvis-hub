@@ -10615,6 +10615,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/credentials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Tool Credentials
+         * @description H290: the key or sign-in each tool needs, and what it is worth now: missing, set, working,
+         *     expired, revoked or refused. Names only; no service is asked.
+         */
+        get: operations["tool_credentials_api_admin_credentials_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/integrations/local": {
         parameters: {
             query?: never;
@@ -47615,6 +47636,26 @@ export interface operations {
         };
     };
     integrations_list_api_admin_integrations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    tool_credentials_api_admin_credentials_get: {
         parameters: {
             query?: never;
             header?: never;

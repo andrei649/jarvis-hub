@@ -188,7 +188,7 @@ def _plant(hub: Walk, api_keys) -> None:
     # The approved call: it replaces a file that already held a credential, so undo has a copy.
     (notes / "out.txt").write_text(f"OLD_{DOTENV}", encoding="utf-8")
     hub.asked_to_write = hub.say_in("write the settings", script=[
-        tool_call("file_write", {"path": str(notes / "out.txt"), "content": DOTENV, "overwrite": True}),
+        tool_call("file_write", {"path": str(notes / "out.txt"), "content": DOTENV}),
         {"content": "I asked."}]).text
     [hub.card] = hub.get("/autonomy/approvals")["pending"]
     hub.accepted = hub.post(f"/autonomy/tasks/{hub.card['id']}/decision",
