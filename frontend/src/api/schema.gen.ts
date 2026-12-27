@@ -8201,10 +8201,34 @@ export interface paths {
         /**
          * Subagents Claim
          * @description G18 (H401) — receive the finished sub-agent results nobody has received yet. Each
-         *     is handed out exactly once, whichever consumer asks first (this route, /delegations,
-         *     the model's delegate_task collect), across restarts.
+         *     is handed out exactly once, whichever consumer is first (this route, the conversation
+         *     that started it, /delegations, the model's delegate_task collect), across restarts. The
+         *     answer of this request is the receipt; the results stay readable under ``/result``.
          */
         post: operations["subagents_claim_api_subagents_completions_claim_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/subagents/{spawn_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Subagents Resume Lost
+         * @description H401 — run a sub-agent that a stop of the hub cut off (``lost``) once more, in the
+         *     background and as what it was: its brief, tools, answer schema, model and depth. The owner
+         *     asks for it, because what the first run did is not known. Its result is delivered once.
+         *     404 unknown, 409 when it is not lost, went on already, or new sub-agents are stopped.
+         */
+        post: operations["subagents_resume_lost_api_subagents__spawn_id__resume_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -43015,6 +43039,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    subagents_resume_lost_api_subagents__spawn_id__resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                spawn_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

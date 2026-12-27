@@ -162,6 +162,11 @@ def _one_line(text: object, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+#: Said in the place of an answer made from what no conversation keeps.
+KEPT_OUT = ("It worked with your private notes or bank figures, which are not kept in a conversation, so neither is its "
+            "answer: the Sub-agents page of the console shows it.")
+
+
 def _block(row: Mapping[str, Any], room: int) -> str:
     """One result. What the sub-agent wrote is quoted line by line, so that it cannot end its
     own quotation and go on in the name of the hub."""
@@ -173,8 +178,7 @@ def _block(row: Mapping[str, Any], room: int) -> str:
     spawn, status = str(row.get("spawn_id") or ""), str(row.get("status") or "")
     again = " It continues one that was cut off by a restart." if row.get("resumed_from") and not result.get("decisions") else ""
     if result.get("kept_out"):
-        return (f"{spawn} ended ({status}).{again} It worked with your private notes or bank figures, which are not kept in "
-                "a conversation, so neither is its answer: the Sub-agents page of the console shows it.")
+        return f"{spawn} ended ({status}).{again} {KEPT_OUT}"
     goal = _one_line(row.get("goal"), _GOAL_CHARS)
     if status == "done":
         text = _visible(str(result.get("output") or "")).strip()
@@ -263,5 +267,5 @@ def contract_of(value: object) -> dict[str, Any]:
     return out
 
 
-__all__ = ["DELIVER_WITHIN", "MESSAGE_CHARS", "RESULT_CHARS", "TurnDelivery", "contract_of", "current_turn",
+__all__ = ["DELIVER_WITHIN", "KEPT_OUT", "MESSAGE_CHARS", "RESULT_CHARS", "TurnDelivery", "contract_of", "current_turn",
            "cut_off_note", "message", "private_now", "reply_kept_out", "reply_saved", "turn_scope"]

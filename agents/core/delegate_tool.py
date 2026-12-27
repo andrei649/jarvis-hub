@@ -617,8 +617,14 @@ class DelegateTool:
 
 
 def _row_view(row: Mapping[str, Any]) -> dict:
-    """One durable delegation row as the parent model reads it (same shape as a child)."""
-    status = str(row.get("status") or "failed")
+    """One durable delegation row as the parent model reads it (same shape as a child). An answer
+    made from what no conversation keeps goes only to a turn that is itself not kept (H401)."""
+    from .subagent_delivery import KEPT_OUT, private_now
+
+    status, result = str(row.get("status") or "failed"), row.get("result")
+    if isinstance(result, Mapping) and result.get("kept_out") and not private_now():
+        return {"goal": str(row.get("goal") or "")[:200], "status": status, "ok": status == "done",
+                "id": row.get("spawn_id"), "delegation_id": row.get("delegation_id"), "detail": KEPT_OUT}
     child = {"id": row.get("spawn_id"), "status": status, "ok": status == "done",
              "result": row.get("result"), "delegation_id": row.get("delegation_id")}
     view = _child_view(child, str(row.get("goal") or ""))

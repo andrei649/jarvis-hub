@@ -304,6 +304,42 @@ async def test_an_answer_from_private_notes_is_not_written_into_the_conversation
     assert "Tuesday" not in text and "diary" not in text
 
 
+@pytest.mark.parametrize("ask", ["the owner collects", "a later turn collects", "a later turn reads it again"])
+async def test_an_answer_from_private_notes_is_not_handed_to_a_later_turn_either(chat, ask):  # noqa: F811
+    """What a later turn is given may go to a model elsewhere, and a command's reply is kept in the conversation."""
+    from agents.core.delegate_tool import DelegateTool
+    from agents.core.llm.request_context import session_scope
+    from agents.core.memory import turn_tools
+
+    sid, queue = await desktop(chat), chat.orch.autonomy_queue
+    manager = chat.orch.subagents = SubAgentManager(store=queue)
+    child(queue, "a", sid=sid, status=None)
+    kept = {"output": "The diary says Tuesday.", "structured": {"day": "Tuesday"}, "kept_out": True}
+    queue.delegation_finish("d-a", "done", kept)
+    if ask.startswith("the owner"):
+        await chat.say_on_the_desktop("/delegations collect", sid)
+        said = (await chat.orch.memory.get_history(sid))[-1]["content"]
+        assert "worked with your private notes" in said
+    else:
+        tool = DelegateTool(manager=lambda: manager, principal=None, offer=None, mode=None, agents=None)
+
+        def read():
+            return tool._collect(manager, "jarvis") if ask.endswith("collects") else tool._kept_result(manager, "jarvis", "sub-a")
+
+        with session_scope(sid):
+            said = await read()
+            assert "worked with your private notes" in str(said)
+            turn_tools.begin()
+            try:
+                assert turn_tools.mark_private()        # a turn that reads them itself is answered here, and not kept
+                if not ask.endswith("collects"):
+                    assert "Tuesday" in str(await read())
+            finally:
+                turn_tools.end()
+    assert "Tuesday" not in str(said)
+    assert queue.delegation_get("d-a")["result"] == kept       # the console shows it
+
+
 async def test_a_conversation_that_takes_no_message_is_not_asked_for_ever(chat, monkeypatch):  # noqa: F811
     sid, queue = await desktop(chat), chat.orch.autonomy_queue
     child(queue, "a", sid=sid)
@@ -441,3 +477,44 @@ async def test_a_telegram_chat_gets_the_result_in_the_same_chat_and_waits_for_th
     await bg.scan(chat.orch)
     assert [(target, text.count("Seventeen towers.")) for target, text in chat.adapter.sent] == [("42", 1)]
     assert await told(chat, chat.sid) == 1
+
+
+async def test_a_telegram_chat_gets_a_result_that_a_dead_hub_had_only_saved(chat, monkeypatch):  # noqa: F811
+    """The hub died after saving the message and before sending it: the chat still gets it, once."""
+    await chat.say("hello")
+    queue = chat.orch.autonomy_queue
+    child(queue, "a", sid=chat.sid, route=TELEGRAM)
+    chat.adapter.sent.clear()
+
+    def crash(*_args, **_kwargs):
+        raise Crash
+
+    with monkeypatch.context() as patch:
+        patch.setattr(queue, "delegation_ack", crash)
+        with pytest.raises(Crash):
+            await bg.scan(chat.orch)
+    assert chat.adapter.sent == [] and await told(chat, chat.sid) == 1
+    hours_pass(queue)
+    await bg.scan(chat.orch)
+    await bg.scan(chat.orch)
+    assert [(target, text.count("Seventeen towers.")) for target, text in chat.adapter.sent] == [("42", 1)]
+    assert await told(chat, chat.sid) == 1
+
+
+async def test_a_hub_that_lost_its_hold_while_it_saved_sends_nothing(chat, monkeypatch):  # noqa: F811
+    """It was silent for so long that another hub took the result over: that one sends it."""
+    await chat.say("hello")
+    queue = chat.orch.autonomy_queue
+    child(queue, "a", sid=chat.sid, route=TELEGRAM)
+    chat.adapter.sent.clear()
+    write = bg._write_results
+
+    async def slow(*args):
+        text = await write(*args)
+        hours_pass(queue)
+        assert len(queue.delegation_lease(["d-a"], "the other hub")) == 1
+        return text
+
+    monkeypatch.setattr(bg, "_write_results", slow)
+    await bg.scan(chat.orch)
+    assert chat.adapter.sent == [] and queue.delegation_ack("the other hub") == 1

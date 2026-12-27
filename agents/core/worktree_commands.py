@@ -44,6 +44,7 @@ from typing import Any
 
 from . import worktrees
 from .commands import note_outside_words
+from .subagent_delivery import KEPT_OUT
 
 logger = logging.getLogger("jarvis.worktree_commands")
 
@@ -408,6 +409,8 @@ def _delegation_line(row: dict) -> str:
 def _delivery(row: dict) -> str:
     note_outside_words()               # H443: a sub-agent's own account
     result = row.get("result") if isinstance(row.get("result"), dict) else {}
+    if result.get("kept_out"):         # H401: this reply is kept in the conversation
+        return f"{row.get('spawn_id')} — {row.get('kind')} — {row.get('status')}: {KEPT_OUT}"
     lines = [f"{row.get('spawn_id')} — {row.get('kind')} — {row.get('status')}: "
              + " ".join(str(row.get("goal") or "").split())[:120]]
     if row.get("status") == "done":

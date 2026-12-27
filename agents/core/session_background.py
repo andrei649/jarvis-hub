@@ -345,10 +345,10 @@ async def _tell_group(orch, queue, group):
             if not rows:                 # its chat is busy, or all of them were collected meanwhile
                 return
             text = await _write_results(orch, sid, rows)
-            await asyncio.to_thread(queue.delegation_ack, holder, f"conversation:{sid}")
+            if not await asyncio.to_thread(queue.delegation_ack, holder, f"conversation:{sid}"):
+                return                   # the hold ran out meanwhile: another hub gives them
             if route["channel"] == "telegram":
-                if text:
-                    await _deliver(orch, route, text, session=sid)
+                await _deliver(orch, route, text, session=sid)
             else:
                 kind = "reply" if all(row["status"] == "done" for row in rows) else "review"
                 await asyncio.to_thread(store.notify, orch.checkpoints, sid, instance, kind)
@@ -357,8 +357,9 @@ async def _tell_group(orch, queue, group):
 
 
 async def _write_results(orch, sid, rows):
-    """Save the message for *rows* in the conversation; what was written, "" when it already
-    stood there. Raises when it could not be saved."""
+    """Save the message for *rows* in the conversation, unless it already stands there. Answers
+    the whole message: a chat is sent it after this, so it has none of it yet. Raises when it
+    could not be saved."""
     from .outside_agents import message
     from .subagents import RUNTIME_KIND
 
@@ -368,7 +369,8 @@ async def _write_results(orch, sid, rows):
     said = [str(turn["content"]) for turn in await orch.memory.get_history(sid) if turn["role"] == "assistant"]
     outside = [row for row in rows if row.get("kind") == RUNTIME_KIND]      # H421
     own = [row for row in rows if row.get("kind") != RUNTIME_KIND]
-    parts = [text for text in map(message, outside) if not any(text in other for other in said)]
+    whole = [*map(message, outside), *filter(None, [subagent_delivery.message(own)])]
+    parts = [text for text in whole[:len(outside)] if not any(text in other for other in said)]
     parts += filter(None, [subagent_delivery.message(own, said)])
     text, names = "\n\n".join(parts), sorted({str(row.get("agent") or "") for row in rows})
     # Whose words these are decides which models may read them later (memory.local_hold).
@@ -378,7 +380,7 @@ async def _write_results(orch, sid, rows):
     conversation = orch.memory.conversation
     if not await conversation.settled(sid) or sid in conversation.unsaved:
         raise OSError("the conversation could not be saved")
-    return text
+    return "\n\n".join(whole)
 
 
 @asynccontextmanager
