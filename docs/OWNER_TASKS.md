@@ -1070,14 +1070,16 @@ Unblocks: T-0.39 and the finance part of TASK-2. The other parts of TASK-2 are o
    While the kernel switch is on, allowed actions such as Telegram replies are sent without waiting for you.
 3. Open **Build**, then **Images**. The page must say `Configured · connection untested.` Write a prompt and press **Propose image**.
 4. Open **Work**, then **Decisions**, read the prompt on the card and approve it. Then press **Watch decided image task**.
+5. Now a change of a picture, with a receipt. In a second PowerShell window in the same folder run `python scripts\media_acceptance.py --receipt picture-receipt.json`, and approve the two cards it asks for, one after the other. While the second one is being made, run `nvidia-smi` once: the chat model must be gone from the card, and back after it.
+6. Only if you decide to pay for one picture: set the key of a service under **Connect → Integrations**, start the hub with `$env:JARVIS_TASK_MEDIATION = "enforce"` too, and run `python scripts\media_acceptance.py --no-local --provider openai --receipt paid-receipt.json`. The card says what is paid for. `--video` in place of `--provider openai` orders one video of 5 seconds from the service you chose for videos.
 
-It worked if the picture appears after you approved and not before, and **Download PNG** saves it. If the card runs out of memory, the page must say that it failed.
+It worked if the picture appears after you approved and not before, **Download PNG** saves it, and the script ends with `All checks held.` If the card runs out of memory, the page must say that it failed.
 
 To undo: close that window. Leave the records in `media\image_approvals` of the data folder where they are.
 
-Record: date, revision, card, name of the checkpoint, how long the picture took, and yes or no.
+Record: date, revision, card, name of the checkpoint, how long the picture took, yes or no, and the receipt.
 
-Unblocks: the picture half of T-0.47. Its video half still waits for an agent.
+Unblocks: the picture half of T-0.47, and the live halves of H515 and H312. Its video half is step 6 with `--video`.
 
 <a id="step-howard"></a>
 ### Howard - your exported chats, on your computer only

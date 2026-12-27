@@ -459,6 +459,8 @@ class MediaGenBody(BaseModel):
     upscale: int | None = Field(None, strict=True, ge=2, le=2)
     backend: str | None = Field(None, pattern=r"^[a-z][a-z0-9_-]{0,31}$")
     model: str | None = Field(None, max_length=256)
+    # Video only, in seconds. The provider is the one the owner chose, never named here.
+    duration: int | None = Field(None, strict=True, ge=1, le=30)
 
 
 @router.get("/api/media", dependencies=[Depends(user_guard)])
@@ -498,6 +500,8 @@ async def media_generate(body: MediaGenBody):
     if ((body.resume_task_id is not None or body.enhance_task_id is not None or body.refresh_catalog is not None)
             and (not body.cloud or body.kind != 'image')):
         return nocache_json({'ok': False, 'reason': 'cloud image operation required'}, status_code=422)
+    if body.duration is not None and body.kind != "video":
+        return nocache_json({"ok": False, "reason": "duration requires a video"}, status_code=422)
     if not heavy_features_enabled():
         return nocache_json(
             {"ok": False, "paused": True, "profile": active_name(),
@@ -561,6 +565,20 @@ async def media_generate(body: MediaGenBody):
         queued = result.get("reason") == "approval_required" and "task_id" in result
         return nocache_json(result, status_code=202 if queued else 422)
     orch = get_orch()
+    from agents.core.creative.video_providers import chosen as chosen_video_provider
+
+    if body.cloud and body.kind == "video" and chosen_video_provider() and getattr(orch, "cloud_videos", None) is not None:
+        # The tool the model calls in a chat: one card with the provider, the seconds and the most it can cost.
+        from agents.core.routers._component import require_component
+        _, server, error = require_component("tool_rpc", "tool runtime unavailable")
+        if error is not None:
+            return error
+        given = body.model_dump(exclude_none=True, exclude={"kind", "cloud"})
+        if set(given) - {"prompt", "model", "duration"}:
+            return nocache_json({"ok": False, "reason": "a video takes a prompt, a model and a duration here"}, status_code=422)
+        result = await server.handle({"tool": "video_generate", "args": given}, actor="pepper")
+        queued = result.get("reason") == "approval_required" and "task_id" in result
+        return nocache_json(result, status_code=202 if queued else 422)
     from agents.core.media_catalog import default_catalog_if_enabled
     from agents.core.media_gen import MediaGenManager
     from agents.core.routers._component import task_intake

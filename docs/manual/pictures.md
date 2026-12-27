@@ -4,7 +4,7 @@ pages: /v2/chat, /v2/console/images, /v2/console/screen-reflex, /v2/console/medi
 commands: nerva config env-path
 settings: llm.tool_loop_enabled, llm.gpu_handoff
 variables: NERVA_VLM_BACKEND, NERVA_VLM_MODEL, NERVA_LOCAL_IMAGE_GENERATION, NERVA_COMFYUI_CHECKPOINT, NERVA_MEDIA_CATALOG, NERVA_VIDEO_PROVIDER
-tests: frontend/src/test/composer-images.test.tsx, frontend/src/test/screen-reflex-panel.test.tsx, frontend/src/test/images-panel.test.tsx, tests/test_h520_image_ingest.py, tests/test_image_generation_api_flow.py, tests/test_image_edit.py, tests/test_h515_gpu_handoff.py, tests/test_cloud_image.py, tests/test_hermes_video_generation.py
+tests: frontend/src/test/composer-images.test.tsx, frontend/src/test/screen-reflex-panel.test.tsx, frontend/src/test/images-panel.test.tsx, tests/test_h520_image_ingest.py, tests/test_image_generation_api_flow.py, tests/test_image_edit.py, tests/test_h515_gpu_handoff.py, tests/test_h312_media_acceptance.py, tests/test_cloud_image.py, tests/test_hermes_video_generation.py
 ---
 # Pictures and videos
 
@@ -44,6 +44,8 @@ NERVA_ACTION_KERNEL=1
 ```
 
 Under **Build → Images**, write "a blue boat on a lake" and press **Propose image**. Approve the card under **Open Decision Inbox**. Stay on the page or come back to it: it shows the picture, with **Download PNG** and **Edit this image**.
+
+To check the whole way at once, run `python scripts/media_acceptance.py`. It asks for one picture and one change of it, waits for your two yeses and says which checks held.
 
 ## Limits
 

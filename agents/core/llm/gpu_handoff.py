@@ -18,7 +18,7 @@ approved picture (``image_generation_runtime``):
 Loads and unloads go through the hub's two controllers, with their switch, permission and
 contract. What this cannot do is said in the receipt and the picture is made as before: control is
 switched off, ``lms`` is not installed, or a server does not say what it holds. An embedding model
-is small and stays. A program outside Nerva that uses the same server is not seen here.
+is small and stays. Another program, or a second hub, that uses the same server is not seen here.
 """
 from __future__ import annotations
 

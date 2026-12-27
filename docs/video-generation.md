@@ -56,6 +56,10 @@ own media URL), `reference_images` (xAI), `negative_prompt`, `seed` and `audio` 
 families that take them), and for xAI `operation: "edit" | "extend"` with
 `source_task_id`, the task of an xAI video Nerva made.
 
+Without a chat, a program orders one with `POST /api/media/generate`: `kind: "video"`, `cloud: true`, `prompt` and,
+if you like, `model` and `duration` (1 to 30 seconds). It makes the same card. `python scripts/media_acceptance.py
+--no-local --video` does that for 5 seconds, waits for your yes and writes down what came back.
+
 ## Where the video goes
 
 The file is kept only if it is an MP4, QuickTime or WebM of at most 16 MiB. It lands in the media
@@ -75,7 +79,8 @@ store and the media gallery (kind `video`); open it from the gallery or
 
 ## Limits
 
-- Tested against a fake provider only; no live video was generated.
+- Tested against a stand-in only; no live video was generated. The command above is the live test, and it costs what its
+  card says.
 - No OpenRouter video provider (its Hermes plugin needs Hermes's own credential resolver).
 - DeepInfra has no live model list in Nerva: name the model (and the duration).
 - The provider manifests ship disabled; choosing a provider is what lets its requests out.
