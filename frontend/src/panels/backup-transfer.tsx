@@ -37,10 +37,10 @@ const why = (err: any) => {
   return refusalReason(err, String(err?.status || 'error'));
 };
 
-/** What the hub said about a new backup: its size and the key that opens it. */
+/** What the hub said about a new backup: its size, the key that opens it and what it does not hold. */
 export function backupMadeNote(r: any, size: string): string {
   const made = r?.bytes ? `backup created · ${size}` : 'backup created';
-  return typeof r?.key_note === 'string' && r.key_note ? `${made} · ${r.key_note}` : made;
+  return [made, r?.key_note, r?.not_included].filter((part) => typeof part === 'string' && part).join(' · ');
 }
 
 export function backupNotMadeNote(error: any): string {
@@ -64,7 +64,7 @@ export function BackupRowActions({ name, uploaded = false, plain = false, quick 
     try {
       const r = await apiPost<any>('/api/admin/backup/verify', {name}, {admin:true});
       const problem = r?.problem || Object.entries(r?.dbs || {}).find(([, status]) => status !== 'ok')?.join(' · ');
-      onNote(r?.ok ? `${name} · restore-drill OK · ${r.file_count || 0} files`
+      onNote(r?.ok ? `${name} · restore-drill OK · ${r.file_count || 0} files${r.not_included ? ` · ${r.not_included}` : ''}`
         : `${name} · verify failed · ${problem || 'archive did not pass the drill'}`);
     } catch (error) {
       onNote(`${name} · verify failed · ${why(error)}`);

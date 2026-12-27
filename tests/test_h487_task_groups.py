@@ -318,7 +318,7 @@ def test_group_card_is_view_only_and_keeps_single_task_callbacks():
             'risk_tier': 3, 'payload': {'path': 'old'}}
     before = {**task, 'payload': dict(task['payload'])}
     baseline = build_decision_card(task)
-    grouped = build_decision_card(task, group={'leader_id': 7, 'count': 3})
+    grouped = build_decision_card(task, group={'leader_id': 7, 'count': 3}, lang='ro')
     assert '3 cereri identice' in grouped['text'] and 'doar acestei sarcini' in grouped['text']
     assert not [button for button in grouped['reply_markup']['inline_keyboard'][0]
                 if button['callback_data'].endswith((':accept', ':edit'))]

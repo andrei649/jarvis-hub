@@ -51,12 +51,13 @@ Two consequences worth knowing before you start:
    # Linux/macOS
    export JARVIS_HOST=0.0.0.0                 # or the box's LAN IP, e.g. 192.168.1.20
    export JARVIS_USER_TOKEN=<the value from step 1>
-   # export JARVIS_ADMIN_TOKEN=<another value>   # only if you want approvals from the phone
+   export JARVIS_ADMIN_TOKEN=<another value>    # yours alone: see "Who has the user token" below
    ```
    ```bat
    :: Windows (same window that will run START.bat)
    set JARVIS_HOST=0.0.0.0
    set JARVIS_USER_TOKEN=<the value from step 1>
+   set JARVIS_ADMIN_TOKEN=<another value>
    ```
    `python scripts/doctor.py` now reports `bind_is_loopback: non_loopback_with_token`
    — the same rule `assert_safe_bind` applies at boot, checked before you start
@@ -73,6 +74,20 @@ Two consequences worth knowing before you start:
      added), user token = the same value; it is sent as `X-User-Token`. Add the admin
      token only if you want to approve actions from the phone (`X-Admin-Token`,
      admin-gated routes only). See `mobile/README.md`.
+
+### Who has the user token
+
+The user token opens every page that is not the owner's: the chat, memory, notes, code
+execution. What its holder sees of your conversations depends on the second value:
+
+- **With `JARVIS_USER_TOKEN` alone**, the hub cannot tell you from the person you gave it to.
+  Whoever has it sees the list of all conversations, reads yours and writes in them. Give
+  it to nobody, and set the owner token before you do.
+- **With `JARVIS_ADMIN_TOKEN` set too**, whoever has only the user token keeps to
+  conversations of their own. You sign in with the owner token, or with a
+  [one-time code](#sign-in-as-the-owner-without-the-owner-secret-on-the-phone), and see all of
+  them. The setting `memory.guest_conversations` = `shared` lets the holder of the user token
+  into yours again; it ships as `own`.
 
 To go back to loopback-only: unset `JARVIS_HOST` and restart. The token can stay; with
 a loopback bind it is simply not required from localhost.

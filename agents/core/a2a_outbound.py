@@ -707,6 +707,8 @@ def _schema(tool: str) -> dict:
     vendored_tools, _security = _vendored()
     _handler, _description, properties, required = vendored_tools._TOOLS[tool]
     schema: dict[str, Any] = {"type": "object", "properties": dict(properties)}
+    if tool in SENDING_TOOLS:                   # what no card can explain is not put on one
+        schema["additionalProperties"] = False
     if tool == TOOL_CALL:                       # H246: ours, read only for a peer that is another Nerva
         schema["properties"]["remote_agent"] = {
             "type": "string", "description": "For a peer that is another Nerva: the id of the agent there that should answer."}

@@ -146,15 +146,17 @@ def card_tool_call(card: dict[str, Any], *, diff: dict[str, Any] | None = None,
     *note* is one line of Nerva's own words shown above the content (why there is no diff,
     say)."""
     from agents.core.autonomy.dry_run import browser_request
+    from agents.core.autonomy.file_undo import undo_label
 
     tool, args = _args(card)
     task_id = card.get("id")
     reversible = bool(card.get("reversible"))
     tier = safe_line(card.get("tier_name") or card.get("risk_tier") or "?", 24)
-    flag = "" if reversible else "IRREVERSIBLE · "
+    label = undo_label(card, "reversible", "irreversible")
+    flag = "" if reversible else "IRREVERSIBLE · " if label == "irreversible" else ""
     title = safe_line(f"{flag}#{task_id} {card.get('title') or tool or card.get('kind') or 'action'}")
     content: list[dict[str, Any]] = []
-    header = f"Approval #{task_id} · tier {tier} · {'reversible' if reversible else 'irreversible'}"
+    header = f"Approval #{task_id} · tier {tier} · {label}"
     origin = safe_line(card.get("origin") or "", 40)
     if origin:
         header += f" · origin {origin}"

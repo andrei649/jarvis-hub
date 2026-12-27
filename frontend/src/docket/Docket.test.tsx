@@ -696,6 +696,15 @@ describe('what an entry says', () => {
     expect(text).toContain('Your approval is recorded, but this kind runs only in Auto mode (now Ask).');
   });
 
+  it('says of a file change that the old copy is kept, where its tier alone would say irreversible', async () => {
+    const text = 'The file as it is before this change is kept as a checkpoint.';
+    hub.feed = feedOf([t(34, { risk_tier: 3, kind: 'toolrpc.file_write', kept_copy: { restorable: true, label: 'restorable', text }, rollback: { description: text } })]);
+    await mount();
+    expect(entryEl(34).querySelector('.n-tier__word')?.textContent).toBe('Changes a file, old copy kept');
+    expect(entryEl(34).textContent).toContain(text);
+    expect(entryEl(34).textContent).not.toContain('Irreversible');
+  });
+
   // H481: the owner reads what the command would do before opening or signing the entry.
   it('names what a terminal command risks, closed and open, in English and in Romanian', async () => {
     const risk = { level: 'high', reversible: false, findings: ['recursive delete', '<b>git force push</b>'], summary: 'hub words' };

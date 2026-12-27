@@ -469,6 +469,14 @@ def privacy_lines(task: dict) -> list[str]:
     return ["privacy:", GUTTER + _bounded(card_safe(text), 600)] if text else []
 
 
+def undo_lines(task: Any) -> list[str]:
+    """What of this change can be taken back, for a request that keeps the file as it was."""
+    from agents.core.autonomy.file_undo import kept_line
+
+    text = kept_line(task) if isinstance(task, dict) else ""
+    return ["undo: " + _bounded(card_safe(text), 400)] if text else []
+
+
 def risk_lines(task: Any) -> list[str]:
     """What the hub says the command on this card risks (H481), or nothing."""
     risk = task.get("command_risk") if isinstance(task, dict) else None
@@ -479,7 +487,9 @@ def risk_lines(task: Any) -> list[str]:
 
 def render_card(ctx, task: dict) -> None:
     """One approval card. Nerva's own words at column 0; hub and model text card-safe."""
-    flag = "reversible" if task.get("reversible") else "IRREVERSIBLE"
+    from agents.core.autonomy.file_undo import undo_label
+
+    flag = undo_label(task, "reversible", "IRREVERSIBLE")
     tier = card_safe(task.get("tier_name") or task.get("risk_tier", "?"))[:20]
     _say(ctx)
     _say(ctx, f"! approval #{card_safe(task.get('id', '?'))[:20]}  tier {tier}  {flag}  "

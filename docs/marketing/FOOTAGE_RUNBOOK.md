@@ -174,9 +174,9 @@ only the bot, no card is sent.
    `NERVA_FILE_BROWSER_DIRS` set. The card is wired when the hub starts, so the restart is needed.
 
 The same delete then also arrives in that chat as a card, while the day's interrupts are not used up
-(four a day by default). The card itself cannot approve: press *🔎 Arată cererea* (show the request) and the
+(four a day by default). The card itself cannot approve: press *🔎 Show the request* and the
 whole request arrives as a second message, then press *Approve once* under it. Record the phone's own
-screen while you press both. The card's own words are in Romanian today, the request's are in English. Do
+screen while you press both. The card's own words are in the language of the app, the request's are in English. Do
 not composite a mock card onto the clip — that is staging under a different name.
 
 ## Choosing a source

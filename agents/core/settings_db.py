@@ -775,7 +775,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="autonomy", key="subagent_model", value="", label="Sub-agent model (empty = the agent's own)", kind="text"),
     dict(category="autonomy", key="subagent_provider", value="", label="Sub-agent provider (empty = the routed one)", kind="select",
          opts=["", *pinnable_providers()]),
-    dict(category="autonomy", key="priority_senders", value=["andrei"], label="Priority email senders", kind="tags"),
+    dict(category="autonomy", key="priority_senders", value=[], label="Priority email senders", kind="tags"),
     dict(category="autonomy", key="finance_min_ron",  value=2000.0,   label="Minimum balance threshold (RON)", kind="number"),
     dict(category="autonomy", key="finance_min_eur",  value=400.0,    label="Minimum balance threshold (EUR)", kind="number"),
     dict(category="autonomy", key="health_min_sleep", value=5.0,     label="Minimum sleep hours", kind="number"),

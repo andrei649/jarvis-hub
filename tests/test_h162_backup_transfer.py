@@ -394,13 +394,13 @@ def test_a_local_in_place_restore_also_keeps_credentials_unless_asked(env):
     assert (env.root / "security" / "credential_shares.json").read_text(encoding="utf-8") == '{"v":"old"}'
 
 
-def test_pruning_an_uploaded_archive_drops_its_origin_sidecar(env, client):
+def test_the_nightly_cleanup_leaves_an_uploaded_archive_and_its_origin(env, client):
     archive, _ = _offsite(env)
     name = client.put("/api/admin/backup/upload", content=archive, headers=OCTET).json()["name"]
     sidecar = bk.default_backup_dir() / (name + ".origin.json")
     assert sidecar.exists()
-    assert name in bk.prune_backups(keep=0)
-    assert not sidecar.exists()
+    assert bk.prune_backups(keep=0) == []
+    assert sidecar.exists() and (sidecar.parent / name).exists()
 
 
 # ── checkpoints ───────────────────────────────────────────────────────────────

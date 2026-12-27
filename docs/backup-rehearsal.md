@@ -60,6 +60,14 @@ With the hub running, the same command asks it for an approval instead. In these
 - Another program holds the profile's `hub.lock`, and no hub of that profile answers. Stop that program.
 - `hub.endpoint.json` is still in the profile's folder, but it leads to no running hub of that profile. A crash leaves it behind, and so does copying the folder of a running profile. If no hub runs on that profile, delete the file that the message names and run the command again.
 
+## What is kept, and what a backup does not hold
+
+The nightly job keeps its newest seven copies (`memory.backup_keep`; `memory.backup_auto_enabled` turns the job off) and removes only copies that it made itself. These carry `nightly` in their name and in the list. A backup made by hand, one taken before an update or a restore, and an uploaded one stay until you delete the file. Nightly copies made before 27 December 2026 have no mark, so they stay as well: delete them yourself when you no longer need them.
+
+A backup holds the data folder. Skills you added, your own texts for the agents and the `.env` lie beside that folder in the default profile. **Back up now**, **Verify**, `nerva backup create` and `nerva backup verify` name the ones you have, with their folders. Copy them yourself, and keep the `.env` as safe as a key.
+
+A restore keeps the stored keys and the hooks of the computer it runs on, and says so when the archive holds others. After a move to another computer you want those of the archive: restore it on the **Backup** page with **Check to replace them** ticked.
+
 <a id="exact-restore"></a>
 ## Take away what was made since
 

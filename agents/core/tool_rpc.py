@@ -1182,12 +1182,19 @@ class ToolRPCServer:
         if planned is not None:
             self._record("toolrpc.plan_mode_denied", f"{name}: {planned}", agent=effective_actor)
             return refused("plan_mode", detail=planned)
+        asked = args
         with _preflight_scope(effective_actor, card=False):
             args, denial = self._run_preflight(spec, args, name)
         if denial is not None:
             from .turn_outcome import record_tool_refused
             record_tool_refused()
             return denial
+        if spec["gated"]:
+            # The owner's yes is asked only for a call that the tool can take. The names are read as
+            # they came, the values as the tool's own preflight leaves them for the card.
+            wrong = self._argument_problem(name, spec, asked, args)
+            if wrong is not None:
+                return refused("bad_args", detail=f"{name} {wrong}. The owner was not asked and nothing ran.")
 
         if spec["gated"] or name in _PROPOSING_TOOLS:
             from .approval_outcomes import DENIAL_STOP_NOTICE, denial_stop
@@ -1774,6 +1781,18 @@ class ToolRPCServer:
         ):
             return None, "classify_failed"
         return labels, None
+
+    def _argument_problem(self, name: str, spec: dict, asked: Mapping, args: Mapping) -> Optional[str]:
+        """What of a gated call does not fit the schema the tool was registered with, or None."""
+        from .tool_arguments import problem
+
+        schema = spec["input_schema"] if isinstance(spec["input_schema"], Mapping) else {}
+        declared = schema.get("properties") if isinstance(schema.get("properties"), Mapping) else {}
+        required = schema.get("required") if isinstance(schema.get("required"), (list, tuple)) else ()
+        return problem({"properties": dict.fromkeys(declared), "required": required,
+                        "additionalProperties": schema.get("additionalProperties")}, asked) or problem(
+            {"properties": declared, "required": [key for key in required if key in args]}, args,
+            patterns=not self._is_mcp(name, spec))
 
     def _run_preflight(self, spec: dict, args: dict, name: str):
         preflight = spec.get("preflight")

@@ -682,7 +682,7 @@ async def _session_status(ctx: CommandContext) -> str:
 
 def _status(ctx: CommandContext) -> str:
     from agents import __version__
-    from agents.core import estop
+    from agents.core import estop, two_stops
 
     orch = ctx.orch
     backend = getattr(getattr(orch, "llm_router", None), "name", None) or "none"
@@ -705,6 +705,7 @@ def _status(ctx: CommandContext) -> str:
             else say("e-stop: not engaged",
                 "oprirea de urgență: neactivată")
         ),
+        *([other] if (other := two_stops.agents_stopped(orch)) else []),
     ]
     if ctx.principal.admin is True:
         from .live_changes import status_lines
@@ -835,10 +836,22 @@ async def _usage(ctx: CommandContext) -> str:
 
 async def _resume_hub(ctx: CommandContext) -> str:
     session = str(getattr(ctx.orch, "session_id", None) or "")
-    return await _with_state(ctx, _resume(ctx) + await _held_input_back(ctx, session))
+    return await _with_state(ctx, _with_other_stop(ctx, _resume(ctx) + await _held_input_back(ctx, session)))
 
 
 async def _pause(ctx: CommandContext) -> str:
+    return _with_other_stop(ctx, await _pause_reply(ctx))
+
+
+def _with_other_stop(ctx: CommandContext, reply: str) -> str:
+    """*reply*, and that the app's own stop is on when it is: neither stop lifts the other."""
+    from .two_stops import agents_stopped
+
+    other = agents_stopped(ctx.orch)
+    return f"{reply} {other}" if other else reply
+
+
+async def _pause_reply(ctx: CommandContext) -> str:
     """``/pause`` is the emergency stop. ``/stop`` also ends the turn running in this
     conversation and holds what is written after it (H060)."""
     from agents.core import held_input

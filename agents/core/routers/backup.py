@@ -56,13 +56,17 @@ async def backup_list():
     H010 review r7: an accepted restore is staged by this hub's worker on its next tick, so
     the listing also says how it will be applied without waiting for that: ``restart``
     (``self``/``manual``, as the restore request's 202), ``key_note`` (H253: the key a new
-    archive is made with, which the owner must keep), ``stage_within_seconds`` (the
+    archive is made with, which the owner must keep), ``not_included`` (what the owner has
+    beside the data folder, which no backup holds), ``last_restore_note`` (the keys and hooks
+    the last restore found in the archive and left out), ``stage_within_seconds`` (the
     worker's tick) and ``refused_restore`` (the newest accept the apply refused, if no
     restore was staged since)."""
-    rows = _backup.list_backups()
-    return nocache_json({"backups": rows, "key_note": _backup.listing_key_note(rows),
+    rows, last = _backup.list_backups(), _backup.last_restore()
+    not_included = await asyncio.to_thread(_backup.not_in_any_backup)
+    return nocache_json({"backups": rows, "not_included": not_included, "key_note": _backup.listing_key_note(rows),
                          "pending_restore": _backup.staged_restore_view(),
-                         "last_restore": _backup.last_restore(),
+                         "last_restore": last,
+                         "last_restore_note": _backup.left_out_note(last or {}),
                          "refused_restore": _backup.last_refused_restore(),
                          "restart": _restart_mode(),
                          "stage_within_seconds": _stage_within_seconds()})

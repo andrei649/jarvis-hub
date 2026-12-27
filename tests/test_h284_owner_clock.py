@@ -479,7 +479,7 @@ def test_a_time_limit_is_told_on_that_clock(abroad):
     assert approval_contract.expiry_text(waiting, now=SECOND_HALF_THREE - 2 * HOUR).startswith("Expires 2026-10-25 03:30 (2 h")
     assert approval_contract.expiry_text(waiting, now=SECOND_HALF_THREE + 1) == (
         "Expired 2026-10-25 03:30 without an answer: it did not run.")
-    card = inbox.build_decision_card({"id": 7, "title": "t", "payload": {}, "approval_deadline_at": limit})
+    card = inbox.build_decision_card({"id": 7, "title": "t", "payload": {}, "approval_deadline_at": limit}, lang="ro")
     assert "_Expiră:_ 25.10.2026 03:30. Fără răspuns, nu rulează." in card["text"]
     draft = goal_intake.draft_from_text("Write the report\nscope: fs.rename", now=AFTER_THE_JUMP - goal_intake.DEFAULT_DEADLINE_SECONDS)
     assert "deadline 2027-03-28 04:30" in "\n".join(goal_intake.card_lines(draft))

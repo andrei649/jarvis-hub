@@ -220,6 +220,9 @@ def preview_task(task: Union[dict, object], *, autonomy_level: str | None = None
     if autonomy_level is not None and autonomy_level != "act":
         requires_approval = True
 
+    from .file_undo import kept_copy
+
+    kept = kept_copy(kind)
     if kind in ("prompt_optimization", "agent_promotion"):
         from ..capability_manifests import ACTION_CAPABILITY_MANIFESTS
 
@@ -234,7 +237,7 @@ def preview_task(task: Union[dict, object], *, autonomy_level: str | None = None
             f"Would run '{kind or 'task'}'"
             + (f" → {target}" if target else "")
             # H065: never "reversible" about a task whose own tier says otherwise.
-            + f"; {'IRREVERSIBLE' if irreversible or tier >= 2 else 'reversible'}"
+            + f"; {kept['label'] if kept else 'IRREVERSIBLE' if irreversible or tier >= 2 else 'reversible'}"
             + f"; {'approval required' if requires_approval else 'auto-approvable'}."
             # What the hub says this request keeps about people, on every card with a summary.
             + (f" Privacy: {payload['privacy_note']}" if payload.get("privacy_note") else "")
@@ -247,6 +250,7 @@ def preview_task(task: Union[dict, object], *, autonomy_level: str | None = None
         summary = f"{summary} {risk['summary']}"
     return {
         **({"command_risk": risk} if risk is not None else {}),
+        **({"kept_copy": kept} if kept is not None else {}),
         "kind": kind,
         "title": title,
         "target": target,

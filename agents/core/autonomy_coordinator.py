@@ -26,7 +26,7 @@ from functools import partial
 
 from . import owner_clock
 from .autonomy import TaskExecutor
-from .autonomy.inbox import UNBOUND_APPROVALS, build_decision_card
+from .autonomy.inbox import UNBOUND_APPROVALS, build_decision_card, chosen_language
 from .autonomy.queue import LEARNING_PROPOSAL_KINDS
 from .autonomy.worker import is_night_window, night_tier_cap
 from .environments.processes import MAX_MINUTES
@@ -295,7 +295,7 @@ class AutonomyCoordinator:
                     return await prompts.notify(task, tg, int(owner))
                 pending_group = getattr(queue, 'pending_group', None)
                 group = pending_group(task.id) if callable(pending_group) else None
-                card = build_decision_card(task, group=group) if group is not None else build_decision_card(task)
+                card = build_decision_card(task, group=group, lang=await asyncio.to_thread(chosen_language))
                 return await tg.send_card(int(owner), card)
 
             self._orch.autonomy.notifier = self._away_notifier(base, exclude={"telegram"})

@@ -534,9 +534,9 @@ async def test_the_pushed_card_approves_only_under_the_whole_request(hub):
         card = await _pushed(hub, task)
         assert f"/approve {task}" in card["text"]
         assert "/home/x/photos" not in json.dumps(card), "arguments leave the hub when the owner asks"
-        assert "ireversibil" in card["text"] and "reversible" not in card["text"].replace("IRREVERSIBLE", "")
-        assert set(buttons(card)) == {"🔎 Arată cererea", "❌ Resping", "🕓 Amân"}
-        assert await tapped(hub, channel, buttons(card)["🔎 Arată cererea"]) == "Shown below."
+        assert "Risk: *irreversible or money*" in card["text"] and " reversible" not in card["text"]
+        assert set(buttons(card)) == {"🔎 Show the request", "❌ Refuse", "🕓 Later"}
+        assert await tapped(hub, channel, buttons(card)["🔎 Show the request"]) == "Shown below."
         shown = hub.sent[-1]
         assert "parse_mode" not in shown and "  command: rm -rf /home/x/photos\n" in shown["text"]
         assert set(buttons(shown)) == {"Approve once", "Deny", "Defer"}
@@ -580,7 +580,7 @@ async def test_a_pushed_request_that_cannot_be_shown_whole_gets_no_approve_butto
     task = hub.ask(command)
     try:
         card = await _pushed(hub, task)
-        await tapped(hub, channel, buttons(card)["🔎 Arată cererea"])
+        await tapped(hub, channel, buttons(card)["🔎 Show the request"])
         assert "cannot be approved here" in hub.sent[-1]["text"] and SECRET not in json.dumps(hub.sent)
         assert set(buttons(hub.sent[-1])) == {"Deny", "Defer"}
         assert "Not approved" in await tapped(hub, channel, f"apc:{task}:a:{contract.scope_code(hub.orch, task)}")
@@ -595,12 +595,12 @@ async def test_a_request_the_owner_postponed_is_still_theirs_to_approve_from_cha
     task = hub.ask("git push origin main")
     try:
         card = await _pushed(hub, task)
-        assert await tapped(hub, channel, buttons(card)["🕓 Amân"]) == "OK: defer"
+        assert await tapped(hub, channel, buttons(card)["🕓 Later"]) == "OK: defer"
         await hub.worker.tick()
         assert hub.queue.get(task).status == "deferred" and hub.effects == []
         listed = await hub.say("/approve")
         assert f"- {task}: " in listed and "You postponed it: it does not run until you answer." in listed
-        assert await tapped(hub, channel, buttons(card)["🔎 Arată cererea"]) == "Shown below."
+        assert await tapped(hub, channel, buttons(card)["🔎 Show the request"]) == "Shown below."
         shown = hub.sent[-1]
         assert "  command: git push origin main\n" in shown["text"] and "You postponed it" in shown["text"]
         assert set(buttons(shown)) == {"Approve once", "Deny"}
@@ -665,10 +665,10 @@ async def test_the_chat_names_an_edit_button_only_where_the_inbox_has_one(hub, k
 
 
 async def test_the_pushed_card_says_what_silence_does(hub):
-    waiting = build_decision_card(hub.queue.get(hub.ask()))["text"]
+    waiting = build_decision_card(hub.queue.get(hub.ask()), lang="ro")["text"]
     assert "Fără limită de timp" in waiting and "nu rulează până nu răspunzi" in waiting
     await hub.say("/approvals expire 1h")
-    limited = build_decision_card(hub.queue.get(hub.ask()))["text"]
+    limited = build_decision_card(hub.queue.get(hub.ask()), lang="ro")["text"]
     assert "Expiră" in limited and "Fără răspuns, nu rulează" in limited
 
 

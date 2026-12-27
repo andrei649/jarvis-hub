@@ -39,6 +39,8 @@ export interface DocketTask {
   readonly pushed?: boolean | number;
   readonly reversible?: boolean;
   readonly payload?: Readonly<Record<string, unknown>>;
+  /** Only on a request to change a file: the hub keeps the file as it was (see autonomy/file_undo.py). */
+  readonly kept_copy?: { readonly restorable: boolean; readonly label: string; readonly text: string };
   readonly rollback?: { readonly description?: string; readonly limitations?: string } | null;
   readonly judge?: {
     readonly advisory?: boolean;

@@ -225,7 +225,7 @@ function HonestyBadge({ h }: { h?: Honesty }){
    is single-click. State re-syncs from every server response — never optimistic,
    a pause control must not lie about whether it is holding. */
 function EstopCard(){
-  const [st,setSt]=uS3<{engaged:boolean; state:{reason:string|null; engaged_at:string|null}|null}|null>(null);
+  const [st,setSt]=uS3<{engaged:boolean; state:{reason:string|null; engaged_at:string|null}|null; other_stop?:string|null}|null>(null);
   const [err,setErr]=uS3(false);
   const [busy,setBusy]=uS3(false);
   const [reason,setReason]=uS3('');
@@ -253,7 +253,7 @@ function EstopCard(){
     if (busy) return;
     setBusy(true);
     resumeEstop()
-      .then(r=>setSt({engaged:r.engaged, state:null}))
+      .then(r=>setSt({engaged:r.engaged, state:null, other_stop:r.other_stop}))
       .catch(()=>setErr(true))
       .finally(()=>setBusy(false));
   };
@@ -276,6 +276,7 @@ function EstopCard(){
             style={{width:'100%',margin:'6px 0',background:'var(--surface)',color:'var(--ink)',border:'1px solid var(--panel-line)',borderRadius:4,padding:6,fontFamily:'var(--font-ui)',fontSize:'var(--n-fs-meta)'}}/>}
           armedLabel={busy?'engaging…':'Confirm pause'} cancelLabel="Cancel" busy={busy} onConfirm={doEngage}/>
       </>)}
+      {!err && st?.other_stop && <div className="mdl-meta" role="note" style={{marginTop:6,color:'var(--red)'}}>{st.other_stop}</div>}
     </div>
   );
 }

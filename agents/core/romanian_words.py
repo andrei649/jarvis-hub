@@ -161,6 +161,12 @@ COMMANDS: dict[str, str] = {
 
 #: Answers, and parts of answers, that commands take from a constant.
 ANSWERS: dict[str, str] = {
+    "\"Stop all agents\" is on: no action of an agent runs. /resume and `nerva estop resume` do not lift it. Lift it in the app: Trust, Emergency stop, disengage.":
+        "„Oprește toți agenții” este pornit: nu rulează nicio acțiune a unui agent. /resume și `nerva estop resume` nu îl ridică. Ridică-l în aplicație: Încredere, Oprire de urgență.",
+    "The emergency stop is on too: no new work starts by itself. Releasing the agents does not lift it. Lift it with /resume in a chat or `nerva estop resume`.":
+        "Este activată și oprirea de urgență: nicio muncă nouă nu pornește singură. Repornirea agenților nu o ridică. Ridic-o cu /resume într-o conversație sau cu `nerva estop resume`.",
+    "Whether \"Stop all agents\" is on could not be read. Look in the app: Trust, Emergency stop.":
+        "Nu s-a putut citi dacă „Oprește toți agenții” este pornit. Uită-te în aplicație: Încredere, Oprire de urgență.",
     "Use /queue to list what waits, /queue send N or /queue drop N for one message, /queue edit N <new words> to change it, /queue hold <message> to keep one unsent, and /queue resume to let new messages run again.":
         "Folosește /queue ca să vezi ce așteaptă, /queue send N sau /queue drop N pentru un mesaj, /queue edit N <textul nou> ca să îl schimbi, /queue hold <mesaj> ca să ții unul netrimis și /queue resume ca mesajele noi să se trimită din nou.",
     "A turn is still running in this conversation; try /refine again when it has answered.":

@@ -212,8 +212,8 @@ export async function promoteBench(benchAgent: string): Promise<unknown> {
   return apiPost('/learning/promote', { bench_agent: benchAgent }, { admin: true });
 }
 
-export interface EstopState { engaged: boolean; state: { reason: string | null; engaged_at: string | null } | null }
-export interface EstopResumeResult { engaged: boolean; lifted: boolean }
+export interface EstopState { engaged: boolean; state: { reason: string | null; engaged_at: string | null } | null; other_stop?: string | null }
+export interface EstopResumeResult { engaged: boolean; lifted: boolean; other_stop?: string | null }
 
 /* ── Admin · global emergency stop (modes3.tsx, hermes v2026.8.27 port) ──
    GET  /api/ops/estop                → { engaged, state:{reason,engaged_at}|null }

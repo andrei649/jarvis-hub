@@ -82,7 +82,7 @@ class EmailProbe:
 
                 # Determine if priority/urgent
                 is_urgent = any(kw in subject or kw in snippet for kw in ["urgent", "critical", "alerta", "atentie"])
-                is_priority_sender = any(s in sender for s in self.priority_senders)
+                is_priority_sender = any(s and s in sender for s in self.priority_senders)
 
                 if is_urgent or is_priority_sender:
                     severity = Severity.CRITICAL if "critical" in subject else Severity.WARN

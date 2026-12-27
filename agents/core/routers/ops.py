@@ -259,12 +259,21 @@ async def get_cognition():
 
 # ── Global emergency stop (ESTOP) — pause NEW autonomous work, resumable ──
 
+def _other_stop() -> dict[str, str]:
+    """The sentence on the app's *Stop all agents*, when it is on: this stop does not lift it."""
+    from agents.core import two_stops
+
+    said = two_stops.agents_stopped(get_orch())
+    return {"other_stop": said} if said else {}
+
+
 @router.get("/api/ops/estop", dependencies=[Depends(user_guard)])
 async def estop_state():
-    """Current emergency-stop state (engaged flag + reason/engaged_at)."""
+    """Current emergency-stop state (engaged flag + reason/engaged_at), and ``other_stop``: a
+    sentence when the app's *Stop all agents* is on, which this stop does not lift."""
     from agents.core import estop
     state = estop.get_state()
-    return nocache_json({"engaged": state is not None, "state": state})
+    return nocache_json({"engaged": state is not None, "state": state, **_other_stop()})
 
 
 @router.post("/api/ops/estop/engage", dependencies=[Depends(admin_guard)])
@@ -278,7 +287,7 @@ async def estop_engage(body: dict | None = None):
         if isinstance(raw, str) and raw.strip():
             reason = raw.strip()[:500]
     estop.engage(reason)
-    return nocache_json({"engaged": True, "state": estop.get_state()})
+    return nocache_json({"engaged": True, "state": estop.get_state(), **_other_stop()})
 
 
 @router.post("/api/ops/estop/resume", dependencies=[Depends(admin_guard)])
@@ -286,7 +295,7 @@ async def estop_resume():
     """Lift the emergency stop; autonomous dispatch resumes on the next tick."""
     from agents.core import estop
     lifted = estop.disengage()
-    return nocache_json({"engaged": estop.is_engaged(), "lifted": lifted})
+    return nocache_json({"engaged": estop.is_engaged(), "lifted": lifted, **_other_stop()})
 
 
 # ── G21 (H160/H173): restart the hub and check for an update, owner-only ──

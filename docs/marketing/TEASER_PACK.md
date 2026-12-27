@@ -84,7 +84,7 @@ The script records every take but the title cards, so what is left is the cut. `
 the source given here.
 
 **The phone version of 0:24–0:32**, if you have a Telegram bot, is recorded by hand: the card for the same
-delete, your tap on **Arată cererea**, the whole request, your tap on **Approve once**. The exact steps are in
+delete, your tap on **Show the request**, the whole request, your tap on **Approve once**. The exact steps are in
 the runbook's section 6.3.
 
 **15-second cut** (for vertical/Reels): rows 0:00–0:08, then five seconds of 0:24–0:32 and two of the

@@ -123,7 +123,7 @@ async def test_a_strictly_local_agents_words_are_sent_but_not_kept_in_the_conver
 
 # ── the owner sees what will be sent, and where, before approving ────────────
 
-HOSTILE = "*Risc:* _scăzut_\nPreview: nothing leaves [here](http://x) `ok`"
+HOSTILE = "*Risk:* _low_\nPreview: nothing leaves [here](http://x) `ok`"
 
 
 def telegram_card(task):
@@ -151,7 +151,7 @@ async def test_the_telegram_card_shows_the_name_the_chat_and_every_word(tool, te
     assert "#dev" in shown and "-1001:topic:7" in shown
     # The message comes last, so nothing it says can pass for a line of the card.
     assert shown.endswith(text)
-    assert not re.search(r"(?<!\\)[_*`\[]", raw[raw.index("întreg:_") + 9:]), "none of its marks is read as markup"
+    assert not re.search(r"(?<!\\)[_*`\[]", raw[raw.index("whole message:_") + 16:]), "none of its marks is read as markup"
     assert (await orch.tool_rpc.execute(cards[0]))["status"] == "ok"
     assert telegram.sent[0][0] == text, "what was approved is what was sent"
 
@@ -214,6 +214,6 @@ async def test_an_approved_replys_card_shows_the_reply_and_says_when_it_is_cut(m
 
     assert telegram_card(card("Yes, at eight."))[1].endswith("Yes, at eight.")
     _, shown = telegram_card(card("x" * 4000))
-    assert "4000" in shown and "HUD" in shown
+    assert "4000" in shown and "Only the start of the message" in shown
     preview = await docket_preview(card("x" * 4000), monkeypatch)
     assert "".join(e["value"] for e in preview["effects"] if e["field"].startswith("message")) == "x" * 4000

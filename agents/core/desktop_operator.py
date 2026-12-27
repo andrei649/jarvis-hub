@@ -325,11 +325,16 @@ class GovernedDesktop:
 
     async def run(self, steps: "list[dict]", screenshot_text: str = "", approver=None) -> dict:
         """Run gated. Mutating steps need `approver(action, args)->bool`; an
-        injection-classified screen aborts before anything runs."""
+        injection-classified screen aborts before anything runs.
+
+        The first step that does not succeed ends the run: what follows was planned for a
+        screen that the failed step should have made, so a text typed after a failed click
+        could land anywhere. Each step that was left out is named, with status ``not_run``."""
         if screenshot_text and self.classify_injection(screenshot_text):
             return {"ok": False, "reason": "injection_detected", "ran": []}
-        ran = []
-        for s in steps or []:
+        ran: list[dict] = []
+        steps = list(steps or [])
+        for s in steps:
             action = s.get("action", "")
             args = s.get("args", {})
             if not isinstance(action, str) or not action.strip():
@@ -338,7 +343,7 @@ class GovernedDesktop:
                     "status": "failed",
                     "reason": "invalid_action",
                 })
-                continue
+                break
             if self.is_mutating(action):
                 contract_payload = {
                     "kind": f"desktop.{action}",
@@ -352,14 +357,14 @@ class GovernedDesktop:
                 except Exception:
                     logger.warning("desktop step contract evaluation failed", exc_info=True)
                     ran.append({"action": action, "status": "blocked", "reason": "contract_error"})
-                    continue
+                    break
                 if not decision.admissible:
                     ran.append({
                         "action": action,
                         "status": "blocked",
                         "reason": decision.reason or "contract_denied",
                     })
-                    continue
+                    break
                 approved = False
                 if approver is not None:
                     try:
@@ -368,7 +373,7 @@ class GovernedDesktop:
                         approved = False
                 if not approved:
                     ran.append({"action": action, "status": "blocked", "reason": "approval_required"})
-                    continue
+                    break
             if getattr(self._driver, "requires_kernel", False):
                 if self._action_executor is None:
                     ran.append({
@@ -376,7 +381,7 @@ class GovernedDesktop:
                         "status": "blocked",
                         "reason": "kernel_required",
                     })
-                    continue
+                    break
                 try:
                     outcome = await self._action_executor.perform({"action": action, "args": args})
                 except Exception:
@@ -386,14 +391,14 @@ class GovernedDesktop:
                         "status": "failed",
                         "reason": "kernel_error",
                     })
-                    continue
+                    break
                 if not isinstance(outcome, PerformResult):
                     ran.append({
                         "action": action,
                         "status": "failed",
                         "reason": "kernel_error",
                     })
-                    continue
+                    break
                 if outcome.status != "completed":
                     if outcome.status == "queued":
                         status = "queued"
@@ -412,7 +417,7 @@ class GovernedDesktop:
                         "status": status,
                         "reason": outcome.reason or fallback_reason,
                     })
-                    continue
+                    break
                 res = outcome.output
                 if not isinstance(res, Mapping) or res.get("ok") is not True:
                     reason = res.get("reason") if isinstance(res, Mapping) else None
@@ -427,8 +432,14 @@ class GovernedDesktop:
                     if isinstance(detail, str) and detail:
                         failed["detail"] = detail[:_MAX_DETAIL_CHARS]
                     ran.append(failed)
-                    continue
+                    break
             else:
                 res = await self._driver.perform(action, args)
+                if isinstance(res, Mapping) and res.get("ok") is False:
+                    ran.append({"action": action, "status": "failed", "reason": str(res.get("reason") or "failed")})
+                    break
             ran.append({"action": action, "status": "ran", "result": res})
+        # Each step above added one row, so the rows count the steps that were tried.
+        ran += [{"action": s.get("action", ""), "status": "not_run", "reason": "earlier_step_did_not_succeed"}
+                for s in steps[len(ran):]]
         return {"ok": all(item.get("status") == "ran" for item in ran), "ran": ran}

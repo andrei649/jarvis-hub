@@ -352,7 +352,9 @@ async def kill_switch_details():
     _, kill, err = require_component("kill_switch", "kill-switch not available")
     if err is not None:
         return err
-    return shown_json(kill.status())
+    from agents.core.two_stops import work_paused
+
+    return shown_json({**kill.status(), **work_paused()})
 
 
 @router.post("/api/security/kill-switch", dependencies=[Depends(admin_guard)])
@@ -378,7 +380,10 @@ async def kill_switch_set(req: Request):
         if denied is not None:
             return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
         return nocache_json({"ok": True, "engaged": kill.engage(scope, body.get("reason", ""))})
-    return nocache_json({"ok": True, "disengaged": kill.disengage(scope)})
+    from agents.core.two_stops import work_paused
+
+    # What still holds work back once the agents are released, and how that is lifted.
+    return nocache_json({"ok": True, "disengaged": kill.disengage(scope), **work_paused()})
 
 
 # ── K3 loop circuit breaker — status + operator reset ─────────────────────────

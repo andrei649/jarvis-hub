@@ -2613,6 +2613,8 @@ def cmd_status(ns: argparse.Namespace, ctx: Context) -> int:
                     f" — {_plain(state.get('reason') or 'no reason given')}")
         else:
             ctx.say("  e-stop:      not engaged")
+        if estop.get("other_stop"):
+            ctx.say(f"{_STATUS_INDENT}{_plain(estop['other_stop'], 400)}")
     else:
         ctx.say(f"  e-stop:      {_read_hint(client, estop_refused)}")
     return EXIT_OK
@@ -4902,6 +4904,8 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
         if not pending and not cards:
             ctx.say("no pending approvals")
             return EXIT_OK
+        from agents.core.autonomy.file_undo import undo_label
+
         from .chat_prompts import (
             agent_lines,
             browser_lines,
@@ -4911,17 +4915,18 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
             privacy_lines,
             risk_lines,
             script_lines,
+            undo_lines,
         )
 
         for task in pending:
-            flag = "reversible" if task.get("reversible") else "IRREVERSIBLE"
+            flag = undo_label(task, "reversible", "IRREVERSIBLE")
             # G4 review M3: hub and model text without bidi or zero-width marks, so a
             # title cannot reorder or hide what sits beside the accept command.
             ctx.say(
                 f"#{card_safe(task.get('id', '?'))[:20]}  tier {card_safe(task.get('risk_tier', '?'))[:8]}  "
                 f"{flag:12s}  {card_safe(task.get('kind', '?'))[:80]}  — {card_safe(task.get('title', ''))[:400]}"
             )
-            for line in (*risk_lines(task), *message_lines(task), *script_lines(task), *agent_lines(task), *browser_lines(task),
+            for line in (*undo_lines(task), *risk_lines(task), *message_lines(task), *script_lines(task), *agent_lines(task), *browser_lines(task),
                          *hook_lines(task), *privacy_lines(task)):
                 ctx.say(f"  {line}")
             note = _approval_mode_note(task.get("approval_mode"), task.get("asked_under"))
@@ -5398,7 +5403,7 @@ _RESTORE_WORD = "RESTORE"
 
 
 def _backup_row(row: Mapping[str, Any]) -> str:
-    tags = [tag for tag, on in (("quick", row.get("quick")), ("encrypted", row.get("encrypted"))) if on]
+    tags = [tag for tag, on in (("quick", row.get("quick")), ("nightly", row.get("nightly")), ("encrypted", row.get("encrypted"))) if on]
     return f"  {row['name']}  {row['bytes']:>12,d} B  {row['modified_at']}" + (f"  [{', '.join(tags)}]" if tags else "")
 
 
@@ -5421,7 +5426,7 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
     if ns.action == "create":
         try:
             made = bk.create_backup(source_root=str(root), out_dir=str(out), label=ns.label,
-                                    encrypt=not ns.plain, quick=ns.quick)
+                                    encrypt=not ns.plain, quick=ns.quick, environ=normalized(ctx.environ))
         except bk.BackupKeyUnwritable as exc:
             ctx.err.write(f"{exc.strerror}\n")
             return EXIT_FAILED
@@ -5435,6 +5440,8 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
                     f"{len(made['dbs'])} DB(s), {made['bytes']:,d} B"
                     + (" (encrypted)" if made["encrypted"] else ""))
             ctx.say(made["key_note"] or bk.plain_note(root))
+            if made["not_included"]:
+                ctx.say(made["not_included"])
         return EXIT_OK
     if ns.action == "list":
         payload = {"backups": bk.list_backups(str(out)), "pending_restore": bk.staged_restore_view(root),
@@ -5467,8 +5474,9 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
         if payload["last_restore"]:
             last = payload["last_restore"]
             ctx.say(f"last restore: {last.get('name')} {last.get('status')} at {owner_time.shown(last.get('applied_at'))}")
-            if note := bk.made_since_note(last, ctx.out):
-                ctx.say(f"  {note}")
+            for note in (bk.left_out_note(last), bk.made_since_note(last, ctx.out)):
+                if note:
+                    ctx.say(f"  {note}")
         if payload["refused_restore"]:
             # H010 review r7: an accept the apply refused staged nothing; it must be asked again.
             refused = payload["refused_restore"]
@@ -5501,6 +5509,8 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.say(f"{path.name}: {'ok' if report['ok'] else 'FAILED'} — {report['file_count']} file(s), "
                     + ", ".join(f"{db} {verdict}" for db, verdict in report["dbs"].items())
                     + (f"; {report['problem']}" if report["problem"] else ""))
+            if report["not_included"]:
+                ctx.say(report["not_included"])
         return EXIT_OK if report["ok"] else EXIT_FAILED
     if ns.action == "cancel":
         result = bk.cancel_staged_restore(root, cancelled_by="nerva-cli")
@@ -5673,8 +5683,9 @@ def _restore_in_place(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path,
         ctx.say(f"restored {result['name']} in place: {result['file_count']} file(s); "
                 f"rollback point {result.get('rollback')}"
                 + ("" if result.get("ok") else f"; the drill found a problem: {result.get('problem')}"))
-        if note := bk.made_since_note(result, ctx.out):
-            ctx.say(note)
+        for note in (bk.left_out_note(result), bk.made_since_note(result, ctx.out)):
+            if note:
+                ctx.say(note)
     elif result.get("status") == "deferred":
         ctx.say(f"staged {staged['name']}, deferred: {result['reason']} — it is applied at the next "
                 f"hub start ({start}) once no other process has the data root open, unless "
@@ -6733,6 +6744,8 @@ def cmd_estop(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.say(f"e-stop ENGAGED since {owner_time.shown(state.get('engaged_at') or '?')} — {state.get('reason') or 'no reason given'}")
     else:
         ctx.say("e-stop not engaged")
+    if (reply or {}).get("other_stop"):        # the app's own stop, which this verb does not lift
+        ctx.say(_plain(reply["other_stop"], 400))
     return EXIT_OK
 
 

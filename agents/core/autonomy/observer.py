@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import shutil
 import socket
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -166,6 +167,8 @@ class ServiceSpec:
     agent: str = "steve"
     #: Where it is now, for a service whose address is a setting. It is restarted only at the address above.
     where: Optional[Callable[[], "tuple[str, int]"]] = None
+    #: Whether this hub uses it now, asked only while it does not answer: ``used(here)``.
+    used: Optional[Callable[[bool], bool]] = None
 
 
 class ServiceProbe:
@@ -186,6 +189,14 @@ class ServiceProbe:
         except OSError:
             return False
 
+    @staticmethod
+    def _used(svc: ServiceSpec, here: bool) -> bool:
+        try:
+            return svc.used is None or bool(svc.used(here))
+        except Exception:                          # not known: say that it is down
+            logger.warning("whether %s is used could not be read", svc.name, exc_info=True)
+            return True
+
     def __call__(self) -> list[Signal]:
         out: list[Signal] = []
         for svc in self.services:
@@ -202,10 +213,15 @@ class ServiceProbe:
                 out.append(Signal(f"service.{svc.name}", healthy=True,
                                   detail=f"{svc.name} up on {'' if here else host}:{port}", agent=svc.agent))
                 continue
+            if not self._used(svc, here):
+                out.append(Signal(f"service.{svc.name}", healthy=True,
+                                  detail=f"{svc.name} is not used on this computer", agent=svc.agent))
+                continue
             remediation = None
-            if svc.restart_cmd and here and port == svc.port:
+            # Only a program that is here can be started here: the restart runs this very name.
+            if svc.restart_cmd and here and port == svc.port and shutil.which(svc.restart_cmd.split()[0]):
                 remediation = Remediation(
-                    kind="restart_service",
+                    kind=RESTART_KIND,
                     title=f"Restart {svc.name}?",
                     payload={"service": svc.name, "cmd": svc.restart_cmd},
                 )
@@ -216,6 +232,9 @@ class ServiceProbe:
             ))
         return out
 
+
+#: The kind of a request to start a service again (``ServiceProbe``, ``remediation``).
+RESTART_KIND = "restart_service"
 
 #: The longest title a signed receipt binds (``mediation._title``).
 _MAX_TITLE_CHARS = 512
@@ -304,13 +323,16 @@ class ProactiveObserver:
         # request handler, and the nightly loop calls it too.
         signals = await asyncio.to_thread(self._gather)
         findings = self.evaluate(signals)
+        try:
+            await asyncio.to_thread(self._settle_cards, signals)
+        except Exception:                          # a card too many never stops the watching
+            logger.warning("observer: the open requests could not be compared with what is down", exc_info=True)
         submitted = 0
         # One sample is one action per kind to the loop breaker, however many probes changed.
         with one_request():
             for finding in findings:
                 try:
-                    await self._submit(finding)
-                    submitted += 1
+                    submitted += await self._submit(finding) is not None
                 except Exception as e:                  # never let submission break the loop
                     logger.warning(f"observer submit failed for {finding.signal.key}: {e}")
         return {
@@ -320,7 +342,38 @@ class ProactiveObserver:
             "unhealthy": [k for k, ok in self._state.items() if not ok],
         }
 
+    def _open_cards(self, key: str) -> list:
+        """The requests to repair *key* that still wait for the owner, oldest first."""
+        pending = getattr(getattr(self.worker, "queue", None), "pending_decisions", None)
+        if not callable(pending):
+            return []
+        return [task for task in pending(kind=RESTART_KIND, postponed=True, limit=500)
+                if isinstance(task.payload, dict) and task.payload.get("key") == key]
+
+    def _settle_cards(self, signals: "list[Signal]") -> None:
+        """One waiting request for one state. The hub remembers nothing of a state over a restart,
+        so the queue is asked: what has recovered needs no answer, and of two requests about the
+        same thing the first one stays."""
+        for sig in signals:
+            if sig.healthy or sig.remediation:
+                for task in self._open_cards(sig.key)[0 if sig.healthy else 1:]:
+                    self._withdraw(task, "it answers again or is not used now" if sig.healthy
+                                   else "an earlier request about the same thing still waits")
+
+    def _withdraw(self, task, reason: str) -> None:
+        from .queue import TaskStatus
+
+        # It only narrows: a request answered in the meantime is left as it is.
+        self.worker.queue.transition(task.id, TaskStatus.REJECTED, decided_by="scheduler",
+                                     decision=f"withdrawn: {reason}", expected_status=TaskStatus(task.status),
+                                     result={"status": "withdrawn", "reason": reason})
+        audit = getattr(self.worker, "audit", None)
+        if audit is not None:
+            audit.log("autonomy.approval.withdrawn", {"task_id": task.id, "agent": task.agent, "kind": task.kind,
+                                                      "reason": reason})
+
     async def _submit(self, finding: Finding):
+        """File what was found; None when a request about it already waits."""
         sig = finding.signal
         if finding.transition == "recovery":
             return await self.worker.submit(
@@ -334,6 +387,8 @@ class ProactiveObserver:
         # Actionable: propose the fix → IRREVERSIBLE tier → policy blocks → inbox.
         if sig.remediation:
             rem = sig.remediation
+            if await asyncio.to_thread(self._open_cards, sig.key):
+                return None
             urgent = sig.severity >= Severity.CRITICAL
             return await self.worker.submit(
                 agent=sig.agent, kind=rem.kind,
@@ -390,6 +445,22 @@ def _model_server(name: str) -> "tuple[str, int]":
     return parts.hostname or "127.0.0.1", parts.port or (443 if parts.scheme == "https" else 80)
 
 
+def _ollama_used(here: bool) -> bool:
+    """Whether this hub answers with Ollama, or could with the one on this computer.
+
+    A pinned server decides. On ``auto`` it is used unless another server answers, or it would
+    have to run here and is not installed."""
+    from .. import settings_db
+    from ..llm.local_model_inventory import get_orch
+
+    router = getattr(get_orch(), "llm_router", None)
+    pinned = str(getattr(router, "backend_type", "") or settings_db.get_value("llm", "backend_type", "auto") or "auto")
+    if pinned != "auto":
+        return pinned == "ollama"
+    return (str(getattr(router, "_backend_name", "") or "none") in ("none", "ollama")
+            and (not here or shutil.which("ollama") is not None))
+
+
 def default_probes(services: Optional["list[ServiceSpec]"] = None,
                    thresholds: Optional[dict] = None,
                    disk_path: str = "/") -> "list[Probe]":
@@ -398,7 +469,8 @@ def default_probes(services: Optional["list[ServiceSpec]"] = None,
     if services is None:
         services = [
             ServiceSpec("lmstudio", 1234, where=lambda: _model_server("lm-studio")),
-            ServiceSpec("ollama", 11434, restart_cmd="ollama serve", where=lambda: _model_server("ollama")),
+            ServiceSpec("ollama", 11434, restart_cmd="ollama serve", where=lambda: _model_server("ollama"),
+                        used=_ollama_used),
             ServiceSpec("qdrant", 6333),
             ServiceSpec("neo4j", 7474),
             ServiceSpec("n8n", 5678),

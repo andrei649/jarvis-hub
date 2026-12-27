@@ -33,8 +33,8 @@ from pathlib import Path
 from typing import Optional
 
 from agents.core.paths import data_path
+from agents.core.token_arguments import SCOPES, parser
 
-SCOPES = ("admin", "user")
 _DAY = 86400
 
 
@@ -249,21 +249,7 @@ def _main(argv: Optional[list[str]] = None) -> int:
         python -m agents.core.security.token_store revoke admin|all [--revoke-env]
         python -m agents.core.security.token_store list
     """
-    import argparse
-
-    parser = argparse.ArgumentParser(prog="token_store", description=_main.__doc__)
-    sub = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("issue", "rotate"):
-        p = sub.add_parser(name)
-        p.add_argument("scope", choices=SCOPES)
-        p.add_argument("ttl_days", nargs="?", type=float, default=None)
-    p_rev = sub.add_parser("revoke")
-    p_rev.add_argument("scope", choices=(*SCOPES, "all"))
-    p_rev.add_argument("--revoke-env", action="store_true",
-                       help="also supersede the static env token(s)")
-    sub.add_parser("list")
-
-    ns = parser.parse_args(argv)
+    ns = parser("token_store", _main.__doc__).parse_args(argv)
     store = get_token_store()
     from agents.core import owner_clock
 

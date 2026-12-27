@@ -123,15 +123,15 @@ restart the server. Talk to the bot **only from your own account**.
   Startup log must show `Autonomy decision inbox wired to Telegram (H34.2 away-notify via escalation)`
   (`autonomy_coordinator.py:87`).
 - **Steps:** 1) Wait for the autonomy tick (default `system.autonomy_tick` 60 s, min 15 s). 2) Read the card.
-  3) Tap **🕓 Amân** first (the safest one). 4) `curl -s localhost:8080/autonomy/approvals -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN"` (admin). 5) Tap **❌ Resping** on a second card.
-  6) Tap **🔎 Arată cererea** on a third, read the request, then tap **Approve once** under it.
-- **Expected:** card text begins `🤖 *Decizie necesară* — #<id>` then the title, then
-  `Agent: … · Acțiune: …`, then `Risc: <read-only|reversibil|extern|ireversibil/bani>`, then a `_Preview:_`
+  3) Tap **🕓 Later** first (the safest one). 4) `curl -s localhost:8080/autonomy/approvals -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN"` (admin). 5) Tap **❌ Refuse** on a second card.
+  6) Tap **🔎 Show the request** on a third, read the request, then tap **Approve once** under it.
+- **Expected:** card text begins `🤖 *Decision needed* — #<id>` then the title, then
+  `Agent: … · Action: …`, then `Risk: <read only|reversible|external|irreversible or money>`, then a `_Preview:_`
   line from the dry-run (`inbox.py:38-63`). One row of exactly three inline buttons, left to right:
-  `🔎 Arată cererea`, `❌ Resping`, `🕓 Amân`; the card itself cannot approve. After a tap Telegram shows the
+  `🔎 Show the request`, `❌ Refuse`, `🕓 Later` (in Romanian when RO is chosen in the app); the card itself cannot approve. After a tap Telegram shows the
   toast `OK: defer` / `OK: reject` and step 4 shows the task's state changed. Step 6 posts a plain message with
   every argument and `Approve once` / `Deny` / `Defer`; approving answers `Approved, once.`. A request that is
-  too long or looks secret has no `Approve once` and names the Decision Inbox instead. **🔎 Arată cererea** on the
+  too long or looks secret has no `Approve once` and names the Decision Inbox instead. **🔎 Show the request** on the
   card deferred in step 3 still shows it, now with `Approve once` / `Deny` only. **✅ Aprob** or **✏️ Editez**
   on a card sent by an older version shows the request too and approves nothing.
 - **Also acceptable:** a card with no `_Preview:_` line if the dry-run raised (it is best-effort,

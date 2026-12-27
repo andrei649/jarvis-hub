@@ -95,7 +95,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator, Optional
 
-from agents.core import archive_safe
+from agents.core import archive_safe, backup_beside
 from agents.core.archive_safe import ArchiveLimits
 from agents.core.env_config import env_float, env_int, env_str
 from agents.core.estop import SENTINEL_NAME as ESTOP_SENTINEL
@@ -168,6 +168,7 @@ _ENV_FILE = ".env"
 
 def _is_selection_lease(name: str) -> bool:
     return name.startswith(".") and name.endswith(_SELECTION_LEASE_SUFFIX)
+_NIGHTLY_TAG = "nightly-"      # what the nightly job made, and so all that it may remove
 _ROLLBACK_TAG = "prerestore-"  # automatic rollback points: jarvis-backup-[quick-]prerestore-*
 # State DBs are SQLite files under these suffixes (settings.db, channel_routes.sqlite,
 # checkpoints' history.sqlite3 ...). A ``*.db`` has always been treated as SQLite; the
@@ -703,7 +704,13 @@ BACKUP_KEEP_DEFAULT = 7
 
 def prune_backups(keep: Optional[int] = None,
                   out_dir: Optional[str] = None) -> list[str]:
-    """Keep only the newest *keep* ordinary backups; return what was removed.
+    """Keep only the newest *keep* backups that the nightly job made; return what was removed.
+
+    The nightly job removes what the nightly job made and nothing else: a backup made by hand,
+    with a label or without, one taken before an update or a restore and an uploaded one stay
+    until the owner removes them, and do not count among the *keep*. The mark is in the file's
+    name, so a label cannot give it. A nightly copy made before there was a mark has none and
+    stays as well: which of those the owner made by hand cannot be told without opening each.
 
     Without this, an automatic backup writes a full copy of the data root every
     night and never stops — which turns a safety feature into the thing that
@@ -717,7 +724,8 @@ def prune_backups(keep: Optional[int] = None,
     out = Path(out_dir) if out_dir else default_backup_dir()
     if not out.is_dir():
         return []
-    archives = sorted(_iter_archives(out), key=lambda p: p.stat().st_mtime, reverse=True)
+    archives = sorted((p for p in _iter_archives(out) if _is_nightly(p.name)),
+                      key=lambda p: p.stat().st_mtime, reverse=True)
     removed: list[str] = []
     for stale in archives[keep:]:
         try:
@@ -864,7 +872,8 @@ def _discard_session_index(root: Path) -> None:
 def create_backup(source_root: Optional[str] = None, out_dir: Optional[str] = None,
                   label: str = "", encrypt: Optional[bool] = None,
                   key: Optional[str] = None, quick: bool = False,
-                  rollback: bool = False, setting=None) -> dict:
+                  rollback: bool = False, setting=None, nightly: bool = False,
+                  environ=None) -> dict:
     """Snapshot the data root into a single ``.tar.gz``; return a manifest dict.
 
     DBs are copied through the SQLite backup API (consistent); everything else is
@@ -886,6 +895,12 @@ def create_backup(source_root: Optional[str] = None, out_dir: Optional[str] = No
     never a backup the owner made. Process marks (lock, endpoint and PID) are
     never archived.
 
+    ``nightly=True`` is the nightly job's: it marks the archive as one that job may remove.
+
+    ``beside`` in the result and the manifest names what the owner has outside the data root
+    (skills, agent texts, the ``.env``), and ``not_included`` says so in a sentence;
+    ``environ`` is the environment that places them when it is not this process's.
+
     ``setting`` (``(category, key, default) -> value``) reads another profile's settings
     when *source_root* is not this process's own data root, so that archiving one
     profile never opens the store of another.
@@ -905,13 +920,14 @@ def create_backup(source_root: Optional[str] = None, out_dir: Optional[str] = No
     # expression. The microsecond stamp + token also keep rapid backups unique.
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
     name = (f"{_ARCHIVE_PREFIX}{_QUICK_TAG if quick else ''}{_ROLLBACK_TAG if rollback else ''}"
+            f"{_NIGHTLY_TAG if nightly else ''}"
             f"{ts}_{secrets.token_hex(3)}.tar.gz")
     archive = out / (name + _ENC_SUFFIX if do_encrypt else name)
     safe_label = "".join(c for c in (label or "") if c.isalnum() or c in "-_ ")[:80]
     manifest = {"created_at": _now_iso(), "source_root": str(src),
                 "version": BACKUP_VERSION, "label": safe_label, "encrypted": do_encrypt,
                 "mode": "quick" if quick else "full",
-                "dbs": [], "file_count": 0, "dropped": []}
+                "beside": backup_beside.beside(src, environ), "dbs": [], "file_count": 0, "dropped": []}
 
     _sweep_abandoned_temps(out)
 
@@ -929,7 +945,13 @@ def create_backup(source_root: Optional[str] = None, out_dir: Optional[str] = No
         files = [f for f in files if is_state_db(f)]
     _write_archive(archive, src, files, manifest, cipher)
     return {"archive": str(archive), "bytes": archive.stat().st_size, **manifest,
-            "key_note": backup_key_note(key) if do_encrypt else None}
+            "key_note": backup_key_note(key) if do_encrypt else None,
+            "not_included": backup_beside.note(manifest)}
+
+
+def not_in_any_backup() -> str:
+    """One sentence on what this owner has beside the data root, where no backup looks, or ""."""
+    return backup_beside.note({"beside": backup_beside.beside(data_root())}, "any backup")
 
 
 def _archivable_files(src: Path, setting=None) -> tuple[list[Path], int]:
@@ -1100,6 +1122,11 @@ def _is_rollback_point(name: str) -> bool:
             or name.startswith(_ARCHIVE_PREFIX + _QUICK_TAG + _ROLLBACK_TAG))
 
 
+def _is_nightly(name: str) -> bool:
+    """One the nightly job made (its mark is in the name, where no label reaches)."""
+    return name.startswith(_ARCHIVE_PREFIX + _NIGHTLY_TAG)
+
+
 def list_backups(out_dir: Optional[str] = None) -> list[dict]:
     """List backup archives (newest first) with size + mtime."""
     out = Path(out_dir) if out_dir else default_backup_dir()
@@ -1117,6 +1144,7 @@ def list_backups(out_dir: Optional[str] = None) -> list[dict]:
             "encrypted": _is_encrypted(p.name),
             "quick": p.name.startswith(_ARCHIVE_PREFIX + _QUICK_TAG),
             "rollback": _is_rollback_point(p.name),
+            "nightly": _is_nightly(p.name),
             "uploaded": is_uploaded(p),
             "modified_at": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat(),
         })
@@ -1380,6 +1408,7 @@ def verify_backup(archive: str, key: Optional[str] = None, *, names: Optional[se
             report["dbs"][db.relative_to(tmpp).as_posix()] = res
             if res != "ok":
                 report["ok"] = False
+    report["not_included"] = backup_beside.note(report["manifest"])
     return report
 
 
@@ -1456,6 +1485,8 @@ def restore_backup(archive: str, target_root: str, force: bool = False,
     finally:
         if keep is not None:
             _put_back_live_state(target, *keep)
+    # What the archive holds and this restore did not write: the stored keys, the hooks.
+    result["left_out"] = [name for name in result["not_restored"] if name in _CREDENTIAL_DIRS]
     if keep is not None:
         result["kept_live"] = list(_LIVE_STATE_DIRS) + [d for d in untouched if d not in _NEVER_RESTORED]
     earlier_text.again(target)          # H495: these files may be from before credentials were masked
@@ -1663,6 +1694,17 @@ def _shown(name: str) -> str:
 
 def _some(names: list[str]) -> str:
     return ", ".join(map(_shown, names[:3])) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+
+
+def left_out_note(result: dict) -> str:
+    """One sentence on the keys and hooks that a restore found in the archive and left out, or ""."""
+    said = {"security": "the stored keys and sign-ins (security/)", "hooks": "your hooks (hooks/)"}
+    names = [text for name, text in said.items() if name in (result.get("left_out") or ())]
+    if not names:
+        return ""
+    return (f"not brought over: {' and '.join(names)}. This computer keeps its own. To replace them with those of "
+            "the backup, start Nerva, open Settings, Backup, tick \"Check to replace them\" in the row of this "
+            "backup and press restore")
 
 
 def made_since_note(result: dict, out) -> str:
@@ -2388,7 +2430,8 @@ def _apply_locked(root: Path, out: Path, key: Optional[str], runtime_wait: float
                                   detail=str(exc))
                 else:
                     result.update(status="restored", ok=restored["ok"], problem=restored["problem"],
-                                  file_count=restored["file_count"], dbs=restored["dbs"])
+                                  file_count=restored["file_count"], dbs=restored["dbs"],
+                                  left_out=restored["left_out"])
                     result["exact"] = staged.get("exact") is True
                     if result["exact"] and result["ok"]:
                         result["removed"], problem = _remove_made_since(

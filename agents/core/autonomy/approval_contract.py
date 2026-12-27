@@ -197,12 +197,14 @@ def _task_tool(task: Any) -> tuple[str, dict, dict]:
 
 
 def _task_view(task: Any, queue: Any = None) -> dict:
+    from .file_undo import kept_copy
     from .queue import approval_is_pending
     from .terminal_risk import task_risk
 
     tool, args, request = _task_tool(task)
     tier = int(task.risk_tier)
-    return {"ref": str(task.id), "store": "task", "source": _source(tool, str(task.agent)),
+    kept = kept_copy(task.kind, getattr(queue, "mediation_mode", None))
+    return {**({"kept_copy": kept} if kept else {}), "ref": str(task.id), "store": "task", "source": _source(tool, str(task.agent)),
             "tool": tool, "agent": str(task.agent or ""), "title": str(task.title or ""), "args": args,
             "request": request, "tier": tier, "reversible": tier <= 1, "state": str(task.status),
             # A postponed request still waits: the queue takes a later yes or no.
@@ -331,8 +333,14 @@ def scope_lines(card: dict, *, value_limit: int = _MAX_VALUE, limit: int = _MAX_
     None when it is). A name is as much a part of it as a value: both are shown whole or the
     request is not. ``request.<name>`` is what the hub added; an argument with such a name
     is quoted. What looks secret is masked."""
-    named = [(key if _PLAIN_NAME.fullmatch(key) else _quoted(key), value)
-             for key, value in ((str(key), value) for key, value in card["args"].items())]
+    from .worker_card import fields
+
+    named = fields(card, _masked)
+    if named is None:
+        named = [(key if _PLAIN_NAME.fullmatch(key) else _quoted(key), value)
+                 for key, value in ((str(key), value) for key, value in card["args"].items())]
+    else:
+        named = [(_quoted(name) if _hidden(name) else name, value) for name, value in named]
     named += [(f"request.{key if _PLAIN_NAME.fullmatch(key) else _quoted(key)}", value)
               for key, value in ((str(key), value) for key, value in card.get("request", {}).items())]
     lines, size = [], 0

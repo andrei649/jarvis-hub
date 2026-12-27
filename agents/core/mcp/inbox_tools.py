@@ -503,7 +503,7 @@ def _public_transcript(result: Any) -> dict:
 
 
 #: The structured card fields an MCP client gets as they are (hub-controlled values).
-_CARD_FIELDS = ("id", "agent", "kind", "status", "risk_tier", "tier_name", "reversible",
+_CARD_FIELDS = ("id", "agent", "kind", "status", "risk_tier", "tier_name", "reversible", "kept_copy",
                 "reversibility", "origin", "created_at", "updated_at", "approval_mode",
                 "capability_id", "decided_by", "decision")
 

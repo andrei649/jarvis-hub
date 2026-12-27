@@ -82,7 +82,11 @@ def literal(ctx: Any, text: str) -> str:
 
 
 def _tier(card: dict) -> str:
-    return say("reversible", "se poate anula") if card["reversible"] else say("cannot be undone", "nu se poate anula")
+    from .autonomy.file_undo import undo_label
+
+    label = undo_label(card, "reversible", "cannot be undone")
+    return say(label, {"reversible": "se poate anula", "restorable": "se poate reface",
+                       "copy kept": "copie păstrată"}.get(label, "nu se poate anula"))
 
 
 def _by(principal: Any) -> str:
@@ -102,6 +106,10 @@ def request_text(orch: Any, card: dict) -> tuple[str, str | None]:
     out = [f"{say('Request', 'Cererea')} {card['ref']}" + (f": {title}" if title != contract.one_line(card["tool"]) else ""),
            say(f"Tool: {tool}. Asked by: {asked}. Effect: ", f"Instrument: {tool}. Cerută de: {asked}. Efect: ")
            + f"{_tier(card)}."]
+    from .autonomy.file_undo import kept_line
+
+    if kept := kept_line(card):
+        out.append(f"{say('Undo', 'Anulare')}: {kept}")
     risk = card.get("command_risk")
     if risk:
         out.append(f"{say('Risk', 'Risc')}: {risk['summary']}")

@@ -246,7 +246,7 @@ export function DocketEntryView({ entry, open, lang, mode, armed, busy, outcome,
 
   const risk = (
     <div className="n-entry__risk">
-      <TierGlyph tier={entry.task.risk_tier} money={entry.tier === 'money'} word lang={lang} className="n-entry__lvl" />
+      <TierGlyph tier={entry.task.risk_tier} money={entry.tier === 'money'} word said={entry.task.kept_copy ? s.keptCopy : undefined} lang={lang} className="n-entry__lvl" />
       {agent && <span className="n-entry__who">{agent.name}</span>}
       {open && agent?.role && <span className="n-entry__role">{agent.role}</span>}
       {raised && <span className="n-entry__when">{raised}</span>}

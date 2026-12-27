@@ -277,8 +277,8 @@ class SchedulerService:
         never leaves the machine: it lands in the data root's sibling backups
         directory, exactly where `POST /api/admin/backup` already writes.
 
-        Bounded by construction. `prune_backups` keeps `memory.backup_keep` archives
-        (7 by default), so this cannot grow without limit — which is the actual
+        Bounded by construction. `prune_backups` keeps `memory.backup_keep` of the archives
+        this job made (7 by default) and no other archive counts, so this cannot grow without limit — which is the actual
         reason an automatic backup would have been a bad idea before there was a
         prune to pair it with.
 
@@ -317,7 +317,7 @@ class SchedulerService:
         if not self._orch.get_setting("memory.backup_auto_enabled", True):
             return {"ok": False, "skipped": "memory.backup_auto_enabled is off"}
         try:
-            result = create_backup(label="nightly")
+            result = create_backup(label="nightly", nightly=True)
         except Exception as exc:
             logger.warning("nightly backup failed", exc_info=True)
             return {"ok": False, "error": exc.__class__.__name__}

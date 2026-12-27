@@ -6,9 +6,8 @@ keyboard card for a blocked task, and parse the callback_data when the user
 taps a button. The TelegramChannel uses these; keeping them pure makes the
 decision UX testable without a live bot.
 
-The card itself can show the whole request, refuse it or defer it (Arată cererea /
-Resping / Amân). Approving happens under the shown request (``card_prompts``), bound to
-exactly that request.
+The card itself can show the whole request, refuse it or defer it. Approving happens under
+the shown request (``card_prompts``), bound to exactly that request.
 """
 
 from __future__ import annotations
@@ -28,20 +27,58 @@ logger = logging.getLogger("jarvis.autonomy.inbox")
 # callback_data prefix; Telegram limits callback_data to 64 bytes.
 CALLBACK_PREFIX = "aut"
 
-# action → label. Refusing and deferring need no more than the card says, so they are its
-# buttons. ``accept`` and ``edit`` (which never edited: it approved as it was) are only on
-# cards sent before H065: a tap on one shows the request, see :func:`shown_first`.
-DECISION_ACTIONS = {
-    "accept": "✅ Aprob",
-    "edit": "✏️ Editez",
-    "reject": "❌ Resping",
-    "defer": "🕓 Amân",
+# Refusing and deferring need no more than the card says, so they are its buttons. ``accept``
+# and ``edit`` (which never edited: it approved as it was) are only on cards sent before H065:
+# a tap on one shows the request, see :func:`shown_first`. Their labels are in :data:`WORDS`.
+DECISION_ACTIONS = ("accept", "edit", "reject", "defer")
+
+#: The card in each language the owner can choose for the app (``appearance`` ``lang``).
+WORDS = {
+    "en": {
+        "show": "🔎 Show the request", "reject": "❌ Refuse", "defer": "🕓 Later",
+        "head": "Decision needed", "untitled": "(no title)", "agent": "Agent", "action": "Action", "risk": "Risk",
+        "tiers": {0: "read only", 1: "reversible", 2: "external", 3: "irreversible or money"},
+        "same": "{n} identical requests; an approval counts for this one only.",
+        "why": "Why", "expected": "Expected result", "amount": "Amount", "expires": "Expires",
+        "unknown": "unknown", "silence": "Without an answer it does not run.",
+        "no_limit": "No time limit", "until": "it does not run until you answer.",
+        "whole": "The whole request, before you approve", "how": "the button below or",
+        "suspect": "Suspicious content", "suspect_tail": "{n} pattern(s) found. Check the source before you approve.",
+        "outside": "Outside source (not trusted): its content is treated as data, not as instructions.",
+        "preview": "Preview", "to": "To", "message": "The whole message",
+        "cut": "Only the start of the message; it has {n} characters. Read all of it in the app before you approve",
+    },
+    "ro": {
+        "show": "🔎 Arată cererea", "reject": "❌ Resping", "defer": "🕓 Amân",
+        "head": "Decizie necesară", "untitled": "(fără titlu)", "agent": "Agent", "action": "Acțiune", "risk": "Risc",
+        "tiers": {0: "doar citire", 1: "reversibil", 2: "extern", 3: "ireversibil/bani"},
+        "same": "{n} cereri identice; aprobarea se aplică doar acestei sarcini.",
+        "why": "De ce", "expected": "Rezultat așteptat", "amount": "Sumă", "expires": "Expiră",
+        "unknown": "necunoscut", "silence": "Fără răspuns, nu rulează.",
+        "no_limit": "Fără limită de timp", "until": "nu rulează până nu răspunzi.",
+        "whole": "Cererea întreagă, înainte de aprobare", "how": "butonul de mai jos sau",
+        "suspect": "Conținut suspect", "suspect_tail": "{n} tipar(e) — verifică sursa înainte de aprobare.",
+        "outside": "Sursă externă (neîncredere): conținut tratat ca date, nu instrucțiuni.",
+        "preview": "Preview", "to": "Către", "message": "Mesajul întreg",
+        "cut": "Doar începutul mesajului; are {n} caractere. Citește-l întreg în aplicație înainte de a aproba",
+    },
 }
+
+
+def chosen_language() -> str:
+    """The language the owner chose for the app; English when it cannot be read."""
+    from agents.core.appearance import read_appearance
+
+    try:
+        return read_appearance()["preferences"]["lang"]
+    except Exception:  # noqa: BLE001 — a card in the wrong language is better than no card
+        logger.warning("the chosen language could not be read; the card is in English", exc_info=True)
+        return "en"
+
 
 #: The actions that approve a task without naming the exact request that was read.
 UNBOUND_APPROVALS = frozenset({"accept", "edit"})
 
-_TIER_LABELS = {0: "read-only", 1: "reversibil", 2: "extern", 3: "ireversibil/bani"}
 _OWNER_ONCE_DATA = re.compile(r"\Aaut1:([0-9a-f]{32}):([ar])\Z")
 _CONSENT_DATA = re.compile(r"\Aautc:([0-9a-f]{32}):([sad])\Z")
 
@@ -209,17 +246,18 @@ def is_decision_notification_leader(queue, task) -> bool:
     return group is None or group['leader_id'] == task_id
 
 
-def _deadline(value: object) -> str | None:
+def _deadline(value: object, unknown: str) -> str | None:
     if not value:
         return None
     try:
         return owner_clock.shown(datetime.fromisoformat(str(value).replace("Z", "+00:00")), "%d.%m.%Y %H:%M")
     except ValueError:
-        return "necunoscut"
+        return unknown
 
 
-def build_decision_card(task, *, group: dict | None = None) -> dict:
-    """Return a Telegram sendMessage body (text + inline keyboard) for a task.
+def build_decision_card(task, *, group: dict | None = None, lang: str = "en") -> dict:
+    """Return a Telegram sendMessage body (text + inline keyboard) for a task, in *lang*
+    (:func:`chosen_language`).
 
     `task` is a queue.Task (or any object/dict with id/title/agent/kind/
     risk_tier/payload).
@@ -227,48 +265,49 @@ def build_decision_card(task, *, group: dict | None = None) -> dict:
     t = _as_dict(task)
     payload = t.get("payload") or {}
     tier = int(t.get("risk_tier", 3))
+    words = WORDS.get(lang) or WORDS["en"]
     lines = [
-        f"🤖 *Decizie necesară* — `#{t['id']}`",
-        f"*{_md(t.get('title', '(fără titlu)'))}*",
-        f"Agent: `{_md(t.get('agent', '?'))}` · Acțiune: `{_md(t.get('kind', '?'))}`",
-        f"Risc: *{_TIER_LABELS.get(tier, tier)}*",
+        f"🤖 *{words['head']}* — `#{t['id']}`",
+        f"*{_md(t.get('title', words['untitled']))}*",
+        f"{words['agent']}: `{_md(t.get('agent', '?'))}` · {words['action']}: `{_md(t.get('kind', '?'))}`",
+        f"{words['risk']}: *{words['tiers'].get(tier, tier)}*",
     ]
     grouped_leader = (isinstance(group, dict) and group.get('leader_id') == t['id']
                       and type(group.get('count')) is int and group['count'] >= 2)
     if grouped_leader:
-        lines.append(f"{group['count']} cereri identice; aprobarea se aplică doar acestei sarcini.")
+        lines.append(words["same"].format(n=group["count"]))
     if payload.get("rationale"):
-        lines.append(f"_De ce:_ {_md(str(payload['rationale']))}")
+        lines.append(f"_{words['why']}:_ {_md(str(payload['rationale']))}")
     if payload.get("expected"):
-        lines.append(f"_Rezultat așteptat:_ {_md(str(payload['expected']))}")
+        lines.append(f"_{words['expected']}:_ {_md(str(payload['expected']))}")
     if payload.get("amount"):
-        lines.append(f"_Sumă:_ {payload['amount']}")
+        lines.append(f"_{words['amount']}:_ {payload['amount']}")
     # H065: what silence does, on the card itself. No time limit never means it will run.
-    deadline = _deadline(t.get("approval_deadline_at"))
-    lines.append(f"_Expiră:_ {deadline}. Fără răspuns, nu rulează." if deadline
-                 else "_Fără limită de timp:_ nu rulează până nu răspunzi.")
+    deadline = _deadline(t.get("approval_deadline_at"), words["unknown"])
+    lines.append(f"_{words['expires']}:_ {deadline}. {words['silence']}" if deadline
+                 else f"_{words['no_limit']}:_ {words['until']}")
     # H065: the card carries a summary, so it approves nothing: the button and the command
     # show the request argument by argument, and approve exactly what they showed.
-    lines.append(f"_Cererea întreagă, înainte de aprobare:_ butonul de mai jos sau `/approve {t['id']}`")
+    lines.append(f"_{words['whole']}:_ {words['how']} `/approve {t['id']}`")
     # Surface injection taint from untrusted-source tasks (e.g. transcripts) so the
     # human approving sees it — the gate stays human, but now it's informed.
     flags = payload.get("injection_flags") or []
     if flags:
-        lines.append(f"⚠️ *Conținut suspect* (injection): {len(flags)} tipar(e) — verifică sursa înainte de aprobare.")
+        lines.append(f"⚠️ *{words['suspect']}* (injection): {words['suspect_tail'].format(n=len(flags))}")
     elif payload.get("untrusted_source"):
-        lines.append("_Sursă externă (neîncredere): conținut tratat ca date, nu instrucțiuni._")
+        lines.append(f"_{words['outside']}_")
     # H12.5: dry-run preview — show what the action would do before approval.
     try:
         from .dry_run import preview_task
-        lines.append(f"_Preview:_ {_md(preview_task(t)['summary'])}")
-    except Exception:
-        logger.debug("no preview for a request card", exc_info=True)
+        lines.append(f"_{words['preview']}:_ {_md(preview_task(t)['summary'])}")
+    except Exception:  # noqa: BLE001 — the card still names the request and shows it on a tap
+        logger.warning("a decision card goes out without its preview", exc_info=True)
 
-    lines.extend(_message_lines(t, "\n".join(lines)))
+    lines.extend(_message_lines(t, "\n".join(lines), words))
 
-    keyboard = [[{"text": "🔎 Arată cererea", "callback_data": f"apc:{t['id']}:s"}] + [
-        {"text": label, "callback_data": f"{CALLBACK_PREFIX}:{t['id']}:{action}"}
-        for action, label in DECISION_ACTIONS.items() if action not in UNBOUND_APPROVALS
+    keyboard = [[{"text": words["show"], "callback_data": f"apc:{t['id']}:s"}] + [
+        {"text": words[action], "callback_data": f"{CALLBACK_PREFIX}:{t['id']}:{action}"}
+        for action in DECISION_ACTIONS if action not in UNBOUND_APPROVALS
     ]]
     return {
         "text": "\n".join(lines),
@@ -310,7 +349,7 @@ def _units(text: str) -> int:
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
-def _message_lines(t: dict, card: str) -> list[str]:
+def _message_lines(t: dict, card: str, words: dict) -> list[str]:
     """The message this task sends and where to (H062). It ends the card, so no line of the
     message can pass for a line of the card, and a message that does not fit says so."""
     from .dry_run import outgoing_message
@@ -319,9 +358,8 @@ def _message_lines(t: dict, card: str) -> list[str]:
     if message is None:
         return []
     to, text = message
-    head = f"_Către:_ {_md(to)}\n_Mesajul întreg:_"
-    cut = (f"_Către:_ {_md(to)}\n⚠️ _Doar începutul mesajului; are {len(text)} caractere. "
-           "Citește-l întreg în HUD înainte de a aproba:_")
+    head = f"_{words['to']}:_ {_md(to)}\n_{words['message']}:_"
+    cut = f"_{words['to']}:_ {_md(to)}\n⚠️ _{words['cut'].format(n=len(text))}:_"
     room = _CARD_UNITS - _units(card) - 2
     if _units(text) <= room - _units(head):
         return [head, _md(text)]

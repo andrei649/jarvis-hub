@@ -114,7 +114,8 @@ export function decisionCard(task: any): any {
     id: task.id,
     who,
     kind: reversible ? 'signal' : 'alert',
-    kindLabel: reversible ? 'Needs approval · reversible' : 'Needs approval · irreversible',
+    // A change to a file is not one that cannot be taken back: the hub says so on the request.
+    kindLabel: `Needs approval · ${reversible ? 'reversible' : task.kept_copy?.label || 'irreversible'}`,
     body: String(task.title || kind),
     mode: approvalModeNote(task.approval_mode, task.asked_under),   // H484: the mode it was asked under
     actions: [{ l: 'Dismiss' }],

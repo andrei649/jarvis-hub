@@ -882,9 +882,16 @@ def _approval_projection(task, judge=None) -> dict:
     d["reversible"] = reversible
     d["tier_name"] = tier_name
     d["reversibility"] = "reversible" if reversible else "irreversible"
+    from agents.core.autonomy.file_undo import kept_copy
+
+    # What the running queue does counts, not what the environment asks for.
+    mode = getattr(getattr(get_orch(), "autonomy_queue", None), "mediation_mode", None)
+    kept = kept_copy(task.kind, mode if isinstance(mode, str) else None)   # the tier decides who may approve it; this, what can be taken back
     manifest = manifest_for_action(str(task.kind))
     d["capability_id"] = manifest.id if manifest is not None else None
     d["rollback"] = asdict(manifest.rollback) if manifest is not None else None
+    if kept is not None:
+        d["kept_copy"], d["rollback"] = kept, {"description": kept["text"]}
     from agents.core.autonomy.terminal_risk import task_risk
 
     risk = task_risk(task)   # H481: what the command on this card would do, in every spelling

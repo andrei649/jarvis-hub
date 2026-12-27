@@ -29,6 +29,10 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 def main(argv: list[str] | None = None) -> int:
     if str(_REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(_REPO_ROOT))
+    from agents.core.token_arguments import parser
+
+    # First of all: --help and a mistyped word end here, and neither may make a store or a data home.
+    parser("token_recover.py", __doc__).parse_args(argv)
     from agents.core.env_provenance import load_hub_env, problems
 
     # This is the tool that gets an owner back in: a configuration the hub refuses to start

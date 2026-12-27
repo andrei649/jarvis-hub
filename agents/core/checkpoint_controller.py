@@ -34,8 +34,9 @@ _MACHINE = frozenset({"", "policy", "system", "kernel", "auto", "worker", "sched
                       "smart_approval", "owner_once", "consent", "session_grant"})
 
 
-def _refused(reason: str, *, unavailable: bool = False) -> dict:
-    return {"ok": False, "status": "unavailable" if unavailable else "refused", "reason": reason}
+def _refused(reason: str, *, unavailable: bool = False, detail: str = "") -> dict:
+    return {"ok": False, "status": "unavailable" if unavailable else "refused", "reason": reason,
+            **({"detail": detail} if detail else {})}
 
 
 def _scope() -> FileScope:
@@ -73,6 +74,15 @@ class CheckpointController:
             return None, None
         return worker, queue
 
+    def _why_unavailable(self) -> str:
+        """The switches a restore still needs on this hub, by name, or that they are all on."""
+        from .autonomy.file_undo import missing_switches, switches_sentence
+
+        mode = getattr(getattr(self.orch, "autonomy_queue", None), "mediation_mode", None)
+        needs = switches_sentence(missing_switches(mode if isinstance(mode, str) else None))
+        return (f"{needs}. Nothing was changed." if needs else
+                "The approval queue of this hub is not ready; look in the hub's log. Nothing was changed.")
+
     async def _ticket(self, sid):
         memory = self.orch.memory
         clock = self.orch.checkpoints.clock_snapshot(sid)
@@ -84,7 +94,7 @@ class CheckpointController:
         CheckpointInventory._authorize(principal)  # Before configuration, store or session probes.
         worker, queue = self._runtime()
         if worker is None or not callable(getattr(self.orch, "turn_lease", None)):
-            return _refused("approval_executor_unavailable", unavailable=True)
+            return _refused("approval_executor_unavailable", unavailable=True, detail=self._why_unavailable())
         if type(query) is not dict or query.get("action") not in {"restore", "prune", "clear", "clear-legacy"}:
             return _refused("invalid_action")
         if type(query.get("force")) is not bool:
@@ -220,7 +230,7 @@ class CheckpointController:
     async def execute(self, task) -> dict:
         worker, queue = self._runtime()
         if worker is None:
-            return _refused("approval_executor_unavailable")
+            return _refused("approval_executor_unavailable", detail=self._why_unavailable())
         if (getattr(task, "kind", None) not in CHECKPOINT_KINDS
                 or type(getattr(task, "id", None)) is not int or task.id <= 0
                 or task.status != "running" or task.agent != "owner"

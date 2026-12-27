@@ -254,7 +254,8 @@ class DesktopControl:
         """Execute the *admitted* plans through the Action Kernel and governed desktop.
 
         Returns the governed result plus the plans that were refused at the allowlist
-        or denied by the Action Kernel (never silently dropped).
+        or denied by the Action Kernel (never silently dropped). Nothing after the first plan
+        that is refused, denied or blocked is carried out: those rows say ``not_run``.
         """
         refused = [{"reason": p.get("reason")} for p in (plans or []) if not p.get("ok")]
         for item in refused:
@@ -269,8 +270,11 @@ class DesktopControl:
         denied_entries: list[dict] = []
         queue_forced_actions: set[int] = set()
 
+        stopped_at: int | None = None       # how many permitted steps came before the first that is not
+
         for p in plans or []:
             if not p.get("ok"):
+                stopped_at = len(permitted_steps) if stopped_at is None else stopped_at
                 continue
             step = p["step"]
             try:
@@ -278,6 +282,7 @@ class DesktopControl:
             except Exception:
                 decision = Decision(Verdict.DENY, reason="kernel_error")
             if decision is not None and decision.verdict is Verdict.DENY:
+                stopped_at = len(permitted_steps) if stopped_at is None else stopped_at
                 reason = decision.reason or "kernel_denied"
                 entry = {"action": step["action"], "status": "denied", "reason": reason}
                 denied_entries.append(entry)
@@ -298,8 +303,6 @@ class DesktopControl:
             if decision is not None and decision.verdict is Verdict.QUEUE:
                 queue_forced_actions.add(idx)
 
-        step_index = 0
-
         def _effective_approver(action_name: str, action_args: dict) -> bool:
             if approver is None:
                 return False
@@ -307,12 +310,18 @@ class DesktopControl:
 
         # If the kernel returned QUEUE on a read-only step, require explicit approver consent too.
         blocked_by_queue: list[dict] = []
+        not_run: list[dict] = []
         final_steps: list[dict] = []
         for idx, step in enumerate(permitted_steps):
+            if stopped_at is not None and idx >= stopped_at:
+                not_run.append({"action": step["action"], "status": "not_run",
+                                "reason": "earlier_step_did_not_succeed"})
+                continue
             is_read_only = step["action"] in allowlist()["read_only"]
             if idx in queue_forced_actions and is_read_only and not _effective_approver(step["action"], dict(step.get("args") or {})):
                 entry = {"action": step["action"], "status": "blocked", "reason": "kernel_queue_requires_approval"}
                 blocked_by_queue.append(entry)
+                stopped_at = idx
                 _emit_audit_event(
                     self._audit,
                     "desktop.control.step",
@@ -320,10 +329,9 @@ class DesktopControl:
                     actor=self._agent,
                 )
             else:
-                step_index += 1
                 final_steps.append(step)
 
-        if final_steps or not (denied_entries or blocked_by_queue):
+        if final_steps or not (denied_entries or blocked_by_queue or not_run):
             result = await self._gov.run(final_steps, screenshot_text=screenshot_text, approver=approver)
         else:
             result = {"ok": True, "ran": [], "stopped_early": False}
@@ -341,6 +349,9 @@ class DesktopControl:
 
         if denied_entries or blocked_by_queue:
             result["ran"] = [*denied_entries, *blocked_by_queue, *(result.get("ran") or [])]
+        if not_run:
+            result["ran"] = [*(result.get("ran") or []), *not_run]
+            result["ok"] = False
         if denied_entries:
             result["denied"] = denied_entries
         result["refused"] = refused

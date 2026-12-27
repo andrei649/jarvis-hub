@@ -1101,6 +1101,8 @@ function SecretsPanel() {
 }
 export function KillSwitchPanel() {
   const { d, e, loading, reload } = useApi('/api/security/kill-switch');
+  // The other stop, which this switch does not lift: what the hub starts by itself (`nerva estop`).
+  const estop = useApi('/api/ops/estop').d;
   const known = !e && isKillSwitchState(d);
   const globalHalted = known && d.global;
   const halted = known && (d.global || d.any_halted);
@@ -1134,6 +1136,9 @@ export function KillSwitchPanel() {
               prompt="type DISENGAGE to release the global halt; scoped halts may remain:" onConfirm={toggle} />
           : <ConfirmAction tier={RISK_TIER.READ_ONLY} label="HALT ALL" onConfirm={toggle} />}
       </span></Row>
+    {estop?.engaged === true && <Row><span role="note" style={{ ...noteS, color: 'var(--red)' }}>
+      The emergency stop is on too: no new work starts by itself. This switch does not lift it. Lift it with /resume in a chat or `nerva estop resume`.
+    </span></Row>}
     {actErr && <Row><span role="alert" style={{ ...noteS, color: 'var(--red)' }}>
       {globalHalted ? 'DISENGAGE' : 'HALT'} REFUSED · {actErr} · the switch did NOT change state
     </span></Row>}
@@ -5128,7 +5133,9 @@ export function DecisionInboxPanel() {
                         {say('This question has expired or its live delivery is unavailable.', 'Întrebarea a expirat sau nu mai poate fi livrată.')}
                       </div>)}
                     <div style={{ display: 'flex', gap: 5, marginTop: 3, flexWrap: 'wrap', alignItems: 'center' }}>
-                      {preview.data.irreversible && <Tag c="var(--red)">{say('irreversible', 'nu se poate anula')}</Tag>}
+                      {preview.data.kept_copy
+                        ? <Tag>{preview.data.kept_copy.restorable ? say('restorable', 'se poate reface') : say('copy kept', 'copie păstrată')}</Tag>
+                        : preview.data.irreversible && <Tag c="var(--red)">{say('irreversible', 'nu se poate anula')}</Tag>}
                       <Tag c={preview.data.would_execute ? 'var(--green)' : 'var(--ink-2)'}>{preview.data.would_execute ? say('would execute', 'ar rula') : say('would queue', 'ar intra în coadă')}</Tag>
                       {['toolrpc.terminal_run', 'toolrpc.file_patch', 'toolrpc.channel_send', 'toolrpc.text_to_speech', 'toolrpc.skill_run', 'toolrpc.outside_agent', 'toolrpc.vision_analyze_cloud', 'toolrpc.browser_run', 'channel.reply', 'writeback.github.review_pull', 'media.present', 'media.restore', 'skills.publish', 'skills.publish_target'].includes(t.kind)
                         ? (preview.data.effects || []).map((ef, k) => (
@@ -5350,11 +5357,16 @@ export function BackupPanel() {
       {d && typeof d.key_note === 'string' && d.key_note !== '' && (
         <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6, overflowWrap: 'anywhere' }}>{d.key_note}</div>
       )}
+      {[d?.not_included, d?.last_restore_note && `Last restore of ${d?.last_restore?.name}: ${d.last_restore_note}.`]
+        .filter((line) => typeof line === 'string' && line !== '').map((line) => (
+          <div key={line} style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6, overflowWrap: 'anywhere' }}>{line}</div>
+        ))}
       {backups.map((b, i) => (
         <div className="n-row" key={JSON.stringify([b.name ?? i, b.modified_at, b.bytes])} style={{ flexWrap: 'wrap' }}>
           <span style={{ ...mono, color: 'var(--ink-2)', flex: '1 1 240px', minWidth: 0, overflowWrap: 'anywhere' }}>{b.name}</span>
           <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap', maxWidth: '100%' }}>
             <Tag>{b.quick ? 'quick' : 'full'}</Tag>
+            {b.nightly && <Tag>nightly</Tag>}
             <Tag c={b.encrypted ? 'var(--green)' : 'var(--amber)'}>{b.encrypted ? 'encrypted' : 'unencrypted'}</Tag>
             <Tag>{sz(b.bytes)}</Tag>
             {b.name && <BackupRowActions name={b.name} uploaded={!!b.uploaded} plain={b.encrypted === false} quick={!!b.quick} onRestore={reload} />}

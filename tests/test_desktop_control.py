@@ -136,11 +136,11 @@ async def test_run_gates_mutating_launch_through_approval(monkeypatch):
     dc = DesktopControl(GovernedDesktop(driver=drv))
     plans = [plan_launch("browser"), plan_os_action("screenshot")]
 
-    # denied approver → the launch is blocked; the read-only screenshot still runs
+    # denied approver → the launch is blocked, and nothing planned after it is carried out
     denied = await dc.run(plans, approver=lambda a, args: False)
     by_action = {r["action"]: r["status"] for r in denied["ran"]}
-    assert by_action["launch"] == "blocked" and by_action["screenshot"] == "ran"
-    assert drv.calls == [{"action": "screenshot", "args": {}}]
+    assert by_action["launch"] == "blocked" and by_action["screenshot"] == "not_run"
+    assert denied["ok"] is False and drv.calls == []
 
     # approving approver → the launch runs through the driver
     drv2 = NullDesktopDriver()
@@ -401,14 +401,16 @@ async def test_run_rechecks_action_kernel_and_emits_audit_entries():
         [
             plan_launch("mspaint"),           # refused at allowlist
             plan_launch("terminal"),          # denied by Action Kernel
-            plan_os_action("screenshot"),     # QUEUE on read-only -> blocked without approver
-            plan_launch("browser"),           # GRANT -> still requires approver -> blocked when None
+            plan_os_action("screenshot"),     # behind the refused one: not carried out
+            plan_launch("browser"),           # nor this one
         ],
         approver=None,
     )
     assert len(out["refused"]) == 1
     assert [(r["action"], r["status"]) for r in out["ran"]] == [
-        ("launch", "denied"), ("screenshot", "blocked"), ("launch", "blocked")]
+        ("launch", "denied"), ("screenshot", "not_run"), ("launch", "not_run")]
+    blocked = await dc.run([plan_os_action("screenshot"), plan_launch("browser")], approver=None)
+    assert [(r["action"], r["status"]) for r in blocked["ran"]] == [("screenshot", "blocked"), ("launch", "not_run")]
     assert drv.calls == []
     assert any(ev == "desktop.control.refused" for ev, _ in events)
     assert any(ev == "desktop.control.denied" and p["reason"] == "policy_locked" for ev, p in events)

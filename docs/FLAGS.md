@@ -2714,12 +2714,12 @@ In a direct conversation with the hub the owner uses:
 alias of your own for one of them (`commands.quick_commands`) behaves the same way. A guest or a group
 gets a refusal. `nerva approvals list|accept|reject` and the Decision Inbox show both kinds.
 
-The card pushed to Telegram for a queued task is a summary and cannot approve. **🔎 Arată
-cererea** posts the whole request, and **Approve once** under it approves exactly what it
+The card pushed to Telegram for a queued task is a summary and cannot approve. **🔎 Show
+the request** posts the whole request, and **Approve once** under it approves exactly what it
 shows; an edit made since is refused. An Approve or Edit button on a card sent by an older
 version shows the request and approves nothing.
 
-**🕓 Amân** (Defer) postpones a queued task: it does not run and no longer expires. `/approve`
+**🕓 Later** postpones a queued task: it does not run and no longer expires. `/approve`
 still lists it, and it is shown, approved or refused like any other.
 
 A terminal command the opt-in guardian denied gets no code: only **Allow once** on the
