@@ -2462,7 +2462,7 @@ def _estop_banner(estop: Any) -> str | None:
     if not isinstance(estop, dict) or not estop.get("engaged"):
         return None
     state = estop.get("state") if isinstance(estop.get("state"), dict) else {}
-    since = _plain(state.get("engaged_at") or "?", 64)
+    since = _plain(owner_time.shown(state.get("engaged_at") or "?"), 64)
     reason = _plain(state.get("reason") or "no reason given")
     return f"  PAUSED — emergency stop ENGAGED since {since} — {reason}; `nerva estop resume` lifts it"
 

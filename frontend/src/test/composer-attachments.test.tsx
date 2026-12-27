@@ -233,7 +233,7 @@ it('gives the agent the description of the images as an attached text, after the
   await act(async () => { submit('Which gate?', draft); });
   await screen.findByText('It is gate seven.');
   expect(asked('/describe-prepared')[0].body).not.toHaveProperty('described');
-  expect(asked('/chat/stream').map(call => call.body)).toEqual([{ message: 'Which gate?', agent: 'jarvis', tool_events: true,
+  expect(asked('/chat/stream').map(call => call.body)).toEqual([{ message: 'Which gate?', agent: 'jarvis', tool_events: true, turn_events: true,
     attachments: [{ name: 'Description of shot.png by describer', text: 'A red sign: GATE 7.' }] }]);
   const page = document.body.textContent!;
   expect(page.split('Which gate?')).toHaveLength(2);

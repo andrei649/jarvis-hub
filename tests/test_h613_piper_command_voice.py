@@ -1812,13 +1812,14 @@ def test_f17_a_clear_needs_an_explicit_clear_and_a_dry_run_never_writes(armed, c
 
 def test_f19_the_settings_label_and_docs_name_where_the_block_lives():
     root = Path(__file__).resolve().parents[1]
-    where = "Console → Admin → Settings → Voice → Command providers"
+    menus = ("Console → Admin → Settings → Voice → Command providers",       # the settings page's own words
+             "Settings → All settings → Voice → Command providers")           # the manual's name for the same place
     texts = [settings_db.ROUTE_ONLY[("voice", "tts_command")], settings_db.ROUTE_ONLY[("voice", "stt_command")]]
     texts += [row["label"] for row in settings_db.DEFAULTS if row["key"] in ("tts_command", "stt_command")]
     texts += [(root / "docs" / "FLAGS.md").read_text(encoding="utf-8"), (root / ".env.example").read_text(encoding="utf-8")]
     for text in texts:
         text = text.replace("->", "→")
-        assert where in text and "Console → Voice →" not in text
+        assert any(where in text for where in menus) and "Console → Voice →" not in text
 
 
 def test_f20_the_tts_503_hint_names_the_piper_model():

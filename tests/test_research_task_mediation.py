@@ -176,7 +176,7 @@ async def test_research_deny_or_missing_kernel_refuses_before_persistence(
     worker, calls = _worker(queue, signer, verdict)
     searches = []
     _search_executor(worker, searches)
-    with pytest.raises(TaskQueueError, match="denied|unavailable"):
+    with pytest.raises(TaskQueueError, match="refused|denied|unavailable"):
         await worker.submit(
             "jarvis", "research", "Research local probe", {"query": "harbor"},
             attention_mode="none",
@@ -304,7 +304,7 @@ async def test_a_notice_is_admitted_with_a_receipt_and_a_denied_one_is_refused(
 
     denied_queue, denied_signer = make_queue()
     denied, _calls = _worker(denied_queue, denied_signer, Verdict.DENY)
-    with pytest.raises(TaskQueueError, match="denied"):
+    with pytest.raises(TaskQueueError, match="refused|denied"):
         await denied.submit(
             "steve", kind, "Notice", payload, origin=origin, attention_mode="none"
         )

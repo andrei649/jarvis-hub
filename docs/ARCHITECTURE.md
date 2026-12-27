@@ -967,10 +967,13 @@ table, the snapshot, or a tool named in these docs drifts from the registry.
 | `skills_list` | ungated | read_only | none | trusted | static | `tool:skills_list` |
 | `speak` | gated | sensitive | implementation_specific | trusted | narrowed live | `tool:speak` |
 | `terminal_run` | gated | sensitive | implementation_specific | trusted | narrowed live | `tool:terminal_run` |
+| `text_to_speech` | ungated | reversible | compensate | trusted | static | `tool:text_to_speech` |
 | `time` | ungated | read_only | none | trusted | static | `tool:time` |
 | `todo` | ungated | reversible | compensate | trusted | static | `tool:todo` |
 | `video_analyze` | gated | sensitive | implementation_specific | untrusted | narrowed live | `tool:video_analyze` |
 | `video_generate` | gated | sensitive | implementation_specific | trusted | narrowed live | `tool:video_generate` |
+| `vision_analyze` | ungated | read_only | none | untrusted | static | `tool:vision_analyze` |
+| `vision_analyze_cloud` | gated | sensitive | implementation_specific | untrusted | static | `tool:vision_analyze_cloud` |
 | `web_extract` | ungated | read_only | none | untrusted | static | `tool:web_extract` |
 | `web_search` | ungated | read_only | none | untrusted | static | `tool:web_search` |
 

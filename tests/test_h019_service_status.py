@@ -919,13 +919,16 @@ ENGAGED = {"engaged": True, "state": {"engaged_at": "2026-11-01T09:00:00Z", "rea
 
 
 def test_an_engaged_estop_is_a_banner_right_under_the_header():
+    from agents.cli import owner_time
+
     lines = _status_out(estop=ENGAGED).splitlines()
+    since = owner_time.shown(ENGAGED["state"]["engaged_at"])                      # H284: the owner's clock
     assert lines[0] == "nerva 1.0.0 — http://127.0.0.1:8080"
-    assert lines[1] == ("  PAUSED — emergency stop ENGAGED since 2026-11-01T09:00:00Z — smoke; "
+    assert lines[1] == (f"  PAUSED — emergency stop ENGAGED since {since} — smoke; "
                         "`nerva estop resume` lifts it")
     assert lines[2].startswith("  backend:")
     # the e-stop line keeps its place and wording
-    assert lines[-1] == "  e-stop:      ENGAGED since 2026-11-01T09:00:00Z — smoke"
+    assert lines[-1] == f"  e-stop:      ENGAGED since {since} — smoke"
 
 
 def test_no_banner_when_the_estop_is_off_or_unreadable():

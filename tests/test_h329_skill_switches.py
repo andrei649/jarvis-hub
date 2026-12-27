@@ -924,6 +924,12 @@ def test_a_reset_names_the_switch_rows_it_keeps():
     assert {"skills.disabled", "skills.channel_disabled"} <= set(settings_db.reset_kept_all())
 
 
+def _shown(stored: str) -> str:
+    from agents.cli import owner_time
+
+    return owner_time.shown(stored)                                              # H284: the owner's clock
+
+
 def test_nerva_skills_list_shows_usage_when_the_hub_reports_it():
     """H354: the listing names how often a skill ran and when it last did; a hub without
     the usage block (an older hub) lists the switches exactly as before."""
@@ -940,7 +946,8 @@ def test_nerva_skills_list_shows_usage_when_the_hub_reports_it():
     code, out, _err, _calls = _cli(["skills", "list"], {"GET /skills": listing})
     assert code == 0 and out.splitlines() == ["brief: on · never used",
                                               "edited: on · never used · patched 2×",
-                                              "Spotify: on · used 3× (last 2026-10-20 08:15 UTC) · patched 1×"]
+                                              f"Spotify: on · used 3× (last {_shown('2026-10-20T08:15:00+00:00')}) "
+                                              "· patched 1×"]
 
 
 def test_nerva_skills_verify_runs_one_skill_case_on_the_hub():
@@ -955,7 +962,7 @@ def test_nerva_skills_verify_runs_one_skill_case_on_the_hub():
     assert code == 0 and calls == [("POST", path, {})]
     assert out.splitlines() == [
         "Weather Intel: passed — contract held (reality-v1:skill:Weather Intel)",
-        "  record verified, verified at 2026-10-24T10:00:00+00:00; the verdict lives until the hub's next boot"]
+        f"  record verified, verified at {_shown(green['verified_at'])}; the verdict lives until the hub's next boot"]
     red = {**green, "passed": False, "detail": "contract NOT held", "verified_at": None, "record": {"state": "seam"}}
     code, out, _err, _calls = _cli(["skills", "verify", "Weather Intel"], {f"POST {path}": red})
     assert code == 1 and out.splitlines() == [

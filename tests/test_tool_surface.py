@@ -209,7 +209,6 @@ NON_CODE_NAMES = {
                "(03 test manual, SHL-178)",
     "vundefined": "the broken rendering of `v{x.version}` the manual tells the tester to look for "
                   "(05 test manual)",
-    "qa": "a source label the manual types into the transcript intake form (05 test manual, PNB-068)",
     "nonexistent_agent": "an agent id the manual types to provoke the learning panel's 404 (05 test manual)",
     # …and example task kinds the governance book submits to the autonomy policy, which
     # classifies a kind by its verb: no code defines them.
