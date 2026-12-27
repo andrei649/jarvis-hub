@@ -420,7 +420,7 @@ def test_the_runtime_settings_are_overridden_in_safe_mode(monkeypatch):
 
     settings_db.put_category("llm", {"tool_loop_enabled": True, "cloud_fallback": "always"})
     settings_db.put_category("product", {"posture": "design_partner"})
-    fake = SimpleNamespace()
+    fake = SimpleNamespace(_runtime_settings={})
     Orchestrator.load_runtime_settings(fake)
     assert fake._runtime_settings["llm.tool_loop_enabled"] is True
     _on(monkeypatch)

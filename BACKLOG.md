@@ -8091,6 +8091,9 @@ caught it.
   GitHub, because decision D1 limits the whole job
   ([note](docs/benchmarks/2026-12-24-short-browser-check.md)). The owner can decide now:
   [the decision table](docs/OWNER_TASKS.md#step-decisions).
+  **2026-12-27:** Ten runs on GitHub, all green: the whole job took 64 to 101 seconds, in the middle 79
+  ([note](docs/benchmarks/2026-12-24-short-browser-check.md)). Waits for the owner:
+  [run the short set on pull requests or not](docs/OWNER_TASKS.md#step-decisions).
 - [x] ✅ **Closed: `frontend/vite.config.ts` is compiled now** — the same defect class, one word
       away in the include array, deliberately left out of that slice because closing it was not
       free. It was measured then and reproduced on `main` at `39ce740b` now: adding the file to

@@ -288,8 +288,10 @@ describe('Assistant → the chip recovers with the first answer after an outage'
     });
     if (initial === 'already visible') await screen.findByRole('button', { name: 'Modelul AI: Indisponibil' });
     const reads = mock.find('GET', '/api/workspace/model').length;
-    fireEvent.change(await screen.findByLabelText('Întrebarea ta'), { target: { value: 'Care e termenul?' } });
-    fireEvent.keyDown(screen.getByLabelText('Întrebarea ta'), { key: 'Enter' });
+    const box = await screen.findByLabelText<HTMLTextAreaElement>('Întrebarea ta');
+    await waitFor(() => expect(box.disabled).toBe(false));          // it takes no question while the conversation loads
+    fireEvent.change(box, { target: { value: 'Care e termenul?' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
     await screen.findByRole('button', { name: 'Oprește' });
     up = true;
     channel.send('start', { user_message: question, assistant_message_id: 12 });

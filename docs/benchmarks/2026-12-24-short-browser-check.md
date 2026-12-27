@@ -5,7 +5,8 @@ Question for the owner: should the short check (`npm run e2e:smoke`) run on pull
 there. A pull request waits for the whole job, so the number to decide from is the whole job on GitHub,
 with the package and browser installation, not the time of the tests.
 
-**Status: the ten GitHub runs are not taken yet.** They need the branch on GitHub.
+**Status: ten GitHub runs were taken on 27 December 2026. All ten passed.** The whole job took 64 to 101 seconds,
+in the middle 79, so it stays under the three minutes of D1. Whether it runs on pull requests is the owner's decision.
 
 ## On a developer machine
 
@@ -24,9 +25,9 @@ With the page's start script made unreachable, all five tests failed and the com
 
 Before the first test, the full HUD E2E job needed 48 s in run 51456999578 and 45 s in run 49020689101
 (checkout, Python packages, `npm ci`, Chromium with its system packages; caches were warm). That and the table
-above suggest a whole job of one and a half to two minutes. It is an estimate, not a measurement.
+above suggested a whole job of one and a half to two minutes; the ten runs below measured it.
 
-Start ten runs on a branch that has this workflow:
+The runs were made on commit `5793aa0d`. To repeat them, start ten runs on a branch that has this workflow:
 
 ```bash
 for i in $(seq 10); do gh workflow run e2e.yml --ref <branch> -f suite=smoke; done
@@ -47,4 +48,14 @@ Each run's summary page shows the same two times and says whether the whole job 
 
 | Run | Whole job | Tests, with the hub's start |
 | --- | --- | --- |
-| 1 to 10 | not taken yet | not taken yet |
+| 52171741314 | 101 s | 27 s |
+| 52171743581 | 89 s | 31 s |
+| 52171746050 | 84 s | 25 s |
+| 52171748597 | 74 s | 28 s |
+| 52171750922 | 67 s | 22 s |
+| 52171753486 | 64 s | 21 s |
+| 52171755864 | 66 s | 22 s |
+| 52171758295 | 91 s | 27 s |
+| 52171760540 | 72 s | 23 s |
+| 52171763002 | 88 s | 26 s |
+| **Middle** | **79 s** | **25.5 s** |
