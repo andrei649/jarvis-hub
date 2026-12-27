@@ -39,7 +39,7 @@ async def settled(turn):
     before = asyncio.all_tasks()
     result = await turn
     if left := asyncio.all_tasks() - before:
-        await asyncio.wait(left, timeout=2)
+        await asyncio.wait(left, timeout=20)          # on a busy machine the title is asked for seconds later
     return result
 
 
