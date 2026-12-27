@@ -37,7 +37,7 @@ origin/ref/status fields, not profile paths, raw task payloads or page dumps.
 
 The existing one-shot `{steps:[...]}` form starts with navigation and accepts
 1–20 bounded `navigate`, `snapshot`, `extract`, `wait`, `click`, `type` and `submit`
-steps. Operator **Run with approval** queues it for owner acceptance. Its fresh
+steps, and the steps of "Dialogs, scripts and a look at the page" below. Operator **Run with approval** queues it for owner acceptance. Its fresh
 temporary profile closes after the result.
 
 `extract` on a text field or a text area returns what the field shows now, so a plan can
@@ -67,7 +67,7 @@ focus for keys; stale targets return `stale_browser_ref` before dispatch.
 Navigation/back/frame replacement invalidate old references.
 
 Sessions allow one operation at a time, one per owner/agent and four globally,
-with 60-second idle and ten-minute absolute limits. Registration/configuration/
+with a five-minute idle and a ten-minute absolute limit. Registration/configuration/
 control changes, cancellation and expiry begin bounded native close. An unchanged
 real registration survives reaper ticks and remains usable by a later approved call.
 
@@ -89,8 +89,52 @@ returns at most 24 visible rows/8,000 encoded bytes and reports truncation/known
 omissions. Bounded alt/dimensions/source metadata and an optional grounded ref come
 from one DOM observation; source changes make the ref stale before action. Unpinned
 sources are not fetchable and create no new pins or fetches. Owner HTTP projection
-is separately bounded to 16,000 bytes. These observations do not provide image vision,
-downloads, JavaScript execution, CDP or a dialog handler.
+is separately bounded to 16,000 bytes.
+
+## Dialogs, scripts and a look at the page
+
+A one-shot plan and a session take four more steps. Each stands on the approval card with every word it
+uses. They run in the hub's own fresh browser only: a browser that you or a program attached is refused
+them with `attached_browser_own_steps_only`.
+
+| Step | What it does |
+|---|---|
+| `{"action": "dialog", "kind": "confirm", "message": "Delete 3 files?", "answer": "accept"}` | Answers the dialog that says exactly this. `kind` is `confirm`, `prompt` or `beforeunload` ("leave this page?"), `answer` is `accept` or `dismiss`; a prompt that is accepted may carry `text`. |
+| `{"action": "read_js", "script": "document.title"}` | Reads the value of one expression. Chrome ends the script the moment it would change or send anything. |
+| `{"action": "execute_js", "script": "document.title = 'x'; return document.title"}` | Runs a function body that may change the page. It counts as a mutation, like a click. |
+| `{"action": "vision", "question": "Is there a captcha?"}` | Takes a picture of the visible page and asks the image model of this computer. |
+
+**Dialogs.** A page that opens a dialog stands still until it is answered.
+
+- In a session the dialog waits for you. The result shows its kind and words, a `snapshot` reads it again, and
+  Operator shows it above the session's actions with **Ask to answer OK** and **Ask to answer Cancel**. Both
+  raise a card. Until then every step but `dialog`, `snapshot`, `console` and `wait` is refused with
+  `browser_dialog_open`. When the session ends, the browser closes with the dialog unanswered.
+- In a one-shot plan put the `dialog` step right after the step that opens the dialog. The browser of such a plan
+  closes when the plan ends, so a dialog that the plan has no step for cannot wait: it is closed with Cancel, or
+  the page is left, and the result lists it under `dialogs_closed`.
+- An `alert` has one answer. It is closed at once and listed there too.
+- An approval holds for one dialog. When the open one says something else, or is a later one with the same words
+  than the one you were shown, nothing is answered (`browser_dialog_changed`).
+- A dialog of more than 1,000 characters does not fit on a card, so it can only be dismissed
+  (`browser_dialog_too_long`).
+
+**Scripts.** A script has at most 4,000 characters and about three seconds, not counting a dialog of its own that
+waits for you. At most 4,000 characters of what it returns are handed back, objects as JSON. It runs in the main
+page, not in its frames, and can read what the page can: the cookies of this fresh browser that are not
+`HttpOnly`, and what was typed into a field, a password field too. So read a script before you approve it. The
+site rules hold for whatever it loads. `read_js` also refuses a few harmless reads that Chrome cannot tell from a
+change, such as `localStorage` and `new URL(...)` (`browser_script_would_change_page`). A script that fails ends
+the plan with `browser_script_failed` or `browser_script_timeout`.
+
+**A look at the page.** The picture goes to the vision model you set up (`NERVA_VLM_BACKEND`, `NERVA_VLM_MODEL`,
+or the `NERVA_ROLE_VISION_*` names) and only when it runs on this computer; a remote one is refused with
+`browser_vision_not_local` before a card is raised. The card names the model and its address, and the approval
+does not hold for another one (`browser_vision_changed`). Nerva does not keep the picture. The answer has at most
+2,000 characters and is as untrusted as the page. A plan can look three times.
+
+When one of these steps ends a session's plan, the result says after which step (`stopped_at`), and the session
+stays open. When Chrome itself ends, the result says `browser_disconnected`, and a new session can start.
 
 ## Record one run as a video
 
@@ -246,8 +290,11 @@ no native acceptance. These 35 cases are not a claim of 35 distinct launches.
 Canonical integration additionally found an idle-journal assertion race; its settled
 cleanup regression and subsequent runtime result are recorded separately.
 
-Vision/dialog tools, browser_exec, other engines, LAN sidecar
-and snapshot spill remain accepted follow-ups.
+The dialog, script, frame, vision and disconnect journeys run in a real Chrome in
+`tests/test_h616_browser_chromium.py`, on a site that lives as long as one test, and in the workflow
+`h246-chromium-native.yml`.
+
+browser_exec, other engines, LAN sidecar and snapshot spill remain accepted follow-ups.
 The owner-host external-site/headed journey and other platforms retain separate
 acceptance. Low-level driver methods do not make those tools callable.
 

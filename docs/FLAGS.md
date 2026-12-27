@@ -543,7 +543,7 @@ durable `browser_run` task through authenticated ToolRPC. The owner must accept 
 each mutating step then needs its exact Kernel receipt. The server domain list,
 public DNS/IP pins and current task/worker/configuration remain authoritative.
 Check/Preview's editable allowlist cannot widen execution. One-shot plans use a fresh temporary profile; separately approved session calls
-may retain one fresh profile within one-owner/agent, four-global, 60-second idle
+may retain one fresh profile within one-owner/agent, four-global, five-minute idle
 and ten-minute absolute bounds. Native process/profile/journal cleanup is verified;
 uncertainty retains its owner and makes readiness false.
 

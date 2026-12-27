@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
-from agents.core import browser_attached, browser_recording
+from agents.core import browser_attached, browser_dialogs, browser_recording
 from agents.core.routers._deps import owner_web_principal, user_guard
 from agents.core.routers.integrations_setup import same_origin_write
 from agents.core.security.browser_session import same_origin
@@ -86,7 +86,7 @@ def _project_browser_observations(trace) -> tuple[list[dict], bool]:
         if type(step) is not dict or step.get('status') != 'done':
             continue
         action, raw = step.get('action'), step.get('result')
-        if type(raw) is not dict or action not in {'console', 'get_images'}:
+        if type(raw) is not dict or action not in {'console', 'get_images', 'read_js', 'execute_js', 'vision'}:
             continue
         if action == 'console' and raw.get('observation') == 'console':
             records = []
@@ -120,6 +120,8 @@ def _project_browser_observations(trace) -> tuple[list[dict], bool]:
                         row['ref'] = ref
                     images.append(row)
             projected = {'action': 'get_images', 'images': images}
+        elif action in {'read_js', 'execute_js', 'vision'} and type(raw.get('text')) is str:
+            projected = {'action': action, 'text': raw['text'][:4_000]}
         else:
             continue
         dropped = raw.get('dropped')
@@ -132,6 +134,17 @@ def _project_browser_observations(trace) -> tuple[list[dict], bool]:
             break
         output.append(projected)
     return output, truncated
+
+
+def _project_dialog(raw) -> dict | None:
+    """The words of an open dialog, for the owner who is about to answer it. They are the page's own."""
+    if (type(raw) is not dict or raw.get('kind') not in browser_dialogs.KINDS or type(raw.get('message')) is not str
+            or len(raw['message']) > browser_dialogs.MAX_MESSAGE):
+        return None
+    offered = raw.get('offered_text')
+    return {'kind': raw['kind'], 'message': raw['message'],
+            'offered_text': offered[:200] if type(offered) is str else '',
+            'message_truncated': raw.get('message_truncated') is True}
 
 
 @router.get('/api/browser/status', dependencies=[Depends(user_guard)])
@@ -152,6 +165,11 @@ def _session_runtime():
     return runtime if callable(getattr(runtime, 'close_owner_session', None)) else None
 
 
+def _open_dialog(session) -> dict | None:
+    found = getattr(getattr(session.driver, 'dialogs', None), 'open', None)
+    return found.view() if isinstance(found, browser_dialogs.OpenDialog) else None
+
+
 @router.get('/api/browser/sessions', dependencies=[Depends(owner_web_principal)])
 async def browser_sessions():
     """Authenticated owner projection; no profile paths or page text authority."""
@@ -169,6 +187,7 @@ async def browser_sessions():
                      'refs': [{'ref': key, 'role': value.role[:64], 'name': value.name[:128]}
                               for key, value in list(session.refs.items())[:100]],
                      'active': session.active_task is not None, 'paused': session.paused,
+                     'dialog': _project_dialog(_open_dialog(session)),
                      'expires_in': int(session.remaining_seconds())})
     return nocache_json({'available': runtime.ready(), 'sessions': rows,
                          'cleanup_uncertain': bool(runtime._uncertain_drivers
@@ -178,6 +197,8 @@ async def browser_sessions():
 @router.get('/api/browser/tasks/{task_id}', dependencies=[Depends(owner_web_principal)])
 async def browser_task_status(task_id: int):
     """Show the owner's browser outcome without exposing page text or raw task data."""
+    from agents.core.browser_runtime import OWN_STEP_DETAILS
+
     runtime = _session_runtime()
     if runtime is None or runtime.queue is None or task_id < 1:
         return nocache_json({'found': False}, status_code=404)
@@ -196,12 +217,17 @@ async def browser_task_status(task_id: int):
             if observations or truncated:
                 result['observations'] = observations
                 result['observations_truncated'] = truncated
+        dialog = _project_dialog(outcome.get('dialog'))
+        if dialog is not None:
+            result['dialog'] = dialog
         reason = outcome.get('reason')
         if type(reason) is str and re.fullmatch('[a-z_]{1,64}', reason):
             result['reason'] = reason
             detail = outcome.get('detail')
-            if reason in browser_attached.DETAILS and type(detail) is str:      # the hub's own words
+            if reason in {**browser_attached.DETAILS, **OWN_STEP_DETAILS} and type(detail) is str:      # the hub's own words
                 result['detail'] = detail[:600]
+            if reason == 'browser_script_failed' and type(outcome.get('error')) is str:       # the page's words
+                result['error'] = outcome['error'][:300]
         recording = _project_recording(outcome.get('recording'))
         if recording is not None:
             result['recording'] = recording

@@ -63,8 +63,10 @@ CAPABILITY = "action:browser.step"
 MAX_ACTION_CHARS = 32
 MAX_ARG_CHARS = 2_000
 MAX_ARGS = 20
-APPROVED_MUTATIONS = frozenset({'click', 'type', 'submit', 'scroll', 'back', 'press'})
-APPROVED_READS = frozenset({'navigate', 'extract', 'snapshot', 'wait', 'console', 'get_images'})
+#: Steps only the hub's own browser has (H306, H538). A browser that a program or the owner attached never gets one.
+OWN_BROWSER_ONLY = frozenset({'dialog', 'read_js', 'execute_js', 'vision'})
+APPROVED_MUTATIONS = frozenset({'click', 'type', 'submit', 'scroll', 'back', 'press', 'dialog', 'execute_js'})
+APPROVED_READS = frozenset({'navigate', 'extract', 'snapshot', 'wait', 'console', 'get_images', 'read_js', 'vision'})
 
 #: On the card of a plan whose turn read text from outside, before anything else it says.
 OUTSIDE_NOTE = (

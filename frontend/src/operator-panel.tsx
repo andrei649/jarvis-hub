@@ -3,6 +3,7 @@ import { say } from './romanian/words';
 
 import { apiGet, apiPost } from './api/client';
 import { appUrl } from './base-path';
+import { isWritten, pageDialog, PageQuestion, WrittenStepField, writtenStep, type PageDialog, type WrittenStep } from './browser-page-questions';
 import { BrowserRecordings, useBrowserRecordings, videoSize } from './browser-recordings';
 import {
   canonicalizeDesktopSteps,
@@ -43,6 +44,7 @@ interface BrowserSessionView {
   refs: { ref: string; role: string; name: string }[];
   active: boolean;
   paused?: boolean;
+  dialog?: PageDialog | null;
   expires_in: number;
 }
 
@@ -51,6 +53,8 @@ interface BrowserTaskOutcome {
   ok?: boolean;
   steps?: number;
   reason?: string;
+  detail?: string;
+  error?: string;
   observations?: BrowserObservation[];
   observations_truncated?: boolean;
   recording?: string;
@@ -61,7 +65,13 @@ type BrowserObservation =
       dropped?: number; truncated?: boolean }
   | { action: 'get_images'; images: { source_url: string; alt: string; width: number;
       height: number; fetchable: boolean; frame_origin: string; ref?: string }[];
-      dropped?: number; truncated?: boolean };
+      dropped?: number; truncated?: boolean }
+  | { action: WrittenStep; text: string; dropped?: number; truncated?: boolean };
+
+const OBSERVED: Record<string, string> = {
+  console: 'Console', get_images: 'Visible images', read_js: 'Script read', execute_js: 'Script result',
+  vision: 'The image model says',
+};
 
 function safeBrowserOrigin(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > 253 || /[\u0000-\u0020\u007f]/.test(value)) return false;
@@ -112,6 +122,9 @@ function safeBrowserObservations(value: unknown): BrowserObservation[] {
           ...(typeof item.ref === 'string' && /^@e[1-9][0-9]{0,5}$/.test(item.ref)
             ? { ref: item.ref } : {}) }));
       return [{ action: 'get_images', images, ...dropped, ...truncated }];
+    }
+    if (typeof raw.action === 'string' && isWritten(raw.action) && typeof raw.text === 'string') {
+      return [{ action: raw.action, text: raw.text.slice(0, 4_000), ...truncated }];
     }
     return [];
   });
@@ -404,7 +417,8 @@ export function OperatorPanel() {
   const [browserSessions, setBrowserSessions] = useState<BrowserSessionView[]>([]);
   const [browserSessionId, setBrowserSessionId] = useState('');
   const [browserSessionNotice, setBrowserSessionNotice] = useState<{ id: string; text: string } | null>(null);
-  const [browserSessionAction, setBrowserSessionAction] = useState<'snapshot' | 'console' | 'get_images' | 'click' | 'scroll' | 'back' | 'press'>('snapshot');
+  const [browserSessionAction, setBrowserSessionAction] = useState<'snapshot' | 'console' | 'get_images' | 'click' | 'scroll' | 'back' | 'press' | WrittenStep>('snapshot');
+  const [browserSessionWords, setBrowserSessionWords] = useState('');
   const [browserSessionRef, setBrowserSessionRef] = useState('');
   const shownSessionRef = useRef('');
   useEffect(() => {
@@ -434,7 +448,7 @@ export function OperatorPanel() {
         && typeof item.origin === 'string' && Number.isSafeInteger(item.generation)
         && Array.isArray(item.refs) && typeof item.active === 'boolean'
         && (item.paused === undefined || typeof item.paused === 'boolean')
-        && typeof item.expires_in === 'number').slice(0, 4);
+        && typeof item.expires_in === 'number').slice(0, 4).map((item) => ({ ...item, dialog: pageDialog(item.dialog) }));
       setBrowserSessions(safe);
       setBrowserSessionId((old) => safe.some((item) => item.id === old) ? old : (safe[0]?.id || ''));
     } catch {
@@ -463,6 +477,8 @@ export function OperatorPanel() {
         ...(typeof value.ok === 'boolean' ? { ok: value.ok } : {}),
         ...(Number.isSafeInteger(value.steps) && Number(value.steps) >= 0 ? { steps: Number(value.steps) } : {}),
         ...(typeof value.reason === 'string' ? { reason: value.reason.slice(0, MAX_REASON) } : {}),
+        ...(typeof value.detail === 'string' ? { detail: value.detail.slice(0, 600) } : {}),
+        ...(typeof value.error === 'string' ? { error: value.error.slice(0, 300) } : {}),
         ...(Array.isArray(value.observations) ? { observations: safeBrowserObservations(value.observations) } : {}),
         ...(typeof value.observations_truncated === 'boolean'
           ? { observations_truncated: value.observations_truncated } : {}),
@@ -696,7 +712,7 @@ export function OperatorPanel() {
         setBrowserRunTaskId(Number(body.task_id));
       } else {
         setBrowserError(isRecord(body) && typeof body.reason === 'string'
-          ? body.reason.slice(0, MAX_REASON) : boundedError(error));
+          ? boundedString(body.detail, 400) || body.reason.slice(0, MAX_REASON) : boundedError(error));
       }
     } finally {
       setBrowserBusy(null);
@@ -717,6 +733,10 @@ export function OperatorPanel() {
     const action = browserSessionAction;
     const live = browserSessions.find((item) => item.id === browserSessionId);
     if (live?.paused) return setBrowserError('Session paused for handoff / Sesiune în pauză pentru predare');
+    if (isWritten(action)) {
+      if (!browserSessionWords.trim()) return setBrowserError(action === 'vision' ? 'Enter a question' : 'Enter a script');
+      return void queueBrowserSession({ mode: 'act', session_id: browserSessionId, steps: [writtenStep(action, browserSessionWords)] });
+    }
     if (!['snapshot', 'console', 'get_images', 'back'].includes(action)
         && (!/^@e[1-9][0-9]{0,5}$/.test(browserSessionRef)
           || !live?.refs.some((item) => isRecord(item) && item.ref === browserSessionRef))) {
@@ -999,6 +1019,8 @@ export function OperatorPanel() {
             Browser task {browserRunTaskId}: {browserTaskOutcome.status}
             {browserTaskOutcome.ok === true ? ` · ${browserTaskOutcome.steps ?? 0} steps completed` : ''}
             {browserTaskOutcome.ok === false ? ` · ${browserTaskOutcome.reason || 'browser_failed'}` : ''}
+            {browserTaskOutcome.detail ? <><br />{browserTaskOutcome.detail}</> : null}
+            {browserTaskOutcome.error ? <><br />The page said: {browserTaskOutcome.error}</> : null}
           </p>}
           {browserTaskOutcome?.recording && <p style={note}>{browserTaskOutcome.recording}</p>}
           <BrowserRecordings recordings={recordings} />
@@ -1007,12 +1029,14 @@ export function OperatorPanel() {
               <strong style={LABEL_STRONG}>Untrusted browser observations</strong>
               {browserTaskOutcome.observations.map((observation, index) =>
                 <div key={`${index}:${observation.action}`}>
-                  <div>{observation.action === 'console' ? 'Console' : 'Visible images'}
+                  <div>{OBSERVED[observation.action]}
                     {observation.dropped ? ` · ${observation.dropped} dropped` : ''}
                     {observation.truncated ? ' · truncated' : ''}</div>
                   {observation.action === 'console' ?
                     <ol style={mono}>{observation.records.map((record, row) =>
                       <li key={row}>{record.level} · {record.source_origin || 'unknown origin'} · {record.text}</li>)}</ol>
+                    : observation.action !== 'get_images' ?
+                      <pre style={{ ...mono, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0 }}>{observation.text}</pre>
                     : <ol style={mono}>{observation.images.map((item, row) =>
                       <li key={row}>{item.alt} · {item.frame_origin} · {item.width}×{item.height}
                         {item.ref ? ` · ${item.ref}` : ''}
@@ -1034,13 +1058,18 @@ export function OperatorPanel() {
                   ? 'Paused for handoff / Pauză pentru predare'
                   : 'Active session; actions require approval / Sesiune activă; acțiunile necesită aprobare'}
             </p>
+            {selectedBrowserSession?.dialog && <PageQuestion dialog={selectedBrowserSession.dialog}
+              disabled={browserBusy !== null || selectedBrowserSession.paused === true}
+              onAnswer={(step) => { void queueBrowserSession({ mode: 'act', session_id: browserSessionId, steps: [step] }); }} />}
             <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }} htmlFor="operator-browser-session-action">Session action</label>
             <select id="operator-browser-session-action" value={browserSessionAction}
               onChange={(event) => setBrowserSessionAction(event.target.value as typeof browserSessionAction)}>
-              {(['snapshot', 'console', 'get_images', 'click', 'scroll', 'back', 'press'] as const).map((action) =>
+              {(['snapshot', 'console', 'get_images', 'click', 'scroll', 'back', 'press', 'read_js', 'execute_js', 'vision'] as const).map((action) =>
                 <option key={action} value={action}>{say(action)}</option>)}
             </select>
-            {!['snapshot', 'console', 'get_images', 'back'].includes(browserSessionAction) && <>
+            {isWritten(browserSessionAction) && <WrittenStepField action={browserSessionAction}
+              value={browserSessionWords} onChange={setBrowserSessionWords} />}
+            {!isWritten(browserSessionAction) && !['snapshot', 'console', 'get_images', 'back'].includes(browserSessionAction) && <>
               <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }} htmlFor="operator-browser-session-ref">Observed element</label>
               <select id="operator-browser-session-ref" value={browserSessionRef}
                 onChange={(event) => setBrowserSessionRef(event.target.value)}>

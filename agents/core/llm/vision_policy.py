@@ -479,6 +479,17 @@ def interactive_local_identity(config):
 
 
 @contextmanager
+def approved_local_request_scope(config, backend, *, resolve_config, frozen, notice_purpose):
+    """A picture that an approved card named with its model. There is no web request to ask for more, so
+    only a model on this computer is ever reached."""
+    if interactive_local_identity(config).binding != frozen.binding:
+        raise VisionDestinationChanged('vision configuration changed')
+    with _native_request_scope(config, backend, resolve_config=resolve_config, frozen=frozen,
+                               notice_purpose=notice_purpose) as check:
+        yield check
+
+
+@contextmanager
 def interactive_local_request_scope(config, backend, *, resolve_config, principal, frozen=None):
     """Strict-local HTTP vision shares wire checks without adding a remote grant."""
     identity = interactive_local_identity(config)

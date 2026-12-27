@@ -50,11 +50,16 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 from urllib.parse import unquote, urlparse
 
-from agents.core.browser_kernel import APPROVED_MUTATIONS, APPROVED_READS, normalize_step
+from agents.core.browser_kernel import (
+    APPROVED_MUTATIONS,
+    APPROVED_READS,
+    OWN_BROWSER_ONLY,
+    normalize_step,
+)
 from agents.core.env_config import env_flag
 from agents.core.security.ssrf import BLOCKED_HOSTS, is_private_ip
 
-ALLOWED_ACTIONS = APPROVED_MUTATIONS | APPROVED_READS
+ALLOWED_ACTIONS = (APPROVED_MUTATIONS | APPROVED_READS) - OWN_BROWSER_ONLY
 MAX_ARTIFACT_BYTES = 5 * 1024 * 1024  # 5 MiB hard ceiling
 MAX_ARTIFACTS = 64
 MAX_SESSIONS = 64

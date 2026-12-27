@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 logger = logging.getLogger("jarvis.browser")
 
 # Step taxonomy. Read-only steps are auto on allowlisted pages; risky steps gate.
-READ_ONLY = frozenset({"navigate", "extract", "snapshot", "screenshot", "wait"})
+READ_ONLY = frozenset({"navigate", "extract", "snapshot", "screenshot", "wait", "read_js", "vision"})
 
 # Two facts that used to share one sentence, and should not: NOT CONFIGURED means
 # the owner never enabled the IP-pinned transport (a config fix), while
@@ -37,7 +37,7 @@ READ_ONLY = frozenset({"navigate", "extract", "snapshot", "screenshot", "wait"})
 # report). Naming them apart is the difference between the two answers.
 TRANSPORT_NOT_CONFIGURED = "browser transport not configured"
 RISKY = frozenset({"click", "type", "submit", "scroll", "back", "press",
-                   "download", "execute_js", "upload"})
+                   "download", "execute_js", "upload", "dialog"})
 
 
 def classify_step(action: str) -> str:

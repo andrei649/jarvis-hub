@@ -283,6 +283,65 @@ describe('OperatorPanel browser policy dry run', () => {
     } }, { accept: expect.any(Function) });
   });
 
+  it('shows what the open page asks and queues the answer with its exact words for approval', async () => {
+    const sid = 'd'.repeat(32);
+    const asks = (dialog: unknown) => get.mockImplementation(async (path) => path === '/api/browser/sessions'
+      ? { available: true, sessions: [{ id: sid, origin: 'https://example.com', generation: 1, refs: [],
+        active: false, expires_in: 60, dialog }] } : { available: true });
+    const queued = () => post.mockRejectedValueOnce(Object.assign(new Error('422'), {
+      body: { reason: 'approval_required', task_id: 96 },
+    }));
+    asks({ kind: 'prompt', message: '<b>Name</b> of the folder?', offered_text: 'New', message_truncated: false });
+    const view = render(<OperatorPanel />);
+    await waitFor(() => expect(screen.getByLabelText('open page dialog').textContent).toContain('<b>Name</b> of the folder?'));
+    fireEvent.change(screen.getByLabelText(/Your answer/), { target: { value: 'Bills' } });
+    queued();
+    fireEvent.click(screen.getByRole('button', { name: 'Ask to answer OK' }));
+    await waitFor(() => expect(screen.getByText(/Browser task 96 queued/)).toBeTruthy());
+    expect(post).toHaveBeenLastCalledWith('/api/toolrpc/call', { tool: 'browser_run', args: {
+      mode: 'act', session_id: sid, steps: [{ action: 'dialog', kind: 'prompt', message: '<b>Name</b> of the folder?',
+        answer: 'accept', text: 'Bills' }],
+    } }, { accept: expect.any(Function) });
+    view.unmount();
+
+    asks({ kind: 'confirm', message: 'x'.repeat(1_000), offered_text: '', message_truncated: true });
+    render(<OperatorPanel />);
+    await waitFor(() => expect(screen.getByLabelText('open page dialog')).toBeTruthy());
+    expect((screen.getByRole('button', { name: 'Ask to answer OK' }) as HTMLButtonElement).disabled).toBe(true);
+    queued();
+    fireEvent.click(screen.getByRole('button', { name: 'Ask to answer Cancel' }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    expect(post).toHaveBeenLastCalledWith('/api/toolrpc/call', { tool: 'browser_run', args: {
+      mode: 'act', session_id: sid, steps: [{ action: 'dialog', kind: 'confirm', message: 'x'.repeat(1_000), answer: 'dismiss' }],
+    } }, { accept: expect.any(Function) });
+  });
+
+  it.each([
+    ['read_js', 'Expression to read', 'script'], ['execute_js', 'Script to run', 'script'],
+    ['vision', 'Question about the visible page', 'question'],
+  ])('queues %s with the words the owner wrote and shows what came of it', async (action, label, key) => {
+    const sid = 'e'.repeat(32);
+    get.mockImplementation(async (path) => path === '/api/browser/sessions'
+      ? { available: true, sessions: [{ id: sid, origin: 'https://example.com', generation: 1, refs: [], active: false, expires_in: 60 }] }
+      : path === '/api/browser/tasks/97' ? { found: true, status: 'done', ok: false, steps: 1, reason: 'browser_script_failed',
+        detail: 'The script ended with an error.', error: 'Error: <i>no</i>',
+        observations: [{ action, text: '<script>alert(1)</script>', truncated: true }] }
+      : { available: true });
+    post.mockRejectedValueOnce(Object.assign(new Error('422'), { body: { reason: 'approval_required', task_id: 97 } }));
+    render(<OperatorPanel />);
+    await waitFor(() => expect(screen.getByLabelText('Live fresh-profile session')).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('Session action'), { target: { value: action } });
+    fireEvent.click(screen.getByRole('button', { name: 'Queue session action' }));
+    expect(screen.getByRole('alert').textContent).toMatch(/Enter a (script|question)/);
+    fireEvent.change(screen.getByLabelText(label), { target: { value: 'document.title' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Queue session action' }));
+    await waitFor(() => expect(screen.getByLabelText('browser observations').textContent).toContain('<script>alert(1)</script>'));
+    expect(post).toHaveBeenCalledWith('/api/toolrpc/call', { tool: 'browser_run', args: {
+      mode: 'act', session_id: sid, steps: [{ action, [key]: 'document.title' }],
+    } }, { accept: expect.any(Function) });
+    expect(screen.getByLabelText('browser task outcome').textContent).toContain('The page said: Error: <i>no</i>');
+  });
+
   it('renders only typed owner observations as escaped page text', async () => {
     get.mockImplementation(async (path) => path === '/api/browser/tasks/95'
       ? { found: true, status: 'done', ok: true, steps: 1,
