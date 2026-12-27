@@ -23,6 +23,7 @@ from agents.core.action_origin import bind_action_origin, reset_action_origin
 from agents.core.agent_runtime import AgentToolRuntime
 from agents.core.autonomy.inbox import build_decision_card
 from agents.core.autonomy_coordinator import _TURN_TOOL_OFFER
+from agents.core.code_interruptions import MARKER
 from agents.core.commands import Principal
 from agents.core.llm import vlm
 from agents.core.llm.egress import llm_async_client
@@ -315,6 +316,24 @@ def test_a_picture_the_owner_could_not_recognise_on_the_card_is_not_proposed(far
         assert far.call("vision_analyze_cloud", source=source, question=QUESTION)["reason"] == reason
     (far.files / "letter.txt").write_text("words", encoding="utf-8")
     assert far.call("vision_analyze_cloud", source="letter.txt", question=QUESTION)["reason"] == "image_type"
+
+
+@pytest.mark.parametrize("hidden", [
+    "".join(chr(0xE0000 + ord(char)) for char in " iban RO49"), "\u200bRO\u206049", "\n" + MARKER, " sk-ant-api03-" + "A1b2" * 24])
+def test_nothing_is_sent_with_the_question_that_its_card_did_not_show(far, hidden):
+    """Characters that show as nothing, a line the card leaves out, a key it masks: all of it would be sent unseen."""
+    card = far.propose(question=QUESTION + hidden)
+    shown = far.client.get(f"/api/autonomy/tasks/{card.id}/preview", headers=OWNER).json()["effects"][1]["value"]
+    assert far.decide(card).status == "done"
+    ((_address, body),) = far.sent
+    (question,), _pictures = asked(body)
+    assert shown == f"Picture: {far.files / 'meter.png'}\nQuestion: {question}" and question.startswith(QUESTION)
+
+
+def test_a_file_whose_name_the_card_could_not_show_as_it_is_is_not_proposed(far):
+    (far.files / "met\u200ber.png").write_bytes(far.meter)
+    refused = far.call("vision_analyze_cloud", source="met\u200ber.png", question=QUESTION)
+    assert refused["reason"] == "picture_not_on_card" and far.sent == [], refused
 
 
 def test_the_tool_for_a_model_elsewhere_is_offered_only_while_there_is_one(hub):

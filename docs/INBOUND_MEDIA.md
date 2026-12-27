@@ -139,13 +139,15 @@ Who looks at it:
   [vision role](FLAGS.md)). The agent gets its words, marked as content and not as yours;
 - an image model that is not on this computer gets a picture only through `vision_analyze_cloud`. Each picture
   is a card in the approvals that names the model, its address, the picture and the question. The approval
-  is for that file as it was and for that model: when either changes, nothing is sent. This tool is offered only
-  while such a model is set up, and never with `NERVA_STRICT_LOCAL`, in safe mode, with cloud models switched
-  off, or to a strictly local agent.
+  is for that file as it was and for that model: when either changes, nothing is sent. A key or an invisible
+  character in the question is taken out before the card is made, so what you read is what is asked. This tool
+  is offered only while such a model is set up, and never with `NERVA_STRICT_LOCAL`, in safe mode, with cloud
+  models switched off, or to a strictly local agent.
 
 After an agent has read text or a picture from outside, it opens no new web address in the same turn. The
-address of a picture it has just looked at stays open for ten minutes, so it can ask about a region. A video
-is a separate tool, `video_analyze` ([setup](FLAGS.md)).
+address of a picture it has just looked at stays open for ten minutes, so it can ask about a region. It then
+sees the picture as it was when it was read, also when the address shows another one by now. A video is a
+separate tool, `video_analyze` ([setup](FLAGS.md)).
 
 ## Files Nerva sends
 

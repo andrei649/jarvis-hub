@@ -184,3 +184,23 @@ async def test_after_text_from_outside_only_an_address_already_seen_is_looked_at
         reset_action_origin(bound)
     assert refused["reason"] == "tainted_turn" and read == ["/scan.png"]
     assert len(desk.model.requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_picture_that_changed_at_its_address_is_seen_as_it_is_now_and_a_region_is_cut_from_what_was_seen(
+        desk, monkeypatch, large):
+    pages = {"/live.png": httpx.Response(200, content=saved(Image.new("L", (300, 200))))}
+    read, address = outside_world(monkeypatch, pages), "https://pictures.example/live.png"
+    assert (await desk.look(address))["original_width"] == 300
+    pages["/live.png"] = httpx.Response(200, content=large)
+    assert (await desk.look(address, region={"x": 0, "y": 0, "width": 20, "height": 20}))["original_width"] == 300
+    assert (await desk.look(address))["original_width"] == WIDTH
+    assert (await desk.look(address, region=CORNER))["sent_width"] == 200
+    assert read == ["/live.png"] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["http://[bad", "https://[::1", "//[x"])
+async def test_an_address_that_is_none_is_refused_with_a_reason(desk, source):
+    refused = await desk.look(source)
+    assert refused["reason"] == "bad_args" and refused["detail"], refused

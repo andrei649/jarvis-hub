@@ -20,8 +20,8 @@ Rules that hold for every picture:
 * A file needs ``file_read`` and an address needs ``web_extract`` in the same turn, so this tool opens
   nothing the caller could not open before (:meth:`VisionTools._may`).
 * An address is refused in a turn that has already read untrusted text, as in ``web_extract``: a page
-  could spell the owner's data into it. The same address again is answered from the copy kept in
-  memory, so a second look at a region works.
+  could spell the owner's data into it. The same address again is answered there from the copy kept
+  in memory, and so is every region, so a second look at a region works.
 * What a picture shows, and what a model says about it, is untrusted: the tool loop fences it as data
   and the turn counts as tainted from there on.
 """
@@ -206,7 +206,10 @@ class VisionTools:
         if not source or not question or len(question) > MAX_QUESTION_CHARS:
             raise ToolRPCValidationError(
                 "bad_args", detail=f"source and question are both needed; a question has at most {MAX_QUESTION_CHARS} characters")
-        kind = _kind(source)
+        try:
+            kind = _kind(source)
+        except ValueError:
+            raise ToolRPCValidationError("bad_args", detail="source is not a whole web address") from None
         if kind == "address":
             from .web_tools import _clean_url
 
@@ -271,7 +274,9 @@ class VisionTools:
             return image_source.from_data_uri("data:" + source[5:], _IN)
         return self._artifact(source) if kind == "artifact" else self._file(source)
 
-    async def _address(self, address: str, *, approved: bool) -> bytes:
+    async def _address(self, address: str, *, approved: bool, part: bool) -> bytes:
+        """The picture at *address*: read now, or, for a *part* of it and in a turn that may open no new
+        address, the copy that was looked at before."""
         from .security.website_policy import website_refusal
         from .web_tools import _turn_is_tainted
 
@@ -281,22 +286,23 @@ class VisionTools:
         now = self.clock()
         for known in [known for known, (until, _data) in self._kept.items() if until <= now]:
             del self._kept[known]
-        kept = self._kept.get(address)
-        if kept is None and not approved and _turn_is_tainted():
+        kept, tainted = self._kept.get(address), not approved and _turn_is_tainted()
+        if kept is None and tainted:
             raise _Refused("tainted_turn", "this turn has read text from outside, so it opens no new web address. Ask "
                                            "the user to attach the picture, or to send its address in a new message")
         if website_refusal(address):
             raise _Refused("site_blocked", "the owner does not let Nerva read this site")
-        if kept is None:
+        if kept is None or not (part or tainted):
             kept = (now + KEPT_SECONDS, await image_source.fetched(address, _IN, self.client_factory))
             self._kept[address] = kept
+            self._kept.move_to_end(address)
             while len(self._kept) > KEPT_PICTURES:
                 self._kept.popitem(last=False)
         return kept[1]
 
-    async def _original(self, source: str, *, approved: bool = False) -> bytes:
+    async def _original(self, source: str, region: Region | None, *, approved: bool = False) -> bytes:
         if _kind(source) == "address":
-            return await self._address(source, approved=approved)
+            return await self._address(source, approved=approved, part=region is not None)
         return await asyncio.to_thread(self._local_bytes, source)
 
     def _no_secret(self, *texts: str) -> None:
@@ -395,7 +401,7 @@ class VisionTools:
                     "This conversation cannot send it a picture"))
         if _kind(source) == "address":
             self._no_secret(source)
-        original = await self._original(source)
+        original = await self._original(source, region)
         picture = await image_source.admit(original, _FOR_CALLER if native else _FOR_VISION_MODEL, region)
         seen = {"ok": True, "source": "data:" if _kind(source) == "data" else source, "question": question,
                 **_sizes(picture, region)}
@@ -437,6 +443,8 @@ class VisionTools:
         return self._offered[1]
 
     def cloud_preflight(self, args: dict) -> dict:
+        from .channels.outbound_safety import sanitize_text
+
         out = self.preflight(args)
         kind = _kind(out["source"])
         try:
@@ -445,6 +453,10 @@ class VisionTools:
                 raise _Refused("picture_not_on_card", "the owner could not see on the card what is sent: save the picture "
                                                       "as a file and name its path")
             self._no_secret(out["source"], out["question"])
+            # What is asked is what the card shows (`dry_run.outgoing_message`): no unseen character, no masked key.
+            out["question"] = sanitize_text(out["question"]).strip()
+            if not out["question"]:
+                raise _Refused("bad_args", "the question holds nothing that can be read")
             if kind == "file":
                 if not self._may("file_read"):
                     raise _Refused("files_not_allowed", "files of this computer are not open to this conversation "
@@ -460,6 +472,10 @@ class VisionTools:
                                                         "(it may not use web_extract)")
             if any(ord(char) < 32 or ord(char) == 127 for char in out["source"]):
                 raise _Refused("bad_args", "the name of the picture holds a control character")
+            shown = f"Picture: {out['source']}\nQuestion: {out['question']}"
+            if sanitize_text(shown) != shown:
+                raise _Refused("picture_not_on_card", "the card could not show the name or address of the picture as it "
+                                                      "is: save the picture under a plain name and give that")
             if kind != "address" and image_source.sniff(self._local_bytes(out["source"])) in ("", "SVG"):
                 raise _Refused("image_type", f"this is not an image Nerva can read ({image_source.READABLE})")
         except _Refused as refused:
@@ -504,7 +520,7 @@ class VisionTools:
         config, identity = self._cloud_model(current_tool_actor())
         source, region = args["source"], _region(args)
         self._no_secret(source, args["question"])
-        original = await self._original(source, approved=True)
+        original = await self._original(source, region, approved=True)
         fixed = None if _kind(source) == "address" else original
         if self._class(args, config, identity, fixed) != task.payload.get("class"):
             raise _Refused("picture_changed", "the picture or the image model is no longer the one that was approved, so "
