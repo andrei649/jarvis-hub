@@ -78,6 +78,7 @@
   "action:roompeer.invite": "wired",
   "action:scan": "wired",
   "action:search": "wired",
+  "action:session.board_wake": "wired",
   "action:session.loop_tick": "wired",
   "action:session.purge": "wired",
   "action:settings.retention": "wired",
