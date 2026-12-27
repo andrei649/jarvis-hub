@@ -22,6 +22,7 @@ repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
 
+from agents.core import owner_clock
 from agents.core import day_report as dr  # noqa: E402
 from agents.core.kernel import Decision, Verdict  # noqa: E402
 from agents.core.routers import _component, report  # noqa: E402
@@ -29,7 +30,7 @@ from agents.core.routers._deps import user_guard  # noqa: E402
 from agents.core.security.anchor import IntentLog  # noqa: E402
 
 SECRET = "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef"
-NOW = datetime.now().astimezone()
+NOW = owner_clock.at()      # the report counts the owner's day, not the computer's
 
 
 def _task(i, status="done", title="cleaned the downloads folder"):

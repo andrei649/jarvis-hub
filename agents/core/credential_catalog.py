@@ -200,6 +200,10 @@ _REST: tuple[Credential, ...] = (
     Credential("hub.hermes-bridge-token", "hub", "Hermes bridge token", ("JARVIS_HERMES_BRIDGE_TOKEN",),
                ("the managed Hermes service",),
                unset="the hub makes a new one for each run of that service and hands it over; do not set it yourself"),
+    Credential("hub.mcp-signing-key", "hub", "Signing key for MCP tokens", ("mcp.oauth_secret",),
+               ("the tokens of programs that ask this hub over MCP",),
+               unset="the hub makes one and keeps it",
+               caution="Tokens already handed out stop working when the key changes"),
 )
 
 
