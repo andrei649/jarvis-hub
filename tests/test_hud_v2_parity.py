@@ -558,6 +558,8 @@ _CLIENT_GLOBS = (
 # inheriting a bare list. The audit's own count came down from 86 to 68 precisely because
 # entries like these had been miscounted as missing UI.
 MACHINE_FACING: dict[str, str] = {
+    "/api/help/index.json": "H653: the machine-readable list of documentation pages, for programs",
+    "/api/help/llms.txt": "H653: the documentation as plain text, for programs and models",
     "/api/workshop/boards/{board_id}/tasks/{task_id}": (
         "Programmatic board-task clients poll one task by ID. The Workshop uses the batch board feed."),
     "/api/kg/map": "H206: the knowledge graph alone, for scripts; the memory map reads it inside /api/learning/graph (H445)",
