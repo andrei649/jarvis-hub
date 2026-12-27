@@ -457,6 +457,18 @@ def unattended_media_request_scope(config, backend, *, resolve_config, frozen=No
         yield check
 
 
+@contextmanager
+def tool_request_scope(config, backend, *, resolve_config, frozen, approved_remote=False):
+    """One picture and one question of an agent's tool (H311). A model on this computer may answer
+    at once; another one only under *approved_remote*, the owner's word for this very model."""
+    identity = describe(config) if approved_remote is True else interactive_local_identity(config)
+    if identity.binding != frozen.binding:
+        raise VisionDestinationChanged('vision configuration changed')
+    with _native_request_scope(config, backend, resolve_config=resolve_config, frozen=frozen,
+                               notice_purpose='vision_tool') as check:
+        yield check
+
+
 def public_origin(base_url):
     """Display only the configured scheme/host/port, never wire secrets or paths."""
     url = httpx.URL(base_url)

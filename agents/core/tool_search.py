@@ -727,7 +727,7 @@ CARD_TOOLS = frozenset({"kanban_show", "kanban_complete", "kanban_block", "kanba
 #: after them, the costliest first, so a new tool is covered without a line here.
 GIVES_WAY = (
     ("kanban_",), ("a2a_",), ("image_generate", "video_generate", "video_analyze", "canvas_point", "speak",
-                                  "text_to_speech"),
+                                  "text_to_speech", "vision_analyze_cloud"),
     ("propose_job", "skill_propose"), ("desktop_", "operator_plan", "browser_run"))
 
 

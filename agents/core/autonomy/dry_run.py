@@ -61,7 +61,8 @@ def _is_irreversible(kind: str, title: str) -> bool:
 
 def outgoing_message(task: Union[dict, object]) -> tuple[str, str] | None:
     """``(where it goes, the words the chat will get)`` for a task that sends a written
-    message (H062) or posts a drafted pull request review (H648), else None.
+    message (H062), posts a drafted pull request review (H648) or sends a picture and a
+    question to an image model outside this computer (H311), else None.
 
     For the cards an owner decides on. It is not part of :func:`preview_task`, whose summary
     also goes to shared channels and is spoken aloud. The words are shown as the transport
@@ -91,6 +92,15 @@ def outgoing_message(task: Union[dict, object]) -> tuple[str, str] | None:
         if not isinstance(fields, dict):
             return None
         to, text = where(fields), fields.get("body")
+    elif t.get("kind") == "toolrpc.vision_analyze_cloud":
+        args = payload.get("args")
+        if not isinstance(args, dict):
+            return None
+        region = args.get("region")
+        part = ("\nPart: " + ", ".join(f"{key} {region.get(key)}" for key in ("x", "y", "width", "height"))
+                + " px" if isinstance(region, dict) else "")
+        to = f"{payload.get('model')} ({payload.get('address')})"
+        text = f"Picture: {args.get('source')}{part}\nQuestion: {args.get('question')}"
     else:
         return None
     return (sanitize_text(to), sanitize_text(text)) if isinstance(text, str) and text else None

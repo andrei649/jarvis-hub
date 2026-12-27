@@ -43,6 +43,10 @@ _ABOUT: dict[str, _About] = {
     "video": _About("Video", "Describe a workspace video or a public video address with the configured model.",
                     integrations="video",
                     env=("JARVIS_VIDEO_ANALYSIS", "JARVIS_VIDEO_PROVIDER", "JARVIS_VIDEO_AUTO_PROXY")),
+    "vision": _About("Vision", "Look at a picture and answer a question about it. A picture in a file also needs the "
+                     "Files group, and one at a web address the Web group. A picture leaves this computer for an "
+                     "image model only with your approval.",
+                     env=("JARVIS_VLM_BACKEND", "JARVIS_VLM_MODEL", "JARVIS_VLM_URL")),
     "web": _About("Web", "Search the web and read pages.", integrations="search",
                   settings=("llm.tool_loop_web_search_cap",),
                   env=("JARVIS_WEB_BACKEND", "JARVIS_WEB_PROVIDER_TIER", "JARVIS_WEB_BLOCKED_DOMAINS")),

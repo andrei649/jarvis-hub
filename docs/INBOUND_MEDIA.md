@@ -116,6 +116,37 @@ where you can send it again or delete it. It goes with the chat, and after 30 da
 the folder and the limits of the files Nerva sends, described below. A file you want to discuss passage by
 passage goes through **Files** instead, which keeps nothing.
 
+## Pictures the agent looks at by itself
+
+An agent can look at a picture during a turn, with the tool `vision_analyze`: it names the picture and asks a
+question about it. The picture is one of these:
+
+- a file inside `JARVIS_FILE_ROOTS`, where the agent may also use `file_read`;
+- an http(s) address, where it may also use `web_extract`. The hub downloads it and refuses private addresses;
+- a `data:` address;
+- `artifact:` and the id of an image this hub made.
+
+To read small text the agent looks at the whole picture first and then asks about a **region**: `x`, `y`,
+`width` and `height` in pixels of the original, the way up the picture is shown. The region is cut out before
+anything is made smaller. Every answer says how large the original is and how large the copy was that the
+model got.
+
+Who looks at it:
+
+- the model of the chat, when it sees images in the results of its tools. Today that is Claude through its own
+  API. No other model is asked;
+- otherwise the image model of this computer (`NERVA_VLM_BACKEND` and `NERVA_VLM_MODEL`, or the
+  [vision role](FLAGS.md)). The agent gets its words, marked as content and not as yours;
+- an image model that is not on this computer gets a picture only through `vision_analyze_cloud`. Each picture
+  is a card in the approvals that names the model, its address, the picture and the question. The approval
+  is for that file as it was and for that model: when either changes, nothing is sent. This tool is offered only
+  while such a model is set up, and never with `NERVA_STRICT_LOCAL`, in safe mode, with cloud models switched
+  off, or to a strictly local agent.
+
+After an agent has read text or a picture from outside, it opens no new web address in the same turn. The
+address of a picture it has just looked at stays open for ten minutes, so it can ask about a region. A video
+is a separate tool, `video_analyze` ([setup](FLAGS.md)).
+
 ## Files Nerva sends
 
 In your own private chat a reply can carry up to four files. Nerva is told how in that turn, and

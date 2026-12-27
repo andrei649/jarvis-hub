@@ -220,6 +220,7 @@ def _canonical_mediation_classification(kind: str) -> bool | None:
             "toolrpc.text_to_speech": "plugin.egress",      # H524: the text goes to a speech service
             "toolrpc.skill_run": "tool.rpc",
             "toolrpc.outside_agent": "tool.rpc",
+            "toolrpc.vision_analyze_cloud": "tool.rpc",
             "toolrpc.channel_send": "channel_send",
             "toolrpc.a2a_call": "a2a.outbound",
             "toolrpc.a2a_orchestrate": "a2a.outbound",

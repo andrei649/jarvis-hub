@@ -32,6 +32,7 @@ const SENTENCES = {
   'toolrpc.skill_run': ['Runs a skill’s script in a closed container.', 'Rulează scriptul unei abilități într-un container închis.'],
   'toolrpc.outside_agent': ['Starts another agent’s program on a copy of your project.', 'Pornește programul altui agent pe o copie a proiectului tău.'],
   'toolrpc.text_to_speech': ['Makes a sound clip; the text goes to a speech service.', 'Face un clip audio; textul ajunge la un serviciu de voce.'],
+  'toolrpc.vision_analyze_cloud': ['Sends one picture and a question to an image model outside this computer.', 'Trimite o imagine și o întrebare unui model de imagini din afara acestui calculator.'],
   'toolrpc.speak': ['Speaks aloud in a room.', 'Vorbește cu voce tare într-o cameră.'],
   'toolrpc.a2a_call': ['Sends your message to another agent.', 'Trimite mesajul tău unui alt agent.'],
   'toolrpc.a2a_orchestrate': ['Sends your message to several other agents.', 'Trimite mesajul tău mai multor agenți.'],

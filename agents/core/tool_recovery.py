@@ -14,7 +14,8 @@ _log = logging.getLogger(__name__)
 # Dynamic tool names can contain private server or project labels.
 _LABELS = frozenset({"file_read", "file_list", "file_search", "file_write", "file_patch",
                      "file_delete", "memory", "echo", "time", "terminal_run", "browser_run", "speak",
-                     "image_generate", "video_generate", "video_analyze"})
+                     "image_generate", "video_generate", "video_analyze",
+                     "vision_analyze", "vision_analyze_cloud"})
 _reads = WeakValueDictionary()
 
 

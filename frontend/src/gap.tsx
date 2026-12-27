@@ -4703,6 +4703,20 @@ function MessageToSend({ task }) {
   );
 }
 
+/** H311: the picture and the question a card would send to an image model outside this computer. */
+function PictureToSend({ task }) {
+  const args = task.kind === 'toolrpc.vision_analyze_cloud' ? task.payload?.args : null;
+  if (!args || typeof args !== 'object') return null;
+  const lines = [['to', `${task.payload.model} (${task.payload.address})`], ['picture', args.source],
+    ...(args.region ? [['part', ['x', 'y', 'width', 'height'].map((key) => `${key} ${args.region[key]}`).join(', ') + ' px']] : []),
+    ['question', args.question]];
+  return (
+    <div role="region" aria-label="Picture to send" style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', maxHeight: 320, overflow: 'auto', overflowWrap: 'anywhere' }}>
+      {lines.map(([name, value]) => <div key={name} style={{ whiteSpace: 'pre-wrap' }}><span style={{ color: 'var(--ink-2)' }}>{name} · </span>{String(value)}</div>)}
+    </div>
+  );
+}
+
 /** The whole of what a media card plays or stops, and on which device, before the decision. */
 function MediaToPlay({ task }) {
   const lines = ['media.present', 'media.restore'].includes(task.kind) ? task.payload?.preview : null;
@@ -5078,6 +5092,7 @@ export function DecisionInboxPanel() {
           {t.kind === VOICE_COMMAND_KIND && <VoiceCommandCard task={t} />}
           {t.kind === 'memory.forget' && <MemoryApprovalScope task={t} />}
           <MessageToSend task={t} />
+          <PictureToSend task={t} />
           <MediaToPlay task={t} />
           {t.kind === ERASE_CHATS_KIND && <ErasedChats task={t} />}
           <PrivacyNote task={t} />
@@ -5106,7 +5121,7 @@ export function DecisionInboxPanel() {
                     <div style={{ display: 'flex', gap: 5, marginTop: 3, flexWrap: 'wrap', alignItems: 'center' }}>
                       {preview.data.irreversible && <Tag c="var(--red)">{say('irreversible', 'nu se poate anula')}</Tag>}
                       <Tag c={preview.data.would_execute ? 'var(--green)' : 'var(--ink-2)'}>{preview.data.would_execute ? say('would execute', 'ar rula') : say('would queue', 'ar intra în coadă')}</Tag>
-                      {['toolrpc.terminal_run', 'toolrpc.file_patch', 'toolrpc.channel_send', 'toolrpc.text_to_speech', 'toolrpc.skill_run', 'toolrpc.outside_agent', 'toolrpc.browser_run', 'channel.reply', 'writeback.github.review_pull', 'media.present', 'media.restore', 'skills.publish', 'skills.publish_target'].includes(t.kind)
+                      {['toolrpc.terminal_run', 'toolrpc.file_patch', 'toolrpc.channel_send', 'toolrpc.text_to_speech', 'toolrpc.skill_run', 'toolrpc.outside_agent', 'toolrpc.vision_analyze_cloud', 'toolrpc.browser_run', 'channel.reply', 'writeback.github.review_pull', 'media.present', 'media.restore', 'skills.publish', 'skills.publish_target'].includes(t.kind)
                         ? (preview.data.effects || []).map((ef, k) => (
                           <div key={k} style={{ width: '100%', overflowWrap: 'anywhere' }}>
                             {ef.field} <code style={{ whiteSpace: 'pre-wrap' }}>{String(ef.value)}</code>

@@ -37,7 +37,7 @@ _KINDS = {
     "file_delete": "delete",
     "terminal_run": "execute", "process": "execute", "execute_code": "execute", "browser_run": "execute",
     "desktop_run": "execute", "skill_run": "execute", "outside_agent": "execute",
-    "web_extract": "fetch",
+    "web_extract": "fetch", "vision_analyze": "read", "vision_analyze_cloud": "fetch",
     "todo": "think", "clarify": "think",
 }
 _STATUSES = {"requested": "pending", "running": "in_progress", "ok": "completed",

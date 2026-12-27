@@ -1210,6 +1210,10 @@ the picture: the vision role writes a description, and the agent answers from th
 ([details](INBOUND_MEDIA.md#pictures-and-files-you-give-nerva-in-the-app)). A strictly local agent refuses a
 remote vision model in all three.
 
+The `vision_analyze` tool uses the same role when an agent looks at a picture by itself and its own model does
+not see images in tool results. Only a model on this computer answers there; one elsewhere needs an approval
+for each picture, through `vision_analyze_cloud` ([details](INBOUND_MEDIA.md#pictures-the-agent-looks-at-by-itself)).
+
 **Video understanding** requires `JARVIS_VIDEO_ANALYSIS=1` and a valid resolved video
 route. When both video provider and base URL are unset, a configured vision route
 supplies its actual native endpoint; a nonblank, non-`auto` video model overrides its

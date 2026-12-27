@@ -240,6 +240,18 @@ def _video_analyze_note(orch: Any, agent_id: str) -> str | None:
     return None
 
 
+def _vision_note(_orch: Any, _agent_id: str) -> str | None:
+    from agents.core.llm.vlm import VLMNotConfigured, resolve_vlm_config
+
+    try:
+        local = resolve_vlm_config().is_local
+    except VLMNotConfigured as exc:
+        return ("answers only a chat model that sees images in tool results: no image model is set up "
+                f"({_code(exc.reason)}; JARVIS_VLM_BACKEND and JARVIS_VLM_MODEL)")
+    return None if local else ("answers only a chat model that sees images in tool results: the image model is not on "
+                               "this machine, so vision_analyze_cloud asks you for each picture")
+
+
 def _speak_note(orch: Any, _agent_id: str) -> str | None:
     from agents.core.routers.media_director import get_director
     from agents.core.voice import speak_tool as speak
@@ -267,6 +279,7 @@ _CHECKS: dict[str, Callable[[Any, str], str | None]] = {
     "image_generate": _image_note,
     "video_generate": _video_generate_note,
     "video_analyze": _video_analyze_note,
+    "vision_analyze": _vision_note,
     "speak": _speak_note,
 }
 

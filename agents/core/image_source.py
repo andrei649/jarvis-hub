@@ -47,6 +47,9 @@ _CAMERA_NOTES = ("exif", "xmp", "photoshop", "iptc")
 SMALLER_SIDE = 1568
 _SMALLEST_SIDE = 256
 
+#: The shortest side of a region somebody may ask to see on its own.
+MIN_REGION_SIDE = 8
+
 MAX_FETCH_HOPS = 5
 FETCH_SECONDS = 35
 
@@ -62,13 +65,25 @@ class ImageRefused(ValueError):
 
 @dataclass(frozen=True)
 class Limits:
-    """What one path takes. ``fit`` scales a larger picture down; ``max_side`` refuses it."""
+    """What one path takes. ``fit`` scales a larger picture down; ``max_side`` refuses it.
+    ``max_bytes`` is what may come in, and what is handed on unless ``max_out_bytes`` says less."""
 
     max_bytes: int
     max_pixels: int
     max_side: int | None = None
     fit: int | None = None
     animated: bool = False
+    max_out_bytes: int | None = None
+
+
+@dataclass(frozen=True)
+class Region:
+    """A part of a picture, in the pixels of the original the way up it is shown."""
+
+    x: int
+    y: int
+    width: int
+    height: int
 
 
 #: A picture somebody attached to a question: an ordinary 4K screenshot or panorama fits.
@@ -89,6 +104,8 @@ class SourceImage:
     original_width: int
     original_height: int
     changed: bool
+    #: The original's width and height the way up it is shown: what a :class:`Region` counts in.
+    upright_size: tuple[int, int] | None = None
 
     @property
     def data_uri(self) -> str:
@@ -198,10 +215,12 @@ def _written(image, kind: str, max_bytes: int, side: int) -> tuple[bytes, int, i
                        max_image_bytes=max_bytes)
 
 
-def normalize(raw: bytes, limits: Limits = VISION) -> SourceImage:
+def normalize(raw: bytes, limits: Limits = VISION, region: Region | None = None) -> SourceImage:
     """Read *raw* whole and return it as one of the :data:`ACCEPTED` types, or raise
     :class:`ImageRefused`. A picture that already is one, upright and without camera notes, keeps
-    its exact bytes. Heavy: call it through :func:`admit` or :func:`admit_now`."""
+    its exact bytes. A *region* is cut out before anything is made smaller, and written as PNG: a
+    JPEG would blur the small text it was asked for. Heavy: call it through :func:`admit` or
+    :func:`admit_now`."""
     raw = bytes(raw)
     if not raw:
         raise ImageRefused("image_empty", "the image is empty")
@@ -229,7 +248,7 @@ def normalize(raw: bytes, limits: Limits = VISION) -> SourceImage:
                 image.verify()              # its checksums; the file is opened again below
         with Image.open(io.BytesIO(raw), formats=_DECODERS[found]) as image:
             image.load()
-            return _handed_on(image, raw, found, moving, limits)
+            return _handed_on(image, raw, found, moving, limits, region)
     except ImageRefused:
         raise
     except (Image.DecompressionBombError, Image.DecompressionBombWarning):
@@ -238,7 +257,21 @@ def normalize(raw: bytes, limits: Limits = VISION) -> SourceImage:
         raise ImageRefused("image_unreadable", "the image is damaged or incomplete") from exc
 
 
-def _handed_on(image, raw: bytes, found: str, moving: bool, limits: Limits) -> SourceImage:
+def _cut(image, region: Region):
+    """*region* of an upright picture, or a refusal that says how large the picture is."""
+    width, height = image.size
+    if (region.x < 0 or region.y < 0 or min(region.width, region.height) < MIN_REGION_SIDE
+            or region.x + region.width > width or region.y + region.height > height):
+        raise ImageRefused(
+            "region_out_of_bounds",
+            f"the region {region.width}x{region.height} px at x={region.x}, y={region.y} does not lie in the image, "
+            f"which is {width}x{height} px; a region has at least {MIN_REGION_SIDE} px on a side",
+            original_width=width, original_height=height)
+    return image.crop((region.x, region.y, region.x + region.width, region.y + region.height))
+
+
+def _handed_on(image, raw: bytes, found: str, moving: bool, limits: Limits,
+               region: Region | None = None) -> SourceImage:
     original = {"original_type": f"image/{found.lower()}", "original_width": image.width,
                 "original_height": image.height}
     too_wide = limits.fit is not None and max(image.size) > limits.fit
@@ -247,9 +280,13 @@ def _handed_on(image, raw: bytes, found: str, moving: bool, limits: Limits) -> S
             raise _too_many_pixels(replace(limits, max_side=limits.fit), *image.size)
         return SourceImage(raw, ACCEPTED[found], image.width, image.height, changed=False, **original)
     upright, turned = _turned(image)
+    original["upright_size"] = upright.size
+    most = limits.max_out_bytes or limits.max_bytes
     # Written again, a GIF stays readable by every provider as PNG, and loses no colour.
     kind = image.format if image.format in ("JPEG", "WEBP") else "JPEG" if image.format == "MPO" else "PNG"
-    if not (turned or too_wide or _notes(image) or image.format not in ACCEPTED):
+    if region is not None:
+        upright, kind = _cut(upright, region), "PNG"
+    elif not (turned or too_wide or _notes(image) or image.format not in ACCEPTED or len(raw) > most):
         return SourceImage(raw, ACCEPTED[found], image.width, image.height, changed=False, **original)
     if upright.mode in ("F", "I"):
         raise ImageRefused("image_unreadable", "this file holds measurements, not a picture: export it as PNG")
@@ -258,13 +295,14 @@ def _handed_on(image, raw: bytes, found: str, moving: bool, limits: Limits) -> S
     if kind == "PNG" and upright.mode not in ("1", "L", "LA", "P", "RGB", "RGBA", "I;16"):
         upright = upright.convert("RGBA" if upright.mode in ("RGBa", "La", "PA") else "RGB")
         upright.info.pop("icc_profile", None)       # it described the colours before the change
-    data, width, height = _written(upright, kind, limits.max_bytes, limits.fit or max(upright.size))
+    data, width, height = _written(upright, kind, most, limits.fit or max(upright.size))
     return SourceImage(data, ACCEPTED[kind], width, height, changed=True, **original)
 
 
-async def admit(raw: bytes, limits: Limits = VISION) -> SourceImage:
+async def admit(raw: bytes, limits: Limits = VISION, region: Region | None = None) -> SourceImage:
     """:func:`normalize` off the event loop, at most :data:`WORKERS` at a time."""
-    return await asyncio.get_running_loop().run_in_executor(_POOL, normalize, raw, limits)
+    asked = (raw, limits) if region is None else (raw, limits, region)
+    return await asyncio.get_running_loop().run_in_executor(_POOL, normalize, *asked)
 
 
 def admit_now(raw: bytes, limits: Limits = VISION) -> SourceImage:
@@ -298,11 +336,11 @@ async def resolve(source, limits: Limits = VISION, *, client_factory=None) -> So
     if isinstance(source, str) and source.startswith("data:"):
         return await admit(from_data_uri(source, limits), limits)
     if isinstance(source, str) and urlsplit(source).scheme.lower() in ("http", "https"):
-        return await admit(await _fetched(source, limits, client_factory), limits)
+        return await admit(await fetched(source, limits, client_factory), limits)
     raise ImageRefused("image_source", "an image must be sent as a data: address or an http(s) address")
 
 
-async def _fetched(address: str, limits: Limits, client_factory=None) -> bytes:
+async def fetched(address: str, limits: Limits, client_factory=None) -> bytes:
     """*address* read through the client every plugin uses: each hop is checked against private
     addresses, the owner's refused sites and the emergency stop, dialled at the address that was
     checked, and written in the network record."""
@@ -351,13 +389,14 @@ _NOT_READ = {
 }
 
 
-def _file_named(path: str, limits: Limits) -> tuple[str, bytes]:
-    """The name and the bytes of a picture in the owner's file folders."""
+def file_named(path: str, limits: Limits, resolve=None) -> tuple[str, bytes]:
+    """The name and the bytes of a picture in the owner's file folders. *resolve* is the reach of a
+    caller whose files are fewer (a card's workspace, a worktree); it raises ``FileScopeError``."""
     from .file_tools import FileScope, FileScopeError
 
     missing = ImageRefused("image_not_found", "there is no picture with this name on Nerva's computer")
     try:
-        target = FileScope.from_env().resolve(path)
+        target = (resolve or FileScope.from_env().resolve)(path)
     except FileScopeError as refused:
         raise (ImageRefused(f"image_{refused.reason}", _NOT_READ[refused.reason])
                if refused.reason in _NOT_READ else missing) from None
@@ -390,7 +429,7 @@ async def named(reference: str, limits: Limits = VISION, *, client_factory=None)
         last = unquote(urlsplit(address).path.rpartition("/")[2])
         return last or "image", await resolve(address, limits, client_factory=client_factory)
     path = unquote(reference[7:]) if reference.lower().startswith("file:///") else reference
-    name, data = await asyncio.to_thread(_file_named, path, limits)
+    name, data = await asyncio.to_thread(file_named, path, limits)
     return name, await admit(data, limits)
 
 

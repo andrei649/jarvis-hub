@@ -392,6 +392,16 @@ describe('DecisionInboxPanel — the north-star resolve action is live', () => {
     expect(region.textContent).toContain(to);
   });
 
+  it('shows the picture, the question and the model of a card that sends a picture, without a click', async () => {
+    mockFetch({ tasks: [{ id: 8, title: 'Send a picture', kind: 'toolrpc.vision_analyze_cloud', risk_tier: 2, status: 'blocked', payload: {
+      model: 'far-model', address: 'https://vision.example', args: { source: '/files/meter.png', question: 'Which number\nis on it?',
+        region: { x: 8, y: 9, width: 20, height: 10 } } } }] });
+    render(<DecisionInboxPanel />);
+    const region = await screen.findByRole('region', { name: 'Picture to send' });
+    for (const shown of ['far-model (https://vision.example)', '/files/meter.png', 'Which number\nis on it?', 'x 8, y 9, width 20, height 10 px'])
+      expect(region.textContent).toContain(shown);
+  });
+
   it.each(['media.present', 'media.restore'])('shows what a %s card plays and where before the decision', async (kind) => {
     const film = `/media/${'long/'.repeat(120)}film.mp4`;
     mockFetch({ tasks: [{ id: 9, title: 'Play …', kind, risk_tier: 3, status: 'blocked',

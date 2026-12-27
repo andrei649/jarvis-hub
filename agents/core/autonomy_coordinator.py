@@ -1976,6 +1976,19 @@ class AutonomyCoordinator:
             server,
             lambda: (getattr(self._orch, "plugins", None) or {}).get("websearch"),
         )
+        # H311, H519 — the model asks about a picture it names, or a part of it. A picture leaves
+        # this computer for an image model only from an approved card.
+        from .kanban.workspace_context import file_tools_for_workspace
+        from .vision_tool import LOOP_SECONDS as LOOK_LOOP_SECONDS
+        from .vision_tool import generated_picture, register_vision_tools
+
+        register_vision_tools(
+            server,
+            files=lambda: file_tools_for_workspace(file_tools),
+            generated=lambda artifact_id: generated_picture(self._orch, artifact_id),
+            queue=lambda: getattr(self._orch, "autonomy_queue", None),
+            secret_broker=getattr(self._orch, "secret_broker", None),
+        )
         # G14 — the owner's A2A peers as tools (the adopted Hermes client tools). Off unless
         # JARVIS_A2A_ENABLED; a2a_call / a2a_orchestrate are gated (they send the owner's
         # text off the box), every answer is untrusted output.
@@ -2344,7 +2357,8 @@ class AutonomyCoordinator:
             # H323: a goal card is handed in through a judge, a local model that may be slow.
             tool_timeouts=lambda: {"delegate_task": loop_timeout_seconds(
                 getattr(self._orch, "subagents", None)),
-                "kanban_complete": HAND_IN_SECONDS, "kanban_request_review": HAND_IN_SECONDS},
+                "kanban_complete": HAND_IN_SECONDS, "kanban_request_review": HAND_IN_SECONDS,
+                "vision_analyze": LOOK_LOOP_SECONDS},     # H311: a local image model may be slow
             stall_halt_enabled=lambda: _get_setting("llm.tool_loop_stall_halt_enabled", False) is True,
             # H298 — an oversized tool result is spilled to disk instead of being
             # thrown away, and the caps scale to the model's real context window.

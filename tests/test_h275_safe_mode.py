@@ -769,6 +769,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         # H202: the owner's roster (created, renamed, retired agents) is an overlay too: not
         # laid over the shipped registry in safe mode, and every change refused there.
         "agents/core/agent_roster.py",
+        # H311: no picture goes to an image model outside this computer.
+        "agents/core/vision_tool.py",
         # H613: the Piper binary and the voice command providers do not run in safe mode.
         "agents/core/voice/command_settings.py",
         "agents/core/voice/local_providers.py",

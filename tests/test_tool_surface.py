@@ -81,7 +81,9 @@ UPDATE_HINT = ("If the change is intended, run `python tests/test_tool_surface.p
 #: Every default-off tool switched on: the snapshot pins every tool a host can register.
 #: A tool that is off on a fresh install is not a tool whose schema may drift.
 ENV = {"JARVIS_FILE_TOOLS": "1", "JARVIS_MEDIA_DIRECTOR": "1", "JARVIS_VIDEO_ANALYSIS": "1",
-       "JARVIS_A2A_ENABLED": "1", "JARVIS_TERMINAL_TARGETS": "1", "JARVIS_TERMINAL_LOCAL_HOST": "1"}
+       "JARVIS_A2A_ENABLED": "1", "JARVIS_TERMINAL_TARGETS": "1", "JARVIS_TERMINAL_LOCAL_HOST": "1",
+       # An image model that is not on this computer: only then is vision_analyze_cloud offered (H311).
+       "JARVIS_VLM_BACKEND": "custom", "JARVIS_VLM_URL": "https://vision.example/v1", "JARVIS_VLM_MODEL": "example"}
 SETTINGS = {"llm.execute_code": True, "channels.pending_inputs_enabled": True, "llm.delegate_task": True,
             "channels.directory": {"dev": {"channel": "telegram", "chat_id": 1}}}
 #: Host settings that make an already-registered tool offer another description or schema

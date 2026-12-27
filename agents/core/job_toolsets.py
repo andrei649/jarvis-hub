@@ -13,6 +13,7 @@ CATALOG = MappingProxyType({
     'files': ('file_read', 'file_list', 'file_search', 'file_write', 'file_patch', 'file_delete'),
     'terminal': ('terminal_run', 'process'),
     'video': ('video_analyze',),
+    'vision': ('vision_analyze', 'vision_analyze_cloud'),
     'web': ('web_search', 'web_extract'),
     'recall': ('session_search', 'search_memory'),
     'code': ('execute_code',),

@@ -140,6 +140,26 @@ def current_tool_turn() -> Optional[str]:
     return _tool_turn.get()
 
 
+#: Whether the model that made the calls of this step sees an image in a tool result (H311).
+_turn_images: ContextVar[bool] = ContextVar("jarvis_turn_images", default=False)
+
+
+@contextlib.contextmanager
+def answering_with_images(seen: bool):
+    """The calls inside belong to a model that sees (or does not see) images in their results."""
+    token = _turn_images.set(seen is True)
+    try:
+        yield
+    finally:
+        _turn_images.reset(token)
+
+
+def caller_sees_images() -> bool:
+    """Will the model that made this call see an image in its result? Never a script: it reads
+    the result itself, as JSON, whatever the model that wrote it can see."""
+    return _turn_images.get() and current_tool_turn() is not None
+
+
 def _quarantine_inputs_for_call(args: object, *, _depth: int = 0) -> list[TaintedValue]:
     """TASK-3: collect tainted values from tool arguments and inbound turn origin."""
     found: list[TaintedValue] = []
