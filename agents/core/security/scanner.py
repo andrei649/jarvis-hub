@@ -115,7 +115,7 @@ _OPTION_FOR_A_SECRET = re.compile(
     r"""|\s(?:-[uU]|--(?:proxy-)?user)[\s=]*["']?[^\s:"'%]+[:%]$""")
 # Programs that take the password as a word of its own, or behind an option no other rule knows.
 _PROGRAM_FOR_A_SECRET = re.compile(
-    r"\b(?:vault\s+(?:login|operator\s+unseal)|bw\s+(?:unlock|login\s+\S+)|rclone\s+obscure"
+    r"\b(?:(?:vault\s+(?:login|operator\s+unseal)|bw\s+unlock)(?:\s+-[\w-]+(?:=\S+)?){0,4}|bw\s+login\s+\S+|rclone\s+obscure"
     r"|ansible-vault\s+encrypt_string|wpa_passphrase\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\S+)"
     r"|htpasswd\b[^\n|;&]{0,80}\s-[A-Za-z]*b[A-Za-z]*\s[^\n|;&]*?|convertto-securestring(?:\s+-string)?"
     r"|(?:ldap[a-z]+\b[^\n|;&]{0,80}\s-[wsa]|ssh-keygen\b[^\n|;&]{0,80}\s(?-i:-N)|security\b[^\n|;&]{0,80}\s-w"

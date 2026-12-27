@@ -453,7 +453,7 @@ STATED = [
     "curl -u ana:{} https://nas.lan/", "smbclient -U ana%{} //nas/x", "echo {} | docker login --password-stdin",
     "echo '{}' | sudo -S reboot", "**Password**: {}", "password (old): {}", "password -> {}", "KEY == {}", "--secret-id={}",
     "key={{{}}}", "{{'token': u'{}'}}", "parola mea este {}", "codul de recuperare este {}", "fraza de recuperare: {}", "the password for the old laptop is {}", "password:\n  {}",
-    "vault login {}", "vault operator unseal {}", "bw unlock {}", "bw login ana@example.com '{}'", "rclone obscure {}",
+    "vault login {}", "vault operator unseal {}", "bw unlock {}", "export BW_SESSION=$(bw unlock --raw {})", "vault login -no-print {}", "bw login ana@example.com '{}'", "rclone obscure {}",
     "ansible-vault encrypt_string {}", 'ConvertTo-SecureString "{}"', "wpa_passphrase 'My home' {}", "ldapsearch -x -D cn=a -w {}",
     "ssh-keygen -t ed25519 -N {}", "keytool -list -storepass {}", "htpasswd -bc users ana {}", "security add-generic-password -s nas -w {}",
     "cryptsetup open /dev/sda1 x <<< {}", "echo {} | cryptsetup luksOpen /dev/sda1 x", "printf {} | docker secret create db -",

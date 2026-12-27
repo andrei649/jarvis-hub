@@ -302,19 +302,24 @@ _REFUSED_WORD = re.compile(
     r"/dev/|/etc/(?:passwd|shadow|sudoers|fstab)|:\s*\(\s*\)|%0|\b(?:mkfs|dd|wipefs|shred|diskpart|format|find|curl|wget|iwr"
     r"|invoke-webrequest|shutdown|reboot|halt|poweroff|init|telinit|systemctl|stop-computer|restart-computer|reg|rd|rmdir|del"
     r"|erase|chmod|chown|chgrp|kill|crontab|iptables|ufw|setenforce|set-mppreference|netsh)\b", re.I)
-_POWER_WORD = re.compile(r"\b(?:shutdown|reboot|halt|poweroff|init|telinit|systemctl|(?i:(?:stop|restart)-computer))\b")
+_POWER_WORD = re.compile(r"\b(?:shutdown|reboot|halt|poweroff|init|telinit|systemctl|(?i:(?:stop|restart)-computer))\b"
+                         r"|(?i:\bshutdown(?:\.exe)?\s+[/-]\w)")
 
 
 def _refused_by_the_terminal(reading: str) -> str:
     """Why the terminal would never run the command, whoever approves it, or ""."""
     from ..environments.terminal_contract import hardline_match
 
+    if reading.lstrip().startswith("|"):
+        # A row of a table: its marks are no pipes ("| Reboot instance |"). What a cell holds in
+        # backticks stands on a line of its own by now.
+        reading = "\n".join(line for line in reading.split("\n") if "|" not in line)
     plain = re.sub(r"[\"'\\]", "", reading)
-    # A row of a table begins with the mark that a pipe has: "| Reboot instance |".
-    if not _REFUSED_WORD.search(plain) or reading.lstrip().startswith("|"):
+    if not _REFUSED_WORD.search(plain):
         return ""
     rule = hardline_match(reading)
-    # "# Reboot instance" is a heading: the programs of a power cycle are written small.
+    # "# Reboot instance" is a heading: the programs of a power cycle are written small, or have
+    # an option behind them ("Shutdown /s").
     if rule is None or (rule == "power_cycle" and not _POWER_WORD.search(plain)):
         return ""
     return f"the terminal refuses it ({rule.replace('_', ' ')})"

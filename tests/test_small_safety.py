@@ -207,11 +207,24 @@ async def test_a_command_the_terminal_never_runs_is_found_in_a_skill_before_it_i
     assert {row["rule"] for row in scan["code"]} == {"dangerous-command"} and scan["complete"] is True
 
 
+@pytest.mark.parametrize("path, body", [
+    ("references/a.md", "| Task | Command |\n|---|---|\n| Stop it | `shutdown -h now` |\n"),
+    ("references/a.md", "| `sudo reboot` | Restart the machine |\n"),
+    ("setup.bat", "@echo off\r\nShutdown /s /t 0\r\n"), ("setup.bat", "@echo off\r\nSHUTDOWN.EXE /r\r\n")])
+async def test_a_refused_command_in_a_table_or_in_capitals_is_found_too(path, body):
+    from agents.core.skills import source_preview
+
+    text = b"---\nname: x\ndescription: Fine.\n---\n\nFine.\n"
+    scan = source_preview._scan({"SKILL.md": text, path: body.encode()}, text)
+    assert [(row["path"], row["rule"]) for row in scan["code"]] == [(path, "dangerous-command")], scan
+
+
 async def test_advice_to_restart_a_computer_is_no_finding():
     from agents.core.skills import source_preview
 
     text = (b"---\nname: x\ndescription: Fine.\n---\n\n# Reboot instance\n\nReboot the computer, then format the text.\n\n"
             b"| Problem | Way out |\n|---|---|\n| GPU not detected | Reboot instance, check drivers |\n"
+            b"| `nvidia-smi` | reboot when it fails |\n| The `gpu` hangs | wait | halt the job |\n\n"
             b"```bash\n# Reboot instance\nsystemctl status nginx\nfind . -name '*.md'\ncurl https://example.com/x -o x\n```\n")
     assert source_preview._scan({"SKILL.md": text}, text)["code"] == []
 
