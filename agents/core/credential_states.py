@@ -127,17 +127,19 @@ def _note(row: Credential, name: str, value: str, state: str, *, plain: bool = F
                             REVOKED if new["worked_at"] else REFUSED)
             if old is not None and old["state"] in TROUBLE:
                 new["state"] = old["state"]             # what was known about it is not taken back
-        if old is not None and old["state"] == new["state"] and old["ends_at"] == new["ends_at"] and (
-                state != WORKING or now - old["at"] < _AGAIN_SECONDS):
-            return
-        raw = _stored_text(name)
+        raw = _stored_text(name)                # another text when the same value was saved again
         new["held"] = _mark(salt, raw) if raw else ""
+        if old is not None and all(old[field] == new[field] for field in ("state", "ends_at", "held")) and (
+                state != WORKING or now - old["at"] < _AGAIN_SECONDS and not _is_over(row, old, now)):
+            return
         _write(salt, {**seen, key: new})
 
 
 def _is_over(row: Credential, record: dict, now: float) -> bool:
+    """Its end is over, or the time a token like it has; one that was taken after that time has more of it."""
+    since = record["first_at"]
     return bool(record["ends_at"] and record["ends_at"] <= now
-                or row.lives and record["first_at"] and now - record["first_at"] >= row.lives)
+                or row.lives and since and record["worked_at"] - since < row.lives <= now - since)
 
 
 def _stored_text(name: str) -> str:
@@ -272,9 +274,9 @@ def _refused_with_200(text: str) -> bool:
     return isinstance(said, dict) and bool(said.get("errors"))
 
 
-#: "invalid or expired", "expired, revoked": the service does not say which.
-_ONE_OF_SEVERAL = re.compile(r"\bor\b|/|,\s*(?:\w+\s+)?(?:expired|revoked|invalid|disabled|deleted)"
-                             r"|(?:expired|revoked),", re.IGNORECASE)
+#: "invalid or expired", "expired, revoked", "check that it has not expired": the service does not say which.
+_ONE_OF_SEVERAL = re.compile(r"(?<![a-z])or(?![a-z])|/|\bnot\s+(?:been\s+)?(?:expired|revoked)|\b(?:may|might)\s+(?:have|be)\b"
+                             r"|,\s*(?:\w+\s+)?(?:expired|revoked|invalid|disabled|deleted)|(?:expired|revoked),", re.IGNORECASE)
 
 
 def _how_it_ended(text: str) -> str:
@@ -321,6 +323,8 @@ def value_of(name: str) -> str:
         from agents.core import settings_db
 
         value = settings_db.get_value(*name.split(".", 1), "")
+        if not value and settings_db.stored_text(*name.split(".", 1)).startswith(settings_db._ENC_PREFIX):
+            raise ValueError("the stored value does not open")
         return value.strip() if isinstance(value, str) else ""
     from agents.core.env_config import env_str
 
@@ -371,7 +375,7 @@ def _place(name: str) -> tuple[str, str | None, str]:
         return "", None, MISSING
     except Exception as exc:  # noqa: BLE001 — a wrong or lost key of the store
         logger.info("what is saved for %s does not open (type=%s)", name, type(exc).__name__)
-        return "", _SOURCES["hub"], UNREADABLE
+        return "", SETTINGS if "." in name else _SOURCES["hub"], UNREADABLE
 
 
 def shown(name: str) -> str:
@@ -391,7 +395,8 @@ def _own_end(value: str) -> float:
     except (ValueError, RecursionError):
         return 0.0
     ends = claims.get("exp") if isinstance(claims, dict) else None
-    return float(ends) if isinstance(ends, (int, float)) and not isinstance(ends, bool) else 0.0
+    # Beyond the last date a page can show it is no date.
+    return float(ends) if isinstance(ends, (int, float)) and not isinstance(ends, bool) and 0 < ends < 1e11 else 0.0
 
 
 def judge(row: Credential, name: str, *, value: str = "", held: str = "", root: Path | None = None) -> dict:
@@ -422,14 +427,19 @@ def of_sign_in(state: str) -> str:
     return {"not_connected": MISSING, "connected": SET}.get(state, state)
 
 
+def covers(row: Credential, data: dict | None) -> bool:
+    """False for a Google sign-in made with the box of *row*'s service left unticked."""
+    from agents.core.plugins.oauth import google_grants
+
+    service = {"account.gmail": "gmail", "account.google-calendar": "calendar"}.get(row.id)
+    return not service or not data or google_grants(data, service)
+
+
 def _signed_in(row: Credential) -> str:
     from agents.core.plugins import oauth
 
     state = of_sign_in(oauth.connection_state(row.sign_in))
-    service = {"account.gmail": "gmail", "account.google-calendar": "calendar"}.get(row.id)
-    if state == SET and service and not oauth.google_grants(oauth.load_token(row.sign_in), service):
-        return MISSING                  # signed in, with that box left unticked
-    return state
+    return state if covers(row, oauth.load_token(row.sign_in)) else MISSING
 
 
 def _pooled(row: Credential) -> bool:
@@ -477,7 +487,7 @@ def means(row: Credential, found: dict, *, signed: bool = False) -> str:
         return (f"Set. Whether the service takes it is not known here: {row.not_read}." if row.not_read else
                 "Set. The service has not answered with it yet.")
     if state == EXPIRED:
-        return ("It no longer works: a token like this one lasts about an hour." if row.lives and not signed else
+        return ("It no longer works: a token like this one lasts an hour or two." if row.lives and not signed else
                 "It has expired, so the service no longer takes it.")
     if state == REVOKED:
         if signed:

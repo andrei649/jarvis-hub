@@ -41,7 +41,7 @@ the hub, with the time of that answer:
 |---|---|
 | `set` | No answer about this value was seen yet, or its row says why none can be read. |
 | `working` | The service accepted it. |
-| `expired` | The service said so, the end date it named or that the value carries is over, or it is an access token that lasts an hour and it stopped working or is older than that. |
+| `expired` | The service said so, the end date it named or that the value carries is over, or it is an access token that lasts an hour or two (Google, Spotify, Microsoft, X) and it stopped working, or it was first seen that long ago and has not been accepted since. |
 | `revoked` | The service said so, or it refuses now a value that it accepted before. |
 | `refused` | The service refuses it and never accepted it here, so nobody can say why. |
 | `unreadable` | What is saved cannot be opened. |
@@ -49,7 +49,7 @@ the hub, with the time of that answer:
 A refusal for a plan, a permission, a limit or the request itself changes nothing. A new value starts
 again at `set`. The hub keeps the last answer in `security/credential-states.json` in its data
 folder: names, times, states and keyed marks that recognise a value, never a value. The same states,
-with the step that mends each, are in the running hub under Console, Integrations, State of your keys
+with the step that mends each, are in the running hub under Connect → Integrations → State of your keys
 (`GET /api/admin/credentials`, admin). A Google Analytics or Tuya credential signs requests and does not
 travel with them, so those stay at `set`; so do the keys of model roles, which `nerva doctor --providers` asks about.
 
@@ -58,8 +58,9 @@ managed settings still apply. The commands in the report keep the selected profi
 does not start the hub, contact a provider, reveal a value or change configuration.
 
 The encrypted store keeps each name in plain text beside its encrypted value. The report reads
-the names and decrypts nothing. A stored value that is damaged, or one that is itself a reference
-to another secret, still reads as `present`; so does a saved sign-in that does not cover the service. A name mapped in `nerva secrets` is read from that source first, and the
+the names and decrypts nothing. A stored value that is itself a reference to another secret still
+reads as `present`; so does one that is damaged, which the running hub calls `unreadable`. When you
+save the same value again, the report says `set` until the service has answered once more. A name mapped in `nerva secrets` is read from that source first, and the
 report points to `nerva secrets list` when such a source is set up.
 Shared key names still require each integration's own consent before use.
 Use the running hub's Integrations panel to test a provider when you are ready to do so.

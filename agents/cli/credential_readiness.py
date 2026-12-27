@@ -125,18 +125,23 @@ class _Places:
     def pooled(self, provider: str) -> bool:
         return any(name.startswith(f"{KEY_PREFIX}{provider}.") for name in self.stored or ())
 
-    def signed_in(self, service: str) -> bool:
-        return (self.root / "tokens" / f"{service}_token.json").is_file()
+    def signed_in(self, row) -> bool:
+        return (self.root / "tokens" / f"{row.sign_in}_token.json").is_file() and credential_states.covers(
+            row, self._sign_in(row.sign_in))
+
+    def _sign_in(self, service: str) -> dict | None:
+        """The saved sign-in, its encrypted parts as they are."""
+        try:
+            data = json.loads((self.root / "tokens" / f"{service}_token.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
 
     def sign_in_state(self, service: str) -> str:
         """What the saved sign-in is worth, from the parts of it that are not encrypted (H290)."""
         from agents.core.plugins.oauth import worth
 
-        try:
-            data = json.loads((self.root / "tokens" / f"{service}_token.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = None
-        return credential_states.of_sign_in(worth(data if isinstance(data, dict) else None))
+        return credential_states.of_sign_in(worth(self._sign_in(service)))
 
     def judged(self, row, name: str, source: str | None) -> dict:
         """What the service last said about the value *source* supplies for *name* (H290). A stored
@@ -284,7 +289,7 @@ def _state(row, keys: list[dict], status: str, source: str | None, places: _Plac
         return {"state": credential_states.SET, **blank}
     found = [places.judged(row, name, where) for where, name in (used if row.every else used[:1])]
     worst = credential_states.worst(found)
-    if worst["state"] in credential_states.TROUBLE and row.sign_in and places.signed_in(row.sign_in) and (
+    if worst["state"] in credential_states.TROUBLE and row.sign_in and places.signed_in(row) and (
             places.sign_in_state(row.sign_in) == credential_states.SET):
         return {"state": credential_states.SET, **blank}        # the saved sign-in takes over
     return worst
@@ -395,7 +400,7 @@ def run(ns, ctx) -> int:
             several = _variable(f"{entry.names[0]}S", table, managed, ctx.environ, places)
             source = (f"{several['source']} ({several['name']})" if several["source"] else
                       f"{STORE} (key pool)" if places.pooled(entry.pool) and not places.sealed else None)
-        if not effective and entry.sign_in and places.signed_in(entry.sign_in):
+        if not effective and entry.sign_in and places.signed_in(entry):
             source = SIGN_IN
         unsure = unavailable or any(key.get("unavailable") for key in keys) or (
             places.stored is None and any(name in places.storable for name in entry.names))

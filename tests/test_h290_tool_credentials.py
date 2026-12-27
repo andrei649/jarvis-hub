@@ -262,6 +262,26 @@ async def test_a_connector_key_stored_by_name_has_the_same_states(owner, monkeyp
     assert not any(value in "".join(owner.seen) for value in (OLD, NEW))
 
 
+async def test_the_same_refused_value_saved_again_reads_the_same_in_the_terminal(owner, monkeypatch):
+    """A store encrypts it anew, and nothing new is said about it."""
+    client = _behind(monkeypatch, "crm-sync", lambda _request: httpx.Response(401, json={"code": "unauthorized"}))
+    exa = _behind(monkeypatch, "websearch", lambda _request: httpx.Response(401, json={}))
+    monkeypatch.setenv("EXA_API_KEY", OLD)
+
+    async def ask():
+        await client.post("https://api.notion.com/v1/pages", headers={"Authorization": f"Bearer {OLD}"}, json={})
+        await exa.post("https://api.exa.ai/search", headers={"x-api-key": OLD}, json={})
+
+    for database in ("db", "db-2"):
+        settings_db.put_category("plugins", {"notion_integration_token": OLD, "notion_database_id": database})
+        await ask()
+        assert owner.state("plugin.crm-sync") == owner.terminal()[0]["plugin.crm-sync"]["state"] == "refused"
+    monkeypatch.delenv("EXA_API_KEY")                               # moved from .env into the hub's store
+    assert owner.hub.client.put("/api/admin/integrations/search.exa/key", json={"value": OLD}, headers=ADMIN).status_code == 200
+    await ask()
+    assert owner.state("search.exa") == owner.terminal()[0]["search.exa"]["state"] == "refused"
+
+
 async def test_trello_says_which_of_its_two_keys_is_wrong(owner, monkeypatch):
     integration_keys._store().update({"trello_token": OLD, "trello_api_key": NEW}, ())
     client = _behind(monkeypatch, "writeback_trello", lambda _request: httpx.Response(401, text="invalid key"))
@@ -276,9 +296,12 @@ def test_a_stored_key_that_does_not_open_is_unreadable_not_missing(owner):
 
     integration_keys._store().set("linear_token", OLD)
     integration_keys._store().set(integration_keys.KEY_PREFIX + "EXA_API_KEY", OLD)
+    settings_db.put_category("plugins", {"notion_integration_token": OLD})
     (owner.root / "security" / "secrets.enc.key").write_bytes(Fernet.generate_key())
+    settings_db._field_cipher = None                # as after a restart
     rows = owner.page()
     assert rows["connector.linear"]["state"] == rows["search.exa"]["state"] == "unreadable"
+    assert rows["plugin.crm-sync"]["state"] == "unreadable" and rows["plugin.crm-sync"]["source"] == "the settings store"
     assert rows["connector.linear"]["next"] and rows["search.exa"]["next"]
 
 
@@ -294,6 +317,9 @@ META = "https://graph.facebook.com/v19.0/act_1/campaigns"
     (401, {"error": {"message": "This token was revoked."}}, "revoked"),
     (401, {"error": {"message": "The token is invalid or expired"}}, "refused"),        # it does not say which
     (401, {"error": {"message": "invalid, expired, or revoked token"}}, "refused"),
+    (401, {"error": "invalid_or_expired_token"}, "refused"),
+    (401, {"error": {"message": "The key is not valid. Check that it has not expired."}}, "refused"),
+    (401, {"error": {"message": "Invalid token. It may have been revoked."}}, "refused"),
     (400, {"error": {"code": 100, "message": "Unknown field"}}, "set"),                 # about the request
     (403, {"error": {"code": 200, "message": "Missing permission ads_read"}}, "set"),   # it knows the key
     (429, {"error": {"message": "slow down"}}, "set"), (500, {}, "set"), (302, {}, "set"),
@@ -333,6 +359,9 @@ def test_a_key_that_carries_its_own_end_reads_expired_before_it_is_sent(owner, m
     monkeypatch.setenv("N8N_API_KEY", key(time.time() - 5))
     assert owner.state("plugin.n8n") == "expired"
     assert owner.terminal(N8N_API_KEY=key(time.time() - 5))[0]["plugin.n8n"]["state"] == "expired"
+    monkeypatch.setenv("N8N_API_KEY", key(10 ** 300))               # no page can show such a date
+    row = owner.page()["plugin.n8n"]
+    assert row["state"] == "set" and row["ends_at"] is None
 
 
 async def test_an_hourly_sign_in_token_that_stops_after_its_hour_has_expired(owner, monkeypatch):
@@ -354,6 +383,28 @@ async def test_an_hourly_sign_in_token_that_stops_after_its_hour_has_expired(own
     assert owner.state("account.gmail") == "expired"
     await ask()
     assert owner.state("account.gmail") == "expired"
+
+
+@pytest.mark.parametrize("row, sender, name, address, lives", [
+    ("connector.m365", "writeback_m365", "m365_token", "https://graph.microsoft.com/v1.0/me/messages", 3600),
+    ("connector.x", "social_x", "x_api_token", "https://api.x.com/2/tweets", 7200)])
+async def test_a_short_lived_token_reads_expired_after_its_time_unless_it_still_works(owner, monkeypatch, row, sender, name, address, lives):
+    integration_keys._store().set(name, OLD)
+    status, start, passed = 200, time.time(), 0.0
+    monkeypatch.setattr(credential_states, "_now", lambda: start + passed)
+    client = _behind(monkeypatch, sender, lambda _request: httpx.Response(status, json={}))
+    ask = lambda: client.post(address, headers={"Authorization": f"Bearer {OLD}"}, json={})  # noqa: E731
+    await ask()
+    passed = lives - 100.0
+    await ask()
+    assert owner.state(row) == "working"
+    passed = lives + 100.0
+    assert owner.state(row) == "expired"
+    await ask()                                                     # some are given longer
+    assert owner.state(row) == owner.terminal()[0][row]["state"] == "working"
+    status = 401
+    await ask()
+    assert owner.state(row) == "expired"
 
 
 async def test_the_key_of_a_cloud_voice_is_judged_by_what_the_voice_answers(owner, monkeypatch, tmp_path):
@@ -501,6 +552,16 @@ async def test_a_sign_in_that_ran_out_is_expired_and_one_the_provider_ended_is_r
     assert owner.terminal()[0]["account.spotify"]["state"] == "revoked"
     assert owner.page()["app.spotify"]["state"] == "set"                            # the owner's app was not at fault
     assert not any(value in "".join(owner.seen) for value in ("at-0", "rt-gone", "the-app-key"))
+
+
+def test_a_google_sign_in_without_the_calendar_box_is_missing_for_the_calendar_on_both(owner):
+    oauth.save_token("google", {"access_token": "at-0", "refresh_token": "rt-0", "expires_in": 3600,
+                                "scope": oauth.GOOGLE_SCOPES["gmail"]})
+    rows, _text = owner.terminal(["--json"])
+    everything = {row["id"]: row for row in json.loads(_text)["tools"]}
+    for account, expected in (("account.gmail", "set"), ("account.google-calendar", "missing")):
+        assert owner.state(account) == everything[account]["state"] == expected
+    assert "account.google-calendar" not in rows and everything["account.google-calendar"]["setup"]
 
 
 async def test_the_owners_app_is_refused_apart_from_the_sign_in(owner, monkeypatch, tmp_path):

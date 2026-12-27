@@ -157,8 +157,9 @@ own, see [Write a skill](SKILL_AUTHORING.md).
   provider bills it and it counts towards the day's cost. Nothing is sent where no chat could go
   (`JARVIS_STRICT_LOCAL`, the daily limit reached, no agent that uses the provider).
   The result disappears when the key, the address or the model changes.
-- **State of your keys** lists every tool, service, account and connector that needs a key or a
-  sign-in, with what is set for it: *not set*, *set*, *working*, *expired*, *revoked*, *refused* or
+- **State of your keys** lists the tools, services, accounts and connectors of this build that need a
+  key or a sign-in (what a skill or an MCP server asks for, the Nous and ChatGPT sign-ins and a
+  connector's second account are not in it), with what is set for it: *not set*, *set*, *working*, *expired*, *revoked*, *refused* or
   *unreadable*, and the step that mends it. The state is what the service last answered to a
   request that carried the key: *revoked* means that it worked before and is refused now (or that
   the service says so), *refused* that it never worked here, *set* that no answer about it was

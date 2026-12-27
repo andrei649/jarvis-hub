@@ -60,7 +60,7 @@ class Credential:
 OWN_CLIENTS = ("voice.elevenlabs", "voice.fish-audio", "voice.openai")
 #: Kinds that are keys of the hub itself or of the network, not of a tool.
 _NOT_A_TOOL = frozenset({"hub", "workspace", "network"})
-_HOUR = 3600        # what Google and Spotify give an access token
+_HOUR = 3600        # what Google and Spotify give an access token; X gives two
 
 
 #: Model providers whose key also makes images (``cloud_image_runtime``).
@@ -133,7 +133,7 @@ _CONNECTORS: tuple[tuple[tuple[str, ...], str, tuple[str, ...], str, int], ...] 
     (("writeback_clickup",), "ClickUp", ("clickup_token",), "tasks made in ClickUp", 0),
     (("writeback_gsheets",), "Google Sheets", ("gsheets_token",), "rows added to Google Sheets", _HOUR),
     (("writeback_m365",), "Microsoft 365", ("m365_token",), "mail drafts made in Outlook", _HOUR),
-    (("social_x",), "X", ("x_api_token",), "posts, replies and messages on X", 0),
+    (("social_x",), "X", ("x_api_token",), "posts, replies and messages on X", 2 * _HOUR),
     (("call_twilio",), "Twilio calls", ("twilio_auth_token",), "phone calls through Twilio", 0),
     (("call_telnyx",), "Telnyx calls", ("telnyx_api_key",), "phone calls through Telnyx", 0),
 )
