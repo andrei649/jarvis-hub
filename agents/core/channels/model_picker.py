@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .send_result import SendResult
+from .session import shares_conversation
 
 logger = logging.getLogger("jarvis.channels.model_picker")
 
@@ -304,7 +305,7 @@ async def _apply(orch: Any, card: ModelCard, action: str, number: int, principal
         orch.model_cards.drop(card)
         return Tap(True, "closed", "Closed. Nothing changed.", "The model list is closed. Nothing changed.",
                    _NO_BUTTONS, settled=True)
-    if orch._channel_session_now(card.source, orch._cross_channel("telegram")) != card.session:
+    if orch._channel_session_now(card.source, shares_conversation(orch.get_setting, card.source)) != card.session:
         orch.model_cards.drop(card)
         return Tap(False, "moved", f"This chat is on another conversation now. {AGAIN}",
                    f"This chat has moved on to another conversation, so nothing changed. {AGAIN}",
