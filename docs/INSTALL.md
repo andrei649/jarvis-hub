@@ -362,7 +362,7 @@ by the service manager.
   go and what stays, for the desktop app alone, for Nerva without your data and for Nerva with your
   data. Type the name it shows and accept the card under **Decisions**. Nerva stops within about a
   minute and the list is removed; the receipt `nerva-uninstall-….txt` beside your data folder says
-  what went. Where this cannot work (a container, a Windows service, a hub that the desktop app
+  what went. Where this cannot work (a container, a Windows service or sign-in task, a hub that the desktop app
   runs, a timer set by `jobs.wake`), the page says why and what to do.
 - Uninstall in a terminal, with Nerva stopped: `./uninstall.sh --confirm` / `UNINSTALL.bat` removes
   `.venv` and **never** touches your data root (`agents/core/uninstall.py`, cross-checked against

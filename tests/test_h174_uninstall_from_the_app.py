@@ -485,6 +485,28 @@ def test_where_an_uninstall_cannot_work_it_is_refused_with_the_reason(app, why, 
             held.close()
 
 
+@pytest.mark.parametrize("whose", ["", "work"])
+def test_a_windows_task_that_starts_nerva_is_removed_first_and_a_service_is_named_as_staying(app, whose):
+    from agents.cli import service_install, service_task
+
+    (paths.profiles_root(app.data) / "work").mkdir(parents=True)
+    task = service_install.names_for(whose).task
+    app.patch.setattr(uninstall_app, "_windows", lambda: True)
+    app.patch.setattr(service_task, "schtasks_path", lambda: "schtasks.exe")
+    app.patch.setattr(service_install, "windows_names", lambda: ["JarvisHub"])
+    made = {task: service_task.mark(app.checkout)}
+    app.patch.setattr(service_install, "_run", lambda argv: (
+        (0, made[argv[3]]) if argv[:3] == ["schtasks.exe", "/Query", "/TN"] and argv[3] in made else (1, "")))
+    shown = _shown(app)
+    assert [row["code"] for row in shown["refused"]] == ["starts_as_task"]
+    assert service_install.typed(whose, "service uninstall") in shown["refused"][0]["detail"]
+    made[task] = service_task.mark(app.tmp / "another checkout")
+    shown = _shown(app)
+    assert shown["can_run"], shown["refused"]
+    service = next(row for row in shown["keeps"] if row["what"] == "other_service")
+    assert service["path"] == "JarvisHub" and "-Uninstall" in service["hint"]
+
+
 # ── after the accept ──────────────────────────────────────────────────────────
 
 def test_the_desktop_app_alone_goes_at_once_and_nerva_goes_on(app):

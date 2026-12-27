@@ -174,6 +174,11 @@ def _other_services(root: Path) -> list[dict]:
     from agents.cli import service_install
     from agents.core import service_status
 
+    if _windows():
+        with contextlib.suppress(service_install.ServiceError):     # the registry cannot be read
+            return [_stay(name, "other_service", service_install._windows_steps("uninstall", None))
+                    for name in service_install.windows_names()]
+        return []
     if not sys.platform.startswith("linux"):
         return []
     mine = {str(path) for path in service_files(root)}
@@ -209,6 +214,19 @@ def keeps(mode: str, root: Path, data: Path, erased: dict | None) -> list[dict]:
     if backup._key_dir().is_dir():
         rows.append(_stay(backup._key_dir(), "keys"))
     return rows + [_stay(home, "profile_data") for home in _other_profiles(data)]
+
+
+def _tasks_that_start_it(root: Path, data: Path) -> list[str]:
+    """For each task of the Windows Task Scheduler that starts this checkout's hub, the command that removes it."""
+    from agents.cli import service_install, service_task
+
+    base, steps = paths.install_root().resolve(), []
+    for home in (data, *_other_profiles(data)):
+        profile = "" if home.resolve() == base else home.name
+        with contextlib.suppress(service_install.ServiceError):     # no Task Scheduler here
+            if service_task.owner(service_install.names_for(profile).task, root, service_install._run):
+                steps.append(service_install.typed(profile, "service uninstall"))
+    return steps
 
 
 # ── why not ────────────────────────────────────────────────────────────────────
@@ -252,7 +270,11 @@ def _in_the_way(mode: str, root: Path, data: Path, rows: list[dict]) -> list[tup
         return why
     if not hub_restart.available():
         why.append(("manual", f"this hub was not started by serve.py, so it cannot stop itself: {by_hand}"))
-    if _windows() and env_str("NERVA_SERVICE_WRAPPER"):
+    tasks = _tasks_that_start_it(root, data) if _windows() else []
+    if tasks:
+        why.append(("starts_as_task", f"a task of Windows starts Nerva at each sign-in and would be left with nothing to start: run "
+                    f"{' and '.join(tasks)} in {root}, start Nerva with START.bat and come back here"))
+    elif _windows() and env_str("NERVA_SERVICE_WRAPPER"):
         why.append(("runs_as_service", "Windows ends everything a service started when the service stops. Remove the "
                     "service first (deploy/windows/README.md), start Nerva with START.bat and come back here"))
     if base_python(root) is None:
