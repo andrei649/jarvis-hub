@@ -86,8 +86,9 @@ def _read(root: Path | None = None) -> tuple[str, dict[str, dict]]:
 
 def _whole(row: Any) -> bool:
     return (isinstance(row, dict) and row.get("state") in (WORKING, EXPIRED, REVOKED, REFUSED)
-            and isinstance(row.get("mark"), str) and isinstance(row.get("held"), str)
+            and all(isinstance(row.get(field), str) and row[field].isascii() for field in ("mark", "held"))
             and all(isinstance(row.get(field), (int, float)) and not isinstance(row.get(field), bool)
+                    and 0 <= row[field] < 1e12              # a date: neither NaN nor one that no page can show
                     for field in ("at", "first_at", "worked_at", "ends_at")))
 
 

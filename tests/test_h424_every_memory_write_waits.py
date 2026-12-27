@@ -1001,6 +1001,8 @@ NOT_MEMORY = {
     "agents/core/mcp/review.py: self.manager.under_review",                # servers being looked at
     "agents/core/room_tool_log.py: log",                                   # what tools did in a room
     "agents/core/routers/key_pools.py: key_pools",
+    "agents/core/llm/provider_probe.py: credential_states",               # what a service said about a key, no value (H290)
+    "agents/core/llm/provider_report.py: credential_states",
     "agents/core/routers/mcp.py: watched",
     "agents/core/e2e_sync.py: self._org_skills",                           # folder names shared with the organisation
     "agents/core/skills/package_scan.py: store",                           # what a scan found and what followed

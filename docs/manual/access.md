@@ -1,9 +1,9 @@
 ---
 summary: Where your keys are kept, who counts as you and who as a guest, separate profiles, and how to open Nerva from another device.
 pages: /v2/console/integrations, /v2/console/settings, /v2/console/secrets, /v2/console/posture, /v2/console/profiles, /v2/console/profile-files
-commands: nerva secrets list, nerva secrets command set, nerva secrets keychain on, nerva auth add, nerva config set, nerva profile create, nerva profile start, nerva profile export
+commands: nerva secrets list, nerva secrets command set, nerva secrets keychain on, nerva auth add, nerva config set, nerva config env, nerva profile create, nerva profile start, nerva profile export
 variables: NERVA_HOST, NERVA_ALLOWED_HOSTS, NERVA_TRUSTED_PROXIES, NERVA_ALLOW_INSECURE_SIGNIN, NERVA_PROFILE
-tests: tests/test_h187_os_keychain.py, tests/test_h271_secret_source_adapters.py, tests/test_h159_sign_in_from_another_device.py, tests/test_h435_transcript_surfaces.py, tests/test_g12_guest_context.py, tests/test_h496_guest_owned_keys.py, tests/test_h155_profile_screen.py, tests/test_profile_lifecycle_cli.py
+tests: tests/test_h187_os_keychain.py, tests/test_h290_tool_credentials.py, tests/test_h271_secret_source_adapters.py, tests/test_h159_sign_in_from_another_device.py, tests/test_h435_transcript_surfaces.py, tests/test_g12_guest_context.py, tests/test_h496_guest_owned_keys.py, tests/test_h155_profile_screen.py, tests/test_profile_lifecycle_cli.py
 ---
 # Keys, and who may use it
 
@@ -13,6 +13,7 @@ Nerva answers only on the computer it runs on until you decide otherwise. This p
 
 - **Keeps your keys encrypted** in its data folder. You type a key once, on **Connect → Integrations** or in a terminal; after that Nerva shows at most its last four characters.
 - **Shows where each key comes from.** **Where each key comes from** on the same page names the place in use and every other place that holds the key too.
+- **Says which keys still work.** **State of your keys**, also there, says for each tool whether its key or sign-in is not set, working, expired, revoked or refused, and what to do about it; `nerva config env --credentials` says the same in a terminal. It goes by what the service last answered, so a key that Nerva has not used yet reads "set".
 - **Reads keys from a password manager** instead: 1Password, Bitwarden, KeePassXC, `pass`, the keyring of the desktop, the macOS keychain, or a vault server. The key then stays there.
 - **Tells you from others.** The **owner token** is you: it approves, changes settings and reads everything. The **user token** is for guests. When both are set, guests chat in conversations of their own and never see yours, your calendar, your mail or your memory.
 - **Does not spend your keys on guests.** They get a model on this computer. Under **Trust → Posture**, **share with guests** opens one service to all of them. A guest who writes over Telegram can also be given a share or a key alone.
