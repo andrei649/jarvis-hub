@@ -485,6 +485,36 @@ without a recorded price is counted after the turn, not before it.
 - **Plugins & channels** (weather, news, Telegram, Gmail, …) are **opt-in** and run under a
   declared network/data policy; nothing reaches the cloud unless you enable it.
 
+### Choose what the bottom bar shows
+
+Every page except Glance ends with a bar of live readouts. Choose **Readouts**
+(**Indicatoare**) at its right end, or right-click a readout, to show or hide each
+one. A readout you add is shown at every window width; the bar takes another
+line for it. The choice is kept in this browser.
+
+| Readout | Shown at first | What it says |
+| --- | --- | --- |
+| Agents, This machine, Channels, Active sessions | yes | who works or waits for you, memory and GPU, connected channels, recent sessions |
+| Running reply | no | how long the newest reply of this tab has been running, the words so far as an estimate of tokens, and its tool calls |
+| Context used | no | how full the model's context was at its last call, as the hub measured it |
+| Time in this chat | no | since this window opened the chat |
+| Next scheduled job | no | the time and name of the next job the scheduler has |
+| Incoming webhooks | no | how many are on, or that receiving is off |
+| Search key | on a wide window | the key that opens the search sheet |
+| Interface version | no | the version of the page this tab runs |
+| Nerva version and runtime | always | the hub's version; it warns when the page, the hub and the code on disk differ |
+
+**Running reply** and **Context used** follow the reply that is being written.
+They read what the reply already sends to this tab, so they ask the hub for
+nothing more. Context is **not reported** until a model call ends and the
+provider gave its token count, or when `status_bar_fields` in **Settings →
+Display** leaves out `context_detail` and `context_pct`. The job and webhook
+readouts are read once a minute and need the owner's sign-in.
+
+A channel that lost its connection is named also when **Channels** is hidden.
+What leaves this computer, the microphone and the approval mode are in the bar at
+the top of the page. They are always shown and are not part of this list.
+
 ### Attach a picture
 
 Paste, drop or choose up to eight pictures of at most 4 MiB each in the desktop chat, or use

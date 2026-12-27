@@ -15,6 +15,7 @@
    time under the names HubLoaderData lists; hubSnapshotFrom validates them, so the loader may
    pass them raw. */
 import type React from 'react';
+import type { TurnOutcome } from '../turn-outcome';
 import type { JarvisData } from '../api/loaders';
 import type { HudRoute } from '../hud-routing';
 import type { RoutePage } from '../nav/routes';
@@ -79,6 +80,8 @@ export interface FrameProps {
   /** This tab's in-flight turns (App's textTurns with the reply stamps): the running foot's
    *  "Answering you (asked)". App always passes it; absent reads as none. */
   readonly turns?: readonly TabTurn[];
+  /** The newest turn's live outcome (the stream's outcome_progress), for the foot's readouts. */
+  readonly outcome?: TurnOutcome | null;
   /** shortcuts.ts useShortcutOverrides(): the masthead's Find key is
    *  displayChord(chordOf(overrides, 'session.palette')); the foot's key hint too. */
   readonly shortcutOverrides?: Overrides;

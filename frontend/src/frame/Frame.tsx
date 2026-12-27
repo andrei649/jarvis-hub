@@ -12,7 +12,7 @@
    App owns the state (FrameProps, frame/types.ts); the frame reads the hub only through the
    snapshot. The stop's refusals travel from the masthead to the notices here. The page body is
    remounted per route (RouteBoundary), so a page's form state never leaks to the next one. */
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useState } from 'react';
 import { DesktopControls } from '../desktop';
 import { RouteBoundary } from '../route-boundary';
 import { chordOf, displayChord } from '../shortcuts';
@@ -24,6 +24,7 @@ import { ChatEdits } from './ChatEdits';
 import { ReviewNotices } from './ReviewNotices';
 import { Masthead } from './Masthead';
 import { Notices } from './Notices';
+import { noteOpenChat } from './Readouts';
 import { RunningFoot } from './RunningFoot';
 import { RunningHead } from './RunningHead';
 import { SettingsScope } from './SettingsScope';
@@ -47,10 +48,11 @@ function skipTo(id: string) {
 export function Frame(props: FrameProps) {
   const {
     route, page, hub, lang, setLang, scheme, schemePreference, setScheme, theme, navigation, onFind, onGlance, children,
-    demo = false, onExitDemo, turns = NO_TURNS, shortcutOverrides, voiceStatus, power, pressure, onDismissPressure,
+    demo = false, onExitDemo, turns = NO_TURNS, outcome, shortcutOverrides, voiceStatus, power, pressure, onDismissPressure,
     routeNotice, routeNoticePage, onDismissRouteNotice, appearanceNotice, firstRun, sessionId,
   } = props;
   const s = pick(PAGE_STRINGS, lang);
+  useLayoutEffect(() => { noteOpenChat(sessionId ?? null); }, [sessionId]);
   const attention = useFrameAttention({ demo, hub });
   const [stopRefusal, setStopRefusal] = useState<string | null>(null);
   const findChord = displayChord(chordOf(shortcutOverrides || {}, 'session.palette'));
@@ -79,6 +81,7 @@ export function Frame(props: FrameProps) {
         <RouteBoundary routeKey={`${route.path}:${demo}`}>{children}</RouteBoundary>
       </main>
       <RunningFoot hub={hub} lang={lang} demo={demo} turns={turns} shortcutOverrides={shortcutOverrides} spread={home}
+        outcome={outcome} sessionId={sessionId} navigate={navigation.navigate}
         aside={DESKTOP_CONTROLS} />
     </div>
   );

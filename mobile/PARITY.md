@@ -18,6 +18,8 @@ Desktop Projects, `nerva kanban` and `/kanban` in the owner's chat. Mobile: froz
 Desktop Chat and Sessions, `nerva chat -i` and editors show it under its question (`interrupted_reply` on the owner's history routes). Mobile: frozen, 2026-11-25.
 **Nerva Workspace marks text read from a scan (`show-text-came-from-ocr`, mobile: frozen, 2026-11-25).**
 The document list and drawer, every citation, report exports and report emails say "Read from a scan. Check figures against the page." (`frontend/src/workspace/`, `ocr` in `/api/workspace/documents`). Mobile: frozen, 2026-11-25.
+**The owner chooses the live readouts of the bottom bar (`H191`, mobile: frozen, 2026-11-25).**
+Desktop: **Readouts** in the running foot (`frontend/src/frame/Readouts.tsx`), with the running reply, the context used, the next job and webhooks. Mobile: frozen, 2026-11-25.
 **A message is queued, changed and used to steer while another reply runs (`H193`, mobile: frozen, 2026-11-25).**
 Desktop Chat (**Hold**, **Edit**, **Steer with this**; `POST /chat/held/{held_id}/edit`), `/queue edit` in Telegram and `nerva chat -i`. Mobile: frozen, 2026-11-25.
 **After Stop, new messages wait on the hub until you send them (`H060`, mobile: frozen, 2026-11-25).**

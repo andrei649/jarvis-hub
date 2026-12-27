@@ -173,6 +173,34 @@ for (const [width, height] of CHROME_SCREENS) {
   });
 }
 
+/* 3b) H191: what the owner adds to the foot is drawn at every width, whole, beside what was there; what
+       they hid is gone; and the list itself opens inside the window, also on a phone. */
+for (const [width, height] of [[1920, 1080], [1280, 800], [390, 844]] as const) {
+  test(`every readout the owner adds to the foot is painted whole at ${width}x${height}`, async ({ page }) => {
+    await bootChrome(page, width, height);
+    await page.getByRole('button', { name: 'Readouts', exact: true }).click();
+    const list = page.locator('.n-runfoot__readouts .n-disclosure__panel');
+    await expect(list).toBeInViewport({ ratio: 0.99 });
+    const added = ['reply', 'context', 'chat-time', 'next-job', 'webhooks', 'interface'];
+    for (const id of added) await list.locator(`[data-readout-choice="${id}"]`).check();
+    await list.locator('[data-readout-choice="machine"]').uncheck();
+    await page.keyboard.press('Escape');
+    await expect(list).toBeHidden();
+    await expect(page.locator('footer [data-readout="next-job"]')).toContainText('none waiting');
+    await page.reload();
+    await expect(page.locator('footer [data-readout="machine"]')).toHaveCount(0);
+    for (const hook of [...added.map((id) => `[data-readout="${id}"]`), '[data-chrome="gateway"]', '[data-chrome="version"]']) {
+      const item = page.locator(`footer ${hook}`);
+      await item.scrollIntoViewIfNeeded();
+      await expect(item, hook).toBeInViewport({ ratio: 0.99 });
+      expect(await item.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      }), `${hook} is covered at ${width}x${height}`).toBe(true);
+    }
+  });
+}
+
 /* 4) The nine areas, rewritten at the Ledger cutover (PHASE_B_PLAN.md §8.2 row 28). The rail and
       its gateway dot are gone: the gateway rides in the running foot now (the half above), and
       what the owner must reach on an ordinary screen instead is the masthead's nine areas. At

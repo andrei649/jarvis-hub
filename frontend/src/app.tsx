@@ -2193,7 +2193,7 @@ function App({ floating = false }: {
       ) : (
         <Frame route={route} page={page} hub={hub} adminSettled={liveModes.adminSettled} lang={frameLang} setLang={setLang} scheme={scheme} schemePreference={schemePreference}
           setScheme={setScheme} theme={themeById(look)} navigation={FRAME_NAVIGATION} onFind={openFind} onGlance={openGlance}
-          demo={demo} onExitDemo={exitDemo} turns={turns} shortcutOverrides={shortcutOverrides} voiceStatus={voice.status}
+          demo={demo} onExitDemo={exitDemo} turns={turns} outcome={currentOutcome} shortcutOverrides={shortcutOverrides} voiceStatus={voice.status}
           power={power} pressure={pressure} onDismissPressure={dismissPressure} routeNotice={notice}
           routeNoticePage={routeNoticeAt?.page ?? null} onDismissRouteNotice={dismissNotice}
           appearanceNotice={appearanceNotice} firstRun={firstRunNotice} sessionId={activeSessionId}>

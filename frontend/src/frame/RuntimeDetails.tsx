@@ -34,7 +34,8 @@ function readRuntime(value: unknown): Runtime {
     manager: MANAGERS.includes(d.service_manager) ? d.service_manager as string : null };
 }
 
-function loadedEntry(): string | null {
+/** The entry file this page runs (its version of the interface); null outside a built page. */
+export function loadedEntry(): string | null {
   for (const script of document.querySelectorAll<HTMLScriptElement>('script[type="module"][src]')) {
     const url = URL.parse(script.src, document.baseURI);
     if (!url || url.origin !== window.location.origin) continue;
