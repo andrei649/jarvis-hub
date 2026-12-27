@@ -87,6 +87,12 @@ class _Request:
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     left: bool = False                       # bytes of it were handed to the network
     held: bool = True                        # it has a row
+    final_usd: float | None = None           # H608: what it came to, once that is known
+
+    @property
+    def counted_usd(self) -> float:
+        """What it counts for now: its cost, or the most it can be until that is known."""
+        return (self.bound_usd or 0.0) if self.final_usd is None else self.final_usd
 
 
 #: The request each task (or thread) sent last: an adapter reads its answer where it sent it.
@@ -546,6 +552,28 @@ def _insert(conn, row: _Request) -> None:
                   row.session, row.agent, row.purpose))
 
 
+def is_billable(request) -> bool:
+    """Whether a request of this kind is one that a provider bills by the token."""
+    return bool(_kind(request))
+
+
+def row_of(request) -> _Request | None:
+    """The row :func:`admit` made for *request*; None when it made none."""
+    with _lock:
+        return _by_request.get(request)
+
+
+def costs_nothing(request, backend: str) -> bool:
+    """H608: whether a request without a row is one to a model on this computer or in this
+    network. Any other request without a row could not be counted."""
+    from agents.core.http_client import host_is_local
+
+    if backend in _LOCAL:
+        return True
+    host = (request.url.host or "").lower().rstrip(".")
+    return host_is_local(host) and not _route_now().startswith(("cloud", "claude", "gemini"))
+
+
 def _begin(request, row: _Request | None, *, trace: bool) -> None:
     owner = _owner()
     if row is None:
@@ -660,10 +688,13 @@ def _drop(row: _Request) -> None:
 def _release(row: _Request) -> None:
     if row.held and _write(row, lambda conn, _row: conn.execute("DELETE FROM requests WHERE id=?", (row.id,))):
         row.held = False
+        row.final_usd = 0.0
 
 
 def _finish(row: _Request, state: str, *, cost: float | None, basis: str, counts=(0, 0, 0, 0)) -> None:
     _drop(row)
+    if cost is not None:
+        row.final_usd = cost
     _write(row, lambda conn, _row: conn.execute(
         "UPDATE requests SET state=?, cost_usd=?, basis=?, input_tokens=?, output_tokens=?, cache_read_tokens=?,"
         " cache_write_tokens=? WHERE id=? AND state='open'", (state, cost, basis, *counts, row.id)))

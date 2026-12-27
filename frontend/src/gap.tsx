@@ -2005,6 +2005,7 @@ export function SubAgentsPanel() {
   const [agent, setAgent] = useState('');
   const [model, setModel] = useState('');
   const [batch, setBatch] = useState('');
+  const [limits, setLimits] = useState({ timeout_seconds: '', max_turns: '', max_cost_usd: '' });   // H608, all optional
   const [batchOut, setBatchOut] = useState(null);
   const [guard, setGuard] = useState(null);   // a 409 selection_guard: {url, body, needs}
   const [pending, setPending] = useState(false);
@@ -2060,13 +2061,16 @@ export function SubAgentsPanel() {
       },
       (err) => { setNote(`refused · ${refusalReason(err, pausing ? 'pause failed' : 'resume failed')}`); reload(); });
   };
+  // The hub checks them and says which one it cannot use; an empty field is no limit of its own.
+  const named = Object.entries(limits).filter(([, v]) => v.trim() !== '').map(([k, v]) => [k, Number(v)]);
+  const ownLimits = named.length ? { limits: Object.fromEntries(named) } : {};
   const spawn = () => {
     const t = task.trim();
     if (!t || pending) return;
     setPending(true);
     setNote(null);
     const pin = model.trim();
-    sendSpawn({ task: t, agent: agent.trim(), ...(pin ? { model: pin } : {}) });
+    sendSpawn({ task: t, agent: agent.trim(), ...(pin ? { model: pin } : {}), ...ownLimits });
   };
   const sendSpawn = (body) => {
     setPending(true);
@@ -2113,7 +2117,7 @@ export function SubAgentsPanel() {
     setNote(null);
     setBatchOut(null);
     setGuard(null);
-    const body = { tasks: batchTasks.map((t) => ({ task: t, agent: agent.trim(), ...(pin ? { model: pin } : {}) })) };
+    const body = { tasks: batchTasks.map((t) => ({ task: t, agent: agent.trim(), ...(pin ? { model: pin } : {}), ...ownLimits })) };
     act('/api/subagents/batch', body,
       (r) => { setPending(false); setBatchOut(r || {}); setBatch(''); reload(); },
       (err) => { setPending(false); refused('/api/subagents/batch', body, err); });
@@ -2128,6 +2132,8 @@ export function SubAgentsPanel() {
     if (b && b.error === 'selection_guard') {
       return `refused · ${b.detail || 'the model needs a confirmation'} (needs ${(b.needs || []).join(', ')})`;
     }
+    if (b && b.status === 'failed' && b.result && b.result.detail) return `failed · ${b.result.detail}`;
+    if (b && b.reason === 'invalid_limits') return `refused · ${b.detail}`;
     if (b && b.reason === 'invalid_selection') return `refused · ${b.detail || 'invalid selection'}`;
     return `refused · ${refusalReason(err, 'spawn failed')}`;
   };
@@ -2224,8 +2230,8 @@ export function SubAgentsPanel() {
   const resumeLost = (id) => {
     setNote(null);
     actA(`/api/subagents/${id}/resume`, {},
-      (r) => { setNote(`${id} goes on as ${r && r.id}`); reload(); loadHistory(); },
-      (err) => { setNote(`refused · ${refusalReason(err, 'resume failed')}`); loadHistory(); });
+      (r) => { setNote(`${id} goes on as ${r && r.id}`); reload(); if (historyOpen) loadHistory(); },
+      (err) => { setNote(`refused · ${refusalReason(err, 'resume failed')}`); reload(); if (historyOpen) loadHistory(); });
   };
   const clearHistoryDetails = () => {
     if (!history) return;
@@ -2318,6 +2324,7 @@ export function SubAgentsPanel() {
                     </span>
                   )}
                   <Tag c={statusColor(s.status)}>{s.status || '—'}</Tag>
+                  {s.stalled && childRunning(s) && <Tag c="var(--amber)">stalled</Tag>}
                   <button
                     className="tool-btn" title="inspect live transcript for this sub-agent"
                     onClick={() => openTranscript(s.id, 0)}
@@ -2340,6 +2347,11 @@ export function SubAgentsPanel() {
                       >stop</button>
                     </>
                   )}
+                  {s.can_resume && (childRunning(s)
+                    ? <button className="tool-btn" title="stop this sub-agent and run it once more with the same task, tools and limits"
+                        onClick={() => resumeLost(s.id)}>stop and go on once</button>
+                    : <button className="tool-btn" title="run it once more with the same task, tools and limits; its result arrives once"
+                        onClick={() => resumeLost(s.id)}>resume once</button>)}
                   {s.status === 'waiting' && (
                     <button className="tool-btn" title="do not let this sub-agent go on; its request stays in Decisions"
                       onClick={() => stopSpawn(s.id)}>stop</button>
@@ -2402,6 +2414,12 @@ export function SubAgentsPanel() {
                   <button className="tool-btn" onClick={() => openResult(job.delegation_id)}>result</button>
                 </span>
               </div>
+              {(job.interrupted || (job.status === 'failed' && job.continued_by)) && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>
+                {job.continued_by ? `cut short · it went on once, as ${job.continued_by}` : <>
+                  {job.interrupted === 'stalled' ? 'stopped in a stall' : 'stopped at its time limit'}.{' '}
+                  <button className="tool-btn" title="run it once more with the same task, tools and limits; its result arrives once"
+                    onClick={() => resumeLost(job.delegation_id)}>resume once</button></>}
+              </div>}
               {job.status === 'lost' && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>
                 {job.continued_by ? `lost · it went on once, as ${job.continued_by}` : <>
                   lost · outcome unknown. Check what it did before retrying.{' '}
@@ -2445,6 +2463,16 @@ export function SubAgentsPanel() {
             >spawn</button>
           </Row>
           <Row>
+            <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>limits of each one (optional)</span>
+            <span style={{ marginLeft: 'auto', display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+              {[['timeout_seconds', 'seconds'], ['max_turns', 'model turns'], ['max_cost_usd', 'dollars']].map(([key, words]) => (
+                <input key={key} type="number" min={key === 'max_cost_usd' ? 0 : 1} step={key === 'max_cost_usd' ? 'any' : 1} style={{ ...inpS, width: 110 }}
+                  aria-label={`limit in ${words}`} placeholder={words} value={limits[key]} disabled={pending}
+                  onChange={(ev) => setLimits({ ...limits, [key]: ev.target.value })} />
+              ))}
+            </span>
+          </Row>
+          <Row>
             <textarea
               style={{ ...inpS, flex: 1, minHeight: 40 }} placeholder="batch: one task per line (up to 16)"
               value={batch} disabled={pending} onChange={(ev) => setBatch(ev.target.value)}
@@ -2477,6 +2505,9 @@ export function SubAgentsPanel() {
             Steer is guidance to a running child, never an approval: a queue decision only ever
             comes from the decision inbox. Steer and stop appear only while a spawn is running.
             One that a stop of the hub cut off is lost: it can go on once, from the retained jobs.
+            One that was stopped at its time limit or in a stall can go on once too, here. A limit
+            only lowers what the hub allows; one that uses its turns or its money up fails. The
+            cost limit counts requests to cloud models: a model on this computer costs nothing.
             With no model named, a child runs on autonomy.subagent_model, or on its agent&apos;s
             own model when that is empty; a child whose model call failed shows why.
           </div>

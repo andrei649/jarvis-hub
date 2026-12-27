@@ -107,7 +107,7 @@ async def test_a_refused_edit_is_not_listed_as_a_change(hub, tmp_path, monkeypat
     assert [row["state"] for row in await _files(hub, monkeypatch, writer)] == ["refused"]
 
 
-async def test_a_running_child_shows_its_tool_and_the_end_of_what_it_is_writing(hub, tmp_path, monkeypatch):
+async def test_a_running_child_shows_its_step_and_the_end_of_what_it_is_writing(hub, tmp_path, monkeypatch):
     (tmp_path / "a.txt").write_text("alpha", encoding="utf-8")
     writing, go_on = asyncio.Event(), asyncio.Event()
 
@@ -131,7 +131,7 @@ async def test_a_running_child_shows_its_tool_and_the_end_of_what_it_is_writing(
     run = asyncio.create_task(_batch(hub, monkeypatch, "Read the file"))
     await asyncio.wait_for(writing.wait(), 10)
     (row,) = (await _listed(hub, monkeypatch)).values()
-    assert row["status"] == "running" and row["live"]["type"] == "tool" and row["live"]["tool"] == "file_read"
+    assert row["status"] == "running" and row["live"]["type"] == "turn" and row["live"]["turn"] == 2
     assert row["live_text"].startswith("The file says alpha") and row["live_text"].endswith("and")
     assert "sk-ant" not in row["live_text"] and row["files_total"] == 1
     go_on.set()
@@ -176,3 +176,29 @@ async def test_the_folders_an_approved_command_changed_are_listed_for_the_child_
         assert await _files(hub, monkeypatch, child) == [{"path": "/repo/src", "op": "folder", "state": "changed"}]
     finally:
         store.close()
+
+
+def test_a_hub_that_closes_its_queue_waits_for_the_note_that_is_being_written(tmp_path):
+    """The list is written off the loop. SQLite does not survive a close under a running statement."""
+    import threading
+
+    from agents.core.autonomy.queue import TaskQueue
+
+    queue = TaskQueue(str(tmp_path / "autonomy.db")).initialize()
+    queue.delegation_start({"delegation_id": "d", "spawn_id": "s", "boot_id": "b"})
+    inside, let_go, closed = threading.Event(), threading.Event(), threading.Event()
+
+    def writing(_statement):
+        inside.set()
+        let_go.wait(5)
+
+    queue._conn.set_trace_callback(writing)
+    writer = threading.Thread(target=queue.delegation_files, args=("d", {"rows": [], "more": False}))
+    closer = threading.Thread(target=lambda: (inside.wait(5), queue.close(), closed.set()))
+    writer.start()
+    closer.start()
+    assert inside.wait(5) and not closed.wait(0.1)
+    let_go.set()
+    writer.join(5)
+    closer.join(5)
+    assert closed.is_set() and queue._conn is None

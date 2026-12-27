@@ -61,7 +61,28 @@ export function liveLine(s) {
   }
   if (live.type === 'steer') return 'has your guidance';
   if (live.type === 'stalled') return 'shows no activity';
-  return 'asking its model';
+  return live.turn > 1 ? `asking its model, turn ${live.turn}` : 'asking its model';
+}
+
+const money = (n) => `$${n > 0 && n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
+const seconds = (n) => (n < 120 ? `${Math.round(n)} s` : `${Math.round(n / 60)} min`);
+
+/** H608 — what a child has used of what it may use: its time, turns, tokens and money. The money is
+    counted against its limit with what is set aside for a request that is not billed yet. */
+export function budgetLine(s, now = Date.now()) {
+  const limits = s.limits, used = s.used;
+  if (!limits || !used) return '';
+  const time = seconds(Math.max(0, (s.finished_at || now / 1000) - (s.created_at || 0)));
+  const of = (limit, say) => (limit == null ? '' : ` of ${say(limit)}`);
+  const tokens = (used.input_tokens || 0) + (used.output_tokens || 0);
+  const parts = [`${time}${of(limits.timeout_seconds, seconds)}`];
+  if (used.turns > 0) parts.push(`${used.turns}${of(limits.max_turns, String)} model turns`);
+  else if (used.model_calls > 0) parts.push(`${used.model_calls} model call${used.model_calls > 1 ? 's' : ''}`);
+  if (tokens > 0) parts.push(`${tokens.toLocaleString('en-US')} tokens`);
+  if (limits.max_cost_usd != null) parts.push(`${money(used.spent_usd || 0)} of ${money(limits.max_cost_usd)}`);
+  else if (used.cost_usd > 0) parts.push(money(used.cost_usd));
+  if (used.model_calls > 0 && used.complete === false && !running(s)) parts.push('not all of it was reported');
+  return parts.join(' · ');
 }
 
 const STATES = {
@@ -131,7 +152,10 @@ function Meta({ spawn, tick }) {
           {s.live_text ? <> · <q>{s.live_text}</q></> : null}
         </span>
       )}
+      {budgetLine(s) && <span aria-label={`what ${s.id} has used`}>{budgetLine(s)}</span>}
+      {(s.status === 'stopping' || s.threads_running > 0) && <span>has not ended yet: its place stays taken until it has</span>}
       {s.resumed_from && <span>goes on from an earlier run</span>}
+      {s.resumed_by && s.status !== 'resumed' && <span>it went on once, as {s.resumed_by}</span>}
       <ChildFiles spawn={s} tick={tick} />
     </div>
   );

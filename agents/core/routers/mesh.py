@@ -497,6 +497,8 @@ class SubAgentSpawnBody(BaseModel):
     model: str | None = Field(None, max_length=256)
     provider: str | None = Field(None, max_length=40)
     overrides: dict | None = None
+    # H608 — what this child may use at most: timeout_seconds, max_turns, max_cost_usd.
+    limits: dict | None = None
     # H378 — a model chosen here passes the selection guards like any other choice.
     confirm_expensive: bool = False
     acknowledge_training: bool = False
@@ -509,6 +511,7 @@ class SubAgentBatchTask(BaseModel):
     model: str | None = Field(None, max_length=256)
     provider: str | None = Field(None, max_length=40)
     overrides: dict | None = None
+    limits: dict | None = None
 
 
 class SubAgentBatchBody(BaseModel):
@@ -518,8 +521,14 @@ class SubAgentBatchBody(BaseModel):
 
 
 def _invalid_selection(manager, items) -> dict | None:
-    """The 422 body for the first item whose selection cannot run, checked before any
-    guard asks or records anything (None when every item is valid)."""
+    """The 422 body for the first item whose limits or selection cannot be used, checked before
+    any guard asks or records anything (None when every item is valid)."""
+    from agents.core.subagent_budget import limits_problem
+
+    for index, item in enumerate(items):
+        if problem := limits_problem(item.limits):
+            return {"ok": False, "reason": "invalid_limits", "detail": problem,
+                    **({"index": index} if len(items) > 1 else {})}
     resolve = getattr(manager, "_resolve_selection", None)
     if not callable(resolve):
         return None
@@ -615,7 +624,7 @@ async def subagents_spawn(body: SubAgentSpawnBody):
     if guarded is not None:
         return guarded
     result = await m.spawn(body.task, agent=body.agent, output_schema=body.output_schema,
-                           model=body.model, provider=body.provider, overrides=body.overrides)
+                           model=body.model, provider=body.provider, overrides=body.overrides, limits=body.limits)
     if result.get("status") == "waiting":      # H491: it goes on once the owner has decided
         return nocache_json(result, status_code=202)
     status = 200 if result.get("ok") else _spawn_refusal_status(result.get("reason"))
@@ -754,9 +763,11 @@ async def subagents_claim():
 @router.post("/api/subagents/{spawn_id}/resume", dependencies=[Depends(admin_guard)])
 async def subagents_resume_lost(spawn_id: str):
     """H401 — run a sub-agent that a stop of the hub cut off (``lost``) once more, in the
-    background and as what it was: its brief, tools, answer schema, model and depth. The owner
-    asks for it, because what the first run did is not known. Its result is delivered once.
-    404 unknown, 409 when it is not lost, went on already, or new sub-agents are stopped."""
+    background and as what it was: its brief, tools, answer schema, model, limits and depth. The
+    owner asks for it, because what the first run did is not known. Its result is delivered once.
+    H608: also one that was stopped at its time limit or in a stall; one that is stalled and
+    still running is stopped first. 404 unknown, 409 when it was not cut off, went on already,
+    has not ended yet, or new sub-agents are stopped."""
     _, m, err = require_component("subagents", "sub-agents unavailable")
     if err is not None:
         return err
@@ -766,7 +777,7 @@ async def subagents_resume_lost(spawn_id: str):
     reason = result.get("reason")
     if reason == "unknown_spawn":
         return shown_json(result, status_code=404)
-    if reason in {"not_lost", "already_resumed", "outside_agent", "agent_no_longer_here", "approval_mode_off",
+    if reason in {"not_lost", "already_resumed", "still_unwinding", "outside_agent", "agent_no_longer_here", "approval_mode_off",
                   "approval_mode_unknown", "folder_gone"}:
         return shown_json(result, status_code=409)
     return shown_json(result, status_code=503 if reason == "store_unavailable" else _spawn_refusal_status(reason))

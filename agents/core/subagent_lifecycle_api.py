@@ -220,8 +220,10 @@ class SubagentLifecycleAPI:
         background: bool = False,
         read_only: bool = False,
         confine: str | None = None,
+        limits: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Spawn a single isolated child under the parent's principal and narrowed tools."""
+        """Spawn a single isolated child under the parent's principal and narrowed tools.
+        ``limits`` (``timeout_seconds``, ``max_turns``, ``max_cost_usd``) can only lower the hub's."""
         self._check_not_in_child()
         allowed_offer = self.resolve_child_tools(tools)
         self._check_kernel("spawn", 1)
@@ -237,6 +239,7 @@ class SubagentLifecycleAPI:
                     focused=True,
                     read_only=read_only,
                     confine=confine,
+                    limits=limits,
                 )
             return await self._manager.spawn(
                 goal,
@@ -249,6 +252,7 @@ class SubagentLifecycleAPI:
                 read_only=read_only,
                 background=False,
                 confine=confine,
+                limits=limits,
             )
 
     async def spawn_batch(
@@ -275,6 +279,8 @@ class SubagentLifecycleAPI:
             schema = item.get("output_schema") or item.get("answer_schema")
             if schema is not None:
                 entry["answer_schema"] = schema
+            if item.get("limits") is not None:
+                entry["limits"] = item["limits"]
             batch.append(entry)
         with self._session_scope():
             return await self._manager.spawn_batch(

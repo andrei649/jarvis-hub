@@ -193,6 +193,10 @@ class DailyLimitRefused(DataHandlingRefused):
         return f"{self.PREFIX}{self}"
 
 
+class ChildBudgetRefused(DataHandlingRefused):
+    """H608: the request does not fit in the cost limit of the sub-agent that asked; it was not sent."""
+
+
 class PortalRefused(DataHandlingRefused):
     """H385: the owner's Nous Portal account may not be used (now, or any more); nothing was sent."""
 

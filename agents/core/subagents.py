@@ -19,8 +19,8 @@ Company-mode additions (co-subagent-steer):
   result with :func:`validate_output` (type / required / enum only, no new
   dependency); a violation surfaces as a ``failed`` spawn, not a silent pass.
 * **cost per delegation** — tokens/cost are attributed per spawn from the
-  runner's ``usage`` (exact) or, failing that, from the cost-tracker delta
-  around the run (best-effort; concurrent spawns can share a delta).
+  runner's ``usage`` or, failing that, from the child's own requests
+  (``subagent_budget``, H608), which also hold it to limits of its own.
 * **spawn persistence (observability only)** — finished spawn records are
   appended to ``data_path("subagents", "spawns.jsonl")`` when the
   ``JARVIS_SUBAGENT_SPAWN_LOG`` flag is on (default off). Nothing is replayed
@@ -85,12 +85,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
-from . import subagent_approvals, subagent_delivery, subagent_files
+from . import subagent_approvals, subagent_budget, subagent_delivery, subagent_files
 from .env_config import env_flag
 from .estop import SPAWN_PAUSE_SENTINEL
 from .iteration_budget import IterationBudget
 from .security.log_redaction import scrub_record
 from .security.store_scrub import scrub_stored_text
+from .subagent_delivery import was_interrupted
 from .tool_rpc import bind_sync_thread_sink, current_tool_turn, reset_sync_thread_sink
 from .turn_approvals import child_approvals
 from .whole_text import whole_text
@@ -295,7 +296,7 @@ SUBAGENT_PROVIDER_SETTING = "autonomy.subagent_provider"
 BATCH_MAX = 16
 DETAIL_MAX = 500
 _BATCH_ITEM_KEYS = frozenset({"task", "agent", "output_schema", "model", "provider", "overrides",
-                              "context", "answer_schema"})
+                              "context", "answer_schema", "limits"})
 # The row's rule for a provider's own words: a model phrase, then the failure.
 _MODEL_MISSING_PHRASE = re.compile(r"model.*(not found|does not exist|unknown)", re.IGNORECASE)
 
@@ -731,16 +732,6 @@ def _estop_halt() -> Optional[str]:
     return "estop_engaged" if estop.is_engaged() else None
 
 
-def _default_cost_probe() -> dict:
-    """Read the live cost tracker (best-effort; empty when unavailable)."""
-    try:
-        from . import cost_tracker
-        return cost_tracker.get_summary()
-    except Exception:
-        logger.debug("cost probe unavailable", exc_info=True)
-        return {}
-
-
 def _cost_totals(summary: Any) -> Optional[dict]:
     agents = summary.get("agents") if isinstance(summary, dict) else None
     if not isinstance(agents, dict):
@@ -808,6 +799,8 @@ HEARTBEAT_SECONDS = 10.0
 DEFAULT_STALL_SECONDS = 120.0
 STALL_MIN_SECONDS = 10.0
 STALL_MAX_SECONDS = 3600.0
+#: H608: what follows a second such period: nothing (the time limit ends it), or the child is stopped.
+STALL_ACTIONS = ("warn", "stop")
 #: A transcript's bounds: events kept on disk, bytes on disk, events kept for a dump.
 TRANSCRIPT_MAX_EVENTS = 2000
 TRANSCRIPT_MAX_BYTES = 2_000_000
@@ -884,7 +877,7 @@ class Transcript:
                 self._count += 1
                 row["seq"] = self._count
                 self.recent.append(row)
-                if kind == "tool" and row.get("event") == "tool_requested":
+                if kind == "turn" or (kind == "tool" and row.get("event") == "tool_requested"):
                     self._said = ""             # its next words are another answer
                 del self.recent[:-TRANSCRIPT_RECENT]
                 if kind == "tool" and row.get("event") in {"tool_result", "tool_failed"}:
@@ -924,7 +917,7 @@ class Transcript:
             said = self._said
         whole = said[: max(said.rfind(" "), said.rfind("\n")) + 1]
         text = " ".join(scrub_stored_text(whole).split())
-        return {"live": {key: last[key] for key in ("at", "type", "event", "tool", "status") if key in last},
+        return {"live": {key: last[key] for key in ("at", "type", "event", "tool", "status", "turn") if key in last},
                 "live_text": ("…" if len(text) > SAID_SHOWN_CHARS else "") + text[-SAID_SHOWN_CHARS:]}
 
 
@@ -1043,6 +1036,19 @@ def _stack_of(task: Optional[asyncio.Future]) -> list[str]:
     return frames
 
 
+def _spent_by(row: dict) -> float:
+    """What the runs of a task until *row* have spent or set aside (H608)."""
+    meter = row.get("meter")
+    used = meter.get("used") if isinstance(meter, dict) else None
+    spent = used.get("spent_usd") if isinstance(used, dict) else None
+    return float(spent) if type(spent) in (int, float) and spent > 0 else 0.0
+
+
+def _why_cut(row: dict) -> str:
+    """``timeout`` or ``stalled`` for a run that was interrupted, "" for one the hub's stop cut off."""
+    return str(row["result"]["error"]) if was_interrupted(row.get("status"), row.get("result")) else ""
+
+
 def _batch_of(kept: Any) -> Optional[dict]:
     """The batch a continued child was started in, from its record (None on an older one)."""
     batch = kept.get("batch") if isinstance(kept, dict) else None
@@ -1072,6 +1078,9 @@ class SubAgentManager:
                  worktree_provider: Optional[Callable[[str], Any]] = None,
                  read_only_probe: Optional[Callable[[str], bool]] = None,
                  stall_seconds: Any = DEFAULT_STALL_SECONDS,
+                 stall_action: Any = "warn",
+                 loop_turns: Any = None,
+                 cost_limit: Any = 0,
                  heartbeat_seconds: float = HEARTBEAT_SECONDS,
                  state_dir: Optional[Path] = None,
                  admission_runtime: Any = None,
@@ -1093,6 +1102,14 @@ class SubAgentManager:
         self.boot_id = uuid.uuid4().hex[:16]
         self._state_dir = Path(state_dir) if state_dir is not None else None
         self._stall_seconds = stall_seconds
+        # H608: what a stall leads to, the tool loop's own round limit and the most one child may
+        # spend on cloud models (0: no limit of its own), each a value or a reader (the settings
+        # in prod); what each child of this boot used; and why a running one is ended early.
+        self._stall_action = stall_action
+        self._loop_turns = loop_turns
+        self._cost_limit = cost_limit
+        self._meters: dict[str, subagent_budget.ChildMeter] = {}
+        self._endings: dict[str, asyncio.Future] = {}
         self.heartbeat_seconds = max(0.05, float(heartbeat_seconds))
         self._background: set = set()
         self._pruned = False
@@ -1161,7 +1178,9 @@ class SubAgentManager:
         # `parent`, which it already does to attribute the spawn).
         self.max_depth = max_depth if (max_depth is None or max_depth > 0) else None
         # Per-delegation cost: tracker snapshot around the run (injectable for tests).
-        self._cost_probe = cost_probe or _default_cost_probe
+        # H608: a child counts its own requests. Only a host that names a probe, because its
+        # runner's requests are not seen here, has the difference of that probe's totals.
+        self._cost_probe = cost_probe
         # Observability-only persistence (default off; env flag or explicit `persist`).
         self.persist = env_flag(SPAWN_LOG_ENV) if persist is None else bool(persist)
         self._spawn_log = Path(spawn_log) if spawn_log is not None else None
@@ -1223,6 +1242,52 @@ class SubAgentManager:
         if value != value or value in (float("inf"), float("-inf")) or value <= 0:
             return DEFAULT_CHILD_TIMEOUT_SECONDS
         return min(max(CHILD_TIMEOUT_MIN_SECONDS, value), CHILD_TIMEOUT_MAX_SECONDS)
+
+    # ── one child's own limits (H608) ────────────────────────────
+    def _read(self, value: Any) -> Any:
+        return value() if callable(value) else value
+
+    def _limits_for(self, named: dict) -> dict:
+        """What one child may use: each limit that was named, never above the hub's own. A hub
+        limit that cannot be read is the shipped one; for money it is nothing at all."""
+        seconds = self.child_timeout()
+        turns = None
+        try:
+            if self._loop_turns is not None:
+                turns = max(1, min(subagent_budget.MAX_TURNS, int(self._read(self._loop_turns))))
+        except Exception:  # noqa: BLE001 — the loop sanitizes its own setting
+            logger.debug("the tool loop's round limit could not be read", exc_info=True)
+        cost: Optional[float] = 0.0
+        try:
+            value = self._read(self._cost_limit)
+            if type(value) in (int, float) and 0 <= value <= subagent_budget.MAX_COST_USD:
+                cost = float(value) or None
+        except Exception:  # noqa: BLE001
+            logger.warning("the sub-agents' cost limit could not be read; they may ask no paid model", exc_info=True)
+
+        def least(*values: Any) -> Any:
+            return min((v for v in values if v is not None), default=None)
+
+        return {"timeout_seconds": least(seconds, named.get("timeout_seconds")),
+                "max_turns": least(turns, named.get("max_turns")),
+                "max_cost_usd": least(cost, named.get("max_cost_usd"))}
+
+    def _end_early(self, spawn_id: str, payload: dict) -> bool:
+        """End a running child as ``failed`` with *payload*; :meth:`spawn`, which waits for it,
+        does it. False when it is not running, or is being ended already."""
+        ending = self._endings.get(spawn_id)
+        if ending is None or ending.done():
+            return False
+        ending.set_result(payload)
+        return True
+
+    def stall_action(self) -> str:
+        """``warn`` or ``stop``; unreadable is ``warn``."""
+        try:
+            value = self._read(self._stall_action)
+        except Exception:  # noqa: BLE001
+            return "warn"
+        return value if value in STALL_ACTIONS else "warn"
 
     def pause_path(self) -> Path:
         if self._pause_path is None:
@@ -1366,7 +1431,7 @@ class SubAgentManager:
                     read_only: bool = False, kind: str = "delegate", background: bool = False,
                     confine: Optional[str] = None, outside: bool = False,
                     runtime: Any = None, origin: Optional[dict] = None,
-                    batch: Optional[dict] = None,
+                    batch: Optional[dict] = None, limits: Optional[dict] = None,
                     _admitted: Optional[asyncio.Future] = None,
                     _resume_from: Optional[dict] = None) -> dict:
         """Spawn an isolated sub-agent for `task` — the one place a child starts.
@@ -1384,7 +1449,10 @@ class SubAgentManager:
         that does the task in place of Nerva's: it brings its own tree and time limit, and gets
         no tool, model or schema of Nerva's. `origin` is the conversation its end is told in when
         the spawn is made outside of one (an approved card). `batch` is ``{"id", "size"}`` of the
-        batch it was started in (H197).
+        batch it was started in (H197). `limits` (H608, ``subagent_budget``) is what this one
+        child may use at most, below the hub's own limits: ``timeout_seconds``, ``max_turns``,
+        ``max_cost_usd``. One that uses its turns or its money up ends ``failed`` with
+        ``budget_turns`` or ``budget_cost``.
 
         Refused while new spawns are stopped (the emergency stop, the kill switch, the
         owner's pause: ``estop_engaged`` / ``kill_switch_halted`` / ``spawn_paused``, or
@@ -1417,7 +1485,12 @@ class SubAgentManager:
         if context is not None and (not isinstance(context, str) or len(context) > CONTEXT_MAX_CHARS):
             return {"ok": False, "reason": "invalid_context",
                     "detail": f"context is text of at most {CONTEXT_MAX_CHARS} characters"}
-        timeout = runtime.seconds if runtime is not None else self.child_timeout()
+        problem = subagent_budget.limits_problem(limits)
+        if problem:
+            return {"ok": False, "reason": "invalid_limits", "detail": problem}
+        named = subagent_budget.limits_of(limits)
+        allowance = self._limits_for(named)
+        timeout = runtime.seconds if runtime is not None else allowance["timeout_seconds"]
         # Built before a slot is taken: nothing between the reservation and the child's
         # task can fail and strand the slot.
         prompt = build_child_prompt(task, context, answer_schema) if focused else task
@@ -1522,7 +1595,8 @@ class SubAgentManager:
                    "parent_session": parent_session, "activity_at": now, "stalled": False,
                    "worktree": None, "transcript": None, "resumed_from": resumed_from_id,
                    "batch_id": str(batch["id"]) if batch else None,
-                   "batch_size": int(batch["size"]) if batch else None}
+                   "batch_size": int(batch["size"]) if batch else None,
+                   "limits": None if runtime is not None else allowance, "used": None}
                 self._spawns[spawn_id] = rec
                 self._files[spawn_id] = subagent_files.ChildFiles(lambda: self._keep_files_soon(spawn_id))
                 self._asked[spawn_id] = []
@@ -1531,12 +1605,14 @@ class SubAgentManager:
                     "answer_schema": answer_schema, "focused": bool(focused), "tools": rec["tools"],
                     "model": model, "provider": provider,
                     "overrides": ov.as_dict() if ov is not None else None, "depth": depth,
-                    "batch": dict(batch) if batch else None,
+                    "batch": dict(batch) if batch else None, "limits": named,
                     "round": int(answered["round"]) if answered is not None else 0}
                 if depth and answered is not None:
                     rec["resumed_depth"] = depth
                 if answered is not None and answered.get("decisions"):
                     rec["decisions"] = answered["decisions"]
+                if isinstance(_resume_from, dict) and _resume_from.get("after"):
+                    rec["continues_after"] = _resume_from["after"]
                 if receiver is not None:
                     self._received_by[spawn_id] = receiver
                 chan = SteerChannel(spawn_id)
@@ -1557,8 +1633,12 @@ class SubAgentManager:
         before: Optional[dict] = None
         monitor: Optional[asyncio.Future] = None
         try:
-            before = _cost_totals(self._safe_probe())
+            before = _cost_totals(self._safe_probe()) if self._cost_probe is not None else None
             transcript = self._open_transcript(rec, resume_from=_resume_from)
+            ending: asyncio.Future = asyncio.get_running_loop().create_future()
+            self._endings[spawn_id] = ending
+            if runtime is None:
+                self._meters[spawn_id] = self._meter_of(rec, transcript, answered, named)
             tree = None
             kept = answered.get("tree") if answered is not None else None
             if kept:
@@ -1623,7 +1703,10 @@ class SubAgentManager:
             self._tasks[spawn_id] = child
             monitor = asyncio.ensure_future(self._monitor(rec, transcript))
             try:
-                finished, _pending = await asyncio.wait({child}, timeout=timeout)
+                await asyncio.wait({child, ending}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+                # A child that ended in the same moment has its own result, unless what it lacked was money.
+                cut = ending.result() if ending.done() else None
+                finished = child.done() and (cut is None or cut["error"] == "stalled")
             except asyncio.CancelledError:
                 # The *parent* was cancelled (the awaiting task went away): stop the child,
                 # record it honestly and let the cancellation keep propagating upward.
@@ -1634,17 +1717,18 @@ class SubAgentManager:
                 raise
             if not finished:
                 # The wall clock ran out: cancel the child's work, not just the wait for it.
-                rec["stop_reason"] = "timeout"
-                payload = {"error": "timeout", "timeout_seconds": timeout,
-                           "detail": f"the sub-agent did not finish within {timeout:g} s and was cancelled"}
+                payload = dict(cut) if cut is not None else {
+                    "error": "timeout", "timeout_seconds": timeout,
+                    "detail": f"the sub-agent did not finish within {timeout:g} s and was cancelled"}
+                rec["stop_reason"] = payload["error"]
                 # G18 (H401): what the hung child was doing, written before it is cancelled.
-                dump = await self._timeout_dump(rec, child, transcript)
+                dump = await self._timeout_dump(rec, child, transcript) if payload["error"] != "budget_cost" else None
                 if dump is not None:
                     payload["dump"] = dump
                     rec["dump"] = dump
                 if not await self._end_cancelled(rec, child, chan, before, final="failed", result=payload):
-                    logger.warning("sub-agent %s timed out and has not ended yet; its slot stays taken",
-                                   spawn_id)
+                    logger.warning("sub-agent %s was ended (%s) and has not stopped yet; its slot stays taken",
+                                   spawn_id, payload["error"])
             else:
                 try:
                     result = self._record_outcome(rec, child, output_schema, answer_schema)
@@ -1785,7 +1869,7 @@ class SubAgentManager:
             if store is not None:
                 with contextlib.suppress(Exception):
                     row = store.delegation_get(spawn_id) or store.delegation_by_spawn(spawn_id)
-                    if row and row.get("status") == "lost" and row.get("resumed_by"):
+                    if row and row.get("status") in ("lost", "failed") and row.get("resumed_by"):
                         cont = store.delegation_get(str(row["resumed_by"]))
                         if cont is not None and cont.get("status"):
                             row = {**row, "status": cont["status"]}
@@ -1821,8 +1905,7 @@ class SubAgentManager:
         """``{"files", "files_more"}`` of a child of this boot or an earlier one, with what
         became of each edit and command it asked for. None when it is unknown. Blocking."""
         store = self._get_store()
-        rec = self._spawns.get(target_id) or next(
-            (r for r in list(self._spawns.values()) if r.get("delegation_id") == target_id), None)
+        rec = self._find(target_id)
         if rec is not None:
             mine = self._files.get(rec["id"])
             kept, tree, spawn_id = mine.kept() if mine is not None else None, rec.get("worktree"), rec["id"]
@@ -1945,11 +2028,12 @@ class SubAgentManager:
                     provider=waiting.get("provider"), overrides=waiting.get("overrides"), tools=tools,
                     context=waiting.get("context"), answer_schema=waiting.get("answer_schema"),
                     focused=waiting.get("focused") is True, kind=row["kind"], batch=_batch_of(waiting),
+                    limits=subagent_budget.limits_of(waiting.get("limits")),
                     _resume_from={"delegation_id": key, "parent_session": row.get("parent_session"),
                                   "transcript_path": row.get("transcript_path"), "consumer": "owner-decision",
                                   "claim": claim, "said": subagent_approvals.continuation(settled),
                                   "decisions": said, "round": int(waiting.get("round") or 0) + 1,
-                                  "depth": waiting.get("depth"),
+                                  "depth": waiting.get("depth"), "spent_usd": _spent_by(row),
                                   "tree": row.get("worktree")})
         finally:
             if not isinstance(out, dict) or out.get("status") != "running":
@@ -1977,7 +2061,8 @@ class SubAgentManager:
 
     async def _monitor(self, rec: dict, transcript: Transcript) -> None:
         """Heartbeat the durable row and mark a child that has shown no activity for
-        :meth:`stall_seconds` as ``stalled`` (it is not stopped: its timeout does that)."""
+        :meth:`stall_seconds` as ``stalled``. With :meth:`stall_action` ``stop`` (H608) it is
+        ended after another such period; otherwise its time limit does that."""
         while rec["status"] in ("running", "stopping"):
             await asyncio.sleep(self.heartbeat_seconds)
             now = time.time()
@@ -1990,8 +2075,41 @@ class SubAgentManager:
                 on_activity, transcript._on_activity = transcript._on_activity, None
                 transcript.append("stalled", idle_seconds=round(now - activity, 1))
                 transcript._on_activity = on_activity
+            elif rec.get("stalled") and now - float(rec.get("stalled_at") or now) > self.stall_seconds() \
+                    and self.stall_action() == "stop":
+                self._end_early(rec["id"], self._stalled_payload(rec, transcript))
             await self._store_call("delegation_touch", rec["delegation_id"], heartbeat_at=now,
                                    activity_at=activity, stalled_at=stalled_at)
+            await self._keep_meter(rec)
+
+    def _stalled_payload(self, rec: dict, transcript: Optional[Transcript]) -> dict:
+        idle = time.time() - float(rec.get("activity_at") or rec["created_at"])
+        last = transcript.live()["live"] if transcript is not None else {}
+        doing = (f"the last thing it did was {last['tool']} ({last.get('status') or last.get('event')})" if last.get("tool")
+                 else "it was waiting for its model")
+        return {"error": "stalled", "idle_seconds": round(idle, 1),
+                "detail": f"the sub-agent showed no activity for {idle:.0f} s and was stopped; {doing}"}
+
+    # ── H608: what a child used ──────────────────────────────────────────────
+
+    def _meter_of(self, rec: dict, transcript: Transcript, answered: Optional[dict],
+                  named: dict) -> subagent_budget.ChildMeter:
+        loop, spawn_id = asyncio.get_running_loop(), rec["id"]
+
+        def over(payload: dict) -> None:            # a synchronous client asks on its own thread
+            loop.call_soon_threadsafe(self._end_early, spawn_id, payload)
+
+        return subagent_budget.ChildMeter(
+            max_turns=named.get("max_turns"), max_cost_usd=rec["limits"]["max_cost_usd"],
+            spent_before=float((answered or {}).get("spent_usd") or 0.0),
+            on_turn=lambda number: transcript.append("turn", turn=number), on_over=over,
+            on_spend=lambda: self._keep_meter(rec))
+
+    async def _keep_meter(self, rec: dict) -> None:
+        meter = self._meters.get(rec["id"])
+        if meter is not None:
+            await self._store_call("delegation_meter", rec["delegation_id"],
+                                   {"limits": rec["limits"], "used": meter.used()})
 
     async def _timeout_dump(self, rec: dict, child: asyncio.Future, transcript: Transcript) -> Optional[str]:
         """Write what a timed-out child was doing — where its coroutine waits, its last
@@ -2073,6 +2191,7 @@ class SubAgentManager:
             return
         rec["settled"] = True
         await asyncio.to_thread(self._keep_files, rec["id"])
+        await self._keep_meter(rec)
         transcript = self._transcripts.pop(rec["id"], None)
         self._asked.pop(rec["id"], None)
         receiver = self._received_by.pop(rec["id"], None)
@@ -2099,6 +2218,8 @@ class SubAgentManager:
                 rec["worktree"] = {**tree, **report}
             if isinstance(rec.get("result"), dict):
                 rec["result"] = {**rec["result"], "worktree": _worktree_view(rec["worktree"])}
+        if rec.get("continues_after") and isinstance(rec.get("result"), dict):
+            rec["result"] = {**rec["result"], "continues_after": rec["continues_after"]}
         if rec.get("kept_out") and isinstance(rec.get("result"), dict):
             rec["result"] = {**rec["result"], "kept_out": True}
         result = rec.get("result")
@@ -2159,19 +2280,30 @@ class SubAgentManager:
         background: bool = False,
         continuation: Optional[str] = None,
     ) -> dict:
-        """Explicitly resume a ``lost`` child once across competing dispatchers, as the child it
+        """Explicitly resume a ``lost`` child, or one that was stopped at its time limit or in a
+        stall (H608), once across competing dispatchers, as the child it
         was: the brief it was given, its answer's schema, its model pin, who it worked for, how
         deep it stood, and no tool it did not have (H400). It is told that it runs again and
         which tools the lost run had called. A row from before its rights were recorded goes on
         without any tool. Its result is the one the parent receives, in the place of the loss
-        when nobody had been told of that yet (H401).
+        when nobody had been told of that yet (H401). One that is stalled and still running is
+        ended first, so that never two of them work.
 
         An outside agent's (H421) is not resumed: the owner approved one run of that program, and
         Nerva's own loop is another worker with other rights."""
+        at_work = self._find(target_id)
+        if at_work is not None and at_work["status"] == "running" and at_work.get("stalled"):
+            # What would refuse the continuation is asked before the child is ended for it.
+            refusal = self._halt_refusal(await asyncio.to_thread(self._halt_state))
+            held = self._continue_gate(str(at_work["agent"])) if self._continue_gate is not None else None
+            if refusal is not None or held is not None:
+                return {**(refusal or {"ok": False, "reason": held[0]}), "id": target_id}
+        if await self._end_stalled(target_id):
+            return {"ok": False, "reason": "still_unwinding", "id": target_id}
         lost = await self._store_call("delegation_get", target_id) or await self._store_call("delegation_by_spawn", target_id)
         if isinstance(lost, dict) and lost.get("kind") == RUNTIME_KIND:
             return {"ok": False, "reason": "outside_agent", "id": target_id}
-        if isinstance(lost, dict) and lost.get("status") == "lost" and self._continue_gate is not None:
+        if isinstance(lost, dict) and lost.get("status") in ("lost", "failed") and self._continue_gate is not None:
             held = self._continue_gate(str(lost.get("agent") or "sub"))
             if held is not None:
                 return {"ok": False, "reason": held[0], "id": target_id}
@@ -2195,7 +2327,33 @@ class SubAgentManager:
         finally:
             if not isinstance(out, dict) or not out.get("delegation_id"):      # it did not start
                 await self._store_call("delegation_release_resume", orig_id, claim)
+        rec = self._spawns.get(str(row.get("spawn_id") or ""))
+        if rec is not None and out.get("id"):
+            rec["resumed_by"] = out["id"]
         return {**out, "original_delegation_id": orig_id}
+
+    async def _end_stalled(self, target_id: str) -> bool:
+        """End a child of this boot that is stalled, and wait until its row is closed. True when
+        it, or a tool thread it started, still runs: it must not be continued beside itself."""
+        rec = self._find(target_id)
+        if rec is None:
+            return False
+        if rec["status"] == "running" and rec.get("stalled"):
+            self._end_early(rec["id"], self._stalled_payload(rec, self._transcripts.get(rec["id"])))
+            until = time.monotonic() + UNWIND_GRACE_SECONDS + 5.0
+            while time.monotonic() < until and rec["status"] in ("running", "stopping") and "unwound" not in (
+                    rec.get("result") or {}):
+                await asyncio.sleep(0.02)
+        settling = self._settlement_tasks.get(rec["id"])
+        if settling is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.shield(settling)
+        return bool(rec.get("stalled") and rec["status"] in ("running", "stopping")) or bool(rec.get("threads_running"))
+
+    def _find(self, target_id: str) -> Optional[dict]:
+        """A child of this boot, by its spawn id or its delegation id."""
+        return self._spawns.get(target_id) or next(
+            (r for r in list(self._spawns.values()) if r.get("delegation_id") == target_id), None)
 
     async def _run_again(self, row: dict, claim: str, consumer: str, background: bool,
                          continuation: Optional[str]) -> dict:
@@ -2222,9 +2380,10 @@ class SubAgentManager:
                 tools=kept["tools"], context=kept.get("context"), answer_schema=kept.get("answer_schema"),
                 focused=kept.get("focused") is True, read_only=kept["read_only"], confine=confine,
                 kind=str(row.get("kind") or "delegate"),
-                origin=origin, batch=_batch_of(kept),
+                origin=origin, batch=_batch_of(kept), limits=subagent_budget.limits_of(kept.get("limits")),
                 _resume_from={**row, "consumer": consumer, "claim": claim,
-                              "said": subagent_delivery.cut_off_note(trace), "tree": tree,
+                              "said": subagent_delivery.cut_off_note(trace, _why_cut(row)), "tree": tree,
+                              "spent_usd": _spent_by(row), "after": _why_cut(row),
                               "round": int(kept.get("round") or 0), "depth": kept.get("depth")})
 
     def _prune_state(self, keep: int = STATE_FILES_KEPT) -> None:
@@ -2315,6 +2474,15 @@ class SubAgentManager:
         """Write a finished child's status and result onto its record; returns what the
         runner answered (None when it did not)."""
         spawn_id = rec["id"]
+        meter = self._meters.get(spawn_id)
+        over = meter.over if meter is not None else None
+        if over is not None and over["error"] == "budget_cost":
+            # H608: the request was not sent, so what the turn made of that is not its answer.
+            if not child.cancelled():
+                child.exception()               # retrieved, so the loop does not log it
+            self._set_status(rec, "failed")
+            rec["result"] = dict(over)
+            return None
         try:
             result = child.result()
         except asyncio.CancelledError:
@@ -2350,6 +2518,11 @@ class SubAgentManager:
                     "go on after this one"))
             else:
                 self._set_status(rec, "waiting")
+            return result
+        if over is not None:
+            # H608: the loop's sentence about its own limit is not an answer.
+            self._set_status(rec, "failed")
+            rec["result"] = {**over, "max_turns": rec["limits"]["max_turns"]}
             return result
         violations = (validate_output(result, output_schema)
                       if output_schema is not None else [])
@@ -2477,6 +2650,7 @@ class SubAgentManager:
                     from .kernel.plan_mode import read_only_floor
 
                     stack.enter_context(read_only_floor("review", allowed=isolation.get("tools") or frozenset()))
+                stack.enter_context(subagent_budget.meter_scope(self._meters.get(spawn_id) if spawn_id else None))
                 if spawn_id in self._asked:       # H491: what this child asks the owner for
                     stack.enter_context(child_approvals(self._asked[spawn_id]))
                 if isolation.get("runtime") is not None:
@@ -2535,6 +2709,9 @@ class SubAgentManager:
                 if problem:
                     return {"ok": False, "reason": "invalid_output_schema", "index": i,
                             "detail": problem[:DETAIL_MAX]}
+            problem = subagent_budget.limits_problem(item.get("limits"))
+            if problem:
+                return {"ok": False, "reason": "invalid_limits", "index": i, "detail": problem}
             context = item.get("context")
             if context is not None and (not isinstance(context, str) or len(context) > CONTEXT_MAX_CHARS):
                 return {"ok": False, "reason": "invalid_context", "index": i,
@@ -2565,7 +2742,7 @@ class SubAgentManager:
                                         provider=item.get("provider"), overrides=item.get("overrides"),
                                         tools=tools, context=item.get("context"),
                                         answer_schema=item.get("answer_schema"), focused=model_authored,
-                                        batch=batch)
+                                        batch=batch, limits=item.get("limits"))
 
         if background:
             # G18 (H401): every child is admitted now and runs on; nobody waits. Each
@@ -2577,7 +2754,7 @@ class SubAgentManager:
                     output_schema=item.get("output_schema"), model=item.get("model"),
                     provider=item.get("provider"), overrides=item.get("overrides"), tools=tools,
                     context=item.get("context"), answer_schema=item.get("answer_schema"),
-                    focused=model_authored, batch=batch))
+                    focused=model_authored, batch=batch, limits=item.get("limits")))
             dispatched = sum(1 for c in started if c.get("status") == "running")
             return {"ok": dispatched == len(started), "background": True, "children": started,
                     "summary": {"total": len(started), "dispatched": dispatched,
@@ -2629,7 +2806,7 @@ class SubAgentManager:
 
     def _safe_probe(self) -> dict:
         try:
-            return self._cost_probe() or {}
+            return (self._cost_probe() if self._cost_probe is not None else None) or {}
         except Exception:
             logger.debug("cost probe failed", exc_info=True)
             return {}
@@ -2642,9 +2819,15 @@ class SubAgentManager:
         rec["finished_at"] = time.time()
         self._channels.pop(rec["id"], None)
         self._tasks.pop(rec["id"], None)
+        self._endings.pop(rec["id"], None)
         try:
+            meter = self._meters.get(rec["id"])
+            rec["used"] = used = meter.used() if meter is not None else None
             cost = _usage_from_result(result)
-            if cost is None and before is not None and not rec.get("runtime"):   # what an outside agent spends, the hub cannot see
+            if cost is None and used is not None and (used["model_calls"] or self._cost_probe is None):
+                cost = {**{key: used[key] for key in ("input_tokens", "output_tokens", "cost_usd", "complete")},
+                        "source": "child_meter"}
+            elif cost is None and before is not None and not rec.get("runtime"):   # what an outside agent spends, the hub cannot see
                 after = _cost_totals(self._safe_probe())
                 if after is not None:
                     cost = {"input_tokens": max(0, after["input_tokens"] - before["input_tokens"]),
@@ -2826,6 +3009,10 @@ class SubAgentManager:
         for r in self._spawns.values():
             row = {k: v for k, v in r.items() if k != "result"}
             row["files_total"] = len(self._files.get(r["id"], ()))
+            meter = self._meters.get(r["id"])
+            if r.get("used") is None and meter is not None:
+                row["used"] = meter.used()
+            row["can_resume"] = self._can_resume(r)
             transcript = self._transcripts.get(r["id"])
             if transcript is not None and r.get("status") in ("running", "stopping"):
                 row.update(transcript.live())
@@ -2837,6 +3024,14 @@ class SubAgentManager:
                 row["pending_approvals"] = list(result.get("pending_approvals") or [])      # H491
             out.append(row)
         return out
+
+    def _can_resume(self, rec: dict) -> bool:
+        """H608: whether :meth:`resume_lost` would take this child of this boot now."""
+        if rec.get("runtime") or rec.get("resumed_by") or self._get_store() is None:
+            return False
+        if rec["status"] == "running":
+            return rec.get("stalled") is True
+        return was_interrupted(rec["status"], rec.get("result")) and not rec.get("threads_running")
 
     def outside_cap(self) -> int:
         """How many spawns of the budget people outside may set off: half of it, rounded up."""

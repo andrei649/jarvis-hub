@@ -434,7 +434,9 @@ def _delivery(row: dict) -> str:
 
 _NOT_RESUMED = {
     "unknown_spawn": "there is no sub-agent with that id. /delegations lists them.",
-    "not_lost": "it was not cut off by a stop of the hub. Only one that is listed as lost can go on.",
+    "not_lost": "it was not cut off. Only one that is listed as lost, or that was stopped at its time limit or in a "
+                "stall, can go on.",
+    "still_unwinding": "its earlier run has not ended yet. Try again in a moment.",
     "already_resumed": "it was continued already, and it goes on only once. /delegations lists its continuation.",
     "outside_agent": "another agent's program is not started again on its own. Ask for the task again.",
     "agent_no_longer_here": "its agent is no longer on this hub.",

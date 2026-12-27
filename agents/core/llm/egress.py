@@ -38,6 +38,7 @@ import logging
 
 import httpx
 
+from agents.core import subagent_budget
 from agents.core.observability.egress_monitor import EGRESS_MONITOR, request_port
 from agents.core.outbound import client_options, sync_client_options
 
@@ -119,6 +120,17 @@ def _over_limit(backend: str, request: httpx.Request, exc: Exception) -> Excepti
     return refused
 
 
+def _over_child_limit(backend: str, request: httpx.Request, why: str) -> Exception:
+    """H608 — a sub-agent's own cost limit. The amount the daily ledger set aside is given back."""
+    from .data_handling import ChildBudgetRefused, remember_refusal
+
+    refused = ChildBudgetRefused(f"the sub-agent's cost limit: {why}")
+    cloud_ledger.never_sent(request)
+    _record(backend, request, allowed=False, reason="sub-agent cost limit")
+    remember_refusal(refused)
+    return refused
+
+
 async def _answered(response: httpx.Response) -> None:
     cloud_ledger.answered(response)
 
@@ -151,6 +163,8 @@ def _recorder(backend: str, protocol_backend: str | None = None, client_ref=None
             await cloud_ledger.admit(request, backend, trace=not marked)
         except cloud_ledger.OverLimit as exc:
             raise _over_limit(backend, request, exc) from None
+        if why := await subagent_budget.admit(request, backend):
+            raise _over_child_limit(backend, request, why)
         # Admitted sends account at their leased transport. Ambiguous failures
         # after transport entry count as possible egress; this hook still
         # enforces data and host protocol before transport entry.
@@ -215,6 +229,8 @@ def llm_sync_request_hook(backend):
             cloud_ledger.admit_sync(request, backend)
         except cloud_ledger.OverLimit as exc:
             raise _over_limit(backend, request, exc) from None
+        if why := subagent_budget.admit_sync(request, backend):
+            raise _over_child_limit(backend, request, why)
         _record(backend, request, allowed=True)
         from agents.core.turn_usage import record_dispatch
         record_dispatch(backend, request)

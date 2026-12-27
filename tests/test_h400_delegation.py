@@ -226,7 +226,9 @@ def test_delegate_task_is_not_registered_unless_the_owner_switched_it_on(tmp_pat
     assert set(row["input_schema"]["properties"]) == {
         "tasks", "background", "collect", "action", "spawn_id", "message",
     }
-    assert set(task_props) == {"goal", "context", "output_schema"}
+    # H608: and limits, which can only be lower than the hub's.
+    assert set(task_props) == {"goal", "context", "output_schema", "limits"}
+    assert set(task_props["limits"]["properties"]) == {"timeout_seconds", "max_turns", "max_cost_usd"}
 
 
 def test_the_setting_ships_off_and_safe_mode_keeps_it_off():

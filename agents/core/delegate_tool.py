@@ -28,8 +28,9 @@ refused while the agent's approval mode is ``off`` (nothing a machine decided ru
 and — through the spawn gate — while the emergency stop is engaged or spawning is
 paused. Off unless ``llm.delegate_task`` is on: off means not registered.
 
-The model's arguments carry goals, context and schemas. Depth, concurrency, the
-timeout, the model, the agent and the tools are host state.
+The model's arguments carry goals, context, schemas and limits that can only be lower than
+the hub's (H608). Depth, concurrency, the hub's own limits, the model, the agent and the tools
+are host state.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ from typing import Any
 
 from .action_origin import current_action_origin
 from .capability_manifests import RollbackContract
+from .subagent_budget import limits_of, limits_problem
 from .subagents import (
     BATCH_MAX,
     CHILD_TIMEOUT_MAX_SECONDS,
@@ -116,6 +118,18 @@ INPUT_SCHEMA = {
                         "type": "string", "maxLength": CONTEXT_MAX_CHARS,
                         "description": ("Background this sub-agent needs: paths, error messages, "
                                         "constraints. Each sub-agent sees only its own context."),
+                    },
+                    "limits": {
+                        "type": "object",
+                        "properties": {
+                            "timeout_seconds": {"type": "integer", "minimum": 1},
+                            "max_turns": {"type": "integer", "minimum": 1},
+                            "max_cost_usd": {"type": "number", "minimum": 0},
+                        },
+                        "additionalProperties": False,
+                        "description": ("Optional: the most this sub-agent may use, below the limits of this "
+                                        "hub: seconds, model turns, dollars for cloud models. One that uses "
+                                        "its turns or its money up fails; its work until then is not returned."),
                     },
                     "output_schema": {
                         "type": "object",
@@ -301,7 +315,7 @@ class DelegateTool:
             raise ToolRPCValidationError("too_many_tasks")
         cleaned = []
         for item in tasks:
-            if not isinstance(item, Mapping) or set(item) - {"goal", "context", "output_schema"}:
+            if not isinstance(item, Mapping) or set(item) - {"goal", "context", "output_schema", "limits"}:
                 raise ToolRPCValidationError("invalid_task")
             goal = item.get("goal")
             if not isinstance(goal, str) or not goal.strip() or len(goal) > GOAL_MAX_CHARS:
@@ -323,6 +337,11 @@ class DelegateTool:
                 if schema_problem(schema):
                     raise ToolRPCValidationError("invalid_output_schema")
                 entry["output_schema"] = schema
+            if item.get("limits") is not None:
+                if limits_problem(item["limits"]):
+                    raise ToolRPCValidationError("invalid_limits", detail=limits_problem(item["limits"]))
+                if limits := limits_of(item["limits"]):
+                    entry["limits"] = limits
             cleaned.append(entry)
         return {"tasks": cleaned, **({"background": True} if background else {})}
 
@@ -475,6 +494,7 @@ class DelegateTool:
             return refusal
         batch = [{"task": item["goal"], "agent": agent,
                   **({"context": item["context"]} if item.get("context") else {}),
+                  **({"limits": item["limits"]} if item.get("limits") else {}),
                   **({"answer_schema": item["output_schema"]} if item.get("output_schema") is not None else {})}
                  for item in tasks]
         started = time.monotonic()
@@ -512,6 +532,7 @@ class DelegateTool:
                 "background": bool(row.get("background")),
                 "steerable": bool(row.get("steerable")),
                 "stalled": bool(row.get("stalled")),
+                **{key: row[key] for key in ("limits", "used") if row.get(key)},
                 "created_at": row.get("created_at"),
                 "finished_at": row.get("finished_at"),
                 **({"failure": row["failure"]} if "failure" in row else {}),
@@ -684,7 +705,7 @@ def _child_view(child: Mapping[str, Any], goal: str) -> dict:
                 view["structured_omitted"] = True
         return view
     view["error"] = result.get("error") or "failed"
-    for key in ("detail", "reason", "timeout_seconds", "unwound"):
+    for key in ("detail", "reason", "timeout_seconds", "max_turns", "unwound"):
         if key in result:
             view[key] = result[key]
     if result.get("error") == "output_schema_violation":

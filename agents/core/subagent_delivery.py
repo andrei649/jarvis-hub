@@ -101,6 +101,16 @@ class TurnDelivery:
             await asyncio.shield(work)
 
 
+#: H608: the errors of a run that was cut short, not of one that failed at its task.
+INTERRUPTED_ERRORS = frozenset({"timeout", "stalled"})
+
+
+def was_interrupted(status: object, result: object) -> bool:
+    """Whether a run ended because it was stopped at its time limit or in a stall. Such a run
+    can go on once, like one that a stop of the hub cut off (``lost``)."""
+    return status == "failed" and isinstance(result, Mapping) and result.get("error") in INTERRUPTED_ERRORS
+
+
 _CLOSING: set[asyncio.Future] = set()
 _TURN: ContextVar[TurnDelivery | None] = ContextVar("nerva_turn_delivery", default=None)
 
@@ -177,7 +187,9 @@ def _block(row: Mapping[str, Any], room: int) -> str:
 
     result = row.get("result") if isinstance(row.get("result"), dict) else {}
     spawn, status = str(row.get("spawn_id") or ""), str(row.get("status") or "")
-    again = " It continues one that was cut off by a restart." if row.get("resumed_from") and not result.get("decisions") else ""
+    cut = {"timeout": "stopped at its time limit", "stalled": "stopped in a stall"}.get(
+        str(result.get("continues_after") or ""), "cut off by a restart")
+    again = f" It continues one that was {cut}." if row.get("resumed_from") and not result.get("decisions") else ""
     if result.get("kept_out"):
         return f"{spawn} ended ({status}).{again} {KEPT_OUT}"
     goal = _one_line(row.get("goal"), _GOAL_CHARS)
@@ -196,7 +208,9 @@ def _block(row: Mapping[str, Any], room: int) -> str:
     else:
         why = _one_line(result.get("detail") or result.get("reason") or "", 300)
         lines = [f"{spawn} did not finish ({status}: {_one_line(result.get('error') or 'failed', 80)}): {goal}.{again}"
-                 + (f" {why}" if why and why != "operator" else "")]
+                 + (f" {why}" if why and why != "operator" else "")
+                 + (f" /delegations resume {spawn} continues it once."
+                    if was_interrupted(status, result) and row.get("kind") != "runtime" else "")]
     decided = [d for d in result.get("decisions") or [] if isinstance(d, dict)]
     if decided:
         lines.append("It went on after: " + "; ".join(
@@ -230,9 +244,10 @@ def message(rows: list[Mapping[str, Any]], said: Iterable[str] = ()) -> str:
 # ── a run that continues one the hub's stop cut off ──────────────────────────
 
 
-def cut_off_note(events: Iterable[Mapping[str, Any]]) -> str:
-    """What a sub-agent is told that is run again: that it is, and which tools the lost run
-    had called, from its transcript (names and outcomes; no arguments were kept)."""
+def cut_off_note(events: Iterable[Mapping[str, Any]], after: str = "") -> str:
+    """What a sub-agent is told that is run again: that it is, why (*after*: ``timeout`` or
+    ``stalled``, H608; else the hub's stop), and which tools the earlier run had called, from
+    its transcript (names and outcomes; no arguments were kept)."""
     from .security.quarantine import fence_text
 
     seen: dict[tuple[str, str], int] = {}
@@ -243,7 +258,9 @@ def cut_off_note(events: Iterable[Mapping[str, Any]]) -> str:
         seen[(call, str(row.get("tool") or "?")[:80])] = {"tool_started": 0, "tool_result": 1, "tool_failed": 2}[row["event"]]
     said = ("was called; whether it finished is not known", "finished", "failed")
     lines = [f"- {tool}: {said[state]}" for (_call, tool), state in seen.items()]
-    parts = ["YOU ALREADY STARTED THIS TASK in an earlier run, and the hub stopped before you had finished. What that "
+    why = {"timeout": "it was stopped at its time limit", "stalled": "it was stopped because it did nothing for too long"}.get(
+        after, "the hub stopped")
+    parts = [f"YOU ALREADY STARTED THIS TASK in an earlier run, and {why} before you had finished. What that "
              "run did is not fully known. Before you repeat an action, look whether its effect is already there. "
              "Then finish the task."]
     if lines:
@@ -269,4 +286,4 @@ def contract_of(value: object) -> dict[str, Any]:
 
 
 __all__ = ["DELIVER_WITHIN", "KEPT_OUT", "MESSAGE_CHARS", "RESULT_CHARS", "TurnDelivery", "contract_of", "current_turn",
-           "cut_off_note", "message", "private_now", "reply_kept_out", "reply_saved", "turn_scope"]
+           "cut_off_note", "message", "private_now", "reply_kept_out", "reply_saved", "turn_scope", "was_interrupted"]

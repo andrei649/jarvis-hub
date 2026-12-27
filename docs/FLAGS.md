@@ -1967,8 +1967,9 @@ it is cancelled, its spawn is recorded `failed` with `error: timeout`, and its s
 released when its task has ended. A sync tool handler a child had already started runs
 to its end (ToolRPC cannot interrupt a thread); the cancelled child can call nothing
 further, and its slot stays taken (the record shows `threads_running`) until that thread
-returns, so the threads running for children never exceed the cap. There is no per-turn
-money budget to count children against: a child inherits the
+returns, so the threads running for children never exceed the cap. A call may name lower
+`limits` for each child (seconds, model turns, dollars; H608,
+[DELEGATION_PATTERNS.md](DELEGATION_PATTERNS.md)), never higher ones. A child inherits the
 delegating request's usage collector (`turn_usage`, not detached). Each of its requests to a cloud model
 counts toward `llm.daily_cost_cap_usd` before it is sent (H370, `llm/cloud_ledger.py`). The delegating turn is still bounded by its own agent timeout
 (`agents.agent_timeout_seconds`, 120 s by default; `agents.reasoning_timeout_seconds` on
@@ -1993,7 +1994,8 @@ already running: stop one with `POST /api/subagents/{id}/stop`.
 
 **After a stop of the hub (H400, H401).** What a child may do is recorded when it starts. One that was at work when the
 hub died is reported once and not run again by itself; the owner continues it once (`POST /api/subagents/{id}/resume`,
-`/delegations resume <id>`, **resume once** in the panel) with what it had, never more. Finished background results are
+`/delegations resume <id>`, **resume once** in the panel) with what it had, never more; also one that was stopped at
+its time limit or in a stall (H608). Finished background results are
 written into the conversation that started them; see [DELEGATION_PATTERNS.md](DELEGATION_PATTERNS.md).
 
 **Rollback:** set `llm.delegate_task` off (it applies at once); the routes, the pause and the
@@ -2042,7 +2044,7 @@ One with images, an imported or a rewound history, or a turn running, stays.
 
 **Rollback:** set the first to 256 and the second to 0.
 
-### `autonomy.subagent_worktrees`, `autonomy.subagent_stall_seconds`, `autonomy.worktree_auto_reclaim` (+ `autonomy.worktree_reclaim_max_age_hours`) — G18
+### `autonomy.subagent_worktrees`, `autonomy.subagent_stall_seconds`, `autonomy.subagent_stall_action`, `autonomy.subagent_max_cost_usd`, `autonomy.worktree_auto_reclaim` (+ `autonomy.worktree_reclaim_max_age_hours`) — G18
 
 **`autonomy.subagent_worktrees`** (default **off**, read at each spawn). On: a delegated child
 spawned while `llm.project_dir` is a git repository inside the file roots works in
@@ -2057,7 +2059,18 @@ read-only `/review` reviewer never gets a tree.
 
 **`autonomy.subagent_stall_seconds`** (default 120, whole seconds 10..3600). A running
 sub-agent with no activity (no tool event, no steer) this long is marked `stalled` on its
-record, its durable row and its transcript. It is a warning: the time limit stops it.
+record, its durable row and its transcript. A model round and streamed text count as activity too.
+
+**`autonomy.subagent_stall_action`** (default `warn`, read while a sub-agent runs; H608). `warn`: the
+mark is all, and the time limit stops it. `stop`: after another such period the sub-agent is stopped, as `failed`
+with `error: stalled`, and its place is free. It can go on once when the owner asks. A local model
+that answers in one piece shows no activity while it computes, so set the seconds above its slowest
+answer before you choose `stop`. An unreadable value is `warn`.
+
+**`autonomy.subagent_max_cost_usd`** (default 0: no limit of its own, else up to 1000; read at each
+spawn; H608). The most one sub-agent may spend on cloud models, the runs that continue it included. It is
+held before each request is sent; a model without a known price is then refused, and a local one is
+free. A spawn can name a lower one. A value that cannot be read allows no paid request.
 
 **`autonomy.worktree_auto_reclaim`** (default **off**; forced off in safe mode). On: at most
 once an hour the autonomy tick reclaims the project's worktrees older than

@@ -67,6 +67,7 @@ from agents.core.paths import data_path
 
 from ..security.log_redaction import scrub_record
 from ..security.store_seal import SealedConnection, SealUnavailable, seal_earlier, unopened
+from ..subagent_delivery import was_interrupted
 from ..whole_text import whole_text
 from . import restart_records as _restart
 from .consent_ledger import ConsentCategory, ConsentLedger, _valid_context
@@ -974,7 +975,9 @@ class TaskQueue:
                               ("waiting_json", "TEXT"),       # H491: what it waits for, and how to go on
                               ("contract_json", "TEXT"),      # H400: what it may do, for a run after a crash
                               ("leased_at", "REAL"), ("leased_by", "TEXT"),      # H401: a result being handed over
-                              ("files_json", "TEXT")):        # H197: the files it touched
+                              ("files_json", "TEXT"),         # H197: the files it touched
+                              ("meter_json", "TEXT"),         # H608: its limits and what it used
+                              ("interrupted", "TEXT")):       # H608: why it was cut short, when it can go on once
             if col not in delegation_columns:
                 self._conn.execute(f"ALTER TABLE subagent_delegations ADD COLUMN {col} {sql_type}")
         self._conn.execute(
@@ -1042,9 +1045,12 @@ class TaskQueue:
         return self
 
     def close(self) -> None:
-        if self._conn:
-            self._conn.close()
-            self._conn = None
+        # H197: a sub-agent's note may be on its way from another thread; closing the connection
+        # under a statement that runs there is a crash of the whole process, not an error.
+        with self._lock:
+            if self._conn:
+                self._conn.close()
+                self._conn = None
 
     # ── B7 mediation evidence ────────────────────────────────────
     def _classification(self, kind: str) -> bool | None:
@@ -6178,7 +6184,8 @@ class TaskQueue:
         H491 — a row with ``continues`` (the claim its caller holds on the ``waiting`` row
         ``resumed_from``) is written only together with closing that row as ``resumed``, in
         one transaction. False: somebody else continued it, or it was stopped, and nothing
-        was written — the caller must not run. H401 — a ``lost`` row stays ``lost``, bound to
+        was written — the caller must not run. H401 — a ``lost`` row (H608: or one that was
+        interrupted, ``failed``) stays what it is, bound to
         its continuation; if nobody had received it, it never needs to be: the continuation's
         result is the one its parent gets."""
         now = float(row.get("created_at") or time.time())
@@ -6191,7 +6198,7 @@ class TaskQueue:
                 taken += self._conn.execute(
                     "UPDATE subagent_delegations SET resumed_by=?, contract_json=NULL, leased_at=NULL, leased_by=NULL, "
                     "delivered_to=CASE WHEN delivered_at IS NULL THEN ? ELSE delivered_to END, "
-                    "delivered_at=COALESCE(delivered_at, ?) WHERE delegation_id=? AND status='lost' AND resumed_by=?",
+                    "delivered_at=COALESCE(delivered_at, ?) WHERE delegation_id=? AND status IN ('lost','failed') AND resumed_by=?",
                     (new, f"continued:{new}", now, old, claim)).rowcount
                 if taken != 1:
                     self._conn.rollback()
@@ -6405,6 +6412,13 @@ class TaskQueue:
                                (_json_or_none(files), str(delegation_id)))
             self._conn.commit()
 
+    def delegation_meter(self, delegation_id: str, meter: Mapping[str, object]) -> None:
+        """H608 — the limits of the run and what it has used until now."""
+        with self._lock:
+            self._conn.execute("UPDATE subagent_delegations SET meter_json=? WHERE delegation_id=?",
+                               (_json_or_none(meter), str(delegation_id)))
+            self._conn.commit()
+
     def delegation_finish(self, delegation_id: str, status: str, result: object, *,
                           worktree: Mapping[str, object] | None = None, dump_path: str | None = None,
                           finished_at: float | None = None, delivered_to: str | None = None,
@@ -6413,17 +6427,20 @@ class TaskQueue:
         was not running (already closed, or reported ``lost`` by a later boot).
         *delivered_to* marks a result already handed over in line (a waiting parent), so
         no later consumer claims it again. With *leased_by* it is only held by that turn, which
-        says when it was received (:meth:`delegation_ack`)."""
+        says when it was received (:meth:`delegation_ack`). H608: one that was interrupted (its
+        time limit, a stall) keeps what it was allowed, for the run that may continue it."""
         if status not in DELEGATION_TERMINAL:
             raise ValueError(f"not a terminal delegation status: {status}")
         ts = float(finished_at or time.time())
+        cut = str(result["error"]) if was_interrupted(status, result) else None
         with self._lock:
             cursor = self._conn.execute(
                 "UPDATE subagent_delegations SET status=?, finished_at=?, result_json=?, "
-                "worktree_json=COALESCE(?, worktree_json), dump_path=COALESCE(?, dump_path), contract_json=NULL, "
+                "worktree_json=COALESCE(?, worktree_json), dump_path=COALESCE(?, dump_path), "
+                "contract_json=CASE WHEN ? THEN contract_json END, interrupted=CASE WHEN kind!='runtime' THEN ? END, "
                 "delivered_at=?, delivered_to=?, leased_at=?, leased_by=? WHERE delegation_id=? AND status='running'",
                 (status, ts, _bounded_result_json(result), _json_or_none(worktree),
-                 _opt_text(dump_path, 1000), ts if delivered_to and not leased_by else None,
+                 _opt_text(dump_path, 1000), cut is not None, cut, ts if delivered_to and not leased_by else None,
                  _opt_text(delivered_to, 80), time.time() if leased_by else None, _opt_text(leased_by, 80),
                  str(delegation_id)))
             self._conn.commit()
@@ -6509,7 +6526,8 @@ class TaskQueue:
         return claimed
 
     def delegation_claim_resume(self, target_id: str, consumer: str) -> tuple[str, dict | None]:
-        """Atomically claim a ``lost`` delegation for continuation once across competing dispatchers.
+        """Atomically claim a ``lost`` delegation, or one that was interrupted (H608:
+        :func:`was_interrupted`), for continuation once across competing dispatchers.
 
         The row comes back with its ``contract`` (what the first run was allowed, or None on a
         row from before it was kept) and ``has_origin``. A claim whose dispatcher died before the
@@ -6533,15 +6551,16 @@ class TaskQueue:
                     self._conn.commit()
                     return "unknown_spawn", None
                 as_dict = dict(row)
-                if as_dict.get("status") != "lost":
+                if as_dict.get("status") != "lost" and not was_interrupted(
+                        as_dict.get("status"), _delegation_row(as_dict)["result"]):
                     self._conn.commit()
                     return "not_lost", _delegation_row(as_dict)
                 cursor = self._conn.execute(
                     "UPDATE subagent_delegations SET resumed_at=?, resumed_by=? "
-                    "WHERE delegation_id=? AND status='lost' AND (resumed_at IS NULL OR resumed_at < ?) "
+                    "WHERE delegation_id=? AND status=? AND (resumed_at IS NULL OR resumed_at < ?) "
                     "AND NOT EXISTS (SELECT 1 FROM subagent_delegations AS later "
                     "WHERE later.resumed_from=subagent_delegations.delegation_id)",
-                    (now, consumer_str, as_dict["delegation_id"], now - DELEGATION_STALE_SECONDS),
+                    (now, consumer_str, as_dict["delegation_id"], as_dict["status"], now - DELEGATION_STALE_SECONDS),
                 )
                 self._conn.commit()
                 if cursor.rowcount != 1:
@@ -6562,7 +6581,7 @@ class TaskQueue:
         with self._lock:
             self._conn.execute(
                 "UPDATE subagent_delegations SET resumed_at=NULL, resumed_by=NULL "
-                "WHERE delegation_id=? AND status='lost' AND resumed_by=?",
+                "WHERE delegation_id=? AND status IN ('lost','failed') AND resumed_by=?",
                 (str(original_delegation_id), str(claim)[:80]),
             )
             self._conn.commit()
@@ -6604,16 +6623,23 @@ class TaskQueue:
 
     def delegation_history(self) -> list[dict]:
         """The last 50 retained delegation summaries, without result or path columns. One that
-        was cut off and went on names the row that continues it (``continued_by``)."""
+        was cut off and went on names the row that continues it (``continued_by``); one that was
+        interrupted and can still go on says why it ended (``interrupted``, H608)."""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT delegation_id, agent, substr(goal, 1, 200) AS goal, status, created_at, "
-                "(SELECT later.delegation_id FROM subagent_delegations AS later WHERE subagent_delegations.status='lost' "
-                "AND later.resumed_from=subagent_delegations.delegation_id) AS continued_by "
+                "(SELECT later.delegation_id FROM subagent_delegations AS later WHERE subagent_delegations.status "
+                "IN ('lost','failed') AND later.resumed_from=subagent_delegations.delegation_id) AS continued_by, "
+                "interrupted "
                 "FROM subagent_delegations ORDER BY created_at DESC, rowid DESC LIMIT 50"
             ).fetchall()
-        return [{**{key: value for key, value in dict(row).items() if key != "continued_by" or value},
-                 "goal": " ".join(row["goal"].split())} for row in rows]
+        shown = [{**dict(row), "goal": " ".join(row["goal"].split())} for row in rows]
+        for row in shown:
+            if row["continued_by"] or not row["interrupted"]:
+                del row["interrupted"]
+            if not row["continued_by"]:
+                del row["continued_by"]
+        return shown
 
     def runnable(self, limit: int = 10, max_tier: Optional[int] = None, *,
                  task_id: int | None = None, kind: str | None = None,
@@ -6858,7 +6884,8 @@ def _bounded_result_json(result: object) -> str:
 
 def _delegation_row(row: dict) -> dict:
     out = dict(row)
-    for column, key in (("result_json", "result"), ("worktree_json", "worktree"), ("files_json", "files")):
+    for column, key in (("result_json", "result"), ("worktree_json", "worktree"), ("files_json", "files"),
+                        ("meter_json", "meter")):
         raw = out.pop(column, None)
         try:
             out[key] = json.loads(raw) if raw else None
@@ -6867,6 +6894,7 @@ def _delegation_row(row: dict) -> dict:
     out["background"] = bool(out.get("background"))
     out.pop("origin_json", None)     # where its notice goes; no listing shows it
     out.pop("announced_at", None)
+    out.pop("interrupted", None)     # its result says it
     out.pop("waiting_json", None)    # H491: how to continue it; its result names the requests
     for column in ("contract_json", "leased_at", "leased_by"):      # H400, H401: the hub's own bookkeeping
         out.pop(column, None)

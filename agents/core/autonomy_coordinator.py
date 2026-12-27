@@ -3173,6 +3173,10 @@ class AutonomyCoordinator:
                 worktree_provider=self._subagent_worktree,
                 read_only_probe=self._tool_is_read_only,
                 stall_seconds=lambda: self._orch.get_setting("autonomy.subagent_stall_seconds", 120),
+                # H608 — what follows a stall, and the hub's side of each child's own limits.
+                stall_action=lambda: self._orch.get_setting("autonomy.subagent_stall_action", "warn"),
+                loop_turns=lambda: self._orch.get_setting("llm.tool_loop_max_iterations", 8),
+                cost_limit=lambda: self._orch.get_setting("autonomy.subagent_max_cost_usd", 0),
                 admission_runtime=runtime_for(self._orch),
                 continue_gate=self._subagent_may_go_on,      # H491
             ),

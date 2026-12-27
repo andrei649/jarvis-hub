@@ -40,6 +40,8 @@ _MODEL: ContextVar[_Generation | None] = ContextVar("turn_usage_model", default=
 _ASKS: ContextVar[tuple[str, bool]] = ContextVar("turn_usage_asks", default=("", True))
 _SHARE: ContextVar[_Share | None] = ContextVar("turn_usage_share", default=None)
 _PART: ContextVar[TurnUsage | None] = ContextVar("turn_usage_part", default=None)
+#: H608: the requests of one sub-agent, beside the receipt of the turn that started it.
+_CHILD: ContextVar[TurnUsage | None] = ContextVar("turn_usage_child", default=None)
 
 
 def _identity(value: Any, limit: int) -> str | None:
@@ -537,6 +539,18 @@ class TurnUsage:
         with self._lock:
             return max(0.0, sum(pair.estimated_cost_usd for pair in self._pairs.values()) - self._in_ledger_usd)
 
+    def known_totals(self) -> dict:
+        """Requests, tokens and cost as far as they are known; ``complete`` when all of it is."""
+        with self._lock:
+            pairs = list(self._pairs.values())
+            whole = not (self._pending or self._unattributed
+                         or any(pair.unknown_usage or pair.unknown_cost for pair in pairs))
+            return {"model_calls": self._api_calls,
+                    "input_tokens": sum(pair.input_tokens for pair in pairs),
+                    "output_tokens": sum(pair.output_tokens for pair in pairs),
+                    "cost_usd": round(sum(pair.estimated_cost_usd for pair in pairs if not pair.local_only), 6),
+                    "complete": whole}
+
     def billed(self) -> None:
         """What the turn has cost so far is in the daily ledger now. Work that the turn started, and that
         goes on after it, asks this collector too and must not count that a second time."""
@@ -734,14 +748,26 @@ def part_usage_scope(*, model: str, route: str):
         _MODEL.reset(tokens[0])
 
 
+@contextmanager
+def child_usage_scope(collector: TurnUsage):
+    """H608: count what the block asks of a model in *collector* too. A sub-agent inside a
+    sub-agent counts in its own; :func:`detached_turn_usage` does not end this, because what a
+    sub-agent's turn sets off is still its work."""
+    token = _CHILD.set(collector)
+    try:
+        yield
+    finally:
+        _CHILD.reset(token)
+
+
 def note_unseen_call() -> None:
     """A model answered and no request of it was observed: the turn's totals are not whole."""
-    collector = _CURRENT.get()
-    if collector is not None:
-        with collector._lock:
-            if not collector._closed:
-                collector._unattributed = True
-                collector._poison_cache()
+    for collector in (_CURRENT.get(), _CHILD.get()):
+        if collector is not None:
+            with collector._lock:
+                if not collector._closed:
+                    collector._unattributed = True
+                    collector._poison_cache()
 
 
 @contextmanager
@@ -767,8 +793,8 @@ def record_dispatch(provider: str, request: Any, *,
     """Observe accepted inference and refuse confident totals for unknown POSTs.
 
     ``price`` is what the owner declared for a named endpoint (USD per million tokens)."""
-    collector, generation = _CURRENT.get(), _MODEL.get()
-    if collector is None or getattr(request, "method", "").upper() != "POST":
+    collector, generation, child = _CURRENT.get(), _MODEL.get(), _CHILD.get()
+    if (collector is None and child is None) or getattr(request, "method", "").upper() != "POST":
         return
     # An inherited but exited scope cannot authenticate a model or route. The
     # request still belongs to an open collector and must not disappear.
@@ -776,10 +802,7 @@ def record_dispatch(provider: str, request: Any, *,
         generation = None
     if not _generation_request(request):
         if generation is not None and not _known_control_post(provider, request):
-            with collector._lock:
-                if not collector._closed:
-                    collector._unattributed = True
-                    collector._poison_cache()
+            note_unseen_call()
         return
     if generation is not None:
         scope = generation
@@ -797,7 +820,7 @@ def record_dispatch(provider: str, request: Any, *,
             started = entry.started
         else:
             started = float("nan")  # A mismatched bridge cannot publish a rate.
-    for counted in (collector, _PART.get()):
+    for counted in (collector, _PART.get(), child):
         if counted is not None:
             counted._dispatch(_identity(provider, _MAX_PROVIDER), selected_model,
                               generation.route if generation is not None else "",
@@ -820,6 +843,9 @@ def record_usage(usage: Any) -> None:
     part = _PART.get()
     if part is not None:
         part._usage(usage, _owner())
+    child = _CHILD.get()
+    if child is not None:
+        child._usage(usage, _owner())
     collector = _CURRENT.get()
     if collector is not None:
         collector._usage(usage, _owner())

@@ -44,7 +44,7 @@ from functools import partial
 from types import MappingProxyType
 from typing import Any
 
-from . import room_tool_log
+from . import room_tool_log, subagent_budget
 from .action_origin import current_action_origin
 from .context_compressor import window_for
 from .iteration_budget import IterationBudget
@@ -1158,7 +1158,7 @@ class AgentToolRuntime:
         from . import trajectory  # H652: what the model saw, step by step (opt-in, never raises)
         trajectory.note_system(messages[0]["content"])
         trajectory.note_tools(tools)  # the definitions sent as the provider's ``tools=``
-        limit = self._iteration_limit()
+        limit = subagent_budget.turn_limit(self._iteration_limit())      # H608: a sub-agent's own number
         budget = IterationBudget(limit)
         compacted: set[int] = set()
         try:
@@ -1208,6 +1208,7 @@ class AgentToolRuntime:
         from .token_calibration import CALIBRATION
         first_request = None              # H646: how much of it began like the last turn's
         while budget.consume():
+            subagent_budget.note_turn()
             from .steering import prepare_steering_rows
             steering = prepare_steering_rows(agent_id)
             staged = steering.rows
@@ -1822,6 +1823,7 @@ class AgentToolRuntime:
         if held is not None:
             # G5 / H395: the budget ran out after a verify-on-stop nudge or late-steer round; the held answer stands.
             return ToolLoopResult(held, ToolLoopExitReason.MODEL_RESPONSE)
+        subagent_budget.note_turns_ran_out(limit)
         await self._emit(
             event_sink,
             {

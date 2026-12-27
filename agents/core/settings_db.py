@@ -768,6 +768,9 @@ DEFAULTS: list[dict[str, Any]] = [
     # delegated child gets its own git worktree of the project (H402); the tick reclaims
     # clean, pushed worktrees older than the age below (H474).
     dict(category="autonomy", key="subagent_stall_seconds", value=120, label="Sub-agent stall warning after (10–3600 s)", kind="number"),
+    # H608: what follows when it stays that way as long again, and the most one child may spend.
+    dict(category="autonomy", key="subagent_stall_action", value="warn", label="When a stalled sub-agent stays that way (warn, or stop it)", kind="select", opts=["warn", "stop"]),
+    dict(category="autonomy", key="subagent_max_cost_usd", value=0, label="Most one sub-agent may spend on cloud models (USD, 0 = only the daily limit)", kind="number"),
     dict(category="autonomy", key="subagent_worktrees", value=False, label="Give each sub-agent its own git worktree of the project", kind="toggle"),
     dict(category="autonomy", key="worktree_auto_reclaim", value=False, label="Reclaim clean, pushed git worktrees automatically", kind="toggle"),
     dict(category="autonomy", key="worktree_reclaim_max_age_hours", value=72, label="Reclaim worktrees older than (1–8760 h)", kind="number"),
@@ -1889,6 +1892,8 @@ def _validate_value(key: str, value: Any, kind: str, opts: list) -> str | None:
         return f"{key}: expected an integer between 5 and 3600 seconds"
     if key == "subagent_stall_seconds" and (type(value) is not int or not 10 <= value <= 3600):
         return f"{key}: expected an integer between 10 and 3600 seconds"
+    if key == "subagent_max_cost_usd" and (type(value) not in (int, float) or not 0 <= value <= 1000):
+        return f"{key}: expected a number of dollars from 0 (no limit of its own) to 1000"
     if key == "worktree_reclaim_max_age_hours" and (type(value) is not int or not 1 <= value <= 8760):
         return f"{key}: expected an integer between 1 and 8760 hours"
     if key == "log_max_mb" and (type(value) is not int or not 1 <= value <= 10_000):
