@@ -18545,6 +18545,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/turns/{exchange}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Turn Events Of
+         * @description H194: what one turn did, in order, each approval as it stands now.
+         */
+        get: operations["turn_events_of_sessions__session_id__turns__exchange__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/revise": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revise Session
+         * @description H194: go back to one question, in a copy that ends before it. The answer names the copy
+         *     and the text to send there as an ordinary message; the original conversation is not touched.
+         */
+        post: operations["revise_session_sessions__session_id__revise_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/resume": {
         parameters: {
             query?: never;
@@ -24509,6 +24550,11 @@ export interface components {
              * @default false
              */
             tool_events: boolean;
+            /**
+             * Turn Events
+             * @default false
+             */
+            turn_events: boolean;
             /** Attachments */
             attachments?: components["schemas"]["ChatAttachment"][] | null;
             /** Attached Files */
@@ -28005,6 +28051,18 @@ export interface components {
         ReviewedSkillBody: {
             /** Expected Fingerprint */
             expected_fingerprint: string;
+        };
+        /**
+         * ReviseRequest
+         * @description ``text`` is the question put another way; without it the stored one is asked again.
+         */
+        ReviseRequest: {
+            /** Exchange */
+            exchange: string;
+            /** Text */
+            text?: string | null;
+            /** Expected Session Instance */
+            expected_session_instance?: string | null;
         };
         /** RollbackSkillBody */
         RollbackSkillBody: {
@@ -59321,6 +59379,73 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    turn_events_of_sessions__session_id__turns__exchange__events_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                exchange: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revise_session_sessions__session_id__revise_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviseRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };

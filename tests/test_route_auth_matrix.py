@@ -417,6 +417,10 @@ IN_HANDLER_TIER_SITES = {
     "agents/core/routers/sessions.py:resume_session": (
         "tests/test_h440_title_lineage.py::test_a_guest_cannot_resume_an_imported_session_by_its_title",
         "tests/test_session_transcript.py::test_board_receipt_only_in_owner_resume_projection"),
+    # H194: the route is the owner's; the principal only names whose paused chat goes on in the copy.
+    "agents/core/routers/sessions.py:revise_session": (
+        "tests/test_h194_turn_events.py::test_what_cannot_be_revised_is_refused_and_nothing_is_made",
+        "tests/test_h194_turn_events.py::test_a_chat_that_stop_paused_goes_on_with_the_revised_message"),
     "agents/core/routers/sessions.py:view_session": (
         "tests/test_session_view.py::test_view_user_access_and_owner_only_board_sources",),
     "agents/core/routers/memory_hud.py:memory": (
