@@ -1,0 +1,22 @@
+{
+  "about": "One search rule, written twice: agents/core/help_index.py (the app) and scripts/docs_site/docs.js (the site). Both tests read this file.",
+  "parts": [
+    {"slug": "automations", "page": "Automations", "manual": true, "anchor": "", "title": "Automations", "text": "Nerva can do something later or again and again, and keeps a record of each run."},
+    {"slug": "automations", "page": "Automations", "manual": true, "anchor": "example", "title": "Example", "text": "/remind every weekday at 7 | stand-up in 15 minutes"},
+    {"slug": "automations-guide", "page": "Scheduled work", "manual": false, "anchor": "quiet-hours", "title": "Quiet hours", "text": "A reminder waits until quiet hours end. A reminder that is late says so. Every weekday counts."},
+    {"slug": "flags", "page": "Feature flags", "manual": false, "anchor": "jobs.wake", "title": "jobs.wake", "text": "Starts the hub for its next job. Reminder, reminder, reminder, reminder, reminder, reminder."},
+    {"slug": "voice", "page": "Voice", "manual": true, "anchor": "limits", "title": "Limits", "text": "Romanian speech (română) needs a voice of its own. The wake word is off as shipped."}
+  ],
+  "asked": [
+    {"query": "every weekday", "found": ["automations#example", "automations-guide#quiet-hours"]},
+    {"query": "reminder", "found": ["flags#jobs.wake", "automations-guide#quiet-hours"]},
+    {"query": "Quiet HOURS reminder", "found": ["automations-guide#quiet-hours"]},
+    {"query": "jobs.wake", "found": ["flags#jobs.wake"]},
+    {"query": "wake.", "found": ["flags#jobs.wake", "voice#limits"]},
+    {"query": "română", "found": ["voice#limits"]},
+    {"query": "voice wake banana", "found": ["voice#limits"]},
+    {"query": "voice banana apple kiwi", "found": []},
+    {"query": "banana", "found": []},
+    {"query": " . - ", "found": []}
+  ]
+}

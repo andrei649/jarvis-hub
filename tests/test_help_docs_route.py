@@ -9,7 +9,9 @@ body is Markdown text for the HUD's React-only renderer, never HTML.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -19,9 +21,15 @@ from fastapi.testclient import TestClient
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "agents")]
 from agents import web  # noqa: E402
+from agents.core import help_index  # noqa: E402
 from agents.core.routers import help_docs  # noqa: E402
 
 TOKEN = "help-docs-test-only"
+
+
+def help_index_plain(markdown):
+    """Without code, where a link is an example."""
+    return re.sub(r"`[^`\n]*`", "", "\n".join(line for _, line in help_index.lines_outside_code(markdown)))
 
 
 @pytest.fixture
@@ -35,10 +43,10 @@ def client(monkeypatch):
 def test_the_list_names_every_allowlisted_doc(client):
     reply = client.get("/api/help/docs")
     assert reply.status_code == 200 and "no-store" in reply.headers["cache-control"]
-    docs = reply.json()["docs"]
-    assert [d["slug"] for d in docs] == ["user-guide", "configuration", "flags", "privacy", "phone-access",
-                                         "skill-authoring"]
-    assert all(d["available"] is True and d["title"] for d in docs)
+    docs, listed = reply.json()["docs"], json.loads((ROOT / "docs/public-docs.json").read_text(encoding="utf-8"))
+    assert [d["slug"] for d in docs] == [row["slug"] for row in listed["pages"]] and docs[0]["slug"] == "user-guide"
+    assert {"configuration", "flags", "privacy", "phone-access", "skill-authoring"} <= {d["slug"] for d in docs}
+    assert all(d["available"] is True and d["title"] and d["group"] in listed["groups"] for d in docs)
 
 
 @pytest.mark.parametrize("slug,path", [
@@ -52,10 +60,13 @@ def test_the_list_names_every_allowlisted_doc(client):
 def test_each_allowlisted_doc_is_served_as_markdown_text(client, slug, path):
     reply = client.get(f"/api/help/docs/{slug}")
     assert reply.status_code == 200 and "no-store" in reply.headers["cache-control"]
-    body = reply.json()
-    assert body["slug"] == slug and body["title"]
-    assert body["markdown"] == (ROOT / path).read_text(encoding="utf-8")
-    assert body["truncated"] is False
+    body, file = reply.json(), (ROOT / path).read_text(encoding="utf-8")
+    assert body["slug"] == slug and body["title"] and body["truncated"] is False
+    # The file, line by line; only its links differ. They lead to pages of the app, never to a file.
+    words = [[help_index._CODE_OR_LINK.sub(lambda link: link[2] or link[0], line) for line in text.split("\n")] for text in (body["markdown"], file)]
+    assert words[0] == words[1]
+    links = re.findall(r"\]\((/[^)\s]+)\)", body["markdown"])
+    assert all(link.startswith("/v2/console/docs?doc=") for link in links) and not re.search(r"\]\((?!/|https?://|mailto:)[^)\s]*\.md", help_index_plain(body["markdown"]))
 
 
 @pytest.mark.parametrize("url", [
@@ -81,7 +92,7 @@ def test_the_route_is_user_guarded(monkeypatch):
 
 
 def test_a_missing_file_is_reported_not_raised(client, monkeypatch):
-    monkeypatch.setitem(help_docs.DOCS, "privacy", ("Privacy", "docs/NOT_SHIPPED.md"))
+    monkeypatch.setitem(help_docs.DOCS, "privacy", dataclasses.replace(help_docs.DOCS["privacy"], path="docs/NOT_SHIPPED.md"))
     listed = {d["slug"]: d for d in client.get("/api/help/docs").json()["docs"]}
     assert listed["privacy"]["available"] is False
     reply = client.get("/api/help/docs/privacy")
@@ -101,7 +112,7 @@ def test_a_symlinked_doc_is_refused(client, monkeypatch, tmp_path):
     link.mkdir()
     (link / "LINKED.md").symlink_to(target)
     monkeypatch.setattr(help_docs, "_ROOT", tmp_path)
-    monkeypatch.setitem(help_docs.DOCS, "flags", ("Flags", "docs/LINKED.md"))
+    monkeypatch.setitem(help_docs.DOCS, "flags", dataclasses.replace(help_docs.DOCS["flags"], path="docs/LINKED.md"))
     assert client.get("/api/help/docs/flags").status_code == 404
 
 

@@ -1,6 +1,6 @@
 # Install — one step per OS, ending inside the Command Center
 
-> The activation funnel in one line. Every path below ends the same way: a `.venv`
+> Install Nerva and open it in your browser. Every path below ends the same way: a `.venv`
 > with the **hash-pinned** dependency set, a passed **install smoke** (real boot +
 > `/readyz` + one deterministic chat turn), and the **Command Center** open at
 > `http://127.0.0.1:8080/v2` — bound to **loopback only**. Nothing here asks for a

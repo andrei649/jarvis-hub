@@ -6,7 +6,7 @@
 > The canonical version is **`agents.__version__`** (single-sourced; surfaced in
 > `GET /status` and the OpenAPI metadata — CDX-4). The current release line is
 > tracked in [`STATUS.md`](../STATUS.md); the forward plan is the version roadmap
-> in [`BACKLOG.md`](../BACKLOG.md#version-roadmap).
+> in the [version roadmap](../BACKLOG.md#version-roadmap).
 
 ## Versioning scheme — Semantic Versioning
 
@@ -16,7 +16,7 @@ Nerva follows [Semantic Versioning 2.0.0](https://semver.org): `MAJOR.MINOR.PATC
 - **MINOR** — backward-compatible features.
 - **PATCH** — backward-compatible fixes.
 
-**Pre-1.0 caveat (we are here).** Per SemVer §4, while the version is `0.y.z`
+**Before 1.0.** Per SemVer §4, while the version is `0.y.z`
 *anything may change*: a `0.MINOR` bump (e.g. `0.11 → 0.12`) may include breaking
 changes. We still aim to call them out in the release notes / UPGRADE notes, but
 do not treat a `0.x` minor as a stability guarantee. The strong compatibility
@@ -96,6 +96,6 @@ those runs as tampered — see [`UPGRADE.md`](UPGRADE.md#company-mode-runs-in-fl
 ## See also
 
 - [`STATUS.md`](../STATUS.md) — current version + counts (snapshot source of truth).
-- [`BACKLOG.md`](../BACKLOG.md#version-roadmap) — the forward version roadmap.
+- The [version roadmap](../BACKLOG.md#version-roadmap) — what is planned.
 - [`SECURITY.md`](../SECURITY.md) — supported versions for security fixes + reporting.
 - [`deploy/`](../deploy/) — service templates (systemd / Windows).

@@ -1594,6 +1594,24 @@ built on your Windows box:
 
 ## 🟢 Launch assets (when you're ready to show it)
 
+<a id="step-docs-site"></a>
+### The documentation on the web - anybody can read what Nerva does
+
+30 minutes. Why this is yours: it makes text public under your name, and the host is your choice.
+
+1. Open `docs/public-docs.json`. It names every page that will be public. Take out what you do not want to show.
+2. In the folder of the repository run `python scripts\build_docs.py`. It ends with `wrote … pages of version …`. If it names a file and a line instead, nothing was written: correct that line, or ask an agent to.
+3. Run `python -m http.server --directory dist\docs 8000`, open `http://127.0.0.1:8000` and read a few pages. Ctrl+C ends it.
+4. Upload what is inside `dist\docs` to a host that serves plain files, for example GitHub Pages of a separate repository (**Settings**, **Pages**, **Deploy from a branch**). Keep the folder `dist\docs`: the next version is built into it, beside this one.
+
+It worked if the public address opens the pages of the newest version, a search for `telegram` finds the page **Telegram**, and `latest/llms.txt` under that address shows the list of pages.
+
+To undo: take the files down at the host.
+
+Record: the address and the date.
+
+Unblocks: the public half of H575 and H653.
+
 - [ ] **Record the 30–60s demo GIF** for the README hero — the steps are in [The film and the landing
   page](#step-film).
 - [ ] **A picture for the GitHub social preview** — art direction in BRAND_BOOK §7. The README already shows one of

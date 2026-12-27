@@ -1,0 +1,61 @@
+---
+summary: Say what you want instead of typing it, and hear the answer.
+pages: /v2/chat, /v2/console/channels-config, /v2/console/support-voice
+commands: nerva channels test, nerva channels activate, nerva config set
+settings: voice.stt_model_size, voice.stt_language, voice.tts_voice, voice.local_only, voice.dictation_cleanup, voice.mic_surfaces, general.wake_words, voice.persona_voice_consent
+variables: XTTS_SERVER_URL, NERVA_VOICE_COMMANDS
+tests: frontend/src/test/voice.test.tsx, frontend/src/test/voice-stream-speak.test.tsx, tests/test_local_speech_packages.py, tests/test_voice_stt.py, tests/test_h613_piper_command_voice.py, tests/test_h247_mic_lease.py, tests/test_h109_voice_round_trip.py, tests/test_learning_state_and_phone_mic.py
+---
+# Voice
+
+The **Voice** button under a chat turns what you say into a message and reads the answer aloud. Your words are recognised on the computer that Nerva runs on.
+
+## What it does
+
+- **Takes one sentence or keeps listening.** With **PUSH-TO-TALK** one press takes what you say until you pause, for 15 seconds at most. With **HANDS-FREE**, as shipped, Nerva listens again after each answer.
+- **Recognises speech without a service**, with the program `faster-whisper`. The recording is deleted as soon as it is text.
+- **Reads the answer aloud while it is still being written**, sentence by sentence, without code and formatting. The voice comes from a speech program on your computer, from a service, or from the browser itself.
+- **Is quiet when you want it.** Press **Voice** again and the reading stops; the text still arrives. With **BARGE-IN** on, it also stops when you talk over it.
+- **Wakes when it is called.** With **WAKE WORD** on, an open page starts to listen when you say "hey Nerva" or "hey Jarvis".
+- **Listens without a page**, if you allow it: the microphone of the computer that Nerva runs on, always waiting for its wake word.
+- **Shows who has the microphone.** Only one page or program uses a microphone at a time. **Voice settings…** names it, with **pause** and **stop**.
+- **Answers voice notes** on [Telegram](telegram.md).
+
+## Example
+
+See what is missing. The command changes nothing and records nothing:
+
+```bash
+nerva channels test voice
+```
+
+On a fresh installation it answers "Nothing here turns speech into text: install faster-whisper …". Add it in Nerva's folder, then restart Nerva:
+
+```bash
+.venv/bin/python -m pip install faster-whisper
+```
+
+On Windows the first word is `.venv\Scripts\python`. In a chat, open **Options**, **Voice settings…**, and set MODE to **PUSH-TO-TALK** and LANG to **EN**. Press **Voice**, allow the microphone and say "What is planned for today?". Your words appear as a message, and the answer is written and read aloud.
+
+To let only programs on this computer speak for Nerva, and no service:
+
+```bash
+nerva config set voice.local_only true
+```
+
+## Limits
+
+- Nerva installs no speech program by itself. Without `faster-whisper` the button says so and records nothing. Without a voice of its own, Nerva uses the one of the browser.
+- The first recording downloads the speech model from Hugging Face, about 1.5 GB for the size `medium`. The setting `voice.stt_model_size` takes a smaller one, which makes more mistakes. It runs on the processor; an NVIDIA card is used only when `torch` is installed too.
+- The voices of `edge-tts`, ElevenLabs and Fish Audio are services: the text of the answer goes to them. Kokoro and Piper speak on this computer; Kokoro speaks only English. A voice that can sound like a real person (ElevenLabs, Fish Audio, XTTS) is replaced by an ordinary one until you switch `voice.persona_voice_consent` on and approve a card for exactly that voice, under **Settings → Voice support**.
+- A page on another device gets the microphone only over `https`. On a page, LANG set to **AUTO** follows the language of the page. Voice notes are taken for Romanian until you change `voice.stt_language`.
+- **WAKE WORD** uses the speech recognition of the browser, which may send the sound to the maker of the browser. Not every browser has it.
+- The computer's own microphone stays closed until you add `host` to `voice.mic_surfaces`. It needs `openwakeword` with its models, `pyaudio`, and `pygame` to play the answer. These models know "hey Jarvis" and not "Nerva", and what follows is always taken for Romanian.
+- **BARGE-IN** is an experiment and off as shipped: with loudspeakers Nerva may interrupt itself. The tests use made-up recordings and stand-ins for the speech programs, so try it with your own microphone and room.
+
+## More
+
+- [Voice, in detail](../VOICE.md): speech programs, an English voice without the internet, graphics cards
+- [HTTPS for the microphone](../PHONE_ACCESS.md#https-for-the-microphone)
+- [Files and voice notes in Telegram](../INBOUND_MEDIA.md#voice-replies)
+- [What leaves this computer](local-and-cloud.md)

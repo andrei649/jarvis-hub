@@ -1,0 +1,65 @@
+---
+summary: Ask about a picture or about your screen, make and change pictures on this computer or with a service, and order a short video.
+pages: /v2/chat, /v2/console/images, /v2/console/screen-reflex, /v2/console/media-gallery, /v2/console/integrations, /v2/console/decision-inbox
+commands: nerva config env-path
+settings: llm.tool_loop_enabled
+variables: NERVA_VLM_BACKEND, NERVA_VLM_MODEL, NERVA_LOCAL_IMAGE_GENERATION, NERVA_COMFYUI_CHECKPOINT, NERVA_MEDIA_CATALOG, NERVA_VIDEO_PROVIDER
+tests: frontend/src/test/composer-images.test.tsx, frontend/src/test/screen-reflex-panel.test.tsx, frontend/src/test/images-panel.test.tsx, tests/test_h520_image_ingest.py, tests/test_image_generation_api_flow.py, tests/test_image_edit.py, tests/test_cloud_image.py, tests/test_hermes_video_generation.py
+---
+# Pictures and videos
+
+Nerva can look at a picture or at your screen and answer questions about it, when you give it a model that can see. With a program on your computer, or with a service, it also makes pictures. Short videos need a service.
+
+## What it does
+
+- **Answers questions about pictures.** A message in a chat takes up to eight. Before you send, Nerva names the place that will see them. If that is not this computer, you tick a box first.
+- **Removes what a camera wrote into a photo**, such as the place, before the photo is kept or sent, and turns it the right way up.
+- **Looks at your screen once, when you ask.** Ctrl+Shift+X (⌘⇧X on a Mac) works on every page of Nerva. The answer appears over the page, and the picture is not kept.
+- **Makes pictures on this computer** with ComfyUI, or with a service: OpenAI, FAL, OpenRouter, Krea, xAI or DeepInfra.
+- **Changes a picture that it made.** You say what should be different and how much, or draw a rectangle so that only that part changes.
+- **Orders a short video** from FAL, xAI or DeepInfra, when you ask for one in a chat. The card that waits for your yes names the seconds and the most it can cost.
+- **Asks before each one.** You approve the exact text and size, and one yes makes one picture or video.
+
+## Example
+
+First, a model that can see. Load one in LM Studio and put two lines in the file `.env` (`nerva config env-path` says where it is). `MODEL` is its name in LM Studio. Restart Nerva.
+
+```bash
+NERVA_VLM_BACKEND=lmstudio
+NERVA_VLM_MODEL=MODEL
+```
+
+A question about a picture: in a chat, press **Attach**, then **Images…**, and choose the picture. Write "What does the sign say?", wait until Nerva names the model that will see it, and press **Send**. The question and the answer stay in the chat. Nerva keeps the picture on this computer for up to 7 days. **Use previous image** shows it again, with **Clear saved images** beside it.
+
+A question about your screen: press Ctrl+Shift+X, and choose a window in the list that the browser shows. You read what is on it, under "Read by the vision model on the Nerva server".
+
+A picture made on this computer: start ComfyUI, add these lines and restart Nerva. `CHECKPOINT` is the file name of a model that ComfyUI has.
+
+```bash
+NERVA_LOCAL_IMAGE_GENERATION=1
+NERVA_COMFYUI_URL=http://127.0.0.1:8188
+NERVA_COMFYUI_CHECKPOINT=CHECKPOINT.safetensors
+NERVA_ACTION_KERNEL=1
+```
+
+Under **Build → Images**, write "a blue boat on a lake" and press **Propose image**. Approve the card under **Open Decision Inbox**. Stay on the page or come back to it: it shows the picture, with **Download PNG** and **Edit this image**.
+
+## Limits
+
+- Without a model that can see, Nerva says "Vision model unavailable" and does not send the picture. As shipped none is set.
+- Making pictures and videos is off as shipped. Nerva installs neither ComfyUI nor a model, and a graphics card with too little memory gives an error, not a picture. The model has to be a single `.safetensors` file; those that come in several parts do not work.
+- A picture made on this computer has 512 by 512 points. The box **2× bicubic upscale** doubles that, without adding detail.
+- A picture may have up to 4 MB in a chat. Damaged and moving pictures and HEIC photos from a phone are refused, with the reason.
+- The screen is read only by a model on this computer. The key works while a page of Nerva is in front, not in other programs, and the browser asks each time what to show.
+- Only pictures that Nerva made can be changed, not your own photos. Changing one part needs ComfyUI.
+- A service needs a key, signed approvals (`NERVA_TASK_MEDIATION=enforce`) and usually money. It gets your text, and for a change also the picture. The making of pictures and videos with services was tested with stand-ins, never with a real account.
+- A video may have up to 16 MB. No video is made on this computer. You choose the service under **Connect → Integrations** with **use for videos**, and switch on `llm.tool_loop_enabled`: a video can be ordered only in a chat.
+- The gallery lists new pictures only with `NERVA_MEDIA_CATALOG=1`. Without it, download each picture while the page shows it.
+- A model can misread a picture. Check numbers, names and small print yourself.
+
+## More
+
+- [Make pictures on this computer](../LOCAL_IMAGE_SETUP.md)
+- [Make pictures with a service](../cloud-image-generation.md)
+- [Make a video](../video-generation.md): keys, prices, what can go wrong
+- [Pictures and files you send](../INBOUND_MEDIA.md): photos and videos from Telegram

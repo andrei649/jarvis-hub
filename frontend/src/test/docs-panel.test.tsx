@@ -5,16 +5,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
-import { DocsPanel, sectionIndex } from '../panels/docs';
+import { DocsPanel, docOf, sectionIndex } from '../panels/docs';
 import { SettingsPanel } from '../gap';
 import { CONSOLE_PANELS } from '../console-routes';
 
-const LIST = { docs: [
-  { slug: 'user-guide', title: 'User guide', available: true, sections: [] },
-  { slug: 'flags', title: 'Feature flags', available: true,
+const LIST = { version: '1.0.0', groups: ['Start here', 'Settings and commands'], docs: [
+  { slug: 'user-guide', title: 'User guide', group: 'Start here', available: true, sections: [] },
+  { slug: 'flags', title: 'Feature flags', group: 'Settings and commands', available: true,
     sections: [{ anchor: 'llm.execute_code', title: 'llm.execute_code', names: ['llm.execute_code'] },
                { anchor: 'jarvis_x', title: 'JARVIS_X', names: ['JARVIS_X'] }] },
-  { slug: 'privacy', title: 'Privacy', available: false, sections: [] },
+  { slug: 'privacy', title: 'Privacy', group: 'Start here', available: false, sections: [] },
 ] };
 const SETTINGS = { llm: [
   { key: 'execute_code', label: 'Let the model run code', value: false, kind: 'toggle' },
@@ -22,16 +22,20 @@ const SETTINGS = { llm: [
 ] };
 const BODIES = {
   'user-guide': { slug: 'user-guide', title: 'User guide', truncated: false,
-    markdown: '# Getting started\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<script>alert(1)</script>' },
+    markdown: '# Getting started\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<script>alert(1)</script>\n\n[the flags](/v2/console/docs?doc=flags#jarvis_x)' },
   flags: { slug: 'flags', title: 'Feature flags', truncated: true, markdown: '## JARVIS_X\n\nCosts a model call.' },
 };
+
+const HITS = [{ slug: 'flags', page: 'Feature flags', title: 'JARVIS_X', anchor: 'jarvis_x', snippet: 'Costs a model call.' }];
 
 beforeEach(() => {
   try { localStorage.clear(); } catch { /* ignore */ }
   window.history.replaceState(null, '', '/v2/console/docs');
   global.fetch = vi.fn(async (url) => {
     const u = String(url);
-    const body = u.endsWith('/api/help/docs') ? LIST : u.includes('/api/admin/settings') ? SETTINGS
+    const asked = new URL(u, 'http://hub').searchParams.get('q');
+    const body = u.endsWith('/api/help/docs') ? LIST : u.includes('/api/help/search') ? { query: asked, results: asked === 'nothing' ? [] : HITS }
+      : u.includes('/api/admin/settings') ? SETTINGS
       : BODIES[decodeURIComponent((u.split('/api/help/docs/')[1] || '').split('?')[0])];
     return { ok: !!body, status: body ? 200 : 404, json: async () => body || { error: 'no such document' } };
   });
@@ -68,6 +72,39 @@ describe('DocsPanel', () => {
     window.history.replaceState(null, '', '/v2/console/docs?doc=flags');
     const { container } = render(<DocsPanel />);
     await waitFor(() => expect(container.querySelector('h2')?.textContent).toBe('JARVIS_X'));
+  });
+});
+
+describe('finding something in the documentation', () => {
+  const box = () => screen.getByRole('searchbox', { name: 'Search the documentation' });
+
+  it('shows what was found with the words around it, and opens it at its section', async () => {
+    const seen: string[] = [];
+    Element.prototype.scrollIntoView = function () { seen.push(this.id); };
+    const { container } = render(<DocsPanel />);
+    fireEvent.change(box(), { target: { value: 'model call' } });
+    fireEvent.submit(box().closest('form'));
+    const hit = await screen.findByRole('link', { name: 'Feature flags › JARVIS_X' });
+    expect(screen.getByText('Costs a model call.')).toBeTruthy();
+    fireEvent.click(hit);
+    await waitFor(() => expect(container.querySelector('h2')?.textContent).toBe('JARVIS_X'));
+    await waitFor(() => expect(seen).toContain('jarvis_x'));
+    expect(window.location.search + window.location.hash).toBe('?doc=flags#jarvis_x');
+    expect((box() as HTMLInputElement).value).toBe('');
+  });
+
+  it('says so when nothing has the words', async () => {
+    render(<DocsPanel />);
+    fireEvent.change(box(), { target: { value: 'nothing' } });
+    expect(await screen.findByText('Nothing in the documentation has all of these words: nothing')).toBeTruthy();
+  });
+
+  it('follows a link to another document in place, and leaves every other link alone', async () => {
+    const { container } = render(<DocsPanel />);
+    fireEvent.click(await screen.findByRole('link', { name: 'the flags' }));
+    await waitFor(() => expect(container.querySelector('h2')?.textContent).toBe('JARVIS_X'));
+    expect(docOf('/v2/console/docs?doc=flags#a%20b')).toEqual({ slug: 'flags', anchor: 'a b' });
+    for (const other of ['/v2/console/jobs?doc=flags', 'https://example.com/v2/console/docs?doc=flags', '/v2/console/docs']) expect(docOf(other)).toBeNull();
   });
 });
 

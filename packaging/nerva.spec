@@ -20,6 +20,7 @@ bundle, in ~/Documents/Nerva (see docs/PACKAGING.md).
 """
 
 import glob
+import json
 import os
 import sys
 
@@ -70,6 +71,15 @@ for source in ("public", "server.py", "local_map.py", "vault_fs.py", "vault_inde
                "vault_projects.py", "vault_search.py", "workshop_projects.py"):
     destination = os.path.join(galaxy, source) if source == "public" else galaxy
     datas.append((os.path.join(ROOT, galaxy, source), destination))
+
+# H264: the variables that `nerva config env` and the documentation tell about.
+datas.append((os.path.join(ROOT, "agents", "core", "env_registry.json"), os.path.join("agents", "core")))
+
+# H575: the pages that the app shows as its documentation, and nothing else of docs/.
+documentation = "docs/public-docs.json"
+with open(os.path.join(ROOT, documentation), encoding="utf-8") as listed:
+    for path in (documentation, *(page["path"] for page in json.load(listed)["pages"])):
+        datas.append((os.path.join(ROOT, path), os.path.dirname(path)))
 
 # H696: ship only the seven curated optional skill sources. A directory-wide
 # PyInstaller data entry would also package local __pycache__ and other generated

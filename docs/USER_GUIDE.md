@@ -1,6 +1,6 @@
 # Nerva — User Guide
 
-> Get Jarvis running and learn the daily flow. Jarvis is a **local-first, self-hosted
+> Get Nerva running and learn the daily flow. Nerva is a **local-first, self-hosted
 > personal AI cabinet**: it runs on your machine, binds to loopback, and keeps your data
 > on your disk. Pair with the [FAQ](FAQ.md), [UPGRADE](UPGRADE.md), and [PRIVACY](PRIVACY.md).
 
@@ -9,7 +9,6 @@
 - **Python 3.12+** (the supported floor — see [`COMPATIBILITY.md`](COMPATIBILITY.md)).
 - **A local model server** for local-first use: **LM Studio** or **Ollama** running on your
   machine. (You can instead opt specific agents into a **cloud** LLM — see §5.)
-- *Optional:* **Node 20+** and **Docker** only if you want the WorldView (4D OSINT) stack.
 
 ## 2. Install
 
@@ -37,7 +36,6 @@ offers to start Nerva right away.
 python3 scripts/bootstrap.py        # refuses Python < 3.12 with a named reason
 python3 scripts/doctor.py           # check-up: one named reason per row, changes nothing
 ```
-WorldView (4D OSINT) is an opt-in companion: `JARVIS_WORLDVIEW=1 ./install.sh`.
 
 ## 3. Start
 
@@ -60,7 +58,7 @@ Key surfaces:
 
 ## 4. The cabinet
 
-Jarvis is an **orchestrator (Jarvis)** routing a cabinet of specialist agents — e.g.
+Nerva has one **orchestrator, Jarvis**, who routes a cabinet of specialist agents — e.g.
 **Stark** (engineering), **Ultron** (security), **Frigga** (family/home, strictly local),
 **Gecko** (finance), **Howard** (your emerging digital
 twin), and more — each with its own role, model tier, and capability/network scope. You
@@ -96,10 +94,10 @@ senders it found. It also names a WhatsApp file that gave no message.
 
 ## 5. Configure a model
 
-Point Jarvis at your local server (LM Studio's OpenAI-compatible endpoint or Ollama) in
+Point Nerva at your local server (LM Studio's OpenAI-compatible endpoint or Ollama) in
 the **Admin panel → settings**, or opt a specific agent into a cloud provider by adding its
 API key there. **Strict-local agents are never forced to make a cloud hop.** If the local
-server is down, Jarvis degrades gracefully with a clear message rather than hanging.
+server is down, Nerva degrades gracefully with a clear message rather than hanging.
 
 ### Several models for one question
 
@@ -483,7 +481,7 @@ without a recorded price is counted after the turn, not before it.
   starts a project's own server; see
   [/processes](SESSION_COMMANDS.md#processes--programs-that-run-in-the-background-h302).
 - **Voice** (optional): push-to-talk dictation + spoken replies.
-- **Autonomy:** Jarvis can work proactively (watchers → proposals → an **approval queue**
+- **Autonomy:** Nerva can work proactively (watchers → proposals → an **approval queue**
   for anything reversible/irreversible). Proactive pushes are capped (**≤4/day** interrupt
   budget), and a runaway is halted by the kernel's budget/loop breaker.
 - **Your Telegram bot** is connected from a terminal while the hub runs: `nerva channels setup telegram`

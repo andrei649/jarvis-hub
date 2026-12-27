@@ -1,7 +1,8 @@
 # Resume and foreign conversation import
 
-Local development candidate, 2026-10-10. This extends the existing free recap;
-it does not call a model to summarize a conversation.
+How to go on with an earlier conversation, find or delete one, and bring conversations in from
+another Nerva, from Claude Code or from Codex. Nothing on this page asks a model to sum a
+conversation up.
 
 `nerva chat -c "next request"` selects the most recently active unarchived
 conversation. `nerva chat -r SELECTOR "next request"` accepts an exact ID, a

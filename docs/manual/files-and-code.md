@@ -1,0 +1,79 @@
+---
+summary: Let Nerva read and change files in the folders you name, run commands and scripts, and give work to a coding agent of your choice.
+pages: /v2/console/processes, /v2/console/files, /v2/console/outside-agents, /v2/console/sandbox, /v2/console/code-intel, /v2/console/decision-inbox
+commands: nerva processes list, nerva processes show, nerva processes stop, nerva processes restart, nerva outside add, nerva outside login, nerva outside run, nerva outside show, nerva lsp list, nerva lsp install, nerva lsp trust, nerva kernel explain
+settings: llm.tool_loop_enabled, llm.project_dir, llm.execute_code, llm.execute_code_image, security.sandbox_timeout, security.sandbox_memory
+variables: NERVA_FILE_TOOLS, NERVA_FILE_ROOTS, NERVA_FILE_WRITE_ROOTS, NERVA_TERMINAL_TARGETS, NERVA_TERMINAL_LOCAL_HOST, NERVA_TERMINAL_LOCAL_ROOTS
+tests: tests/test_file_tools.py, tests/test_h505_file_tool_confinement.py, tests/test_local_transport.py, tests/test_h302_background_processes.py, tests/test_code_tools.py, tests/test_h421_outside_agents.py, tests/test_lsp_rows.py, frontend/src/panels/files.test.tsx
+---
+# Files, terminal and code
+
+Nerva can work in folders of yours: look for something, change a file, run the tests. It reads by itself, and asks you before it changes a file or runs a command on your computer.
+
+## What it does
+
+- **Reads and searches** in the folders you name, the text of PDF and Word files too. Files that look like they hold a password or a key are left out.
+- **Changes files**: writes one, replaces a passage or deletes one, each after your yes. The text from before is kept, and you can [take a change back](tasks-and-approvals.md).
+- **Runs a command** in a folder you name, after your yes. The request says in words what the command would do, such as "High risk: recursive delete". A few commands, such as erasing a whole disk, are refused whoever approves them.
+- **Keeps a long program going** while you write on: a build, a server, a download. It has a time limit, and the chat hears when it ends.
+- **Runs a script it wrote** in a container, without your files and without the internet, to count or compare a lot of data. This needs no yes from you.
+- **Checks code after a change** with a language server, and tells the model which new mistakes the change brought in.
+- **Gives a task to a coding agent of another maker**, which works on its own copy of your project. You get its changes as a branch of git and merge them if you like them.
+- **Shows files in the app.** Under **Settings → Files** you look into folders that you list in `NERVA_FILE_BROWSER_DIRS`, download and upload. Renaming and deleting there make a request. This page does not work on Windows.
+
+## Example
+
+Put this in the file `.env` in Nerva's folder, with a folder of yours, and start Nerva again. The first two lines are for files, the rest is for commands:
+
+```
+NERVA_FILE_TOOLS=1
+NERVA_FILE_ROOTS=/home/me/project
+NERVA_ACTION_KERNEL=1
+NERVA_TERMINAL_TARGETS=1
+NERVA_TERMINAL_LOCAL_HOST=1
+NERVA_TERMINAL_LOCAL_ROOTS=/home/me/project
+```
+
+Let the model use its tools:
+
+```bash
+nerva config set llm.tool_loop_enabled true
+```
+
+For a file, ask in a chat: "Put today's date on top of notes.txt." The request shows the file and the new text, and the file changes only after your yes.
+
+For a program that takes long: "Run build.py in the background, for ten minutes at most." The request under **Work → Decisions** names the command, `local-host` for this computer, and the ten minutes. After your yes, the program is under **Build → Background programs** and here:
+
+```bash
+nerva processes list
+nerva processes show PROGRAM
+nerva processes stop PROGRAM
+```
+
+The first prints "proc_47e93a70 running python3 build.py" and until when. The last answers "Ended after 61 s: you stopped it."
+
+To have Python code checked, install a language server and allow it in one git project. The first command makes a request that you approve too:
+
+```bash
+nerva lsp install pyright
+nerva lsp trust /home/me/project
+```
+
+After a change with a mistyped name, the model then reads `"itens" is not defined`, with the line.
+
+## Limits
+
+- As shipped there are no file tools and no terminal: you switch them on as above. `NERVA_FILE_WRITE_ROOTS` keeps changes to fewer folders than reading. `NERVA_ACTION_KERNEL` also lets steps that can be undone run without a request.
+- A command starts in the folder you named, but it runs with your rights and can reach the rest of the computer. Read it before you say yes. Commands run only while the [approval mode](tasks-and-approvals.md) is **Auto**.
+- A command is one program with its arguments. For `&&` or a pipe, Nerva has to write a script first. A command that does not run in the background is ended after a minute, or after up to ten when the request says so.
+- At most eight programs run in the background, each for a day at most. They end with Nerva, and with `/pause` in a chat. **Stop all agents** in the app does not end them.
+- Scripts in a container need Docker, `llm.execute_code` on, and a restart of Nerva. To keep values between two scripts, also name an image with its digest in `llm.execute_code_image`.
+- Coding agents of others need Linux with `bubblewrap`, a git project in `llm.project_dir`, and usually an account of yours with their maker. Nerva installs none of them. What such an agent does inside its copy is not asked for step by step, and it can send your project to the hosts you allow. The tests use a small program in place of a real agent.
+- Language servers start only in a git project that you trusted, and as shipped only on a computer with `bubblewrap`, which means Linux. `pyright` also needs Node.js.
+
+## More
+
+- [Coding agents of other makers](../OUTSIDE_AGENTS.md)
+- [Programs in the background](../SESSION_COMMANDS.md#processes--programs-that-run-in-the-background-h302)
+- [Every switch for files, terminal and code](../FLAGS.md)
+- [Tasks and approvals](tasks-and-approvals.md)

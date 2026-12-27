@@ -1,7 +1,7 @@
 # Nous account setup in Nerva
 
-The account lifecycle and explicit Nous image route are implemented locally.
-Signing in alone does not select a vision provider, change the main model or enable
+You can sign in with a Nous Research account and use it for pictures and, once you allow it,
+for chats. Signing in alone does not select a vision provider, change the main model or enable
 cloud routing. Chats use the account only after the steps under
 [Use the account for chat](#use-the-account-for-chat). No live Nous login or provider registration has been verified here.
 

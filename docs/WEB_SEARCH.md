@@ -194,4 +194,4 @@ shows what the loop fenced).
 Every behaviour above is covered by offline tests (`tests/test_h310_web_parity.py`,
 `tests/test_web_tools.py`, `tests/test_websearch.py`). No keyed Tavily or SearXNG query, no real
 PDF with `pypdf` installed and no plugin-registered backend has been dialled live; those legs are
-the owner's (`docs/OWNER_TASKS.md` P24).
+the owner's ([P24](OWNER_TASKS.md)).

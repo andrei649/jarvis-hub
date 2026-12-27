@@ -1,0 +1,59 @@
+---
+summary: Choose the colours, the letters, the language, the movement and the keys that suit you.
+pages: /v2/console/appearance, /v2/console/pets
+commands: nerva skin list, nerva skin use, nerva skin render, nerva skin reset, nerva pets show, nerva pets on, nerva pets off
+settings: pets.enabled, pets.overlay_enabled, pets.scale, pets.roam
+variables: NERVA_SKIN
+tests: frontend/src/test/appearance-panel.test.tsx, frontend/src/test/theme-contrast.test.ts, frontend/src/test/shortcuts.test.tsx, frontend/src/test/shortcuts-ledger.test.ts, tests/test_appearance_preferences.py, tests/test_lot4_hermes_equivalents.py, tests/test_h214_h238_h590_pets.py
+---
+# Look, language and keys
+
+**Settings → Personalisation** changes how the pages look and which language they speak. A small figure can sit in the corner of every page if you like company.
+
+## What it does
+
+- **Nine themes.** Ledger, Presence, Briefing, Workbench, Threshold, Console and Atlas each have a dark and a light form. Obsidian and Graphite are dark only. Each card shows a small preview before you choose.
+- **Colour scheme**: **Dark**, **Light**, or **Same as system**, which changes together with your computer.
+- **English and Romanian.** Press **EN** or **RO** at the top of any page, or choose under **Language**. The model is asked to answer in the language you write in, whatever the pages speak.
+- **Density, motion and typeface.** **Compact** fits more on the screen, and **Comfortable** gives each line more room. **Calm** keeps movement to a minimum. The typeface can be the one of the theme or one of your system.
+- **Readable text.** The colours of the seven themes with a light form are tested for a contrast of at least 4.5 to 1 between text and ground.
+- **Keys for the places you visit most.** You can change each key, and Nerva names the clash when two actions share one.
+- **A companion.** A small pixel figure that shows whether Nerva is idle, thinking, at work or done. There are six, such as an owl and a fox, and you can make more from a few words.
+- **Skins for the terminal.** Nine sets of colours and a prompt sign, for the plain chat that starts with `python agents/run.py`.
+
+## Example
+
+Press Ctrl+K (⌘K on a Mac), type `briefing` and choose **Look · Briefing**. The page changes at once. **Settings → Personalisation** says "Saved and synced to your hub.", so another browser that opens this Nerva looks the same.
+
+Then press Ctrl+/ for the list of keys. These are the ones you start with:
+
+| Key | What it does |
+| --- | --- |
+| 1 to 9 | the nine areas, from Home to Settings |
+| 0 | the conversation |
+| / | the message box |
+| Backtick (left of 1) | find a panel |
+| A | Glance: the day on one quiet screen |
+| M | Cinema mode: Nerva at work, on the full screen |
+| Ctrl+K | find a page or run a command |
+| Ctrl+Shift+X | ask about the [screen](pictures.md) |
+
+Click a key in the list and press the new one. The arrow beside it brings the old key back, and **Reset all** brings back all of them.
+
+To see the companion, press Ctrl+K, type `companions`, open **Companions** and press **overlay off**. The button names the present state, so it then says **overlay on ✓**, and the figure appears at the bottom right.
+
+## Limits
+
+- There is no setting for the size of the text. In a browser, use the zoom of the browser. **Presence** has the largest letters on buttons and in menus.
+- There is no separate theme for high contrast. The two dark-only themes are not held to the contrast test above.
+- Keys are kept in the browser where you changed them; the look and the language follow you. The single-letter keys rest while you type.
+- No key approves, rejects or signs anything. That is always a click on the card.
+- The Romanian is not complete. Page names, the top of each page, and most of Home and the chat are translated. Most of the detail pages under the nine areas, the list of keys and the terminal are in English only.
+- A skin changes nothing on the pages and nothing in `nerva chat`. It colours the opening banner and sets the sign you type after in the plain chat. `nerva skin render amber-terminal` shows one before you choose it with `nerva skin use amber-terminal`.
+- The companion on top of the pages is off as shipped. One that you make is drawn from numbers made out of your words, not by a picture model, so do not expect it to look like what you described.
+
+## More
+
+- [Using the pages](../USER_GUIDE.md)
+- [Every setting](../CONFIGURATION.md)
+- [Read the screen and pictures](pictures.md)

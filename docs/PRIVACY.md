@@ -1,18 +1,18 @@
 # Privacy Policy — Nerva
 
-> How Jarvis handles your data. The short version: **it's your machine, your data, and
+> How Nerva handles your data. The short version: **it's your machine, your data, and
 > nothing leaves it unless you opt a specific agent or channel into the cloud.** Grounded
 > in the code; pair with [`THREAT_MODEL.md`](THREAT_MODEL.md). Last reviewed: 2026-06.
 
 ## The principle: local-first
 
 Nerva is **self-hosted and single-user**. It runs on your own machine and binds to
-**loopback (`127.0.0.1`) by default** — there is no Jarvis-operated server, account, or
+**loopback (`127.0.0.1`) by default** — there is no Nerva-operated server, account, or
 cloud backend. Your conversations, memory, and knowledge graph live on **your disk**.
 
 ## No telemetry, no phone-home
 
-Jarvis ships with **zero outbound telemetry**. There is no analytics beacon, crash
+Nerva ships with **zero outbound telemetry**. There is no analytics beacon, crash
 reporter, or usage tracker calling out to us or a third party — we have no servers to
 receive it. Two things people sometimes mistake for telemetry:
 
@@ -151,7 +151,7 @@ hop. Local-first is enforced, not just promised.
 
 The only third parties involved are the **cloud LLM providers and messaging platforms you
 choose to configure**. Once enabled, data you send through them is handled under *their*
-privacy policies — Jarvis does not add any intermediary. Disable the plugin/agent to stop
+privacy policies — Nerva does not add any intermediary. Disable the plugin/agent to stop
 all data flow to that provider.
 
 ## Questions / disclosure

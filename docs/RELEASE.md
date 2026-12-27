@@ -21,6 +21,15 @@ attached to a GitHub Release, and a **container image**. There is **no PyPI/whee
    - creates the GitHub Release with auto-generated notes and uploads every artifact.
    - builds the container image and pushes it to the registry ([below](#the-container-image)).
 
+4. **Make the documentation of the version** — `python scripts/build_docs.py` writes it to `dist/docs`: a page per
+   subject with a search, addresses that stay (`<version>/<page>/`), `index.json` for programs and `llms.txt` for
+   language models. Build into the same folder each time (`--out DIR`): earlier versions stay beside the new one, and
+   `latest/` leads to the newest. Only the pages listed in [`docs/public-docs.json`](public-docs.json) go in. The build
+   writes nothing while a link leads nowhere, a page of the manual names something the program does not have, or a line
+   looks private (a key, an e-mail address, a home folder, an address in somebody's network); it names the file and the
+   line. Look at the result with `python -m http.server --directory dist/docs`. Putting it on the web is
+   [the owner's step](OWNER_TASKS.md#step-docs-site).
+
 ### Artifacts produced
 
 | File | What |

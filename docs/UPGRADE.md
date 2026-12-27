@@ -4,11 +4,11 @@
 > [`COMPATIBILITY.md`](COMPATIBILITY.md) for the SemVer contract + supported-version window
 > and [`RELEASE.md`](RELEASE.md) for how releases are built/verified.
 
-## Pre-1.0 caveat
+## Before you upgrade
 
-Jarvis is **`0.x`**: under SemVer, **breaking changes can land between minor versions**
-(`0.MINOR`). Only the **latest minor line** gets fixes — upgrade forward rather than
-back-patching. Read the version notes below before a minor bump.
+Only the **latest minor line** gets fixes — upgrade forward rather than back-patching. A version `0.x`
+could change anything between minor versions; from 1.0 on, [what a version promises](COMPATIBILITY.md)
+says what may change. Read the version notes below before a minor bump.
 
 ## How to upgrade
 
@@ -270,7 +270,7 @@ By hand:
 ## Version notes
 
 Per-release notes for notable or breaking changes. The authoritative roadmap is the
-**Version Roadmap** in [`BACKLOG.md`](../BACKLOG.md#version-roadmap); GitHub Releases carry
+**[version roadmap](../BACKLOG.md#version-roadmap)**; GitHub Releases carry
 auto-generated changelogs.
 
 | Version line | Notes |

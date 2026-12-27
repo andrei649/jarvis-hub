@@ -1,0 +1,63 @@
+---
+summary: Give Nerva the tools of other programs and services, and let other programs ask Nerva, each with only what you allow.
+pages: /v2/console/mcp, /v2/console/integrations, /v2/console/webhooks, /v2/console/hooks, /v2/console/extensions
+commands: nerva mcp catalog, nerva mcp install, nerva mcp add, nerva mcp choose, nerva mcp inbound on, nerva webhook subscribe, nerva hooks add, nerva extensions consent
+settings: llm.tool_loop_enabled, mcp.server_enabled, mcp.exposed_agents, openai_api.enabled, openai_api.rate_limit_per_min, webhooks.receiver_enabled, acquisition.enabled
+variables: NERVA_MCP_HTTP_CLIENT, NERVA_MCP_AUTOCONNECT, NERVA_MCP_ROUTE_TOOLS, NERVA_HOOKS
+tests: tests/test_h651_mcp_guide.py, tests/test_h355_mcp_catalog_install.py, tests/test_mcp_trust.py, tests/test_google_sign_in_mail_and_calendar.py, tests/test_spotify_skill.py, tests/test_g12_openai_compat.py, tests/test_h153_webhook_subscriptions.py, tests/test_g17_hooks.py
+---
+# Tools from other programs
+
+Other programs can lend Nerva their tools, and Nerva can answer other programs. MCP is the common way for programs to offer tools to each other.
+
+## What it does
+
+- **Connects a tool server.** **Connect → MCP servers** has a catalogue of 66 servers, and **add a server** for one of your own: a program on this computer or an address. The page says what keeps a server down, and **revoke…** ends everything you allowed it.
+- **Takes only the tools you choose.** Nerva lists what the server offers before anything is saved. A new server is at **read-only tools**: a tool that can make changes is not used. With **all tools (changes ask for approval)** each change waits for your yes.
+- **Answers other programs.** An editor or a desktop assistant can put questions to the agents you name, each with a token of its own that lasts 30 days.
+- **Stands in for OpenAI's API.** A chat app that takes an address and a key can use Nerva as its model.
+- **Reads your Google mail and calendar, and controls Spotify.** Under **Connect → Integrations** you connect one Google account. When you ask about your mail or your agenda, the agent gets the five newest mails or the events of today. To add events, or to play music on Spotify, install the skill **calendar** or **spotify** under **Build → Skills → Import skills** and approve it.
+- **Starts work when another service calls.** A webhook is an address of Nerva. What arrives goes to one agent or workflow; the answer goes to the log, to Telegram or to voice.
+- **Runs your own program at a moment you choose.** Such a program is called a hook. It runs before or after a tool, when a message arrives or when a turn ends. It can stop a tool, never allow one.
+- **Takes an extension**: tools and commands in a sealed container. You first read what it declares, and agree to all of it or a part.
+
+## Example
+
+`notes_server.py` is the small server from the [guide](../MCP_GUIDE.md#tutorial-a-server-of-your-own-from-start-to-finish). It offers the text files of one folder. Put your own paths in place of these, and on Windows `py` in place of `python3`:
+
+```bash
+nerva config set llm.tool_loop_enabled on
+nerva mcp add notes --command "python3 /path/to/notes_server.py /path/to/notes" --tools list_notes,read_note
+nerva mcp test notes
+```
+
+Nerva starts it, shows three tools and takes the two that only read: "'notes' installed and connected with 2 of 3 tools". The third, `add_note`, stays "not callable at this trust". Then ask in a chat: "Which notes do I have, and what does the first one say?"
+
+A webhook that tells an agent how a build ended. The answer shows the address and a token, once. `HOOK` is the short name that `list` shows, and the test runs nothing:
+
+```bash
+nerva webhook subscribe jarvis --name builds --prompt "Build {status} on {branch}: say in one sentence what happened"
+nerva webhook list
+nerva webhook test HOOK --payload '{"status": "failed", "branch": "main"}'
+```
+
+The test prints the text that the agent would get: "Build failed on main: say in one sentence what happened".
+
+## Limits
+
+- As shipped no agent uses tools in a chat. Switch on `llm.tool_loop_enabled`, and use a model that can call tools.
+- After a restart of Nerva a server stays off until you press **connect** on its row, or run `nerva mcp connect notes`. With `NERVA_MCP_AUTOCONNECT=1` all of them come back by themselves.
+- The servers of the catalogue are reached by an address, almost all on the internet. Nerva connects to none of them until you set `NERVA_MCP_HTTP_CLIENT=1` and restart it. Most ask you to sign in, and what the agent asks them goes to them.
+- A server says itself which of its tools only read. Connect servers that you trust, and take few tools: each one is described to the model in every message.
+- Other programs, the OpenAI way in and extensions are off as shipped. A program that asks over MCP speaks as a guest, with a conversation of its own. For the OpenAI way in you make a key in a terminal; a key for somebody else speaks as a guest too.
+- Google and Spotify first need an app of your own, which you make on their page for developers. You type its client ID and secret under **Integrations**, and then **connect** appears. Nerva sends no mail and saves no draft at Google. Spotify plays only with a Premium account. The tests use stand-ins, not real accounts.
+- A webhook can be reached only by what can reach this computer. A service on the internet needs a public address that you set up.
+- Hooks need an owner token first. You approve each hook with its exact files, and a changed file stops it. Extensions need Docker and `acquisition.enabled`.
+
+## More
+
+- [Connect tools over MCP](../MCP_GUIDE.md): the whole way, and what each error means
+- [What an MCP server may do](../mcp-negotiation.md)
+- [Nerva for other programs](../OPENAI_COMPATIBLE_API.md): the key, the address and the limits
+- [Hooks](../HOOKS.md) and [Extensions](../EXTENSIONS.md)
+- [Keys, and who may use it](access.md)

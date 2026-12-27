@@ -1290,5 +1290,8 @@
   "POST /api/chat/attachments": "admin",
   "POST /api/chat/attachments/named-image": "admin",
   "POST /api/subagents/{spawn_id}/resume": "admin",
-  "POST /chat/held/{held_id}/edit": "user"
+  "POST /chat/held/{held_id}/edit": "user",
+  "GET /api/help/index.json": "user",
+  "GET /api/help/llms.txt": "user",
+  "GET /api/help/search": "user"
 }

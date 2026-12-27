@@ -4,7 +4,7 @@
 > [PRIVACY](PRIVACY.md), and [SECURITY](../SECURITY.md) for depth.
 
 ### Does my data leave my machine?
-**Not by default.** Jarvis is local-first and binds to loopback; your conversations,
+**Not by default.** Nerva is local-first and binds to loopback; your conversations,
 memory, and knowledge graph stay on your disk. Data only leaves if **you** opt a specific
 agent into a cloud LLM or enable a channel/plugin — and the **network monitor**
 (`/api/admin/network/calls`) lets you *prove* local-only agents make zero outbound calls.
@@ -17,7 +17,7 @@ transmitted.
 
 ### Do I need a GPU?
 For **cloud** LLMs, no. For **local** models, a GPU makes larger models comfortable, but
-small models run on CPU. Jarvis tiers work by complexity to fit your hardware.
+small models run on CPU. Nerva tiers work by complexity to fit your hardware.
 
 ### Which models can I use?
 Local via **LM Studio** or **Ollama**, **OpenRouter** (`openrouter.py` / `/model`), custom
@@ -42,7 +42,7 @@ checked by the community, and a report from a real run on an M-series Mac is sti
 
 ### Is it multi-user?
 **No — single-user per install** (a deliberate 1.x scope, ratified 2026-09-01 — see
-[`decisions/2026-07-11-single-user-1.0.md`](decisions/2026-07-11-single-user-1.0.md)). A second
+[the decision](decisions/2026-07-11-single-user-1.0.md)). A second
 person gets a second install; per-user isolation is post-1.0 and opens only when a design partner
 needs several distinct people on one shared install.
 
@@ -56,7 +56,7 @@ Add its credentials in **Admin → settings** and enable the plugin. Each channe
 an allowlisted egress policy; disable it to stop all data flow to that provider.
 
 ### What does it cost?
-Jarvis itself is **free and self-hosted**. Local models cost nothing to run. If you opt
+Nerva itself is **free and self-hosted**. Local models cost nothing to run. If you opt
 into a cloud provider, you pay that provider directly for usage.
 
 ### How do I update?

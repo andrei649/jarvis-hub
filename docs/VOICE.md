@@ -1,14 +1,14 @@
 # Nerva — Voice Subsystem
 
 > How voice works end-to-end, what is real vs. scaffolded, and how to extend it.
-> Module index: [ARCHITECTURE.md](ARCHITECTURE.md) §3 · backlog: [../BACKLOG.md](../BACKLOG.md)
+> Module index: [ARCHITECTURE.md](ARCHITECTURE.md) §3
 > Delivered: PR #162 (browser loop + settings), PR #164 (opt-in barge-in).
 
 ---
 
 ## 1. Two voice paths (don't confuse them)
 
-Jarvis has **two independent voice front-ends** that share the same engines:
+Nerva has **two independent voice front-ends** that share the same engines:
 
 | Path | Mic lives on | Status | Entry point |
 |------|--------------|--------|-------------|
@@ -17,7 +17,7 @@ Jarvis has **two independent voice front-ends** that share the same engines:
 
 The engines (`stt.py`, `tts.py`) were originally written for **Path A** — a microphone wired
 to the server. But the HUD runs in a browser on a different machine, so its mic button used
-to be a dead toggle. **Path B** is the bridge that makes "talk to Jarvis in the interface"
+to be a dead toggle. **Path B** is the bridge that makes "talk to Nerva in the interface"
 actually work. Most users want Path B.
 
 ---
@@ -148,7 +148,7 @@ honours both `prefers-reduced-motion` and the HUD's calm-motion preference.
 
 ## 3. Path A — the server-side pipeline ("Howard")
 
-For a mic attached to the **server** (e.g. a dedicated Jarvis box). Scaffolded; every part needs
+For a mic attached to the **server** (e.g. a computer only for Nerva). Scaffolded; every part needs
 an optional dependency and real hardware, and **fails silently (logs a warning) when absent** —
 so a headless deploy is unaffected.
 
@@ -351,5 +351,5 @@ deliberately out of scope, and Slack/Discord replies stay text through `channel.
 `tests/test_h071_voice_note_roundtrip.py` runs the whole way over TLS to a stand-in for Telegram, with speech
 programs as child processes. On 25 December 2026 the same way was run by hand with faster-whisper `base` and the
 Piper voices `en_US-amy-low` and `ro_RO-mihai-medium`, in English and Romanian; Whisper also read the answer back
-from the voice note that was sent. The run against the real Telegram service is the owner's
-([OWNER_TASKS](OWNER_TASKS.md#step-telegram-voice)).
+from the voice note that was sent. It has not been run against the real Telegram service yet; `nerva channels trial
+telegram --steps voice` does that with your own bot.
