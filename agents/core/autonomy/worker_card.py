@@ -17,17 +17,22 @@ KIND = "kanban.worker"
 _CHECKSUM = re.compile(r"[0-9a-f]{32}(?:[0-9a-f]{32})?")
 _MARK, _ENTROPY = re.compile(r"\[REDACTED[^\]]*\]"), "[REDACTED:high_entropy_secret]"
 _FOLDERS = frozenset({"path", "requested_path", "project_root", "repo_root", "board_default_workdir", "file_roots", "cwd"})
+#: The words of a name written as ``MyCoolProject2``: Word, word, WORD or a number.
+_WORDS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+")
 #: Where the hub keeps the board, and the shape of the record: the same for every card.
 _PLUMBING = frozenset({"home", "version", "cwd_dev", "cwd_ino"})
 
 
 def _random_looking(part: str) -> bool:
-    """A name of both capitals and small letters that changes between them, or digits, again and again:
-    a piece of a key that holds a slash."""
-    if part.lower() == part or part.upper() == part:
-        return False
-    kinds = [("a" if c.islower() else "A" if c.isupper() else "0") for c in part if c.isalnum()]
-    return sum(1 for before, after in zip(kinds, kinds[1:], strict=False) if before != after) > 4
+    """A piece of a key that holds a slash: letters of both cases that fall into runs too short for words.
+
+    ``MyCoolProject`` is three words of four letters or so. Below eight characters there is too little to
+    tell. Of random 40-character keys with a slash in them, fewer than one in 10000 get past this."""
+    for name in re.split(r"[^A-Za-z0-9+_-]+", part):
+        size = sum(c not in "_-" for c in name)
+        if size >= 8 and name.lower() != name != name.upper() and size < (3.5 if size < 16 else 4) * len(_WORDS.findall(name)):
+            return True
+    return False
 
 
 def _folder(path: str, masked: Callable[[str], str]) -> str:

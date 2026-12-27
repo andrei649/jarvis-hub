@@ -256,6 +256,20 @@ async def test_a_board_card_that_holds_a_real_secret_stays_out_of_the_chat(tmp_p
         assert "cannot be approved here" in said and secret not in said
 
 
+@pytest.mark.parametrize("folder, shown", [
+    ("/home/ana/Documents/MyCoolProject", True), ("/home/ana/Documents/PhDThesisDraft/figures", True),
+    ("/home/tester/tmp/jt.aB3dEf/kanban/workspaces/t_9d2b6a35", True),       # a temporary folder's short random part
+    ("/srv/wJalrXUtnFEMI/K7MDENG/bPxRfiCYzEXAMPLEKEY", False), ("/srv/q7Rt2LmZx9Kd/Wn4bV8sYp3Hc6Jf", False)])
+def test_a_folder_named_in_words_is_shown_and_one_that_is_a_key_is_not(folder, shown):
+    from agents.core.autonomy.approval_contract import _masked
+    from agents.core.autonomy.worker_card import _folder
+
+    assert _masked(folder) != folder                                    # the scanner alone hides every one of them
+    told = _folder(folder, _masked)
+    assert (_masked(told) == told) is shown
+    assert told.replace(" / ", "/").lstrip("/ ") == folder.lstrip("/")
+
+
 # ── the language of the card Telegram gets ───────────────────────────────────
 
 @pytest.mark.asyncio
