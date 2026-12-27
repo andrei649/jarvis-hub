@@ -682,6 +682,23 @@ def _telegram_command_menus(orch):
     return everyone, owner
 
 
+def _telegram_inline_catalogue(orch, uid: int) -> tuple:
+    """H682: what this Telegram user may run in their direct chat with the bot, uncapped. An inline
+    query names no chat, so a person is judged as in their own: the owner's rule stays the one of a
+    message (``Orchestrator._channel_principal``)."""
+    from agents.core.command_discovery import catalogue
+    from agents.core.owner_language import one_answer
+    from agents.core.skills import switches
+
+    token = switches.bind_turn_channel("telegram")
+    try:
+        with one_answer():
+            found = catalogue(orch, orch._channel_principal("telegram", str(uid), uid, "private"))
+    finally:
+        switches.reset_turn_channel(token)
+    return found.entries if found is not None else ()
+
+
 def _telegram_allowed_user_ids() -> list[int]:
     """Owner Telegram user ids from TELEGRAM_ALLOWED_USER_IDS (comma-separated).
 
@@ -778,6 +795,7 @@ def _build_telegram_channel(orch, gateway, token: str) -> TelegramChannel:
         "telegram", chat, item, **place)
     channel.is_owner_chat = lambda chat: orch._channel_principal("telegram", str(chat), chat).admin
     channel.command_menu = lambda: _telegram_command_menus(orch)
+    channel.inline_catalogue = lambda uid: _telegram_inline_catalogue(orch, uid)
     return channel
 
 

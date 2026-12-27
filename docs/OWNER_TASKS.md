@@ -151,6 +151,8 @@ Why this is yours: only you can create a bot under your Telegram account, and th
 8. Open **Work**, then **Decisions**. Check the text and the destination on the card. Press the check mark, type `sign` and press **confirm accept**.
 9. Repeat step 7 with another text and reject the card with the cross.
 
+Optional, for searching commands and skills as you type: send `/setinline` to @BotFather, choose the bot, answer `search commands`, and press **connect now** in **Connect**, **Channels**. In any chat type `@` and the bot's name, a space and `plan make a list`. It worked if the first line offered is `/plan make a list`; from another Telegram account the list is empty.
+
 You can set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALLOWED_USER_IDS` in `.env` instead. Those values win over the page.
 
 It worked if the approved text arrived once, only after you approved it, and the rejected text never arrived. In **Connect**, **Channels** press **delivery receipts**. The list shows one new row that says `sent` for the approved text and none for the rejected one.

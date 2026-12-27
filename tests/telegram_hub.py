@@ -79,6 +79,7 @@ class Telegram:
     def __init__(self):
         self.calls, self.updates, self.files, self.answers = [], [], {}, {}
         self.sizes = {}         # what getFile says a file weighs, when it says so
+        self.menus = {}         # the command menu of each chat, and the "default" one
         self.changed = threading.Condition()
 
     async def __call__(self, request):
@@ -96,6 +97,9 @@ class Telegram:
         elif method == "getUpdates":
             offset = int(request.url.params.get("offset") or 0)
             with self.changed:
+                if self.answers.get(method):
+                    status, body = self.answers[method].pop(0)
+                    return httpx.Response(status, json={"ok": False, **body})
                 result = [u for u in self.updates if u["update_id"] >= offset]
             if not result:
                 await asyncio.sleep(0.05)
@@ -105,7 +109,12 @@ class Telegram:
             result = {"file_path": "voice/" + request.url.params["file_id"]}
             if request.url.params["file_id"] in self.sizes:
                 result["file_size"] = self.sizes[request.url.params["file_id"]]
-        elif method != "setMyCommands":
+        elif method == "setMyCommands":
+            menu = json.loads(request.content)
+            with self.changed:
+                self.menus[(menu.get("scope") or {}).get("chat_id", "default")] = menu["commands"]
+                self.changed.notify_all()
+        else:
             multipart = "multipart" in request.headers.get("content-type", "")
             fields, files = _form(request) if multipart else (json.loads(request.content or b"{}"), {})
             with self.changed:

@@ -2242,8 +2242,8 @@ def build_default_registry() -> CommandRegistry:
 
     registry = CommandRegistry()
     registry.register(SlashCommand("help", "the commands you can use here", _help))
-    registry.register(SlashCommand("commands", "browse commands, bundles and available skill shortcuts", _commands,
-                                   usage="[page]"))
+    registry.register(SlashCommand("commands", "browse or search commands, bundles and available skill shortcuts",
+                                   _commands, usage="[words] [page]"))
     registry.register(SlashCommand("whoami", "your platform, scope, sender id, tier and the commands you can run",
                                    _whoami))
     registry.register(SlashCommand("status", "backend, agents, autonomy mode, e-stop and this conversation", _session_status))

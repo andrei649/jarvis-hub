@@ -337,10 +337,11 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         "(api.telegram.org only), the address check and the ledger run before it",
         frozenset({"_ThroughProxy.handle_async_request"})),
     "agents/core/channels/telegram.py": (
-        "Telegram Bot API channel transport (messages to/from the owner's chat); every send "
+        "Telegram Bot API channel transport (messages to/from the owner's chat, and the list of "
+        "commands inline mode offers the person who types, H682); every send "
         "goes through TelegramChannel._post (H069 outbound gate) to the channel's client, "
         "which refuses any host but HTTPS api.telegram.org",
-        frozenset({"TelegramChannel._open_client", "TelegramChannel.show_progress", "TelegramChannel.clear_progress", "TelegramChannel._answer_callback", "TelegramChannel._edit_message", "TelegramChannel.edit_pending_card", "TelegramChannel._handle_pending_callback", "TelegramChannel._send_ephemeral_chunk", "TelegramChannel._send_message", "TelegramChannel.publish_command_menu", "TelegramChannel.stored_command_menu", "TelegramChannel.open_topic", "TelegramChannel.request_decision_reason", "TelegramChannel._post_sign", "TelegramChannel.send_card.post", "TelegramChannel._try_plain_chunk", "TelegramChannel._upload.post", "TelegramChannel.send_owner_once_card.post", "TelegramChannel.send_pending_card", "TelegramChannel.send_scheduled_text.post"})),
+        frozenset({"TelegramChannel._open_client", "TelegramChannel.show_progress", "TelegramChannel.clear_progress", "TelegramChannel._answer_callback", "TelegramChannel._answer_inline_query", "TelegramChannel._edit_message", "TelegramChannel.edit_pending_card", "TelegramChannel._handle_pending_callback", "TelegramChannel._send_ephemeral_chunk", "TelegramChannel._send_message", "TelegramChannel.publish_command_menu", "TelegramChannel.stored_command_menu", "TelegramChannel.open_topic", "TelegramChannel.request_decision_reason", "TelegramChannel._post_sign", "TelegramChannel.send_card.post", "TelegramChannel._try_plain_chunk", "TelegramChannel._upload.post", "TelegramChannel.send_owner_once_card.post", "TelegramChannel.send_pending_card", "TelegramChannel.send_scheduled_text.post"})),
     "agents/core/routers/onboarding.py": (
         "local model inventory of the hub's own router (get_local_model_inventory(router="
         "llm_router)): catalog/residency GETs of its configured LM Studio/Ollama servers; no prompt",

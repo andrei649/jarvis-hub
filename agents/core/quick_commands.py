@@ -79,6 +79,12 @@ def named(name: str) -> bool:
     return _names(settings_db.get_value("commands", "quick_commands", {}), name)
 
 
+def stored_names() -> frozenset[str]:
+    """Every name :func:`named` says yes to, read once for a whole list."""
+    raw = settings_db.get_value("commands", "quick_commands", {})
+    return frozenset(key.lower() for key in raw if type(key) is str) if type(raw) is dict else frozenset()
+
+
 @lru_cache(maxsize=1)
 def _built_in() -> frozenset[str]:
     from .commands import ALIASES, build_default_registry

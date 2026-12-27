@@ -39,7 +39,7 @@ from .chat_lanes import ChatLanes
 from .reconnect import FATAL_REPROBE_S, Backoff, PollingCircuit, classify_status
 from .ephemeral import EphemeralDeletes, EphemeralReply, ephemeral_ttl
 from .group_policy import ANSWER, OBSERVE, GateDecision, GroupPolicy
-from . import inbound_place, inbound_policy
+from . import inbound_place, inbound_policy, inline_picker
 from .line import Line, over_tls
 from .model_picker import PREFIX as PICKER_PREFIX
 from .inbound_media import (
@@ -638,6 +638,9 @@ async def _bot_api_only(request: httpx.Request) -> None:
 HANDLING_ERROR_PAUSE = 1.0
 #: H100 — how long a poll may stay open past the wait it asked Telegram for, the connection apart.
 POLL_GRACE_S = 45.0
+#: H682 — how long Telegram may show one person the same answer again. Short: a person taken off
+#: the list must not go on seeing it.
+INLINE_CACHE_S = 5
 #: H100 — how long after a failed getMe the poll loop asks again.
 IDENTITY_AGAIN_S = 30.0
 #: H100 — how the poll loop waits out a rung of the reconnect ladder (a test seam).
@@ -694,6 +697,11 @@ class TelegramChannel(ChannelAdapter):
     #: H057: ``() -> (everyone's menu, (owner chat id, owner's menu) | None)``, set by the
     #: hub's wiring; None publishes nothing.
     command_menu: Optional[Callable[[], tuple]] = None
+    #: H682: ``(user id) -> entries``, what that person may run in their direct chat, set by the
+    #: hub's wiring and called off the event loop; None offers nothing.
+    inline_catalogue: Optional[Callable[[int], tuple]] = None
+    #: Whether @BotFather has inline mode on for this bot (getMe); None until Telegram said.
+    _answers_inline: Optional[bool] = None
     _via = transport.DIRECT
     # H116 defaults, so a channel built without __init__ (tests) behaves as before.
     _cursor_store = None
@@ -734,6 +742,7 @@ class TelegramChannel(ChannelAdapter):
         self.pre_turn_refused = pre_turn_refused
         self._pending_callback_generation = object()
         self._pending_callback_fast: dict[str, asyncio.Task] = {}
+        self._inline_fast: dict[int, asyncio.Task] = {}      # H682: one query a person, the last one
         # H117: a burst from one sender (a split message, an album, a photo then its
         # question) is held for the batch window and handed over as one turn.
         self._batch = Coalescer(*configured())
@@ -982,6 +991,7 @@ class TelegramChannel(ChannelAdapter):
             return False
         self._bot_id = me["id"]
         self._bot_username = me.get("username")
+        self._answers_inline = me.get("supports_inline_queries") is True
         self._verified_bot_generation = generation
         logger.info(f"Telegram bot connected: {me.get('username', '?')}")
         return True
@@ -1210,6 +1220,7 @@ class TelegramChannel(ChannelAdapter):
         fast += tuple(getattr(self, "_consent_denial_fast", {}).values())
         fast += tuple(getattr(self, "_pending_callback_fast", {}).values())
         fast += tuple(getattr(self, "_card_fast", {}).values())
+        fast += tuple(getattr(self, "_inline_fast", {}).values())
         for task in fast:
             task.cancel()
         if fast:
@@ -1226,6 +1237,8 @@ class TelegramChannel(ChannelAdapter):
             self._pending_callback_fast.clear()
         if hasattr(self, "_card_fast"):
             self._card_fast.clear()
+        if hasattr(self, "_inline_fast"):
+            self._inline_fast.clear()
         if self._poll_task:
             self._poll_task.cancel()
             # H117: the cancel lands at one of the loop's awaits, so the hand-over at its
@@ -2354,6 +2367,11 @@ class TelegramChannel(ChannelAdapter):
         """The bot's @name as Telegram gave it; None until the channel has connected."""
         return self._bot_username
 
+    @property
+    def answers_inline(self) -> Optional[bool]:
+        """H682: whether the bot's inline mode is on, as Telegram said when it connected."""
+        return self._answers_inline
+
     def health_snapshot(self) -> dict:
         row = super().health_snapshot()
         row["circuit"] = self._poll_circuit.snapshot()
@@ -2538,6 +2556,8 @@ class TelegramChannel(ChannelAdapter):
                 await self._answer_callback(callback_id, TAP_REFUSED)
             self.health.backfill = budget.counts()
             return False
+        if isinstance(up, dict) and "inline_query" in up:
+            return False        # H682: whoever typed it has stopped looking at the list
         msg = _update_message(up)
         date = msg.get("date") if isinstance(msg, dict) else None
         if not is_backlog(date, self._cutoff if self._cutoff is not None else time.time()):
@@ -2588,6 +2608,9 @@ class TelegramChannel(ChannelAdapter):
         (see ``_reason_arrival``); None for an update handled outside the poll loop."""
         self.line.took(up)
         self._heal_dead_target(up)
+        if "inline_query" in up:
+            self._take_inline_query(up["inline_query"])
+            return
         # Decision-inbox button taps arrive as callback_query updates.
         cb = up.get("callback_query")
         if cb:
@@ -3400,6 +3423,58 @@ class TelegramChannel(ChannelAdapter):
         elif not in_room and not _link_refusal_silent(pairing, uid):
             await self.send("That pairing link is not valid.", chat_id=chat_id, voice=False)
         return True
+
+    def _may_search_inline(self, uid: int) -> bool:
+        """H682: the gates a message from this person would pass in their direct chat. An adapter
+        with neither an owner list nor a pairing store cannot tell, and says no."""
+        if not self.allowed_users and self._pairing is None:
+            return False
+        try:
+            return self.may_receive(uid, uid) is True
+        except Exception:
+            logger.warning("Telegram inline query not judged", exc_info=True)
+            return False
+
+    def _take_inline_query(self, query) -> None:
+        """H682: what a person typed after the bot's name, in any chat. It is answered beside the
+        chats' lanes; a newer query of theirs replaces one still being answered, and people the
+        bot does not talk to can never hold all the places."""
+        query = query if isinstance(query, dict) else {}
+        uid, asked = (query.get("from") or {}).get("id"), query.get("id")
+        if (type(uid) is not int or uid <= 0 or type(asked) is not str or not 0 < len(asked) <= 128
+                or not self._running or self.client.is_closed):
+            return
+        admitted = self._may_search_inline(uid)
+        earlier = self._inline_fast.pop(uid, None)
+        if earlier is not None:
+            earlier.cancel()
+        if len(self._inline_fast) >= (32 if admitted else 8):
+            return
+        task = asyncio.create_task(self._answer_inline_query(query, uid, admitted), name="telegram-inline-query")
+        self._inline_fast[uid] = task
+        task.add_done_callback(lambda done, key=uid: self._inline_fast.get(key) is done
+                               and self._inline_fast.pop(key, None))
+
+    async def _answer_inline_query(self, query: dict, uid: int, admitted: bool) -> None:
+        """One page of what *uid* may run; an empty one, told apart by nothing, for a person the
+        bot does not answer. The text of a result is what the person typed, so it is sent as it is."""
+        rows, following = [], ""
+        try:
+            if admitted and callable(self.inline_catalogue):
+                rows, following = await asyncio.to_thread(
+                    lambda: inline_picker.pick(self.inline_catalogue(uid), query.get("query"), query.get("offset")))
+        except Exception:
+            logger.warning("Telegram inline query: the commands could not be listed", exc_info=True)
+        if not self._running or self.client.is_closed:
+            return
+        try:
+            response = await self._post(f"{self.api_base}/answerInlineQuery", json={
+                "inline_query_id": query["id"], "results": rows, "next_offset": following,
+                "is_personal": True, "cache_time": INLINE_CACHE_S})
+            if not self._method_accepted(response):
+                logger.debug("Telegram did not take the answer to an inline query")
+        except Exception as exc:
+            logger.debug("Telegram inline query not answered: %s", type(exc).__name__)
 
     async def _handle_card_callback(self, cb: dict):
         """One tap that shows or answers a request; the hub decides whether it is the owner's (H487)."""

@@ -35,15 +35,26 @@ class Invocation:
         return self.problem == "ambiguous"
 
 
+def _slugs(skill: Any) -> set[str]:
+    """What names *skill* after a slash: its own name and its folder's, as one spelling."""
+    path = getattr(skill, "path", None)
+    folder = getattr(path, "name", "") if path is not None else ""
+    return {bundles.slugify(getattr(skill, "name", "")), bundles.slugify(folder)}
+
+
 def _matches(word: str, pool: list[Any]) -> list[Any]:
     wanted = bundles.slugify(word)
-    hits = {}
+    return list({id(skill): skill for skill in pool if wanted in _slugs(skill)}.values())
+
+
+def named_by(pool: list[Any]) -> dict[str, list[Any]]:
+    """Every slug with the skills it names, for a list of the whole *pool*: :func:`resolve` looks
+    through the pool for one word. A slug with two skills is one it refuses as ambiguous."""
+    found: dict[str, list[Any]] = {}
     for skill in pool:
-        path = getattr(skill, "path", None)
-        folder = getattr(path, "name", "") if path is not None else ""
-        if wanted in (bundles.slugify(getattr(skill, "name", "")), bundles.slugify(folder)):
-            hits[id(skill)] = skill
-    return list(hits.values())
+        for slug in _slugs(skill) - {""}:
+            found.setdefault(slug, []).append(skill)
+    return found
 
 
 def resolve(text: Any, loader: Any, *, taken: Callable[[str], bool] | None = None) -> Invocation | None:

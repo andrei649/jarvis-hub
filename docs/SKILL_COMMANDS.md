@@ -18,6 +18,28 @@ their channel policy permits and cannot load skills. Telegram shows skill names
 with underscores; collisions are checked for that exact spelling. The full
 canonical name remains on other channels.
 
+`/commands` also searches: `/commands apple trees` lists the names and descriptions with
+those words, the closest name first, and `/commands zeta 2` is the second page of a search.
+
+### Search as you type in Telegram
+
+Telegram shows at most 100 commands in the menu under `/`, so a hub with many skills has some
+that are not there. Type the bot's name and a word in any chat, `@your_bot plan`, and Telegram
+lists everything you may use that fits, 50 at a time as you scroll. The first word chooses; what
+follows it is kept as you typed it: `@your_bot plan migrate auth to OIDC` offers
+`/plan migrate auth to OIDC`. A tap sends that text as your own message in the chat you are in.
+Nothing runs before that, and the message passes the same checks as one you type. Tap it in your
+direct chat with the bot: in a group the bot answers only what is addressed to it, and in a chat
+it is not in, nobody but the people there reads it.
+
+The list holds what the person who types may run: a guest you let in finds their few commands and
+never a skill, and anybody else gets an empty list. Telegram may keep an answer for five seconds.
+Queries typed while the bot was offline are dropped.
+
+A new bot has this switched off. Send `/setinline` to @BotFather once, choose the bot and give a
+hint such as `search commands`, then restart the bot (**Connect**, **Channels**, **connect now**).
+Until then `/commands` in your chat with the bot says so.
+
 You can stack up to five leading skills: `/weather /news morning briefing`.
 A sixth token, a command/bundle collision or an unreadable member refuses the
 entire request. Every prompt still rechecks each skill. A path such as
@@ -27,7 +49,7 @@ Plugin commands share the guarded command registry. A dedicated HUD skill-comman
 picker remains open. Use a named bundle for a predefined group of skills.
 
 Native discovery: Telegram appends eligible skills only to the configured private
-owner-chat command menu, within its 100-entry cap. Catalog gates and namespace
+owner-chat command menu, within its 100-entry cap (the search above has no cap). Catalog gates and namespace
 collisions are rechecked at selection and queued dispatch. Native provider
 registration has only offline SDK tests.
 

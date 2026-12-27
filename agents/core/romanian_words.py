@@ -9,8 +9,8 @@ from __future__ import annotations
 COMMANDS: dict[str, str] = {
     "the commands you can use here":
         "comenzile pe care le poți folosi aici",
-    "browse commands, bundles and available skill shortcuts":
-        "răsfoiește comenzile, pachetele și scurtăturile de abilități",
+    "browse or search commands, bundles and available skill shortcuts":
+        "răsfoiește sau caută comenzile, pachetele și scurtăturile de abilități",
     "your platform, scope, sender id, tier and the commands you can run":
         "platforma, locul, id-ul tău, nivelul și comenzile pe care le poți rula",
     "backend, agents, autonomy mode, e-stop and this conversation":
