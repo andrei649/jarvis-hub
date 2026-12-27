@@ -83,6 +83,7 @@ waiting, and so does a full buffer of 2048 events.
 | `start` | The hub accepted the question. |
 | `token` | More text, in `text`. |
 | `tool` | A tool started, finished or failed. |
+| `turn_event` | A step of the reply, in `event`: a tool call, the model's thinking or an approval, by its number `seq`. Only for the owner, with `turn_events: true` in `request`. See [Read what a reply did](chat-reconnect.md#read-what-a-reply-did-in-order). |
 | `status` | What the hub does while there is nothing of the answer yet, in `status`: `kind` (`compaction` or `page`), `phase`, `text` and, on the last line of a compaction, `outcome` (`compacted`, `fallback`, `no_op`, `aborted` or `refused`). Each one replaces the last; the first `token` ends it. |
 | `outcome_progress` | Model and tool totals so far. Each one replaces the last. |
 | `clarify` | Nerva asks you something. Answer with `question.answer`. |

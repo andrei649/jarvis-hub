@@ -1720,6 +1720,9 @@ class ChatRequest(BaseModel):
     # G11 (H544): /chat/stream only — also send the turn's bounded tool events (tool, call
     # id, status; never arguments or results) as `tool` events, for an editor's tool cards.
     tool_events: bool = False
+    # H194: /chat/stream only, the owner's: what the turn does, in order, as `turn_event`
+    # events: tool calls (name and state), the model's thinking, the approvals it asks for.
+    turn_events: bool = False
     # G11 review M2: content an editor attaches beside the prompt (a fetched page, a buffer,
     # a file outside its folder). Attached like an @file: reference — fenced as content,
     # never the owner's words, and the turn is tainted.
@@ -2758,7 +2761,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                              attached=None, own_words=None, pending_actor=None, pending_current=None, refused=None,
                              tool_events=False, turn_id=None, pending_poll=False, pending_owner=None, board_sources=None,
                              disclosure=None, local_projects=False, still_bound=None, expected_session_instance=None,
-                             save_partial="off", save_tool_outcomes=False, entry=None, message_model=None, in_terminal=False):
+                             save_partial="off", save_tool_outcomes=False, entry=None, message_model=None, in_terminal=False,
+                             turn_events=False):
     """SSE producer for /chat/stream — cancellation-safe (AUD-7 / F8).
 
     The model turn runs in a background ``runner`` task feeding a queue; this
@@ -2861,11 +2865,13 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             # G11 (H544): already cut to tool/call id/status by the trail itself.
             row_progress("tool", row)
 
+        from agents.core import turn_events as turn_log
         from agents.core import turn_status
         from agents.core.observability.tool_events import turn_listener
         listening = turn_listener(tool_progress) if tool_events else nullcontext()
         with (chat_cloud_history.web_turn(disclosure), turn_usage_scope() as collector, turn_stops_scope() as stops,
-              listening, turn_status.listening(lambda row: row_progress("status", row))):      # H412
+              listening, turn_log.listening((lambda row: row_progress("turn_event", row)) if turn_events else None),
+              turn_status.listening(lambda row: row_progress("status", row))):      # H412
             collector.observe_progress(usage_progress)
             live_usage = collector
             await run_in_scope(collector, stops, usage_progress)
@@ -2923,8 +2929,9 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                      stops.snapshot(), transition_sink.finish(session),
                                      collector.reply_model_calls(session), collector.reply_usage(session),
                                      steer_entry.receipt() if steer_entry is not None else None,
-                                     waiting.public() if waiting is not None else None)))
+                                     waiting.public() if waiting is not None else None, turn_log.exchange())))
 
+        from agents.core import turn_events as turn_log
         from agents.core import turn_interrupts
         from agents.core import turn_notices as turn_notices_mod
         live = None
@@ -3114,6 +3121,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                 yield f"data: {json.dumps({'type': 'outcome_progress', 'outcome': data})}\n\n"
             elif kind == "tool":
                 yield f"data: {json.dumps({'type': 'tool', 'event': data})}\n\n"
+            elif kind == "turn_event":
+                yield f"data: {json.dumps({'type': 'turn_event', 'event': data})}\n\n"
             elif kind == "status":
                 yield f"data: {json.dumps({'type': 'status', 'status': data})}\n\n"
             elif kind == "clarify":
@@ -3122,13 +3131,15 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                 if not acknowledged.done():
                     acknowledged.set_result(True)
             elif kind == "end":
-                full, actual_session, session_instance, outcome, usage, stops, transition, model_calls, reply_usage, steering, held = data
+                full, actual_session, session_instance, outcome, usage, stops, transition, model_calls, reply_usage, steering, held, exchange = data
                 turn_notices[:] = safe_notices(turn_notices)
                 extra = {"session_transition": transition} if transition is not None else {}
                 if steering is not None:
                     extra["steering"] = steering
                 if held is not None:
                     extra["held"] = held
+                if exchange is not None:
+                    extra["exchange"] = exchange        # H194: names this question and its reply
                 if attachments:
                     extra["attachments"] = attachments
                 if model_calls:
@@ -3257,7 +3268,8 @@ async def chat_stream(req: ChatRequest, request: Request):
                             entry=_held_entry(req, request),
                             save_tool_outcomes=(keeps == "auto"
                                                 or request.headers.get("x-nerva-save-tool-outcomes") == "1"),
-                            save_partial=keeps, message_model=model, in_terminal=_reads_in_terminal(request))
+                            save_partial=keeps, message_model=model, in_terminal=_reads_in_terminal(request),
+                            turn_events=req.turn_events and _web_principal(request).admin)
     if reconnect:
         return chat_reconnect.start(request, stream, binding)
     return StreamingResponse(

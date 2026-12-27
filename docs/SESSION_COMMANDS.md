@@ -828,8 +828,10 @@ go to a cloud model only for a message where you allow it.
 
 **Reasoning.** A cloud model gets the closest level it accepts that is not stronger. A local
 model takes only `none` (no thinking), on Ollama, when that model can switch thinking off; the
-other levels do not change it. Thinking shown with `/reasoning show` comes from LM Studio or
-Ollama, goes to you only, never to a group chat, and is not stored in the conversation.
+other levels do not change it. Thinking shown with `/reasoning show` comes from LM Studio,
+Ollama, Anthropic or a server that speaks OpenAI's format, goes to you only, never to a group
+chat, and is not part of the conversation. Desktop Chat lists it among
+[what a reply did](chat-reconnect.md#read-what-a-reply-did-in-order), whether it is shown here or not.
 
 **Pictures.** The image tray shows which vision model gets a picture before you send it, and
 that is the model that reads it. It is this conversation's own model when the hub is set to use

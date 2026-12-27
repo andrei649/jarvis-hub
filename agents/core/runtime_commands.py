@@ -481,8 +481,9 @@ async def reasoning_command(ctx: Any) -> str:
             if word == "hide":
                 return "The model's thinking is no longer shown here."
             return ("The model's thinking is shown beside its replies here, to you only and never in a "
-                    "group. It is not stored in the conversation. LM Studio and Ollama return it when "
-                    "the model thinks; cloud models' thinking is not shown.")
+                    "group. It is not part of the conversation. The desktop lists it among the "
+                    "steps of each reply, shown or not. LM Studio, Ollama, Anthropic and servers that speak "
+                    "OpenAI's format return it when the model thinks; Gemini's is not shown.")
         if word in ("default", "reset"):
             store.update(scope, _session(ctx), reasoning=None)
             return f"The reasoning effort is cleared for {_SCOPE_WORDS[scope]}."

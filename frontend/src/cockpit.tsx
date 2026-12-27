@@ -64,6 +64,9 @@ import { WorkingReply, PendingReply } from './home/talk/WorkingReply';
 import { ReplyFiles, type ReplyFile } from './home/talk/ReplyFiles';
 import { ReplyFootnote } from './home/talk/ReplyFootnote';
 import { ReplyActions, OwnerActions } from './home/talk/ReplyActions';
+import { ReviseTurn } from './home/talk/ReviseTurn';
+import { TurnEvents } from './home/talk/TurnEvents';
+import { acted, turnEventWords } from './home/talk/turn-events';
 import { RecalledFactSourceDialog, mayFindSavedSource } from './home/talk/RecalledFactSourceDialog';
 import { Mark } from './frame/kit';
 import './home/talk/talk.css';
@@ -109,7 +112,8 @@ function TtsButton({ text, lang, words }: { text: string; lang?: string; words: 
      awaitingAnswer   a mid-turn question waits for the owner ("Waiting for your answer"): the
                       turn id that asked, or true (drawn only when one turn is in flight) */
 function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exportAllowed = false, messageActionsAllowed = false, messageScope, sessionId, agent, lang, t,
-  variant = 'home', turns = [], agents = [], outcome = null, outcomeTurnId, power, awaitingAnswer = false, unanswered = null, onAskAgain }: any) {
+  variant = 'home', turns = [], agents = [], outcome = null, outcomeTurnId, power, awaitingAnswer = false, unanswered = null, onAskAgain, onRevise, demo = false }: any) {
+  const [revising, setRevising] = useState<{ message: any; edit: boolean; scope: string } | null>(null);
   const endRef = useRef(null);
   const [action, setAction] = useState<{ kind: 'remember' | 'task' | 'teach' | 'obsidian' | 'saved-source'; message: any; scope: string; opener: HTMLElement; credential?: string } | null>(null);
   const [sourceAllowed, setSourceAllowed] = useState(mayFindSavedSource);
@@ -174,6 +178,20 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
      screen reader: the `GET /memory` rehydration (app.tsx) injects a whole restored transcript into
      an already-mounted live region, which an AT may announce in bulk. */
   const s = talkStrings(lang);
+  const eventWords = turnEventWords(lang);
+  // H194: only a message the hub has named, by the owner, while no reply is being written here.
+  const canRevise = (m: TalkMessage) => !!onRevise && messageActionsAllowed && sourceAllowed && mayFindSavedSource() && !thinking
+    && typeof m.exchange === 'string';
+  const placeOf = (m: TalkMessage) => sessionId && typeof m.exchange === 'string' ? { session: sessionId, exchange: m.exchange } : null;
+  const ofExchange = (m: TalkMessage, role: string) => messages.find((other: TalkMessage) => other.exchange === m.exchange && other.role === role);
+  const revisePanel = (m: TalkMessage) => {
+    if (revising?.message !== m || revising.scope !== messageScope || !canRevise(m)) return null;
+    const reply = m.role === 'user' ? ofExchange(m, 'agent') : m;
+    const used = reply?.toolActivity as TurnOutcome['tools'] | undefined;
+    return <ReviseTurn text={revising.edit ? String(m.text ?? '') : undefined} lang={lang}
+      acted={acted(reply?.events) || acted(m.events) || !!m.toolOutcomes?.length || (!!used && (used.executed !== 0 || used.queued !== 0))}
+      onRevise={text => onRevise(m.exchange, text)} onClose={() => setRevising(null)} />;
+  };
   const flying: TabTurn[] = Array.isArray(turns) ? turns : [];
   const flyingIds = new Set(flying.map(turn => turn.turnId));
   const inFlight = (m: TalkMessage) => m.role === 'agent' && typeof m._turnId === 'number' && flyingIds.has(m._turnId);
@@ -239,7 +257,11 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
                 {m.workshopCard && <WorkshopReturn source={m.workshopCard} ro={lang === 'ro'}/>}
                 {messageActionsAllowed && Array.isArray(m.boardSources) && !!m.boardSources.length &&
                   <BoardSources key={messageScope} sources={m.boardSources} lang={lang}/>}
-                {messageActionsAllowed && text.trim() && <OwnerActions lang={lang}
+                {!!m.events?.length && <TurnEvents events={m.events} leftOut={m.eventsLeftOut} unanswered place={placeOf(m)}
+                  floating={variant === 'floating'} demo={demo} lang={lang} />}
+                {revisePanel(m)}
+                {messageActionsAllowed && text.trim() && <OwnerActions lang={lang} editLabel={eventWords.edit}
+                  onEdit={canRevise(m) && !text.trimStart().startsWith('/') ? () => setRevising({ message: m, edit: true, scope: messageScope }) : undefined}
                   onRemember={opener => setAction({ kind: 'remember', message: m, scope: messageScope, opener, credential: noteCredential() })}
                   onTask={opener => setAction({ kind: 'task', message: m, scope: messageScope, opener })}/>}
               </div>
@@ -288,14 +310,18 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
               {working ? (
                 <WorkingReply message={m} turn={flying.find(turn => turn.turnId === m._turnId) || null} agentName={name}
                   onStop={onStop} outcome={outcome}
-                  latest={outcomeTurn !== null && m._turnId === outcomeTurn} awaitingAnswer={askingTurn !== null && m._turnId === askingTurn} lang={lang}>
+                  latest={outcomeTurn !== null && m._turnId === outcomeTurn} awaitingAnswer={askingTurn !== null && m._turnId === askingTurn}
+                  floating={variant === 'floating'} demo={demo} lang={lang}>
                   {hasText && <div className="n-turn__said" data-turn-body=""><Bubble text={m.text as string} lang={lang} /></div>}
                 </WorkingReply>
               ) : (
                 <div className="n-turn__said" data-turn-body=""><Bubble text={m.text as string} tableExport={canExport(m, i)} codeExport={canExport(m, i)} lang={lang} /></div>
               )}
               {!working && <ReplyFiles files={m.files as ReplyFile[] | undefined} notes={m.fileNotes as string[] | undefined} lang={lang} />}
-              <TurnApprovals ids={m.approvals as number[] | undefined} slip floating={variant === 'floating'} lang={lang} />
+              {!working && !!m.events?.length && <TurnEvents events={m.events} leftOut={m.eventsLeftOut} place={placeOf(m)}
+                floating={variant === 'floating'} demo={demo} lang={lang} />}
+              <TurnApprovals ids={(m.approvals as number[] | undefined)?.filter(id =>
+                !m.events?.some(row => row.kind === 'approval' && row.taskId === id))} slip floating={variant === 'floating'} lang={lang} />
               {typeof m._turnNotice === 'string' && <p className="n-turn__warn" role="status">{m._turnNotice}</p>}
               {own && <TurnFailureNote failure={own.failure} lang={lang} />}
               {own && unanswered && unanswered.turn === m._turnId && <div className="n-turn__unanswered" role="group" aria-label={s.unansweredTitle}>
@@ -305,6 +331,7 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
                   <a className="n-btn" href={appUrl('/v2/console/model-setup')} target="_blank" rel="noreferrer">{s.openModelSetup}</a>
                 </div>
               </div>}
+              {revisePanel(m)}
               {receipt && <div role="status" className="n-turn__receipt">{lang === 'ro' ? 'Salvat în Obsidian: ' : 'Saved to Obsidian: '}{receipt.relPath}
                 {receipt.source && <> · <a href={obsidianOpenUri(receipt.source) || undefined}>
                   {lang === 'ro' ? 'Deschide în Obsidian' : 'Open in Obsidian'}</a></>}</div>}
@@ -337,6 +364,8 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
                       onPick: (opener: HTMLElement) => setAction({ kind: 'teach', message: m, scope: messageScope, opener }) }] : []),
                     ...(mesh ? [{ key: 'blender', label: s.reviewBlender,
                       onPick: (opener: HTMLElement) => setMeshReview({ source: mesh, message: m, scope: messageScope, opener }) }] : []),
+                    ...(canRevise(m) && !String(ofExchange(m, 'user')?.text ?? '/').trimStart().startsWith('/') ? [{ key: 'again', label: eventWords.regenerate,
+                      onPick: () => setRevising({ message: m, edit: false, scope: messageScope }) }] : []),
                   ]}
                   details={own ? <StatusStrip outcome={own} power={power} receipt={m.replyUsage} /> : undefined} />}
               </div>}

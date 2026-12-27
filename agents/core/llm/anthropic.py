@@ -13,7 +13,7 @@ import httpx
 from ..image_source import is_size_refusal
 from . import cloud_ledger
 from .auth_rotation import AuthLease
-from .base import LLMBackend, _emit, cloud_cap
+from .base import LLMBackend, _emit, _note_thinking, cloud_cap
 from .egress import llm_async_client
 from .model_config import DEFAULT_CLAUDE_MODEL
 from .provider_errors import ProviderSaidNo, note_provider_failure, read_error_head
@@ -156,6 +156,13 @@ def _builtin_tool_history_limit(messages: list[dict]) -> int:
             if total > _BUILTIN_REQUEST_IMAGE_B64_CHARS:
                 raise ProfileRequestRefused("tool images too large")
     return _TOOL_HISTORY_TEXT_BYTES + total
+
+
+def _thinking_of(blocks: Any) -> str:
+    """The thinking an answer shows (H194). A sealed block has none to read."""
+    return "\n\n".join(block["thinking"] for block in blocks if isinstance(block, dict)
+                       and block.get("type") == "thinking" and isinstance(block.get("thinking"), str)
+                       ) if isinstance(blocks, list) else ""
 
 
 class ClaudeBackend(AdmittedClientMixin, LLMBackend):
@@ -480,6 +487,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
         if data is None:
             return error
         cloud_ledger.settle(anthropic_usage(data))
+        _note_thinking(_thinking_of(data.get("content")))
         answer = self._finalize_cloud(anthropic_text(data.get("content") or []), data.get("stop_reason"), model)
         answer = self._or_refused(answer, data.get("stop_reason"), self.provider, model)
         report_text_usage(anthropic_usage(data))
@@ -520,6 +528,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
             return ToolTurn(content=error)
         cloud_ledger.settle(anthropic_usage(data))
         blocks = data.get("content") or []
+        _note_thinking(_thinking_of(blocks))
         if thought := anthropic_thought_turn(blocks):
             self._keep_thinking(model, thought)
         calls = parse_openai_tool_calls(anthropic_tool_calls(blocks))
@@ -554,7 +563,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
             if isinstance(self.profile, AdmittedProviderProfile):
                 payload, profile = await self._text_payload(
                     model, prompt, system, max_tokens, temperature, stream=True)
-            full = ""
+            full, thinking = "", []
             stop_reason = None
             rg = RepetitionStreamGuard()   # H393: never paint a loop live
             raw_usage = {}
@@ -607,6 +616,9 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                                         raw_usage.update(raw)
                                 elif event_type == "content_block_delta":
                                     delta = data.get("delta", {})
+                                    if delta.get("type") == "thinking_delta" and isinstance(
+                                            delta.get("thinking"), str):
+                                        thinking.append(delta["thinking"])      # H194: never the reply's
                                     # Only the answer's own deltas. H364 makes thinking
                                     # reachable on this stream for the first time, and a
                                     # reasoning delta must never be concatenated into the
@@ -665,6 +677,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
             cloud_ledger.settle(anthropic_usage({"usage": raw_usage}))
         answer = self._finalize_cloud(full, stop_reason, model)
         if not errored:
+            _note_thinking("".join(thinking))
             answer = self._or_refused(answer, stop_reason, self.provider, model)
         # H393: withheld text reaches the bubble iff the answer was kept. Any
         # attempt that ended without an exception counts — a clean EOF without

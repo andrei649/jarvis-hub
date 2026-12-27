@@ -70,6 +70,7 @@ from .turn_outcome import (measure_turn_latency, record_failed_call, record_turn
                            settle_agent_turn, record_accepted_compression,
                            record_recall_status)
 from . import compaction_lineage  # H390: what a compaction or a refusal leaves in the audit log
+from . import turn_events  # H194: what a turn did, in order
 from . import turn_status  # H412: what a turn does before there is an answer
 from . import live_changes  # H672: what a change does to a conversation that goes on
 from . import llm_control  # CLN-2: NL LLM-control detection + execution
@@ -3726,9 +3727,10 @@ class Orchestrator:
         from .acp.sessions import is_editor_conversation
         from .session_transition import record_new_session
 
-        if change.kind in {"retry", "branch", "compress"} and is_editor_conversation(base):
+        if change.kind in {"retry", "branch", "compress", "revise"} and is_editor_conversation(base):
             raise session_commands.ChangeRefused(session_commands.refusal(
-                change, f"An editor holds this conversation by its id, so /{change.kind} cannot move it. "
+                change, "An editor holds this conversation by its id, so "
+                        f"{'its messages cannot be revised here' if change.kind == 'revise' else f'/{change.kind} cannot move it'}. "
                         "Nothing changed."))
         prepared = await session_commands.prepare(self, base, change)
         sid = await self.new_session(f"session_{uuid4().hex}")
@@ -4823,6 +4825,7 @@ class Orchestrator:
         # /chat reads the ids back); otherwise the turn gets its own, so a voice or
         # CLI turn never appends into a neighbour's.
         approvals_token = bind_turn_approvals()
+        events_token = turn_events.begin()          # H194
         meter_token = _TURN_METER_MAPS.set({})
         unproven_token = open_unproven_reads()     # H443: read an unproven conversation
         title_token = _TURN_TITLE.set([])
@@ -4935,6 +4938,7 @@ class Orchestrator:
                 await after_turn.moment(bill)
             finally:
                 turn_tools.end()
+                await turn_events.end(self, events_token)
 
     async def _changes_at_turn_start(self) -> None:
         """H672 — this message is where changed settings and personas are taken up; the owner is
@@ -7612,6 +7616,8 @@ class Orchestrator:
         """The field that says which question a reply answers (``memory.local_hold``): *mark*
         is ``ask`` where the question is saved and ``answer`` where its reply is."""
         value = mark()
+        if mark is local_hold.ask:
+            turn_events.asked(self.session_id, value)       # H194
         return {"exchange": value} if value is not None and isinstance(self.memory, MemoryManager) else {}
 
     @staticmethod
@@ -7668,8 +7674,10 @@ class Orchestrator:
             # A raw-derived answer is shown only in this owner turn; it cannot enter
             # chat history, embeddings, checkpoints, logs, reviews or later cloud prompts.
             subagent_delivery.reply_kept_out()
+            turn_events.keep_private()
             return
         if local_turn.held():
+            turn_events.keep_private()
             # The same for bank figures, with a line that says a reply was here.
             await self.memory.add_turn(
                 self.session_id, "assistant", local_turn.kept_reply(synthesized), agent_id=responder_id)

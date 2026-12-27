@@ -59,6 +59,11 @@ export interface TalkMessage extends ReplyStamps {
   readonly tools?: readonly ToolCard[];
   /** The approval cards this turn queued (turn-tools.tsx approvalIds). */
   readonly approvals?: readonly number[];
+  /** H194: what this reply did, in order; on a message whose reply was not kept, what was done for it. */
+  readonly events?: readonly import('./turn-events').TurnEvent[];
+  readonly eventsLeftOut?: number;
+  /** H194: the hub's mark of the question and its reply; a message without one cannot be gone back to. */
+  readonly exchange?: string;
   /** H580: the files this reply handed over, and why one it named was not (a reopened chat). */
   readonly files?: readonly import('./ReplyFiles').ReplyFile[];
   readonly fileNotes?: readonly string[];
@@ -98,6 +103,9 @@ export interface ConversationProps {
   readonly onArtifactSaved?: () => void;
   readonly exportAllowed?: boolean;
   readonly messageActionsAllowed?: boolean;
+  /** H194: goes back to the message *exchange* names, in a copy of what came before it, and sends
+   *  *text* there, or the stored message when null. Resolves with what went wrong, or null. */
+  readonly onRevise?: (exchange: string, text: string | null) => Promise<string | null>;
   /** `${agent}:${sessionId}`: dialogs opened on a message belong to this scope. */
   readonly messageScope?: string;
   readonly lang: string;

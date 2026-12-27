@@ -23,7 +23,7 @@ import { readDemoMode } from '../demo-mode';
 import type { Lang } from '../frame/strings';
 import { demoModel, demoSummary } from './demo';
 import { docketIsEmpty, entryHolding, parseDocketFeed, parseDocketSummary, summaryIsEmpty } from './model';
-import { DOCKET_FEED_PATH, type DocketModel, type DocketSummary } from './types';
+import { DOCKET_FEED_PATH, type DocketEntry, type DocketModel, type DocketSummary } from './types';
 
 /** The docket's cadence (§5.6). */
 export const DOCKET_INTERVAL_MS = 30_000;
@@ -107,4 +107,19 @@ export function useDocketTitle(id: number, opts: { demo?: boolean; lang?: Lang }
   const title = entry ? entry.title : null;
   if ((feed.state === 'live' || feed.state === 'empty') && !entry) return { ...feed, state: 'empty', value: null };
   return { ...feed, value: title };
+}
+
+/** The docket entry holding request `id`, whole, for where it is drawn beside the reply that asked for
+ *  it: the same feed as the docket's, so both change together. `empty` when the feed answered and it
+ *  holds no such request: it was decided, or is held elsewhere. */
+export function useDocketEntry(id: number, opts: { demo?: boolean; lang?: Lang } = {}): Reading<DocketEntry> {
+  const demo = demoNow(opts.demo);
+  const lang = opts.lang ?? 'en';
+  const sample = useMemo(() => (demo ? demoModel(lang) : undefined), [demo, lang]);
+  const { refresh: _refresh, ...feed } = usePolled<DocketModel>(DOCKET_FEED_PATH, {
+    ...feedOptions, demo, demoValue: sample, parse: parseDocketFeed, isEmpty: docketIsEmpty,
+  });
+  const entry = entryHolding(feed.value, id);
+  if ((feed.state === 'live' || feed.state === 'empty') && !entry) return { ...feed, state: 'empty', value: null };
+  return { ...feed, value: entry };
 }

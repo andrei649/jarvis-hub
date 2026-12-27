@@ -67,6 +67,9 @@ async def memory(req: Request):
         from agents.core.memory.interrupted import for_display
         history = await for_display(orch.checkpoints, session_id, instance, history,
                                     queue=getattr(orch, "autonomy_queue", None))
+        from agents.core import turn_events
+        history = await turn_events.for_display(orch.checkpoints, session_id, instance, history,     # H194
+                                                queue=getattr(orch, "autonomy_queue", None))
     if orch.session_id != session_id or current_instance(orch.checkpoints, session_id) != instance:
         return nocache_json({"error": "session_changed"}, status_code=409)
     return nocache_json({"session": session_id, "turns": history,
@@ -162,7 +165,7 @@ async def memory_stats(request: Request):
                 kg_relations = len(g.relations) if hasattr(g, 'relations') else 0
                 kg_last = g.last_seed if hasattr(g, 'last_seed') else ""
             except Exception:
-                pass
+                logger.debug("knowledge graph counts could not be read", exc_info=True)
         # `vectors` is None when the vector backend could not be reached. That is not
         # zero — zero says "nothing is stored" — so it is passed through as null and
         # flagged, and the panel renders it as unknown.

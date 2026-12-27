@@ -141,6 +141,12 @@ class ToolEventLog:
 
     @staticmethod
     def _live(row: dict[str, Any]) -> None:
+        try:
+            from agents.core.turn_events import note_tool
+
+            note_tool({key: row[key] for key in LIVE_FIELDS if key in row})     # H194
+        except Exception:
+            logger.debug("a turn's own record missed a tool event", exc_info=True)
         listeners = _turn_listeners.get()
         if not listeners:
             return

@@ -66,9 +66,10 @@ class ChangeRefused(ValueError):
 
 @dataclass(frozen=True)
 class SessionChange:
-    kind: str            # new | reset | topic | undo | retry | branch | open | compress
+    kind: str            # new | reset | topic | undo | retry | branch | open | compress | revise
     count: int = 0       # /undo N, /branch --through N, /compress --keep N
-    text: str = ""       # a title, or what /open names
+    text: str = ""       # a title, or what /open names; for revise the new words
+    exchange: str = ""   # revise (H194): the mark of the question, which only a page can name
 
 
 @dataclass
@@ -575,13 +576,17 @@ async def _prepare(orch, source: str, change: SessionChange) -> Prepared:
             "Conversația aceasta conține istoric importat din alt program. Revizuiește-o și copiaz-o din "
             f"pagina Conversații. {known(_UNCHANGED)}")))
     reader = orch.memory.get_history
-    turns = await (reader(source, include_board_sources=True) if change.kind in {"retry", "branch"}
+    turns = await (reader(source, include_board_sources=True) if change.kind in {"retry", "branch", "revise"}
                    else reader(source))
-    if change.kind == "branch":
+    if change.kind in {"branch", "revise"}:
         from .session_transcript import read_whole
 
         instance = getattr(orch.memory.conversation, "instances", {}).get(source)
         turns, _first, complete = await asyncio.to_thread(read_whole, orch, source, instance, turns)
+        if change.kind == "revise":
+            from .session_revision import prepare as prepare_revision
+
+            return prepare_revision(orch, source, turns, exchanges(orch, turns), change, complete=complete)
         prepared = _prepare_branch(orch, source, turns, exchanges(orch, turns), change)
         prepared.complete = complete
         if not complete:

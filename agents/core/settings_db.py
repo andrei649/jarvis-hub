@@ -592,6 +592,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="channels", key="web_detached_seconds", value=1800, label="Web chat: keep a reply going after its page disconnects (seconds, 0–3600; 0 stops it at once)", kind="number"),
     dict(category="channels", key="hold_after_stop", value=True, label="After Stop, keep new messages in that chat waiting until you send them or resume it", kind="toggle"),
     dict(category="channels", key="keep_interrupted_replies", value=True, label="Keep on this hub the words of a chat reply that was cut off, for you to read when you open the chat again", kind="toggle"),
+    dict(category="channels", key="keep_model_thinking", value=True, label="Keep on this hub what a model said it was thinking, beside its reply in the chat, for you alone to read", kind="toggle"),
     dict(category="channels",key="pending_inputs_enabled", value=False, label="Chat clarification preview (restart to apply)", kind="toggle"),
     dict(category="channels", key="directory", value={}, label="Named channels: the owner's names for Telegram chats and topics, and \"home\" for Nerva's own messages (/sethome, /channels)", kind="json"),
     dict(category="channels", key="inbound_rules", value={}, label="Who is answered on a channel, in one chat or in one forum topic, and at what hours (Channels edits it; shape: docs/FLAGS.md)", kind="json"),

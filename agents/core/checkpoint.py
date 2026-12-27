@@ -258,6 +258,8 @@ class CheckpointManager:
         initialize(self._conn)
         from .memory.interrupted import initialize as initialize_fragments
         initialize_fragments(self._conn)
+        from .turn_events import initialize as initialize_turn_events
+        initialize_turn_events(self._conn)
         from .held_input import initialize as initialize_held_input
         initialize_held_input(self._conn)
         from .own_messages import initialize as initialize_own_messages
@@ -1153,7 +1155,7 @@ class CheckpointManager:
     # above so an undo brings them back (which words were the owner's, a cut-off reply, what
     # tools were started). The micro view is left out: it is rebuilt from the transcript.
     _SESSION_EXTRAS = ("session_own_messages", "session_reply_fragments", "session_tool_attempts",
-                       "hermes_import_parts", "session_checkouts", "held_inputs", "held_pauses")
+                       "session_turn_events", "hermes_import_parts", "session_checkouts", "held_inputs", "held_pauses")
 
     def session_extras_for_backup(self, session_id: str) -> dict:
         """H141 — the rows of ``_SESSION_EXTRAS`` for one session, by table name."""

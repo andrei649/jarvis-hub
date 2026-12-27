@@ -96,6 +96,9 @@ def record_pending_approval(task_id) -> None:
         return
     for noted in (*children, *([sink] if sink is not None else [])):
         noted.append(queued)
+    from .turn_events import note_approval
+
+    note_approval(queued)       # H194: where in the turn it was asked for
 
 
 def current_turn_approvals() -> list[int]:

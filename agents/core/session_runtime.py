@@ -1218,11 +1218,15 @@ def without_current(history: str, text: str) -> str | None:
 
 
 def note_thinking(text: object) -> None:
-    """A local model's own reasoning, kept only for a turn whose owner asked to see it."""
+    """A model's own reasoning: a step of the turn, and beside the reply when the owner asked."""
     frame, call = current(), _answering.get()
-    if (frame is not None and frame.show_thinking and call is not None and call.own
-            and isinstance(text, str)
-            and text.strip() and sum(map(len, frame.thinking)) <= MAX_THINKING_CHARS):
+    if call is None or not call.own or not isinstance(text, str) or not text.strip():
+        return
+    from .turn_events import note_thought
+
+    note_thought(text)              # H194: its place among the turn's steps, for the owner's desktop
+    if (frame is not None and frame.show_thinking
+            and sum(map(len, frame.thinking)) <= MAX_THINKING_CHARS):
         frame.thinking.append(text.strip())
 
 

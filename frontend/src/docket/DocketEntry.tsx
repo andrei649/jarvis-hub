@@ -160,9 +160,12 @@ export interface DocketEntryProps {
   focus?: 'sign' | 'title' | null;
   onFocused?: () => void;
   now: number;
+  /** false where the entry is drawn a second time (a reply's steps): the docket's own entry keeps
+   *  the address links go to. */
+  anchored?: boolean;
 }
 
-export function DocketEntryView({ entry, open, lang, mode, armed, busy, outcome, onOpen, onArm, onDecide, focus = null, onFocused, now }: DocketEntryProps) {
+export function DocketEntryView({ entry, open, lang, mode, armed, busy, outcome, onOpen, onArm, onDecide, focus = null, onFocused, now, anchored = true }: DocketEntryProps) {
   const s = pick(DOCKET_STRINGS, lang);
   const decidable = mode === 'live';
   const title = entry.title || s.noTitle;
@@ -276,7 +279,7 @@ export function DocketEntryView({ entry, open, lang, mode, armed, busy, outcome,
 
   const liProps = {
     ref: root,
-    id: docketAnchorId(entry.taskId),
+    id: anchored ? docketAnchorId(entry.taskId) : undefined,
     'data-docket-entry': entry.taskId,
     'data-tier': String(entry.tier),
     'data-friction': entry.friction,

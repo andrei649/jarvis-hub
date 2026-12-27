@@ -1241,6 +1241,10 @@ async def _display_history(orch, checkpoints, sid, instance, *, owner):
 
         shown = await for_display(checkpoints, sid, instance, shown,
                                   queue=getattr(orch, "autonomy_queue", None))
+        from agents.core import turn_events
+
+        shown = await turn_events.for_display(checkpoints, sid, instance, shown,     # H194
+                                              queue=getattr(orch, "autonomy_queue", None))
     from agents.core import reply_attachments
 
     return history, await reply_attachments.for_display(sid, shown, owner=owner)     # H580
@@ -1308,6 +1312,61 @@ async def view_session(session_id: str, req: Request, expected_session_instance:
     except ContinuationRefused as exc:
         reason = "session_replaced" if exc.reason == "history_identity_changed" else exc.reason
         return JSONResponse({"error": reason}, status_code=exc.status, headers=_NO_STORE)
+
+
+@router.get("/sessions/{session_id}/turns/{exchange}/events", dependencies=[Depends(admin_guard)])
+async def turn_events_of(session_id: str, exchange: Annotated[str, Path(pattern=r"^[0-9a-f]{16}$")]):
+    """H194: what one turn did, in order, each approval as it stands now."""
+    from agents.core import turn_events
+    from agents.core.session_continuation import current_instance
+
+    if not is_valid_session_id(session_id):
+        return JSONResponse({"error": "invalid session_id"}, status_code=400, headers=_NO_STORE)
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
+    cp = getattr(orch, "checkpoints", None)
+    instance = current_instance(cp, session_id)
+    kept = await turn_events.of_turn(cp, session_id, instance, exchange,
+                                     queue=getattr(orch, "autonomy_queue", None)) if instance else None
+    if kept is None:
+        return JSONResponse({"error": "turn_not_found"}, status_code=404, headers=_NO_STORE)
+    return JSONResponse(kept, headers=_NO_STORE)
+
+
+class ReviseRequest(BaseModel):
+    """``text`` is the question put another way; without it the stored one is asked again."""
+    model_config = ConfigDict(extra="forbid")
+    exchange: str = Field(pattern=r"^[0-9a-f]{16}$")
+    text: str | None = Field(default=None, min_length=1, max_length=4096)
+    expected_session_instance: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @field_validator("text")
+    @classmethod
+    def _not_blank(cls, value):
+        if value is not None and not value.strip():
+            raise ValueError("text must not be empty")
+        return value
+
+
+@router.post("/sessions/{session_id}/revise", dependencies=[Depends(admin_guard)], status_code=201)
+async def revise_session(session_id: str, body: ReviseRequest, req: Request):
+    """H194: go back to one question, in a copy that ends before it. The answer names the copy
+    and the text to send there as an ordinary message; the original conversation is not touched."""
+    from agents import web
+    from agents.core.session_revision import RevisionRefused, revise
+
+    if not is_valid_session_id(session_id):
+        return JSONResponse({"error": "invalid session_id"}, status_code=400, headers=_NO_STORE)
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
+    try:
+        made = await revise(orch, session_id, body.exchange, body.text, principal=web._web_principal(req),
+                            expected_instance=body.expected_session_instance)
+    except RevisionRefused as exc:
+        return JSONResponse({"error": exc.reason, "detail": str(exc)}, status_code=exc.status, headers=_NO_STORE)
+    return JSONResponse(made, status_code=201, headers=_NO_STORE)
 
 
 @router.post("/sessions/resume", dependencies=[Depends(user_guard)])

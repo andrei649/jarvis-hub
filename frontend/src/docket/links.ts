@@ -14,13 +14,13 @@
    onClick (after preventDefault).
 
    useDocketSummary() (masthead, Glance) and useDocketTitle(id) (the conversation's approval
-   slip) are the docket's two read hooks. They live in docket/useDocket.ts and are re-exported
+   slip) are the docket's read hooks. They live in docket/useDocket.ts and are re-exported
    here; import them from here. Both read the decisions feed through the shared poller: before
    its first answer they are unknown ("Checking…"), never a 0 and never an all-clear. Each takes
    an optional `{demo}` (default: the URL's ?demo=1, which App's demo state follows). */
 import { notifyHudRouteChange, routeHref } from '../hud-routing';
 
-export { useDocketSummary, useDocketTitle } from './useDocket';
+export { useDocketEntry, useDocketSummary, useDocketTitle } from './useDocket';
 
 export const DOCKET_ANCHOR_PREFIX = 'docket-entry-';
 /** Home, where the docket is. */

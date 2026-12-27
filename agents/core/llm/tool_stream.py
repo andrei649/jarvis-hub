@@ -299,6 +299,7 @@ class ChatTurn:
         self.done = False
         self._content: list[str] = []
         self._calls: list[dict] = []
+        self._thought: list[str] = []
         self._refusal = ""
         self._at: dict[Any, dict] = {}
         self._finish: str | None = None
@@ -336,6 +337,7 @@ class ChatTurn:
             self._add_call(_object(piece))
         if isinstance(refusal := delta.get("refusal"), str):     # H394: declined, not an empty answer
             self._refusal += refusal
+        self._thought.append(_string(delta.get("reasoning_content") or delta.get("reasoning")))    # H194
         words = _string(delta.get("content"))
         if words:
             self._content.append(words)
@@ -367,7 +369,8 @@ class ChatTurn:
             if not call["function"]["arguments"] and not (cut and call is self._calls[-1]):
                 call["function"]["arguments"] = "{}"
         body: dict[str, Any] = {"choices": [{"finish_reason": self._finish, "message": {
-            "content": "".join(self._content), "tool_calls": self._calls, "refusal": self._refusal or None}}]}
+            "content": "".join(self._content), "tool_calls": self._calls, "refusal": self._refusal or None,
+            **({"reasoning": thought} if (thought := "".join(self._thought)) else {})}}]}
         if self._usage is not None:
             body["usage"] = self._usage
         return body

@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import sqlite3
 import uuid
@@ -31,6 +32,8 @@ from .session_document import PROJECT_ID_RE
 from .session_runtime import carry_choices
 from .session_transcript import read_whole, reviewed_transcript
 from .validation import is_valid_session_id
+
+logger = logging.getLogger("jarvis.session_branch")
 
 # A review expires on hub restart. Never expose a guessable digest of unredacted text.
 _REVIEW_KEY = secrets.token_bytes(32)
@@ -239,7 +242,18 @@ def _make_copy(orch, sid, body, child, *, expected, seen, origin, rows, complete
         made = session_copy.end_copy(cp, child)
     if made:
         persistence.reindex_session(child)
+        _carry_events(cp, sid, rows, child)
     return saved
+
+
+def _carry_events(cp, sid, rows, child):
+    """H194: what each copied turn did. The copy is whole without it."""
+    from .turn_events import carry
+
+    try:
+        carry(cp, sid, rows, child)
+    except sqlite3.Error:
+        logger.warning("the steps of the turns of %s could not be copied to %s", sid, child, exc_info=True)
 
 
 async def _copy(orch, sid, body, *, expected, external_id):

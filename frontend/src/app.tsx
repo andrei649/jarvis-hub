@@ -32,10 +32,11 @@ import { useVoice } from './voice';
 import { noticeMessages } from './turn-notices';
 import { HistoryRecovery, historyProblem, useHistoryRecovery } from './home/talk/HistoryRecovery';
 import { toolActivity, turnOutcome, type TurnOutcome } from './turn-outcome';
+import { mergeTurnEvent, savedTurnEvents, turnEventWords } from './home/talk/turn-events';
 import { createLatestRefreshRunner, loadJarvisData } from './api/loaders';
 import { startRefreshLoop } from './api/refresh-loop';
 import { PREVIEW_MODE_LIVE_KEYS, useLiveModes } from './api/live';
-import { postStream, postReconnectStream, type ReconnectEnd, apiGet, apiFetchOnce, getToken, getAdminToken } from './api/client';
+import { postStream, postReconnectStream, type ReconnectEnd, apiGet, apiPost, apiFetchOnce, getToken, getAdminToken } from './api/client';
 import type { CloudHistoryPreview, CloudHistorySend } from './cloud-history';
 import type { TurnModel } from './composer-model';
 import { csrfToken, isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession } from './api/owner-session';
@@ -81,7 +82,7 @@ import { Notices } from './frame/Notices';
 import { ChatEdits } from './frame/ChatEdits';
 import { useFrameAttention } from './frame/attention';
 import { hubReading, hubSnapshotFrom, hubWithLocality, initialHubSnapshot, type FirstRunNotice, type FrameNavigation, type HubLoaderData } from './frame/types';
-import { langOf, pick, type Lang } from './frame/strings';
+import { fmt, langOf, pick, type Lang } from './frame/strings';
 import { Home } from './home/Home';
 import { ChatPage } from './home/ChatPage';
 import type { ComposerDraft, HeldFollowup, RecipientHold, RecipientRefusal, RecipientSwitch, RecipientSwitchDropped, TalkInput } from './home/talk/types';
@@ -179,16 +180,19 @@ export function visibleTurns(turns: any[]): any[] {
     const toolOutcomes = ownerTurn ? savedToolOutcomes(tn.tool_outcomes) : [];
     const source = ownerTurn ? historySourceLabel(tn.history_source) : null;
     const workshop = ownerTurn ? savedWorkshopCard(tn.workshop_source) : undefined;
+    const events = savedTurnEvents(tn.events);
+    const steps = { ...(typeof tn.exchange === 'string' && !('foreign_origin' in tn) ? { exchange: tn.exchange } : {}),
+      ...(events.length ? { events, ...(Number.isSafeInteger(tn.events_left_out) ? { eventsLeftOut: tn.events_left_out } : {}) } : {}) };
     return tn.role === 'user'
       ? { role: 'user', text: tn.content, ts, ...(source ? { attachmentNames: [source] } : {}),
         ...(workshop ? { workshopCard: workshop } : {}), ...(ownerTurn ? { boardSources: boardSources(tn.board_sources) } : {}),
-        ...(interruptedReply ? { interruptedReply } : {}), ...(toolOutcomes.length ? { toolOutcomes } : {}) }
+        ...(interruptedReply ? { interruptedReply } : {}), ...(toolOutcomes.length ? { toolOutcomes } : {}), ...steps }
       : restoreVisionTurn(tn,ts) || { role: 'agent', who: tn.agent_id || 'jarvis', role_label: '', text: tn.content, ts,
         _unattributed: tn.role !== 'assistant' || typeof tn.agent_id !== 'string' || !tn.agent_id.trim(),
         ...(calls.length ? { prov: { models: calls },
           replyUsage: !('foreign_origin' in tn) && !('tainted' in tn) ? replyUsage(tn.reply_usage) : undefined } : {}),
         ...(activity ? { toolActivity: activity } : {}),
-        ...(files.length ? { files } : {}), ...(notes.length ? { fileNotes: notes } : {}) };
+        ...(files.length ? { files } : {}), ...(notes.length ? { fileNotes: notes } : {}), ...steps };
   });
 }
 
@@ -986,7 +990,7 @@ function App({ floating = false }: {
       !excerpts?.length && !history && !board && !cloudHistory && !cardSource && !onAdmitted;
     const reconnectTurn = !!resumed || (reconnectChat && secureRandom && !demo);
     const savePartial = saveInterruptedText;
-    const streamBody = image ? image.body : { message: text, agent: turnAgent, tool_events: true,
+    const streamBody = image ? image.body : { message: text, agent: turnAgent, tool_events: true, turn_events: true,
       ...(released?.hub ? { held_id: released.hub } : {}),
       ...(source==='typed' && directReply && !text.trim().startsWith('/') ? { reasoning: 'none' } : {}),
       ...(passages(excerpts).length ? { attachments: passages(excerpts) } : {}),
@@ -1036,7 +1040,7 @@ function App({ floating = false }: {
         // The reply is drawn again from its first word.
         streamed = '';
         if (questionTurn.current === id) { questionTurn.current = null; setQuestion(null); }
-        updateBubble(message => ({ ...message, text: '', tools: undefined, _status: undefined, _turnNotice: evt.shortened
+        updateBubble(message => ({ ...message, text: '', tools: undefined, events: undefined, _status: undefined, _turnNotice: evt.shortened
           ? (lang === 'ro' ? 'Începutul răspunsului apare când se termină.' : 'The start of this reply appears when it finishes.') : undefined }));
         return;
       }
@@ -1071,6 +1075,9 @@ function App({ floating = false }: {
       } else if (evt.type === 'tool') {
         // H137 — one card per tool call, updated in place (no arguments or results ride here).
         updateBubble(message=>({...message,tools:mergeToolEvent(message.tools,evt.event)}));
+      } else if (evt.type === 'turn_event') {
+        // H194 — a step of this reply, in its place: a tool call, a thought, an approval.
+        updateBubble(message=>({...message,events:mergeTurnEvent(message.events,evt.event)}));
       } else if (evt.type === 'status') {
         // H412 — what the hub does before there is an answer: a compaction, a page being read.
         const line=evt.status;
@@ -1173,7 +1180,10 @@ function App({ floating = false }: {
           }
           setMessages([said]);
         } else {
-          updateBubble(message=>({...message,text:finalText,who:evt.agent||turnAgent,_turnNotice:undefined,_status:undefined,approvals:approvalIds(evt.pending_approvals),files:replyFiles(evt.attachments),
+          // H194: the hub's name for this question and its reply, so either can be gone back to.
+          const named = typeof evt.exchange === 'string' ? { exchange: evt.exchange } : {};
+          if (named.exchange) setMessages(messages => messages.map(message => message._draftTurnId === id ? { ...message, ...named } : message));
+          updateBubble(message=>({...message,...named,text:finalText,who:evt.agent||turnAgent,_turnNotice:undefined,_status:undefined,approvals:approvalIds(evt.pending_approvals),files:replyFiles(evt.attachments),
             toolActivity:activity,_complete:!incomplete,_stopPending:false,...receipt}));
         }
         if (notes.length) setMessages((m) => [...m, ...notes]);
@@ -1725,6 +1735,37 @@ function App({ floating = false }: {
     updateHeld(items => [...items, question]);
     void releaseHeld(question.id);
   }, [unanswered, updateHeld, releaseHeld]);
+  const runTurnNow = useRef(runTurn);
+  runTurnNow.current = runTurn;
+  /** H194: goes back to one message of this chat. The hub copies what came before it; the owner goes on
+      in the copy, where the message is sent like any other. Resolves with what went wrong, or null. */
+  const reviseTurn = useCallback(async (exchange: string, text: string | null): Promise<string | null> => {
+    const words = turnEventWords(lang);
+    const from = sessionId.current, instance = sessionInstance.current;
+    if (demo || !from || !instance) return words.failed;
+    if (ownershipNow.current === 'peer') return words.elsewhere;
+    if (thinking || turnBusy.current || textTurns.current.size > 0 || reconnectingTurns.size > 0) return words.busy;
+    const principal = recipientPrincipal(), generation = sessionGeneration.current, turns = nextTextTurn.current;
+    const here = () => sessionId.current === from && generation === sessionGeneration.current && recipientPrincipal() === principal &&
+      turns === nextTextTurn.current;
+    try {
+      const made = await apiPost<{ session_id: string; session_instance: string; text: string }>(`/sessions/${encodeURIComponent(from)}/revise`,
+        { exchange, expected_session_instance: instance, ...(text === null ? {} : { text }) }, { admin: true });
+      if (!here()) return words.movedOn;
+      const view = await readChatView(made.session_id, made.session_instance);
+      if (!here()) return words.movedOn;
+      const recipient = recipientSelected.current ? activeId : '';
+      selectSession(made.session_id, view.turns, false, made.session_instance);
+      if (recipient) rememberRecipient(recipient);        // the same conversation, so the same agent answers
+      setMessages(messages => [...messages, { role: 'agent', who: 'system', role_label: '', ts: fmtTimeShort(new Date()),
+        text: fmt(words.wentBack, { id: from }) }]);
+      void runTurnNow.current(made.text);
+      return null;
+    } catch (error: any) {
+      const said = error?.body?.detail;
+      return typeof said === 'string' && said && error.status !== 422 ? said : words.failed;
+    }
+  }, [lang, demo, thinking, reconnectingTurns, activeId, selectSession, rememberRecipient]);
   /** H060: sends one message the hub keeps. The hub decides whether it still waits, once. */
   const sendHubHeld = useCallback(async (hub: string): Promise<boolean> => {
     const { list } = hubHeldNow.current;
@@ -2197,7 +2238,7 @@ function App({ floating = false }: {
     hubHeld, onSendHubHeld: sendHubHeld, onReleaseHeld: releaseHeld, onDiscardHeld: id => { updateHeld(items => items.filter(item => item.id !== id)); setHeldProblem(null); },
     onHoldNow: demo ? undefined : holdNow, onEditHeld: editHeld,
     motion, demo, agent: activeId, agents, recipientStatus, sessionId: activeSessionId || '', selectedTurn: !demo,
-    outcome: currentOutcome, unanswered: unanswered && { turn: unanswered.turn, acted: unanswered.acted, resend: !!unanswered.question }, onAskAgain: askAgain, power, projectForChat, onProjectReviewed: () => setProjectForChat(null),
+    outcome: currentOutcome, unanswered: unanswered && { turn: unanswered.turn, acted: unanswered.acted, resend: !!unanswered.question }, onAskAgain: askAgain, onRevise: reviseTurn, power, projectForChat, onProjectReviewed: () => setProjectForChat(null),
     workshopCard, onDismissWorkshopCard: () => setWorkshopCard(null),
     boardResultForChat, onBoardResultReviewed: () => setBoardResultForChat(null), inspectBlend,
     turnActive: !!thinking, canContinue: canContinueHistory, onSteer: demo ? undefined : steerTurn, onSelectAgent: selectChatAgent,

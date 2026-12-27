@@ -382,6 +382,63 @@ user row. Show its `text` as plain text. It is empty when only the mark is kept.
 being written.
 Use the separate browser option below for unsent text.
 
+### Read what a reply did, in order
+
+Under a reply that did more than write, desktop Chat has the line **What this reply
+did, in order**. It opens by itself while an approval in it waits for you. The list
+holds, in the order they happened:
+
+- each tool call, with its name and how it ended, never what it was given or answered;
+- the model's own thinking, when the model sends it. LM Studio, Ollama, Anthropic and
+  servers that speak OpenAI's format can. These are the model's words: they are not
+  checked, are not part of the answer, and no later question brings them to a model;
+- each approval the reply asked for. While it waits, it is the same entry the docket
+  shows, with the same signature, and you can decide it here. Afterwards it says what
+  became of it. The floating window sends you to the main one to decide.
+
+The list grows while the reply is written, and is there again when you reopen the
+conversation, also under a question whose reply broke off. Only the owner sees it. It
+stays on this hub, is masked for credentials like the conversation, is copied when you
+branch and is erased when you clear or delete the conversation. A reply made from your
+private notes or bank figures keeps no thinking. A turn lists at most 200 steps and
+keeps about 32,000 characters of thinking, and says when something was left out. The newest
+200 turns of a conversation keep their steps.
+
+To keep no thinking, turn off **Keep on this hub what a model said it was thinking** in
+the channel settings (`channels.keep_model_thinking`). You still see it while the reply
+is written. What was kept before stays until you clear that conversation.
+
+For a client of the hub API: `"turn_events": true` in the body of `POST /chat/stream`
+adds `turn_event` frames for the owner. Each has an `event` with its number `seq` and
+its `kind`: `tool` (`tool`, `state`, `reason`), `thought` (`text`, `cut`) or `approval`
+(`task_id`). A number sent again replaces the earlier row. The owner's `GET /memory`,
+`GET /sessions/{id}/view` and `POST /sessions/resume` give the saved rows as `events` on
+the reply, and `GET /sessions/{id}/turns/{exchange}/events` those of one turn, each
+approval with its `status` now.
+
+### Edit a message, or have it answered again
+
+Point at one of your messages and choose **Edit and send again**, or open **More** under
+a reply and choose **Answer again**. Nerva copies the conversation up to that
+message into a new one, goes on there and sends the message like any other, to the agent
+you are writing to. The first version is not changed. `/open` with the ID that Chat shows
+takes you back to it.
+
+- What the first reply did is not undone, and its tools may do it a second time. Chat
+  says so before you go on. A request that still waits for your decision keeps waiting.
+- Reminders and results that Nerva sent on its own since then come along, as with `/undo`.
+- A message that came with a file, a picture, a page or a saved source cannot be sent
+  again this way, because the attachment is not kept with it. Chat says so.
+- **Answer again** sends only words you sent yourself. Words of somebody else can be
+  edited and sent as yours.
+- A message saved by a much older version has no such choice, and neither has a conversation
+  imported from another tool or held by an editor.
+
+For a client: `POST /sessions/{id}/revise` (owner) with the `exchange` of the message,
+from the `end` frame or the saved rows, and `text` for new words. It answers
+`session_id`, `session_instance` and the `text` to send there as an ordinary message.
+Nothing is sent by the call itself.
+
 ### Check what an interrupted tool did
 
 Together with the interrupted text the hub records short tool labels and

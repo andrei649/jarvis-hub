@@ -7,7 +7,8 @@
      place as the call moves from requested to running to done or failed.
    - Approvals: the end frame's `pending_approvals` are the ids of the cards this turn put
      in the decision inbox. Each is listed under the reply as a link that opens the inbox on
-     that card (`?card=<id>`); the decision itself is only ever made there.
+     that card (`?card=<id>`). A hub that tells the turn's steps (H194) has its approvals drawn in
+     their place among them instead (home/talk/TurnEvents.tsx).
    - Phase B (PHASE_B_PLAN.md §2.3, §5.3): the links navigate in the app (decisionsHref +
      openDecisionsCard, docket/links.ts; never navigateHud, which would encode the `?`), and
      under the Ledger frame TurnApprovals is the approval slip (home/talk/ApprovalSlip.tsx): it

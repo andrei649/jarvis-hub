@@ -778,3 +778,33 @@
 .n-file audio { display: block; width: 100%; max-width: 28rem; margin-bottom: var(--n-s-1); }
 .n-file__line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--n-s-1); font-size: var(--n-fs-meta); }
 .n-file__name { font-weight: var(--n-w-semi); overflow-wrap: anywhere; }
+
+/* ---- what a reply did, in order (H194): tool calls, thinking, approvals --------------------------- */
+.n-tevents { margin: var(--n-s-2) 0 0; font-size: var(--n-fs-meta); color: var(--n-text-2); overflow-wrap: anywhere; }
+.n-tevents > summary { width: fit-content; min-height: 24px; cursor: pointer; }
+.n-tevents > summary:focus-visible, .n-tevents__thought > summary:focus-visible { outline: 2px solid var(--n-focus); outline-offset: 2px; }
+.n-tevents__list { margin: var(--n-s-1) 0 0; padding: 0; list-style: none; border-left: var(--n-hair) solid var(--n-rule); }
+.n-tevents__list > li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-height: 24px; padding: 2px 0 2px var(--n-s-3); }
+.n-tevents__list > li[data-state="failed"], .n-tevents__list > li[data-state="waiting"] { color: var(--n-text); font-weight: var(--n-w-semi); }
+.n-tevents__list code { font-family: var(--n-font-mono); }
+.n-tevents__title { color: var(--n-text); font-weight: var(--n-w-semi); }
+.n-tevents__label { font-weight: var(--n-w-semi); }
+.n-tevents__why { margin: 0; color: var(--n-text-2); font-weight: var(--n-w-reg); }
+.n-tevents__thought { flex: 1 1 100%; min-width: 0; }
+.n-tevents__thought > summary { cursor: pointer; }
+.n-tevents__thought pre { max-height: 320px; margin: var(--n-s-1) 0; padding: var(--n-s-2); overflow: auto; white-space: pre-wrap; font-family: var(--n-font-ui); font-size: var(--n-fs-meta); color: var(--n-text); background: var(--n-bg-2); }
+/* The docket's entry in the width of a reply: one column, the hand beside the title while it is closed. */
+.n-tevents__card { --docket-risk-w: 0px; --docket-hand-w: auto; --docket-gap: var(--n-s-3); flex: 1 1 100%; min-width: 0; font-size: var(--n-fs-ui); color: var(--n-text); }
+.n-tevents__card :is(.n-docket__table, .n-docket__list, .n-entry) { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(45%); column-gap: var(--n-s-3); }
+.n-tevents__card .n-docket__list { margin: 0; padding: 0; list-style: none; }
+.n-tevents__card .n-entry > .n-entry__risk { grid-column: 1 / -1; grid-row: auto; }
+.n-tevents__card .n-entry:not(.n-entry--open) > .n-entry__main { grid-column: 1; grid-row: 2; }
+.n-tevents__card .n-entry:not(.n-entry--open) > .n-entry__hand { grid-column: 2; grid-row: 2; }
+.n-tevents__card .n-entry--open > .n-entry__main { grid-column: 1 / -1; }
+
+/* ---- going back to a message (H194) ----------------------------------------------------------------- */
+.n-revise { margin-top: var(--n-s-2); padding: var(--n-s-2); border: var(--n-hair) solid var(--n-rule); font-size: var(--n-fs-meta); }
+.n-revise textarea { box-sizing: border-box; width: 100%; resize: vertical; }
+.n-revise p { margin: var(--n-s-1) 0; color: var(--n-text-2); }
+.n-revise p[role="alert"] { color: var(--n-text); font-weight: var(--n-w-semi); }
+.n-revise__acts { display: flex; flex-wrap: wrap; gap: var(--n-s-2); }

@@ -225,7 +225,7 @@ async def chat(hub, monkeypatch):  # noqa: F811
             SimpleNamespace(content=json.dumps(got.body).encode(), stream=got.stream)))
         return row
 
-    async def ask(message="How many stamps are there?", gated=False, path="/chat/stream", required=("note",)):
+    async def ask(message="How many stamps are there?", gated=False, path="/chat/stream", required=("note",), **more):
         async def stamp(args):
             rig.stamped.append(args)
             return {"receipt": "one-stamp"}
@@ -242,7 +242,7 @@ async def chat(hub, monkeypatch):  # noqa: F811
             agent.tool_runtime = AgentToolRuntime(rpc, enabled=lambda: True)
         for backend in hub.clients:
             backend.supports_tools = True
-        body = json.dumps({"message": message, "session_id": hub.sid, "agent": "steve", "tool_events": True}).encode()
+        body = json.dumps({"message": message, "session_id": hub.sid, "agent": "steve", "tool_events": True, **more}).encode()
         scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
                  "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
                  "headers": [(b"host", b"testserver"), (b"content-type", b"application/json"),

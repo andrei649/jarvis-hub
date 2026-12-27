@@ -52,6 +52,7 @@ from .base import (
     LLMBackend,
     ThinkingStreamFilter,
     _emit,
+    _note_thinking,
     cloud_cap,
 )
 from .egress import llm_async_client
@@ -542,6 +543,7 @@ class OpenRouterBackend(LLMBackend):
             cloud_ledger.settle(compatible_usage(data), data)
             choice = first_choice(data)
             message = choice.get("message") or {}
+            _note_thinking(message.get("reasoning") or message.get("reasoning_content"), message.get("content"))
             calls = parse_openai_tool_calls(message.get("tool_calls") or [])
             content = self._finalize_cloud(
                 message.get("content", "") or "", choice.get("finish_reason"), model, calls=bool(calls))
