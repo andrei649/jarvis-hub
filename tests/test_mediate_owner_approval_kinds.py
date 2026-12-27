@@ -36,6 +36,7 @@ from agents.core.hooks import store as hook_store
 from agents.core.kernel import Verdict
 from agents.core.kernel.registry import Mediation, classify
 from agents.core.skills import taps
+from tests.support.host_read import bare_host, host_was_read_in_a_container  # noqa: F401 — autouse fixture
 from tests.support.trusted_python import NO_TRUSTED_PYTHON, trusted_dir, trusted_python
 from tests.test_h566_h571_extension_install import DESCRIPTOR, SOURCE, TEST, hub  # noqa: F401 — fixture
 from tests.test_research_task_mediation import _Rig, _worker, make_queue  # noqa: F401 — fixture
@@ -236,7 +237,7 @@ def _ask_uninstall(rig):
     checkout = rig.tmp / "nerva"
     (checkout / ".venv").mkdir(parents=True)
     rig.patch.setattr(paths, "app_root", lambda: checkout)
-    rig.patch.setenv("JARVIS_CONTAINER", "none")
+    bare_host(rig.patch)
     rig.patch.setattr(uninstall_app, "STOP_DELAY_S", 0.0)
     rig.patch.setattr(uninstall_app, "_stop_hub", lambda *asked: stopped.append(asked[0]["mode"]))
     stopped = []

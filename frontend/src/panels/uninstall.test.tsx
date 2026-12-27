@@ -84,6 +84,18 @@ describe('uninstall from the app', () => {
     expect(within(shown).getByLabelText('Kept in the data folder (1)').textContent).toContain('settings.db');
     expect(shown.textContent).toContain('Copies of deleted chats that go too: 2');
     expect(shown.textContent).toContain('Older safety copies that go too: 1');
+    expect(screen.getByText(/One encrypted safety copy is made first/)).toBeTruthy();
+  });
+
+  it('promises no safety copy where none is kept', async () => {
+    const kept = MODES.software_and_data.data;
+    MODES.software_and_data.data = { ...kept, copy_stays: false };
+    try {
+      hub();
+      await open(/erase my data/);
+      expect(screen.getByText(/no safety copy is left, because NERVA_FORGET_ARCHIVE_KEEP is 0/)).toBeTruthy();
+      expect(screen.queryByText(/One encrypted safety copy is made first/)).toBeNull();
+    } finally { MODES.software_and_data.data = kept; }
   });
 
   it('offers no button where the hub refuses, and says why; a list that changed is loaded again', async () => {

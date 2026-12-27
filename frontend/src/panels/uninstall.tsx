@@ -15,7 +15,7 @@ export const UNINSTALL_KIND = 'system.uninstall';
 type Row = { path: string; what: string; kind?: string; to?: string; files?: number; bytes?: number; hint?: string };
 type Entry = { name: string; files: number; bytes: number };
 type Plan = { mode: string; removes: Row[]; keeps: Row[]; list_id: string; phrase: string; can_run: boolean;
-  refused: { code: string; detail: string }[]; data?: { erased: Entry[]; kept: Entry[]; chat_copies: number; old_copies: number } };
+  refused: { code: string; detail: string }[]; data?: { erased: Entry[]; kept: Entry[]; chat_copies: number; old_copies: number; copy_stays?: boolean } };
 type Say = (en: string, ro: string) => string;
 
 const MODES: [string, string, string, string, string][] = [
@@ -44,6 +44,9 @@ const WHAT: Record<string, [string, string]> = {
   package_manager: ['belongs to the system’s package manager', 'aparține managerului de pachete al sistemului'],
   other_service: ['a service that Nerva did not make', 'un serviciu pe care nu l-a creat Nerva'],
 };
+
+const NO_COPY: [string, string] = ['Nothing brings the data back: no safety copy is left, because NERVA_FORGET_ARCHIVE_KEEP is 0.',
+  'Nimic nu aduce datele înapoi: nu rămâne nicio copie de siguranță, fiindcă NERVA_FORGET_ARCHIVE_KEEP este 0.'];
 
 export function size(bytes: number | undefined): string {
   if (bytes == null) return '';
@@ -115,7 +118,7 @@ export function UninstallPanel() {
     </> : <div role="radiogroup" aria-label={say('what to uninstall', 'ce se dezinstalează')}>
       {MODES.map(([id, en, ro, enMore, roMore]) => <label key={id} style={{ display: 'block', margin: '4px 0' }}>
         <input type="radio" name="uninstall-mode" checked={mode === id} onChange={() => { setMode(id); setNote(''); }} /> {say(en, ro)}
-        <div style={{ ...small, marginLeft: 22 }}>{say(enMore, roMore)}</div>
+        <div style={{ ...small, marginLeft: 22 }}>{plans[id]?.data?.copy_stays === false ? say(...NO_COPY) : say(enMore, roMore)}</div>
       </label>)}
     </div>}
     {plan && <div role="region" aria-label={say('what would be removed', 'ce s-ar elimina')} style={{ marginTop: 6 }}>

@@ -40,7 +40,9 @@ from agents.core.autonomy.executor import TaskExecutor
 from agents.core.autonomy.policy import AutonomyPolicy
 from agents.core.autonomy.queue import TaskQueue
 from agents.core.autonomy.worker import AutonomyWorker
+from agents.core.ingestion import lifecycle
 from tests.service_manager_rig import free_port, wait_for
+from tests.support.host_read import bare_host, host_was_read_in_a_container  # noqa: F401 — autouse fixture
 
 REPO = Path(__file__).resolve().parents[1]
 URL = "/api/admin/ops/uninstall"
@@ -195,10 +197,11 @@ def app(tmp_path, monkeypatch):
     for name, value in {"HOME": home, "USERPROFILE": home, "JARVIS_HOME": data, "JARVIS_KEY_DIR": home / "keys",
                         "XDG_DATA_HOME": home / ".local" / "share", "XDG_CACHE_HOME": home / ".cache",
                         "XDG_CONFIG_HOME": home / ".config", "LOCALAPPDATA": home / "local", "APPDATA": home / "roaming",
-                        "ProgramFiles": home / "programs", "JARVIS_CONTAINER": "none"}.items():
+                        "ProgramFiles": home / "programs"}.items():
         monkeypatch.setenv(name, str(value))
-    for name in ("JARVIS_PROFILE", "JARVIS_FORGET_ARCHIVE_DIR", "NERVA_DESKTOP_SHELL_PID", "JARVIS_ACTION_KERNEL",
-                 "JARVIS_TASK_MEDIATION", "NERVA_SERVICE_WRAPPER"):
+    bare_host(monkeypatch)
+    for name in ("JARVIS_PROFILE", "JARVIS_FORGET_ARCHIVE_DIR", "JARVIS_FORGET_ARCHIVE_KEEP", "NERVA_DESKTOP_SHELL_PID",
+                 "JARVIS_ACTION_KERNEL", "JARVIS_TASK_MEDIATION", "NERVA_SERVICE_WRAPPER"):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
     monkeypatch.setattr(paths, "app_root", lambda: checkout)
@@ -319,6 +322,28 @@ def test_program_and_data_erases_what_the_page_listed_keeps_the_rest_and_makes_a
 
 
 @posix_only
+def test_with_no_safety_copy_to_be_kept_the_page_the_card_and_the_receipt_promise_none(app):
+    (app.data / "notes.json").write_text('{"a": 1}', encoding="utf-8")
+    promised = _shown(app, "software_and_data")
+    assert promised["data"]["copy_stays"] is True
+    app.patch.setenv("JARVIS_FORGET_ARCHIVE_KEEP", "0")
+    shown = _shown(app, "software_and_data")
+    assert shown["data"]["copy_stays"] is False and shown["can_run"]
+    assert "safety_copy" not in {row["what"] for row in shown["keeps"]}
+    assert shown["list_id"] != promised["list_id"], "a card that promised a copy is not carried out without one"
+    asked = _ask(app, "software_and_data").json()
+    card = app.queue.get(asked["task_id"]).payload
+    on_the_card = json.dumps([card["removes"], card["keeps"], card["preview"]])
+    assert "no safety copy is left" in on_the_card and "encrypted safety copy" not in on_the_card
+    _decide(app, asked["task_id"])
+    ran = _as_process(app)
+    _last_act(app)()
+    assert ran[0].returncode == 0, ran[0].stdout + ran[0].stderr
+    told = Path(asked["receipt"]).read_text(encoding="utf-8")
+    assert "safety copy: none is left" in told and not list(backup.pre_forget_dir(app.data).glob("*.enc"))
+
+
+@posix_only
 def test_data_that_cannot_be_copied_first_stops_the_uninstall_with_everything_in_place(app):
     (app.data / "notes.json").write_text('{"a": 1}', encoding="utf-8")
     asked = _ask(app, "software_and_data").json()
@@ -330,6 +355,16 @@ def test_data_that_cannot_be_copied_first_stops_the_uninstall_with_everything_in
     assert (app.data / "notes.json").read_text(encoding="utf-8") == '{"a": 1}' and (app.checkout / ".venv").is_dir()
     told = Path(asked["receipt"]).read_text(encoding="utf-8")
     assert "nothing was removed: your data was not erased (purge aborted: " in told
+
+
+def test_old_imports_that_no_erase_touches_are_on_the_list_of_what_stays(app):
+    app.patch.setattr(lifecycle, "app_root", lambda: app.checkout)
+    imports = app.checkout / "data"
+    (imports / "whatsapp").mkdir(parents=True)
+    assert str(imports) not in {row["path"] for row in _shown(app, "software_and_data")["keeps"]}
+    (imports / "whatsapp" / "chat.txt").write_text("hello", encoding="utf-8")
+    row = next(row for row in _shown(app, "software_and_data")["keeps"] if row["path"] == str(imports))
+    assert row["what"] == "your_data" and "delete them yourself" in row["hint"]
 
 
 @pytest.mark.parametrize("end, says", [("missing", "nothing was removed: your data was not erased (could not start "),
@@ -400,7 +435,7 @@ def test_a_declined_card_or_a_list_that_changed_since_removes_nothing(app):
     ("update", "update_in_progress", "software"), ("restore", "restore_pending", "software"),
     ("profile", "other_profile_runs", "software"), ("inside", "data_holds_program", "software_and_data"),
     ("nothing", "nothing_installed", "software"), ("timer", "starts_for_jobs", "software"),
-    ("profile's timer", "starts_for_jobs", "software_and_data"), ("stop", "estop_engaged", "software"),
+    ("profile's timer", "starts_for_jobs", "software_and_data"), ("copy", "copy_goes_too", "software_and_data"), ("stop", "estop_engaged", "software"),
 ])
 def test_where_an_uninstall_cannot_work_it_is_refused_with_the_reason(app, why, code, mode):
     held = None
@@ -430,6 +465,8 @@ def test_where_an_uninstall_cannot_work_it_is_refused_with_the_reason(app, why, 
         home = app.data if why == "timer" else paths.profiles_root(app.data) / "work"
         (home / "jobs").mkdir(parents=True)
         jobs_wake.record_path(home).write_text('{"trigger": "computer"}', encoding="utf-8")
+    elif why == "copy":
+        app.patch.setenv("JARVIS_FORGET_ARCHIVE_DIR", str(app.data / "archives"))
     elif why == "nothing":
         shutil.rmtree(app.checkout / ".venv")
     try:
@@ -481,6 +518,21 @@ def _helper(app, asked, *more):
     return uninstall_app.main([*argv[argv.index("--mode"):], *more])
 
 
+def test_a_data_folder_written_as_a_relative_path_is_not_taken_for_another_profile(app, monkeypatch):
+    monkeypatch.chdir(app.data.parent)
+    monkeypatch.setenv("JARVIS_HOME", "../store/my-data")
+    held = install_identity._claim(app.data)      # the hub that answers
+    try:
+        shown = _shown(app)
+        assert shown["can_run"], shown["refused"]
+        assert "profile_data" not in {row["what"] for row in shown["keeps"]}
+        asked = _ask(app).json()
+        _decide(app, asked["task_id"])
+    finally:
+        install_identity._unclaim(held)
+    assert _helper(app, asked) == 0 and not (app.checkout / ".venv").exists()
+
+
 def test_the_helper_removes_nothing_but_the_approved_list_and_names_what_is_left(app, monkeypatch):
     asked = _ask(app).json()
     _decide(app, asked["task_id"])
@@ -501,10 +553,14 @@ def test_the_helper_removes_nothing_but_the_approved_list_and_names_what_is_left
     assert f"STILL THERE, whole or in part: {app.checkout / '.venv'}" in told and f"removed: {late[0]}" in told
 
 
-def test_a_hub_started_again_before_the_helper_began_keeps_everything(app):
+@pytest.mark.parametrize("whose", ["this data folder", "another profile"])
+def test_a_hub_started_again_before_the_helper_began_keeps_everything(app, whose):
+    work = paths.profiles_root(app.data) / "work"
+    work.mkdir(parents=True)
     asked = _ask(app).json()
     _decide(app, asked["task_id"])
-    held = install_identity._claim(app.data)
+    mine = app.data if whose == "this data folder" else work
+    held = install_identity._claim(mine)
     try:
         assert _helper(app, asked) == 1
     finally:
@@ -512,11 +568,11 @@ def test_a_hub_started_again_before_the_helper_began_keeps_everything(app):
     assert (app.checkout / ".venv").is_dir() and "nothing was removed: " in Path(asked["receipt"]).read_text(encoding="utf-8")
 
     def while_it_removes(*_a, **_k):
-        assert install_identity.hub_lock_taken(app.data), "a hub that starts now is refused"
+        assert install_identity.hub_lock_taken(mine), "a hub that starts now is refused"
         return []
 
     app.patch.setattr(uninstall_app, "_remove", while_it_removes)
-    assert _helper(app, asked) == 0 and not install_identity.hub_lock_taken(app.data)
+    assert _helper(app, asked) == 0 and not install_identity.hub_lock_taken(mine)
 
 
 def test_on_windows_a_helper_beside_the_hub_waits_until_the_hub_is_gone(app, monkeypatch):

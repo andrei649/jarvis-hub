@@ -17,7 +17,7 @@ A receipt beside the data folder says what was approved before the hub stops, an
 at the end. A receipt without a result is a removal that did not finish.
 
 The interpreter of :func:`main` has none of Nerva's packages: the module imports the standard
-library, ``paths`` and ``uninstall`` only, and everything else where it is used.
+library, ``paths``, ``env_config`` and ``uninstall`` only, and everything else where it is used.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from agents.core import paths, uninstall
+from agents.core.env_config import env_int
 
 logger = logging.getLogger("jarvis.uninstall_app")
 
@@ -67,6 +68,7 @@ WORDS = {
     "desktop_shortcut": "a shortcut or an icon of the desktop app",
     "desktop_build": "the desktop app built from source",
     "data": "your data; the safety copy named below is made first",
+    "data_no_copy": "your data; no safety copy is left, because NERVA_FORGET_ARCHIVE_KEEP is 0",
     "code": "the folder with Nerva's source code; delete it yourself to remove the last of it",
     "your_data": "your data",
     "settings_file": "settings and keys you wrote into this file",
@@ -110,6 +112,12 @@ def service_files(root: Path) -> list[Path]:
     return found
 
 
+def _copy_stays() -> bool:
+    """Whether the safety copy made before an erase is still there after it: 0 keeps none, so that
+    one is deleted again too."""
+    return env_int("JARVIS_FORGET_ARCHIVE_KEEP", 1) > 0
+
+
 def removals(mode: str, root: Path, data: Path) -> list[dict]:
     """The paths *mode* removes that exist right now. The hub shows this list, and the helper
     makes it again and removes nothing else."""
@@ -123,7 +131,8 @@ def removals(mode: str, root: Path, data: Path) -> list[dict]:
     rows += [_row(row["path"], _ROLE[row["role"]], row["action"])
              for row in uninstall.desktop_app_targets(app_root=root) if row["exists"] and row["action"] != "manual"]
     if mode == EVERYTHING:
-        rows.append({"path": str(data), "what": "data", "kind": "contents", "action": "erase"})
+        rows.append({"path": str(data), "what": "data", "kind": "contents", "action": "erase",
+                     **({} if _copy_stays() else {"copy": "none"})})
     return rows
 
 
@@ -158,7 +167,7 @@ def _other_profiles(data: Path) -> list[Path]:
     root = paths.install_root()
     folder = paths.profiles_root(root)
     homes = [root, *(sorted(p for p in folder.iterdir() if p.is_dir()) if folder.is_dir() else ())]
-    return [home for home in homes if home != data and home.is_dir()]
+    return [home for home in homes if home.is_dir() and home.resolve() != data.resolve()]
 
 
 def _other_services(root: Path) -> list[dict]:
@@ -192,7 +201,8 @@ def keeps(mode: str, root: Path, data: Path, erased: dict | None) -> list[dict]:
         rows.append(_stay(data, "your_data"))
     else:
         rows += [_stay(data / row["name"], "data_kept") for row in (erased or {}).get("kept", ())]
-        rows.append(_stay(backup.pre_forget_dir(data), "safety_copy"))
+        if _copy_stays():
+            rows.append(_stay(backup.pre_forget_dir(data), "safety_copy"))
         imports = legacy_import_status()
         if imports["detected"]:
             rows.append(_stay(imports["path"], "your_data", "imports of an older version; delete them yourself"))
@@ -218,7 +228,7 @@ def base_python(root: Path) -> str | None:
 def _in_the_way(mode: str, root: Path, data: Path, rows: list[dict]) -> list[tuple[str, str]]:
     from agents.core import backup, hub_restart, hub_update, hub_update_apply, install_identity
     from agents.core.autonomy import jobs_wake
-    from agents.core.env_config import env_int, env_str
+    from agents.core.env_config import env_str
 
     script = "UNINSTALL.bat" if _windows() else "./uninstall.sh --confirm"
     by_hand = f"stop Nerva and run {script} in {root}"
@@ -260,6 +270,9 @@ def _in_the_way(mode: str, root: Path, data: Path, rows: list[dict]) -> list[tup
     if mode == EVERYTHING and root.resolve().is_relative_to(data.resolve()):
         why.append(("data_holds_program", f"your data folder {data} holds the program itself: uninstall and keep the "
                                           "data, then delete the folder yourself"))
+    if mode == EVERYTHING and backup.pre_forget_dir(data).resolve().is_relative_to(data.resolve()):
+        why.append(("copy_goes_too", f"the safety copy would be made in {backup.pre_forget_dir(data)}, inside the data "
+                    "that is erased: set NERVA_FORGET_ARCHIVE_DIR to a folder outside it and restart Nerva"))
     return why
 
 
@@ -286,7 +299,7 @@ def plan(mode: str, *, sizes: bool = False) -> dict:
            "phrase": _phrase(mode, root, data), "can_run": not why,
            "refused": [{"code": code, "detail": detail} for code, detail in why]}
     if erased is not None:
-        out["data"] = erased
+        out["data"] = {**erased, "copy_stays": _copy_stays()}
     if sizes:
         out["removes"] = [{**row, **dict(zip(("files", "bytes"), _measure(Path(row["path"])), strict=True))}
                           if row["what"] != "data" else
@@ -313,7 +326,8 @@ def _receipt_path(root: Path, data: Path) -> Path | None:
 
 
 def _said(rows: list[dict]) -> list[str]:
-    return [f"{row['path']}{' -> ' + row['to'] if row.get('to') else ''} ({WORDS[row['what']]}"
+    return [f"{row['path']}{' -> ' + row['to'] if row.get('to') else ''} "
+            f"({WORDS['data_no_copy' if row.get('copy') == 'none' else row['what']]}"
             f"{'; ' + row['hint'] if row.get('hint') else ''})" for row in rows]
 
 
@@ -351,7 +365,8 @@ def request(orch: Any, mode: str, typed: str, shown: str) -> dict:
                 return {"pending": int(task.id), "receipt": held.get("receipt")}
         queued = irreversible.enqueue(orch, KIND, title=TITLES[mode], payload=payload, preview={
             "action": TITLES[mode], "effect": effect, "undo": "none; install Nerva again"
-            + (". The encrypted safety copy brings the data back" if mode == EVERYTHING else "")})
+            + (". The encrypted safety copy brings the data back" if mode == EVERYTHING and _copy_stays() else
+               ". Nothing brings the data back" if mode == EVERYTHING else "")})
         if "pending" not in queued:
             return {"refused": str(queued.get("refused") or "approval_queue_unavailable"), "detail": queued.get("detail") or ""}
         hub_update_apply._remember_card(KIND, queued["pending"], payload)
@@ -540,7 +555,8 @@ def _outcome(rows: list[dict], left: list[str], purge: dict | None = None) -> li
         data = next(row["path"] for row in rows if row["what"] == "data")
         lines.append(f"{'erased only in part' if purge.get('ok') is False else 'erased'}: {data}")
         lines += [f"NOT ERASED: {name}" for name in kept]
-        lines.append(f"safety copy: {(purge.get('backup') or {}).get('archive')}")
+        archive = (purge.get("backup") or {}).get("archive")
+        lines.append(f"safety copy: {archive if archive and Path(archive).is_file() else 'none is left'}")
     return lines
 
 
@@ -576,9 +592,11 @@ def main(argv: list[str] | None = None) -> int:
         return nothing(f"Nerva (process {args.wait_pid}) did not end")
     from agents.core import install_identity
 
-    with contextlib.ExitStack() as held:      # nobody starts Nerva on this data while it goes
+    with contextlib.ExitStack() as held:      # nobody starts Nerva while it goes, for no profile
         try:
             held.enter_context(install_identity.exclusive_root(args.data))
+            for home in _other_profiles(args.data):
+                held.enter_context(install_identity.exclusive_root(home))
         except (OSError, RuntimeError) as exc:
             return nothing(str(exc))
         return _carry_out(args, nothing)
@@ -596,8 +614,9 @@ def _carry_out(args: argparse.Namespace, nothing: Callable[[str], int]) -> int:
             if code == uninstall._NOT_FOUND or "purge aborted" in said or "refusing to purge" in said:
                 return nothing(f"your data was not erased ({why})")
             _end_receipt(args.receipt, ["the program was not removed. Erasing your data ended early, so part of it "
-                                        "may be gone; a safety copy, when it was finished, is in the folder named above "
-                                        f"({why})"])
+                                        "may be gone; "
+                                        + ("a safety copy, when it was finished, is in the folder named above "
+                                           if _copy_stays() else "no safety copy is kept ") + f"({why})"])
             return 1
         purge = report["data_purge"]
     left = _remove(args.mode, args.root, rows)
