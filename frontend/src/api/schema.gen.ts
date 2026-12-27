@@ -8217,7 +8217,8 @@ export interface paths {
          * Subagents Transcript
          * @description G18 (H401) — a sub-agent's live transcript: its start, the tool loop's events for
          *     it (tool names, status, call ids, sizes — never arguments or results), steers, a
-         *     stall and its end. Poll with ``after`` = the last ``next`` to tail a running child.
+         *     stall and its end. Poll with ``after`` = the last ``next`` to tail a running child. H197:
+         *     ``files`` is what it touched until now, with what became of each edit it asked for.
          */
         get: operations["subagents_transcript_api_subagents__spawn_id__transcript_get"];
         put?: never;
@@ -8305,9 +8306,11 @@ export interface paths {
         /**
          * Subagents Resume Lost
          * @description H401 — run a sub-agent that a stop of the hub cut off (``lost``) once more, in the
-         *     background and as what it was: its brief, tools, answer schema, model and depth. The owner
-         *     asks for it, because what the first run did is not known. Its result is delivered once.
-         *     404 unknown, 409 when it is not lost, went on already, or new sub-agents are stopped.
+         *     background and as what it was: its brief, tools, answer schema, model, limits and depth. The
+         *     owner asks for it, because what the first run did is not known. Its result is delivered once.
+         *     H608: also one that was stopped at its time limit or in a stall; one that is stalled and
+         *     still running is stopped first. 404 unknown, 409 when it was not cut off, went on already,
+         *     has not ended yet, or new sub-agents are stopped.
          */
         post: operations["subagents_resume_lost_api_subagents__spawn_id__resume_post"];
         delete?: never;
@@ -28859,6 +28862,10 @@ export interface components {
             overrides?: {
                 [key: string]: unknown;
             } | null;
+            /** Limits */
+            limits?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** SubAgentPauseBody */
         SubAgentPauseBody: {
@@ -28887,6 +28894,10 @@ export interface components {
             provider?: string | null;
             /** Overrides */
             overrides?: {
+                [key: string]: unknown;
+            } | null;
+            /** Limits */
+            limits?: {
                 [key: string]: unknown;
             } | null;
             /**

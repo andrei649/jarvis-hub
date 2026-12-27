@@ -11,6 +11,7 @@ import asyncio
 import pytest
 
 from agents.core import estop, subagents
+from agents.core.iteration_budget import IterationBudget
 from tests.test_h400_delegation import TOOL, _Backend, _payload
 from tests.test_h400_restart_continuity import _http, _until, boot  # noqa: F401 — a fixture
 
@@ -35,8 +36,8 @@ def hub(boot, monkeypatch):  # noqa: F811
     return hub
 
 
-def _clock(hub):
-    hub.manager.stall_seconds = lambda: 0.1
+def _clock(hub, seconds=0.1):
+    hub.manager.stall_seconds = lambda: seconds
     hub.manager.heartbeat_seconds = 0.02
 
 
@@ -92,9 +93,11 @@ async def test_a_stalled_child_is_shown_and_left_alone_until_the_owner_says_othe
 
 async def test_a_stalled_child_is_stopped_and_goes_on_once_as_what_it_was(hub, monkeypatch):
     hub.settings["autonomy.subagent_stall_action"] = "stop"
+    _clock(hub, 0.4)                                             # a busy machine is not a stall of the other one
     hub.children = [_Backend([], final="12 invoices"), _Backend([], final="31 letters")]
     hung, works = await _started(hub, HANGS, WORKS, max_turns=5)
     row = await _ended(hub, hung)
+    _clock(hub, 60)
     assert (row["status"], row["result"]["error"]) == ("failed", "stalled")
     assert "showed no activity" in row["result"]["detail"] and "waiting for its model" in row["result"]["detail"]
     assert row["dump_path"] and (await _ended(hub, works))["status"] == "done"      # the other one did not notice
@@ -138,10 +141,12 @@ async def test_a_child_past_its_time_limit_goes_on_once_also_after_a_restart(hub
 
 
 async def test_the_owner_ends_a_stalled_child_and_lets_it_go_on_in_one_step(hub, monkeypatch):
+    _clock(hub, 60)
     hub.children = [_Backend([], final="31 letters")]
     (child,) = await _started(hub, HANGS)
     assert (await _resume(hub, monkeypatch, child))[0] == (409, {"ok": False, "reason": "not_lost", "id": child} | {
         "original_delegation_id": hub.manager.get(child)["delegation_id"]})         # at work: it is left alone
+    _clock(hub)
     await _until(lambda: hub.manager.get(child)["stalled"])
     answers = await _resume(hub, monkeypatch, child, times=2)
     assert sorted(status for status, _ in answers) == [202, 409]
@@ -160,6 +165,38 @@ async def test_a_stalled_child_is_not_stopped_for_a_run_that_may_not_start(hub, 
     hub.mode = "off"
     status, body = (await _resume(hub, monkeypatch, child))[0]
     assert (status, body["reason"]) == (409, "approval_mode_off") and hub.manager.get(child)["status"] == "running"
+    hub.manager.stop(child)
+    await _ended(hub, child)
+
+
+async def test_a_stalled_child_is_left_at_work_when_the_spawns_of_this_boot_are_used_up(hub, monkeypatch):
+    (child,) = await _started(hub, HANGS)
+    await _until(lambda: hub.manager.get(child)["stalled"])
+    hub.manager.budget = IterationBudget(1)
+    assert hub.manager.budget.consume()
+    status, body = (await _resume(hub, monkeypatch, child))[0]
+    assert (status, body["reason"]) == (429, "spawn_budget_exhausted") and hub.manager.get(child)["status"] == "running"
+    hub.manager.stop(child)
+    await _ended(hub, child)
+
+
+async def test_a_quiet_outside_agent_is_not_stopped_by_a_request_that_is_refused(hub, monkeypatch):
+    """The owner approved one run of that program: it cannot go on again, so asking must not end it."""
+    class Quiet:
+        seconds, name, model = 60, "probe", None
+
+        def tree(self, _spawn_id):
+            return None
+
+        async def run(self, *_args, **_kwargs):
+            await asyncio.Event().wait()
+
+    started = await hub.manager.spawn_background("Read the folder", runtime=Quiet(), kind=subagents.RUNTIME_KIND)
+    child = started["id"]
+    await _until(lambda: hub.manager.get(child)["stalled"])
+    for name in (child, started["delegation_id"]):
+        status, body = (await _resume(hub, monkeypatch, name))[0]
+        assert (status, body["reason"]) == (409, "outside_agent") and hub.manager.get(child)["status"] == "running"
     hub.manager.stop(child)
     await _ended(hub, child)
 

@@ -31,13 +31,13 @@ When the owner has settled every request it made (approved and run, refused, exp
 
 **Console › Sub Agents** draws every spawn of this boot as a tree, the newest first: a child under the sub-agent that started it, a continuation under the run it continues, the children of one batch under one header (`batch_id` and `batch_size` in `GET /api/subagents`). A running child has a line that says what it is doing: the tool it runs, or that it is asking its model, with the last words of what that model is writing (models whose tool turns stream; keys are masked, and a word that is not finished is left out). An open transcript follows a running child by itself.
 
-**files** lists what one child touched, at most 50 rows, the newest first:
+**files** lists what one child touched, the newest first, with at most 50 of its own calls:
 
 - what it read with `file_read`, and the files whose lines a `file_search` gave it;
 - each edit and command it asked for, with the number of its request and what became of it: it waits for your answer, it is done, it failed, you refused it, nobody answered. An edit that has not run is never shown as a change;
 - the folders an approved command changed, when the child works for a conversation (the checkout record of D05), and for a child with its own worktree the files git says it changed.
 
-What a command or script read is not known, and other tools that open files are not listed. The list is kept with the durable row, so it is still there after a restart. Paths are given to the admin token only (`files` and `files_more` in `GET /api/subagents/{id}/transcript`); the user token sees their number (`files_total`).
+What a command or script read is not known, and other tools that open files are not listed. The list is kept with the durable row, so it is still there after a restart, under **show retained jobs**. Paths are given to the admin token only (`files` and `files_more` in `GET /api/subagents/{id}/transcript`); the user token sees their number (`files_total`).
 
 ### Limits of one child
 
@@ -61,7 +61,7 @@ One that shows no activity for `autonomy.subagent_stall_seconds` is marked **sta
 
 ### Going on once after an interruption
 
-One that was stopped at its time limit or in a stall can go on once, like one that a stop of the hub cut off (below): **resume once** on the page, `/delegations resume <id>` or `POST /api/subagents/{id}/resume`. A child that is stalled and still running is stopped first (**stop and go on once**); while it, or a tool it started, has not ended, the answer is `409 still_unwinding` and nothing new starts. One that you stopped, that failed at its task or that used up its turns or money is not run again.
+One that was stopped at its time limit or in a stall can go on once, like one that a stop of the hub cut off (below): **resume once** on the page, `/delegations resume <id>` or `POST /api/subagents/{id}/resume`. A child that is stalled and still running is stopped first (**stop and go on once**), unless the continuation would be refused, by a pause, the approval mode or the spawns of this boot being used up; while it, or a tool it started, has not ended, the answer is `409 still_unwinding` and nothing new starts. One that you stopped, that failed at its task or that used up its turns or money is not run again, and neither is the program of an outside agent.
 
 ### How a background result arrives, once
 

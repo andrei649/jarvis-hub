@@ -2294,6 +2294,13 @@ class SubAgentManager:
         at_work = self._find(target_id)
         if at_work is not None and at_work["status"] == "running" and at_work.get("stalled"):
             # What would refuse the continuation is asked before the child is ended for it.
+            if at_work.get("runtime"):
+                return {"ok": False, "reason": "outside_agent", "id": target_id}
+            if self._get_store() is None:
+                return {"ok": False, "reason": "store_unavailable", "id": target_id}
+            if self.budget is not None and self.budget.remaining <= 0:
+                return {"ok": False, "reason": "spawn_budget_exhausted", "id": target_id,
+                        "used": self.budget.used, "max_total": self.budget.max_total}
             refusal = self._halt_refusal(await asyncio.to_thread(self._halt_state))
             held = self._continue_gate(str(at_work["agent"])) if self._continue_gate is not None else None
             if refusal is not None or held is not None:

@@ -142,6 +142,15 @@ async def test_a_running_child_shows_its_step_and_the_end_of_what_it_is_writing(
     assert "key" not in text.split('"type": "end"')[0].split("file_read")[-1]      # the draft is not on disk
 
 
+async def test_a_job_from_before_the_list_was_kept_does_not_claim_that_it_touched_nothing(hub, tmp_path, monkeypatch):
+    (new,) = await _batch(hub, monkeypatch, "Look around")
+    hub.queue.delegation_start({"delegation_id": "old", "spawn_id": "sub-old", "boot_id": "b",
+                                "transcript_path": str(tmp_path / "gone.jsonl")})
+    for child, unknown in ((new, False), ({"id": "old"}, True)):
+        body = (await _http(hub, monkeypatch, "GET", f"/api/subagents/{child['id']}/transcript")).json()
+        assert body["files"] == [] and body.get("files_unknown", False) is unknown
+
+
 def test_a_word_still_being_written_is_not_shown(tmp_path):
     transcript = Transcript(None)
     transcript.says("the key is sk-ant-api03-AAAA")

@@ -115,7 +115,8 @@ def _became(queue: Any, task_id: int) -> str:
 
 def view(kept: object, *, queue: Any = None, checkouts: Any = None, spawn_id: str = "",
          worktree: object = None) -> dict[str, Any]:
-    """``{"files": [{path, op, state, at?, task_id?}], "files_more": bool}``, newest first.
+    """``{"files": [{path, op, state, at?, task_id?}], "files_more": bool}``, newest first,
+    and ``files_unknown`` when no list was kept (a row from before there was one).
     Reads the queue and the checkout record; blocking."""
     rows = kept.get("rows") if isinstance(kept, Mapping) else None
     found: list[dict[str, Any]] = []
@@ -134,7 +135,9 @@ def view(kept: object, *, queue: Any = None, checkouts: Any = None, spawn_id: st
         found.append(shown)
     found.reverse()
     found = [*_changed_by_commands(checkouts, spawn_id), *_changed_in(worktree), *found]
-    return {"files": found, "files_more": bool(kept.get("more")) if isinstance(kept, Mapping) else False}
+    if not isinstance(kept, Mapping):
+        return {"files": found, "files_more": False, "files_unknown": True}
+    return {"files": found, "files_more": bool(kept.get("more"))}
 
 
 def _changed_by_commands(checkouts: Any, spawn_id: str) -> Iterable[dict[str, Any]]:

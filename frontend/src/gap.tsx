@@ -20,7 +20,7 @@ import { approvalModeNote } from './api/loaders';
 import { setAgentAutonomyMode, setRoomApprovalMode, agentModeRefusalNote } from './api/actions';
 import { OperatorPanel } from './operator-panel';
 import { CoachPanel } from './panels/coach';
-import { SpawnTree, running as childRunning, statusColor } from './panels/subagents-tree';
+import { ChildFiles, SpawnTree, running as childRunning, statusColor } from './panels/subagents-tree';
 import { DocsPanel, docHref, sectionIndex } from './panels/docs';
 import { AppearancePanel } from './panels/appearance';
 import { AuthProfilesPanel } from './panels/auth-profiles';
@@ -2171,8 +2171,8 @@ export function SubAgentsPanel() {
     if (after === 0) {
       setTranscriptFor(id); setTranscript(null);
       if (resultFor !== id) { ++resultRequest.current; setResultFor(null); setFullResult(null); }
+      setNote(null);                      // following it leaves the answer to the last action where it is
     }
-    setNote(null);
     apiGet<{ events?: any[]; next?: number; status?: string }>(`/api/subagents/${encodeURIComponent(id)}/transcript?after=${after}&limit=200`, { admin: true })
       .then((r) => {
         if (request !== transcriptRequest.current) return;
@@ -2426,6 +2426,9 @@ export function SubAgentsPanel() {
                   <button className="tool-btn" title="run it once more with the same task, tools and limits; its result arrives once"
                     onClick={() => resumeLost(job.delegation_id)}>resume once</button></>}
               </div>}
+              <div style={{ display: 'flex', flexWrap: 'wrap', margin: '0 0 6px 8px' }}>
+                <ChildFiles spawn={{ id: job.delegation_id, status: job.status }} />
+              </div>
               {details(job.delegation_id)}
             </React.Fragment>
           ))}

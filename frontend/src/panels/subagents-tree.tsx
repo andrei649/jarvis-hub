@@ -102,7 +102,7 @@ export function fileLine(f) {
 }
 
 /** The files a child touched (admin). While it runs they are read again with the register. */
-export function ChildFiles({ spawn, tick }) {
+export function ChildFiles({ spawn, tick = null }) {
   const id = spawn.id;
   const [open, setOpen] = useState(false);
   const [got, setGot] = useState(null);
@@ -120,12 +120,13 @@ export function ChildFiles({ spawn, tick }) {
   const files = got && Array.isArray(got.files) ? got.files : [];
   return <>
     <button className="tool-btn" aria-expanded={open} title="show the files this sub-agent touched"
-      onClick={() => setOpen(!open)}>files · {spawn.files_total ?? 0}</button>
+      onClick={() => setOpen(!open)}>files{spawn.files_total == null ? '' : ` · ${spawn.files_total}`}</button>
     {open && (
       <div style={{ flexBasis: '100%', ...SMALL }}>
         {error && <div role="alert" style={{ color: 'var(--red)' }}>{error}</div>}
         {!error && !got && <div>loading files…</div>}
-        {got && files.length === 0 && <div>no file yet: it read, searched and asked to change none with the file tools</div>}
+        {got && files.length === 0 && <div>{got.files_unknown ? 'no list of its files was kept'
+          : 'no file yet: it read, searched and asked to change none with the file tools'}</div>}
         {files.length > 0 && (
           <ul aria-label={`files of ${id}`} style={{ listStyle: 'none', margin: '2px 0', padding: 0 }}>
             {files.map((f, i) => (

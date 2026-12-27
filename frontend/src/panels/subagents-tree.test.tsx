@@ -104,6 +104,39 @@ describe('the sub-agent spawn tree (H197)', () => {
     expect(asked).toEqual(['0', '1', '2']);
   });
 
+  it('keeps what the last action answered while it follows a transcript', async () => {
+    vi.useFakeTimers();
+    let n = 0;
+    global.fetch = vi.fn((url, init = {}) => {
+      if (init.method === 'POST') return Promise.resolve({ ok: false, status: 409, json: async () => ({ ok: false, reason: 'spawn_paused' }) });
+      return String(url).includes('/transcript') ? ok({ events: [{ seq: ++n, type: 'turn' }], next: n, status: 'running' })
+        : ok(list(spawn('one', { status: 'running', stalled: true, can_resume: true })));
+    });
+    const tick = (ms) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    render(<SubAgentsPanel />);
+    await tick(0);
+    fireEvent.click(screen.getByText('transcript'));
+    await tick(0);
+    fireEvent.click(screen.getByText('stop and go on once'));
+    await tick(0);
+    await tick(4000);
+    expect(n).toBeGreaterThan(1);
+    expect(screen.getByText(/^refused · .*spawn_paused/)).toBeTruthy();
+  });
+
+  it('shows the files of a job of an earlier start of the hub', async () => {
+    global.fetch = vi.fn((url) => ok(String(url).includes('history') ? { items: [{ delegation_id: 'd1', agent: 'sub', goal: 'g', status: 'done', created_at: 1 }, { delegation_id: 'd0', agent: 'sub', goal: 'h', status: 'done', created_at: 0 }] }
+      : String(url).includes('/d0/transcript') ? { events: [], next: 0, status: 'done', files: [], files_more: false, files_unknown: true }
+      : String(url).includes('/d1/transcript') ? { events: [], next: 0, status: 'done', files: [{ path: '/w/a.txt', op: 'read', state: 'read' }], files_more: false } : list()));
+    render(<SubAgentsPanel />);
+    fireEvent.click(await screen.findByText('show retained jobs'));
+    const [first, older] = await screen.findAllByText('files');
+    fireEvent.click(first);
+    expect((await screen.findByRole('list', { name: 'files of d1' })).textContent).toBe('/w/a.txt read');
+    fireEvent.click(older);
+    expect(await screen.findByText('no list of its files was kept')).toBeTruthy();
+  });
+
   it('ends on a list that names itself in a circle', () => {
     const tree = buildSpawnTree([spawn('a', { parent: 'b' }), spawn('b', { parent: 'a' }), spawn('c', { parent: 'c' })]);
     const names = (nodes) => nodes.flatMap((n) => [n.key, ...names(n.children)]);
