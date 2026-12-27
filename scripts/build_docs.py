@@ -23,7 +23,7 @@ import html
 import json
 import re
 import shutil
-import subprocess
+import subprocess  # nosec B404 - git with a fixed list of arguments, no shell
 import sys
 import tempfile
 from pathlib import Path
@@ -74,7 +74,7 @@ def private_lines(name: str, text: str, allowed: dict[str, str], first: int = 1)
 
 
 def _revision(root: Path) -> str:
-    done = subprocess.run(["git", "rev-parse", "--short=12", "HEAD"], cwd=root, capture_output=True, text=True, check=False)
+    done = subprocess.run(["git", "rev-parse", "--short=12", "HEAD"], cwd=root, capture_output=True, text=True, check=False)  # nosec B603 B607
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
