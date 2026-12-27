@@ -414,6 +414,8 @@ MODULES_NAMING_THE_CLASS = {
     "agents/core/heartbeat.py": "loader: HEARTBEAT with its .local overlay (scan_heartbeat_config)",
     "agents/core/project_context.py":
         "loader: AGENTS.md, CLAUDE.md, .cursorrules, .cursor/rules/*.mdc (_detect)",
+    "agents/core/backup_beside.py":
+        "asks whether the owner's own agent texts lie beside the data folder, to name their folder; reads no body",
     "agents/core/file_tools.py": "the class itself, for the write side; reads no body",
     "agents/core/observability/local_live_reality.py":
         "copies the shipped SOUL.md and IDENTITY.md into the live case's temporary folder, where agent.py "

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from importlib import import_module
+from unittest import mock
 
 from tests.support.task_kind_producers import Site
 
@@ -28,9 +29,11 @@ def _irreversible_kinds():
 
 
 def _remediations():
-    from agents.core.autonomy.observer import ServiceProbe, ServiceSpec
+    from agents.core.autonomy import observer
 
-    (signal,) = ServiceProbe([ServiceSpec("web", 1, restart_cmd="x")], checker=lambda *_a: False)()
+    # A restart is offered only for a program that is installed, so this one is said to be.
+    with mock.patch.object(observer.shutil, "which", return_value="x"):
+        (signal,) = observer.ServiceProbe([observer.ServiceSpec("web", 1, restart_cmd="x")], checker=lambda *_a: False)()
     return {signal.remediation.kind}
 
 

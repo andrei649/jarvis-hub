@@ -18756,7 +18756,8 @@ export interface paths {
         };
         /**
          * Estop State
-         * @description Current emergency-stop state (engaged flag + reason/engaged_at).
+         * @description Current emergency-stop state (engaged flag + reason/engaged_at), and ``other_stop``: a
+         *     sentence when the app's *Stop all agents* is on, which this stop does not lift.
          */
         get: operations["estop_state_api_ops_estop_get"];
         put?: never;
@@ -19465,7 +19466,9 @@ export interface paths {
          *     H010 review r7: an accepted restore is staged by this hub's worker on its next tick, so
          *     the listing also says how it will be applied without waiting for that: ``restart``
          *     (``self``/``manual``, as the restore request's 202), ``key_note`` (H253: the key a new
-         *     archive is made with, which the owner must keep), ``stage_within_seconds`` (the
+         *     archive is made with, which the owner must keep), ``not_included`` (what the owner has
+         *     beside the data folder, which no backup holds), ``last_restore_note`` (the keys and hooks
+         *     the last restore found in the archive and left out), ``stage_within_seconds`` (the
          *     worker's tick) and ``refused_restore`` (the newest accept the apply refused, if no
          *     restore was staged since).
          */
