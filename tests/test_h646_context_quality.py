@@ -36,6 +36,14 @@ TOOL_DETAILS = ["27 °C", "Brasov", "2026-07-04", "318", "10:15", "T-4410"]
 FILLER = "we went on talking about nothing in particular, the way people do when it rains, "
 
 
+
+
+def _bytes(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:       # a log of another hub of this process, closed while this test looked
+        return b""
+
 @pytest.fixture(autouse=True)
 def nothing_kept():
     prompt_prefix.forget()
@@ -215,7 +223,7 @@ async def test_what_made_a_prompt_be_read_again_is_named_and_no_word_of_it_is_ke
     for text in (repr(kept), repr(prompt_prefix._sessions), json.dumps(meter), caplog.text):
         assert CANARY not in text
     logs = [path for path in Path(hub.orch._h441_native_fixture_root.name).parent.rglob("*audit*") if path.is_file()]
-    assert all(CANARY.encode() not in path.read_bytes() for path in logs)
+    assert all(CANARY.encode() not in _bytes(path) for path in logs)
     # Nor does any mark say anything to somebody who guesses the words: the key is this process's own.
     import hashlib
 

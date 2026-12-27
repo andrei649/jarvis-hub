@@ -682,11 +682,7 @@ def test_the_safe_mode_line_never_shows_what_a_reference_stands_for(managed, mon
 
 
 def test_a_setting_safe_mode_drops_is_said_to_be_left_out(managed):
-    settings_db.get_category("learning")
-    conn = settings_db.get_conn()                    # no declaration: only a store from elsewhere has the row
-    with conn:
-        conn.execute("INSERT INTO settings (category, key, value) VALUES ('learning', 'auto_promote', 'true')")
-    conn.close()
-    assert config_resolve.explain("learning.auto_promote")["safe_mode"] == {"left_out": True}
-    code, out, _ = _run(["config", "get", "learning.auto_promote", "--explain"])
+    settings_db.put_category("autonomy", {"agent_modes": {"jarvis": "auto"}})     # it only loosens: none is kept
+    assert config_resolve.explain("autonomy.agent_modes")["safe_mode"] == {"left_out": True}
+    code, out, _ = _run(["config", "get", "autonomy.agent_modes", "--explain"])
     assert code == EXIT_OK and "a hub started in safe mode leaves it out" in out, out

@@ -414,7 +414,8 @@ def test_the_hub_asks_about_the_start_up_facts_once_its_ledger_is_open():
 def docs(graph_hub, monkeypatch):  # noqa: F811
     from agents.core.routers import onboarding
 
-    folder = graph_hub.tmp / "notes"
+    # Outside the hub's home: a folder that holds Nerva's own data is not read into the search.
+    folder = graph_hub.tmp.parent / f"{graph_hub.tmp.name}-notes"
     folder.mkdir()
     (folder / "office.md").write_text("The office closes at five on Fridays.", encoding="utf-8")
     monkeypatch.setattr(onboarding, "_configured_doc_folders", lambda: {"notes": str(folder)})
