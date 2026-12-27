@@ -1569,6 +1569,17 @@ def get_value(category: str, key: str, default=None):
         return _decided(category, key, _recover_value(category, key, exc), _last_posture_row)
 
 
+def stored_text(category: str, key: str) -> str:
+    """The text the store holds for a setting, still encrypted where it is; "" for none."""
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE category=? AND key=?", (category, key)).fetchone()
+    finally:
+        conn.close()
+    held = json.loads(row["value"]) if row is not None else ""
+    return held if isinstance(held, str) else ""
+
+
 def read_raw_setting(category: str, key: str, *, readonly: bool = False) -> tuple[bool, Any]:
     """Read one decoded store value without environment expansion or managed pins.
 

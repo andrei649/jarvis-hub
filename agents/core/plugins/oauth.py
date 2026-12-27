@@ -412,7 +412,12 @@ def connection_state(service: str) -> str:
     stored = stored_as(service)
     if not has_token(stored):
         return "not_connected"
-    data = load_token(stored)
+    return worth(load_token(stored))
+
+
+def worth(data: Optional[dict]) -> str:
+    """:func:`connection_state` of a sign-in that is there, from what is stored of it. The parts it
+    reads are not encrypted, so the terminal can ask without the key (H290)."""
     if not data or data.get("_unreadable") or not data.get("access_token"):
         return "unreadable"
     if data.get("_ended"):

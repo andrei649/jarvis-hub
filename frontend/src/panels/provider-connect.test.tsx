@@ -198,7 +198,7 @@ describe('keys', () => {
     render(<IntegrationsPanel />);
     const nav = await screen.findByRole('navigation', { name: 'sections of this page' });
     expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual(
-      ['In use now', 'Accounts and keys', 'Local and your own endpoints', 'Advanced']);
+      ['In use now', 'Accounts and keys', 'State of your keys', 'Local and your own endpoints', 'Advanced']);
     fireEvent.click(within(nav).getByRole('button', { name: 'Local and your own endpoints' }));
     expect(scroll.mock.instances[0].id).toBe('integrations-endpoints');
     fireEvent.click(screen.getByText('Provider check'));

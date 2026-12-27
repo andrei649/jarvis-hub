@@ -498,11 +498,14 @@ CODEX_IMAGE = f"{KIND_IMAGE}.codex"
 
 def _problem(entry: Entry) -> str:
     """What Nerva itself knows to be wrong with a set key (a sign-in that ran out), or ""."""
-    if entry.id != entry_id(KIND_IMAGE, "codex"):
-        return ""
-    from agents.core.media_backends import codex_image
+    from agents.core import credential_catalog, credential_states
 
-    return codex_image.problem()
+    if entry.id == entry_id(KIND_IMAGE, "codex"):
+        from agents.core.media_backends import codex_image
+
+        if why := codex_image.problem():
+            return why
+    return credential_states.trouble_of(credential_catalog.of_service(entry))      # H290
 
 
 def _video_choice() -> str:

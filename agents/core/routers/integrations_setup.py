@@ -452,6 +452,15 @@ async def integrations_list(request: Request):
     return nocache_json(await asyncio.to_thread(_listing, _return_address(request)))
 
 
+@router.get("/api/admin/credentials", dependencies=[Depends(admin_guard)])
+async def tool_credentials():
+    """H290: the key or sign-in each tool needs, and what it is worth now: missing, set, working,
+    expired, revoked or refused. Names only; no service is asked."""
+    from agents.core import credential_states
+
+    return nocache_json(await asyncio.to_thread(credential_states.listing))
+
+
 class LocalBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     lm_studio_url: StrictStr | None = Field(default=None, max_length=2048)

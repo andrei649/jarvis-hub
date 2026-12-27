@@ -69,6 +69,13 @@ def client_options(channel: str, *, proxy: str | None = None) -> dict[str, Any]:
             "trust_env": False, "verify": trust}
 
 
+async def note_token(response: httpx.Response) -> None:
+    """H290: a response hook that notes what Telegram's answer says about the bot's token."""
+    from agents.core.credential_states import watch
+
+    await watch("telegram", response)
+
+
 def problem(channel: str) -> str | None:
     """Why the proxy set for *channel* cannot be used, or None."""
     try:

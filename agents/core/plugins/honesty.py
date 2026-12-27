@@ -142,6 +142,16 @@ async def check_bridges(orch) -> None:
             logger.warning("apple health bridge check failed", exc_info=True)
 
 
+def _refused(plugin_id: str) -> tuple[str, str] | None:
+    from agents.core import credential_states
+
+    try:
+        return credential_states.trouble(plugin_id)
+    except Exception as exc:                # a page is not lost to one record
+        logger.warning("the key of %s could not be judged (type=%s)", plugin_id, type(exc).__name__)
+        return None
+
+
 def honesty_for(plugin_id: str, configured: bool,
                 configuration_source: str = "", degraded: bool = False,
                 degraded_reason: str = "", degraded_needs: list | None = None, failed: str = "") -> dict:
@@ -181,6 +191,10 @@ def honesty_for(plugin_id: str, configured: bool,
             "reason": degraded_reason or "running on a mock/degraded fallback",
             "needs": degraded_needs or _NEEDS.get(plugin_id, []) or ["see the plugin's degradation details"],
         }
+
+    if configured and (wrong := _refused(plugin_id)) is not None:
+        # H290: a key is set, and its service said that it is no good.
+        return {"status": "needs_config", "reason": wrong[0], "needs": [wrong[1]]}
 
     contract_less = configuration_source in ("", "loaded")
     if configured and not contract_less:

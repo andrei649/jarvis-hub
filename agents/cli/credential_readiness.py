@@ -1,5 +1,5 @@
 """H269 — offline, names-only credential report: what each one unlocks, where it comes from, how
-to set it (``credential_catalog``)."""
+to set it (``credential_catalog``), and what its service last said about it (``credential_states``, H290)."""
 
 from __future__ import annotations
 
@@ -7,9 +7,11 @@ import json
 import sqlite3
 import stat
 from dataclasses import replace
+from datetime import datetime
 
 from agents.core import (
     credential_catalog,
+    credential_states,
     env_alias,
     integration_keys,
     integrations_catalog,
@@ -70,6 +72,7 @@ class _Places:
         self.environ, self.managed = environ, managed_state
         self.root = data_root(environ)
         self.sealed = not self._can_open()  # nothing that opens an encrypted value is there
+        self.sealed_texts: dict[str, str] = {}      # name -> its encrypted text, never opened here
         self.stored = self._stored()
         self.settings: dict | None = self._settings()
         held = self.stored or ()
@@ -98,6 +101,7 @@ class _Places:
             return None
         if not isinstance(held, dict):
             return None
+        self.sealed_texts = {name: text for name, text in held.items() if isinstance(text, str)}
         return frozenset(held)
 
     def _settings(self) -> dict | None:
@@ -123,6 +127,43 @@ class _Places:
 
     def signed_in(self, service: str) -> bool:
         return (self.root / "tokens" / f"{service}_token.json").is_file()
+
+    def sign_in_state(self, service: str) -> str:
+        """What the saved sign-in is worth, from the parts of it that are not encrypted (H290)."""
+        from agents.core.plugins.oauth import worth
+
+        try:
+            data = json.loads((self.root / "tokens" / f"{service}_token.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        return credential_states.of_sign_in(worth(data if isinstance(data, dict) else None))
+
+    def judged(self, row, name: str, source: str | None) -> dict:
+        """What the service last said about the value *source* supplies for *name* (H290). A stored
+        value is recognised by its encrypted text; one from a variable by the value itself."""
+        if source == STORE:
+            named = name.startswith(credential_catalog.NAMED)
+            held = self.sealed_texts.get(name.removeprefix(credential_catalog.NAMED) if named else
+                                         integration_keys.KEY_PREFIX + name, "")
+            return credential_states.judge(row, name, held=held, root=self.root)
+        if source == SETTINGS:
+            return credential_states.judge(row, name, held=(self.settings or {}).get(name, ""), root=self.root)
+        try:
+            value = (in_use(name, ep.hub_value(name, self.environ)) or "").strip()
+        except Exception:  # noqa: BLE001 — a name that does not resolve has no known state
+            value = ""
+        return credential_states.judge(row, name, value=value, root=self.root)
+
+    def named(self, name: str) -> dict:
+        """The key row of a credential the owner stored by its own name (H290)."""
+        row = {"name": credential_states.shown(name), "source": None, "also_set_in": []}
+        if self.outside:                        # a source outside Nerva may be its home
+            return {**row, "unavailable": True, "outside": True}
+        if self.stored is None:
+            return {**row, "unavailable": True}
+        if name.removeprefix(credential_catalog.NAMED) not in self.stored:
+            return row
+        return {**row, "unavailable": True, "sealed": True} if self.sealed else {**row, "source": STORE}
 
     def setting(self, name: str) -> dict:
         """The key row of a credential kept in the settings store."""
@@ -180,6 +221,16 @@ def _variable(name: str, table: dict, managed: set, environ, places: _Places) ->
     return row
 
 
+#: The states a service's own answer (or the credential's own end) gives; the rest is presence.
+_HEARD = credential_states.TROUBLE | {credential_states.WORKING}
+
+
+def _when(row: dict) -> str:
+    if row["state"] not in _HEARD or not row["checked_at"]:
+        return ""
+    return f" (last answer {datetime.fromtimestamp(row['checked_at']):%Y-%m-%d %H:%M})"
+
+
 def _switch(name: str, environ) -> str:
     try:
         return ep.hub_value(name, environ) or ""
@@ -197,6 +248,8 @@ class _Steps:
         self.destination, self.path_command = integrations_catalog.env_file_hint(environ)
 
     def to_set(self, name: str) -> str:
+        if name.startswith(credential_catalog.NAMED):
+            return credential_states.to_set(name, new=False)
         shown = shown_name(name) if "." not in name else name
         try:
             target = owner_config.resolve(name)
@@ -217,6 +270,42 @@ class _Steps:
             step += (f" Or add a line to the {self.destination} (`{self.path_command}` names the file) and restart "
                      "the hub; that line wins over a stored key.")
         return step
+
+
+def _state(row, keys: list[dict], status: str, source: str | None, places: _Places) -> dict:
+    """The state of a row and since when (H290), as the running hub's page has it."""
+    blank = {"checked_at": None, "worked_at": None, "ends_at": None}
+    if status != "present":
+        return {"state": {"unavailable": "unknown"}.get(status, credential_states.MISSING), **blank}
+    if source == SIGN_IN:
+        return {"state": places.sign_in_state(row.sign_in), **blank}
+    used = [(key["source"], name) for name, key in zip(row.names, keys, strict=True) if key["source"]]
+    if not used:                                    # a key pool: each of its keys has its own rest
+        return {"state": credential_states.SET, **blank}
+    found = [places.judged(row, name, where) for where, name in (used if row.every else used[:1])]
+    worst = credential_states.worst(found)
+    if worst["state"] in credential_states.TROUBLE and row.sign_in and places.signed_in(row.sign_in) and (
+            places.sign_in_state(row.sign_in) == credential_states.SET):
+        return {"state": credential_states.SET, **blank}        # the saved sign-in takes over
+    return worst
+
+
+#: What `nerva accounts connect` calls the account of a plugin.
+_ACCOUNT = {"gmail": "gmail", "google-calendar": "calendar", "spotify": "spotify"}
+
+
+def _mend(row, keys: list[dict], source: str | None, state: dict, steps: _Steps) -> str:
+    """What is wrong with a credential that is set, and what to do about it (H290)."""
+    if state["state"] not in credential_states.TROUBLE:
+        return ""
+    said = credential_states.means(row, state, signed=source == SIGN_IN)
+    if source == SIGN_IN:
+        return f"{said} Sign in to {row.sign_in.capitalize()} again: `{steps.nerva}accounts connect {_ACCOUNT[row.plugin]}`."
+    used = [(name, key) for name, key in zip(row.names, keys, strict=True) if key["source"]]
+    used = used if row.every else used[:1]
+    if source in (STORE, SETTINGS):
+        return " ".join([said, *(steps.to_set(name) for name, _key in used)])
+    return f"{said} Put a new value for {' and '.join(key['name'] for _name, key in used)} where it is now ({source})."
 
 
 def _setup(row, keys: list[dict], status: str, steps: _Steps, places: _Places) -> str:
@@ -290,7 +379,8 @@ def run(ns, ctx) -> int:
     profile = profile_name(ctx.environ) or "default"
     selected = f"-p {profile} " if profile != "default" else ""
     steps = _Steps(ctx.environ, selected)
-    found = {name: places.setting(name) if "." in name else _variable(name, table, managed, ctx.environ, places)
+    found = {name: places.named(name) if name.startswith(credential_catalog.NAMED) else
+             places.setting(name) if "." in name else _variable(name, table, managed, ctx.environ, places)
              for name in readers}
     credentials = []
     for entry in catalog:
@@ -310,22 +400,25 @@ def run(ns, ctx) -> int:
         unsure = unavailable or any(key.get("unavailable") for key in keys) or (
             places.stored is None and any(name in places.storable for name in entry.names))
         status = ("present" if source else "unavailable" if unsure else "not_required" if entry.unset else "missing")
+        if ns.set and status != "present":
+            continue
+        state = _state(entry, keys, status, source, places)
         credentials.append({
-            "id": entry.id, "tool": entry.title, "kind": entry.kind, "status": status, "source": source,
+            "id": entry.id, "tool": entry.title, "kind": entry.kind, "status": status, "source": source, **state,
             "affects": list(entry.affects), "tools": list(entry.tools), "plugin": entry.plugin or None,
-            "effective_key": effective, "keys": keys, "setup": _setup(entry, keys, status, steps, places)})
+            "effective_key": effective, "keys": keys,
+            "setup": _mend(entry, keys, source, state, steps) or _setup(entry, keys, status, steps, places)})
 
-    if ns.set:
-        credentials = [row for row in credentials if row["status"] == "present"]
     if ns.json:
-        ctx.dump({"profile": profile, "scope": "declared credentials, presence only, no live check",
+        ctx.dump({"profile": profile, "scope": "declared credentials, presence and the last known answer, no live check",
                   "tools": credentials})
         return 0
     ctx.say(f"Credential presence for {profile} (offline, no live check)")
     for row in credentials:
         match = f" — offline match using {row['effective_key']}" if row["effective_key"] else (
             f" — {row['source']}" if row["source"] else "")
-        ctx.say(f"  {row['status'].replace('_', ' ')}  {row['tool']} [{row['id']}]{match}")
+        shown = row["state"] if row["state"] in _HEARD else row["status"].replace("_", " ")
+        ctx.say(f"  {shown}  {row['tool']} [{row['id']}]{match}{_when(row)}")
         named = ", ".join([*row["tools"], *([f"the plugin {row['plugin']}"] if row["plugin"] else [])])
         ctx.say(f"    affects: {named + ' — ' if named else ''}{'; '.join(row['affects'])}")
         for key in row["keys"]:
@@ -342,6 +435,6 @@ def run(ns, ctx) -> int:
             ctx.say(f"    {row['setup']}")
     if places.outside:
         ctx.say(f"A name kept in a source outside Nerva is read from there first: nerva {selected}secrets list")
-    # The other half (H008): presence is read here, acceptance only by asking the provider.
+    # The other half (H008): what is read here is what was last heard; only asking tells about now.
     ctx.say(f"To ask each provider whether its key works: nerva {selected}doctor --providers (needs the running hub)")
     return 0

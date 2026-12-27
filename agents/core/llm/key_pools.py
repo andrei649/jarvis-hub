@@ -818,7 +818,7 @@ class _Replayed(httpx.AsyncByteStream):
         await self._stream.aclose()
 
 
-async def _first_part(response: httpx.Response) -> str:
+async def first_part(response: httpx.Response) -> str:
     """The beginning of the answer's text; whoever reads the answer next still gets all of it."""
     try:
         return response.text[:_REFUSAL_BYTES]
@@ -848,7 +848,7 @@ async def read_refusal(response: httpx.Response) -> None:
     if response.status_code not in (400, 403):
         return
     try:
-        text = await _first_part(response)
+        text = await first_part(response)
     except httpx.HTTPError:                   # its reader meets the same failure
         return
     response.extensions[_REFUSAL] = refusal_of(response.status_code, text)

@@ -32,7 +32,7 @@ from typing import Any
 
 import httpx
 
-from agents.core import integration_keys, integrations_catalog
+from agents.core import credential_states, integration_keys, integrations_catalog
 
 from . import key_pools, provider_probe
 from .hermes_profiles import is_adopted_profile
@@ -517,10 +517,11 @@ def _service_client():
                             circuit_breaker=CircuitBreaker(key=CHECK_PLUGIN))
 
 
-async def _ask_service(check: KeyCheck, key: str, extra: dict | None = None) -> dict:
+async def _ask_service(service: str, key: str, extra: dict | None = None) -> dict:
     from agents.core.http_client import PluginEgressError
     from agents.core.plugins.web_providers import is_dns_failure
 
+    check: KeyCheck = SERVICE_CHECKS[service]
     if not sendable(key):
         return {"verdict": "malformed_key"}
     method, sent = check.request(key, extra)
@@ -533,7 +534,9 @@ async def _ask_service(check: KeyCheck, key: str, extra: dict | None = None) -> 
         return {"verdict": "unreachable"}
     finally:
         await client.close()
-    return {"verdict": verdict_of(check, response), "status_code": response.status_code}
+    verdict = verdict_of(check, response)
+    await asyncio.to_thread(credential_states.record, service, key, verdict, response.text)      # H290
+    return {"verdict": verdict, "status_code": response.status_code}
 
 
 async def _service_row(table: str, name: str, display: str, key_name: str, *, key: str | None = None,
@@ -542,7 +545,7 @@ async def _service_row(table: str, name: str, display: str, key_name: str, *, ke
     from agents.core.env_config import env_str
 
     key = env_str(key_name).strip() if key is None else key
-    result = await _bounded(_ask_service(SERVICE_CHECKS[name], key, extra), name)
+    result = await _bounded(_ask_service(name, key, extra), name)
     verdict, status = result["verdict"], result.get("status_code")
     code, change = f" (HTTP {status})" if status else "", _change_key(key_name, _KEY_PAGES.get(name, ""))
     message, action = {

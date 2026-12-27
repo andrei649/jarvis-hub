@@ -353,6 +353,12 @@ class PluginHTTPClient:
         except Exception as exc:  # noqa: BLE001 — the plugin still gets its answer
             logger.warning("a provider's answer could not be noted in its pool (type=%s)", type(exc).__name__)
 
+    async def _note_credential(self, response: httpx.Response) -> None:
+        """H290: what this answer says about the key or sign-in the request carried."""
+        from .credential_states import watch
+
+        await watch(self.plugin_name, response)
+
     # ── Egress policy (F-07) ───────────────────────────────────────
     def _manifest_mode(self, url: str) -> str:
         """Enforce the plugin manifest's network policy on an outbound URL.
@@ -556,7 +562,7 @@ class PluginHTTPClient:
                 # credentials after a cross-origin redirect is sanitized here.
                 event_hooks={"request": [self._sanitize_cross_origin_request, self._refuse_ended_key,
                                          self._refuse_removed_key],
-                             "response": [self._note_key_outcome]},
+                             "response": [self._note_key_outcome, self._note_credential]},
                 # An injected transport decides its own TLS (that is what makes the
                 # SSRF tests hermetic); only a real dial consults the trust store.
                 **({} if transport is not None else {"verify": tls_verify() if trust is None else trust}),

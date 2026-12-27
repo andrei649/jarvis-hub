@@ -22,7 +22,8 @@
    and can send one test message through it, while the current choice keeps answering.
    H158 / H208: the page starts with the models in use now and the proof that one uses its
    saved key (model-in-use.tsx); account sign-ins are rows of the same list (accounts.tsx,
-   chatgpt-plan.tsx); local servers and your own endpoints follow (local-endpoints.tsx); the
+   chatgpt-plan.tsx); what every tool's key is worth now (tool-credentials.tsx, H290), local
+   servers and your own endpoints follow (local-endpoints.tsx); the
    rarely needed panels are under Advanced. */
 import React, { useMemo, useRef, useState } from 'react';
 import { opensWith, say } from '../romanian/words';
@@ -42,6 +43,7 @@ import { ProviderModels, type ModelRow } from './provider-models';
 import { ModelInUse, ProofResult, ProveRoute, sentence, type Proof, type RouteInUse } from './model-in-use';
 import { SecretSources } from './secret-sources';
 import { StoredSecrets } from './stored-secrets';
+import { ToolCredentials } from './tool-credentials';
 
 export const INTEGRATIONS_PATH = '/api/admin/integrations';
 
@@ -336,7 +338,7 @@ type Kind = typeof KINDS[number][0];
 /** The heading of each group of keys; the hub sends the rows group by group. */
 const GROUPS: Record<Integration['kind'], string> = {
   search: 'Web search', model: 'Model providers', video: 'Video services', image: 'Image services', voice: 'Voice services' };
-const SECTIONS = [['in-use', 'In use now'], ['keys', 'Accounts and keys'], ['endpoints', 'Local and your own endpoints'], ['advanced', 'Advanced']] as const;
+const SECTIONS = [['in-use', 'In use now'], ['keys', 'Accounts and keys'], ['states', 'State of your keys'], ['endpoints', 'Local and your own endpoints'], ['advanced', 'Advanced']] as const;
 const ADVANCED = [
   ['provider-check', 'Provider check', 'asks every provider whether its key works'],
   ['auth-profiles', 'Several keys per provider', 'shows the pools of GEMINI_API_KEYS and ANTHROPIC_API_KEYS'],
@@ -474,6 +476,9 @@ export function IntegrationsPanel() {
       {d && <SecretSources onChanged={reload} />}
     </Card>
     {!demo && <ModelFinder onPick={pick} />}
+    </section>
+    <section id="integrations-states" aria-label="State of your keys">
+      <ToolCredentials fresh={d} />
     </section>
     <section id="integrations-endpoints" aria-label="Local and your own endpoints">
       {servers.length > 0 && <LocalEndpoints servers={servers} onChanged={reload} />}

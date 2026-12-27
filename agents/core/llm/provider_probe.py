@@ -56,6 +56,8 @@ from typing import Any
 
 import httpx
 
+from agents.core import credential_states
+
 from .key_checks import MODEL_CHECKS, needs_a_key, sendable, status_verdict, verdict_of
 from .providers import ProviderProfile, get_profile, list_profiles
 
@@ -273,6 +275,8 @@ async def _send(profile: ProviderProfile, key: str, environ, client_factory) -> 
     if check is None and verdict == "ok" and not _owner_set_host(profile, url):
         # H680: the account's own models (and what they take), read here and nowhere else.
         await _keep_list(profile, key, response)
+    # H290: what is known about the key from now on.
+    await asyncio.to_thread(credential_states.record, profile.id, key, verdict, response.text)
     counted = _count(response) if check is None and verdict in ("ok", "not_proven") else None
     result = _result(profile, verdict, status=response.status_code, models=counted)
     # A gateway too busy to answer the read without a key may answer it next time.

@@ -135,6 +135,16 @@ async def _answered(response: httpx.Response) -> None:
     cloud_ledger.answered(response)
 
 
+def _key_watch(backend: str):
+    """H290: what a provider's answer says about the key that was sent."""
+    async def _hook(response: httpx.Response) -> None:
+        from agents.core.credential_states import watch
+
+        await watch(backend, response, model=True)
+
+    return _hook
+
+
 def _recorder(backend: str, protocol_backend: str | None = None, client_ref=None):
     """Build the async httpx request hook: refuse a protocol/host mismatch, then record.
 
@@ -196,7 +206,7 @@ def llm_async_client(backend: str, *, own_pool: bool = False, **kwargs) -> httpx
     event_hooks["request"] = [*keyed, *event_hooks.get("request", []), request_hook(backend),
                               _recorder(backend, client_ref=client_ref)]
     event_hooks["response"] = [*event_hooks.get("response", []), _answered,
-                               response_hook(backend, own_pool=own_pool)]
+                               response_hook(backend, own_pool=own_pool), _key_watch(backend)]
     # H504, H281: every model client verifies against the one trust anchor and takes the
     # owner's way out. httpx reads neither a proxy nor SSL_CERT_FILE on its own: with
     # HTTP_PROXY set and no NO_PROXY it would send the local model's prompts to the proxy.

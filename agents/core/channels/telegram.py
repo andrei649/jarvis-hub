@@ -871,7 +871,7 @@ class TelegramChannel(ChannelAdapter):
         self._via = transport.route("telegram")
         self.client = httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, connect=self._connect_timeout_seconds),
-            event_hooks={"request": [_bot_api_only, self.line.gate]}, **transport.client_options("telegram"))
+            event_hooks={"request": [_bot_api_only, self.line.gate], "response": [transport.note_token]}, **transport.client_options("telegram"))
 
     @property
     def line(self) -> Line:

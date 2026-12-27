@@ -157,6 +157,15 @@ own, see [Write a skill](SKILL_AUTHORING.md).
   provider bills it and it counts towards the day's cost. Nothing is sent where no chat could go
   (`JARVIS_STRICT_LOCAL`, the daily limit reached, no agent that uses the provider).
   The result disappears when the key, the address or the model changes.
+- **State of your keys** lists every tool, service, account and connector that needs a key or a
+  sign-in, with what is set for it: *not set*, *set*, *working*, *expired*, *revoked*, *refused* or
+  *unreadable*, and the step that mends it. The state is what the service last answered to a
+  request that carried the key: *revoked* means that it worked before and is refused now (or that
+  the service says so), *refused* that it never worked here, *set* that no answer about it was
+  seen yet. Opening the list asks no service, and it shows names, never a value. A plugin whose
+  key is no good is not called live in the plugin list either. In a terminal,
+  `nerva config env --credentials` says the same without a running hub
+  ([more](credential-readiness.md)).
 - **Its models, with price and abilities.** Open a provider's line and you see the models Nerva
   offers there, from its own records and the model list below: the list price for a million tokens in and out, how much each reads at once, whether
   it takes images and tools, and which reasoning efforts it accepts. What nobody has recorded reads

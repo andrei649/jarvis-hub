@@ -65,7 +65,8 @@ async def _get_me(token: str, options: dict[str, Any]) -> httpx.Response:
     from .telegram import _bot_api_only
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(CHECK_SECONDS), follow_redirects=False,
-                                 event_hooks={"request": [_bot_api_only]}, **options) as client:
+                                 event_hooks={"request": [_bot_api_only], "response": [transport.note_token]},
+                                 **options) as client:
         return await client.get(f"https://{transport.HOSTS['telegram']}/bot{token}/getMe")
 
 

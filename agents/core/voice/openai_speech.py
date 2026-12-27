@@ -154,14 +154,20 @@ def label(found: Server | None) -> str:
 
 
 async def post_audio(url: str, *, body: Mapping[str, Any], headers: Mapping[str, str] | None = None, name: str,
-                     timeout: float = 30.0) -> tuple[bytes, str] | None:
+                     timeout: float = 30.0, sender: str = "") -> tuple[bytes, str] | None:
     """``(the sound, its file suffix)`` a speech service answers, or None with a line in the log. The answer is
-    read in pieces and given up past :data:`MAX_AUDIO_BYTES`."""
+    read in pieces and given up past :data:`MAX_AUDIO_BYTES`. *sender*: the voice in ``credential_catalog`` whose
+    key the request carries."""
     import httpx
+
+    async def note_key(response: httpx.Response) -> None:           # H290: what the answer says about that key
+        from agents.core.credential_states import watch
+
+        await watch(sender, response)
 
     data = bytearray()
     async with (asyncio.timeout(4 * timeout),          # also of an answer that drips
-                httpx.AsyncClient(timeout=timeout, **client_options(base_url=url)) as client,
+                httpx.AsyncClient(timeout=timeout, event_hooks={"response": [note_key]}, **client_options(base_url=url)) as client,
                 client.stream("POST", url, json=dict(body), headers=dict(headers or {})) as answer):
         if answer.status_code != 200:
             logger.warning("%s answered with status code %s", name, answer.status_code)
@@ -187,7 +193,7 @@ async def synthesize(text: str, voice: str, key: str = "") -> tuple[bytes, str] 
         logger.warning("voice: no speech server and voice are set (voice.speech_server_url, voice.speech_server_voice)")
         return None
     headers = {"Authorization": f"Bearer {key}"} if found.official else {}
-    return await post_audio(found.endpoint, headers=headers, name=label(found), timeout=TIMEOUT_S,
+    return await post_audio(found.endpoint, headers=headers, name=label(found), timeout=TIMEOUT_S, sender="voice.openai",
                             body={"model": found.model, "input": text, "voice": name, "response_format": "mp3"})
 
 

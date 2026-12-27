@@ -531,10 +531,11 @@ class TTSEngine:
         return await local_providers.speak_command(text, lang, temp_dir=TEMP_DIR, default_lang=self.default_lang,
                                                    still_allowed=lambda: self._may_speak("command"))
 
-    async def _hosted(self, engine: str, title: str, url: str, body: dict, headers: Optional[dict] = None) -> Optional[str]:
+    async def _hosted(self, engine: str, title: str, url: str, body: dict, headers: Optional[dict] = None,
+                      sender: str = "") -> Optional[str]:
         """A clip of a speech service called over HTTP; None when it does not answer with one."""
         try:
-            answer = await openai_speech.post_audio(url, body=body, headers=headers, name=title)
+            answer = await openai_speech.post_audio(url, body=body, headers=headers, name=title, sender=sender)
         except Exception as e:
             logger.warning("%s did not answer (%s); another voice speaks", title, type(e).__name__)
             return None
@@ -578,7 +579,7 @@ class TTSEngine:
             "text": text,
             "model_id": "eleven_monolingual_v1",
             "voice_settings": {"stability": 0.75, "similarity_boost": 0.75},
-        }, {"xi-api-key": api_key})
+        }, {"xi-api-key": api_key}, sender="voice.elevenlabs")
 
     async def _speak_fish(self, text: str, voice: str) -> Optional[str]:
         """Fish Audio TTS (https://fish.audio) — cloned voices + inline [emotion] tags.
@@ -600,7 +601,8 @@ class TTSEngine:
             payload["reference_id"] = reference_id
         return await self._hosted(
             "fish", "Fish Audio", os.environ.get("FISH_AUDIO_URL", "https://api.fish.audio/v1/tts"), payload,
-            {"Authorization": f"Bearer {api_key}", "model": os.environ.get("FISH_AUDIO_MODEL", "s1")})
+            {"Authorization": f"Bearer {api_key}", "model": os.environ.get("FISH_AUDIO_MODEL", "s1")},
+            sender="voice.fish-audio")
 
     async def _speak_edge(self, text: str, voice: str) -> str:
         try:
