@@ -3200,6 +3200,9 @@ class AutonomyWorker:
             return True     # what the Hermes runtime stores for a tool that ran (hermes_runtime.approvals)
         if task.result.get("ok", True) is not True:
             return False
+        answer = task.result.get("result") if "tool" in task.result else None
+        if isinstance(answer, dict) and answer.get("ok") is False:
+            return False    # a tool call that returned (ToolRPCServer.execute), and the tool itself says no
         return cls._attempt_outcome(task, success=True, result=task.result, error=None) is True
 
     @staticmethod

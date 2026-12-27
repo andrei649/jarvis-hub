@@ -28,6 +28,7 @@ from agents.core.commands import Principal
 from agents.core.llm import vlm
 from agents.core.llm.egress import llm_async_client
 from agents.core.memory import session_index
+from agents.core.observability.north_star import compute_north_star
 from agents.core.orchestrator import bind_turn_principal, reset_turn_principal
 from agents.core.security import bind_guardrails
 from agents.core.security.guardrails import GuardrailsEngine
@@ -287,7 +288,10 @@ def test_an_approval_holds_for_the_picture_and_the_model_it_named(far, monkeypat
 
 
 def test_a_file_swapped_while_its_approved_card_starts_is_not_sent(far, monkeypatch):
-    card, reads, read = far.propose(), [], image_source.file_named
+    def accepted():
+        return compute_north_star(far.queue, activation_state={})["north_star"]["total_accepted"]
+
+    card, reads, read, before = far.propose(), [], image_source.file_named, accepted()
 
     def swapped(path, limits, resolve=None):
         name, data = read(path, limits, resolve)
@@ -297,6 +301,8 @@ def test_a_file_swapped_while_its_approved_card_starts_is_not_sent(far, monkeypa
     monkeypatch.setattr(image_source, "file_named", swapped)
     done = far.decide(card)
     assert len(reads) == 3 and far.sent == [] and done.result["result"]["reason"] == "picture_changed", done.result
+    # The tool ran and refused inside its answer: the owner's yes gave no work, so the north star does not count it.
+    assert done.status == "done" and accepted() == before, done.result
 
 
 @pytest.mark.parametrize("name,value,actor", [

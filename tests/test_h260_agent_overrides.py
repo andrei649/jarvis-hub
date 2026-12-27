@@ -591,7 +591,12 @@ async def test_a_shortened_history_and_an_autonomous_task_do_not_keep_the_refusa
         return tasks.get(made.id)
 
     assert "answer from lm-studio" in (await http.post("/api/context/compress", json=long)).json()["summary"]
-    assert (await task_done()).status == "done"
+    assert AutonomyWorker.task_succeeded(await task_done())
+    # A model that fails leaves its error text, which is not work either.
+    hub.lm.script = [None] * 20
+    down = await task_done()
+    assert down.result["reason"] == "no_answer" and not AutonomyWorker.task_succeeded(down), down.result
+    hub.lm.script = []
     hub.lm.requests.clear()
     await put(http, "jarvis", {"model": f"ollama:{SHARED}"})
     approved["jarvis"] = ["another-model"]

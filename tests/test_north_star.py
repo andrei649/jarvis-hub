@@ -362,6 +362,10 @@ async def test_a_night_with_notices_alone_is_a_night_without_work(hub):
     ({"status": "failed", "reason": "client_error"}, 0),
     ({"ok": False, "status": "ok"}, 0),
     ({"status": "noop", "note": "websearch unavailable"}, 0),
+    # What an approved tool call stores: the call returned, and the tool's own answer is inside.
+    ({"status": "ok", "tool": "skill_run", "result": {"ok": True, "exit_code": 0}}, 1),
+    ({"status": "ok", "tool": "channel_send", "result": {"sent": True, "channel": "#dev"}}, 1),
+    ({"status": "ok", "tool": "skill_run", "result": {"ok": False, "exit_code": 1}}, 0),
     ({"status": "ok", "social": {"status": "deferred", "_degraded": {"reason": "credential_not_configured"}}}, 0),
 ])
 async def test_an_approved_task_counts_when_it_did_its_work(hub, answer, counted):

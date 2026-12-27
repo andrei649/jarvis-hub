@@ -2664,13 +2664,15 @@ class AutonomyCoordinator:
                 "output": {"query": query, "results": rows, "count": len(rows)},
             }
 
-        from .turn_runtime import nothing_sent
+        from .turn_runtime import not_answered, nothing_sent
 
         async def _llm(task):
             prompt = (task.payload or {}).get("prompt") or task.title
             out = await self._orch.process(prompt, channel="autonomy")
             if nothing_sent(out):   # H260: the hub refused the turn; the worker ends the task as failed
                 raise RuntimeError(out)
+            if not_answered(out):   # no model answered: its error text is not the work
+                return {"status": "failed", "kind": task.kind, "reason": "no_answer", "output": out}
             return _mark_task_output({"status": "ok", "kind": task.kind, "output": out}, out)
 
         # K3 + H288: a finite per-task wall-time budget out of the box (JARVIS_TASK_MAX_SECONDS
