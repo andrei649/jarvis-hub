@@ -87,8 +87,8 @@ class Owner:
         code = nerva.main(list(argv), context=nerva.Context(environ=dict(os.environ), out=out, err=err))
         return code, out.getvalue()
 
-    def asks(self, *argv: str) -> tuple[int, dict]:
-        code, said = self.types("hub", *argv, "--json")
+    def asks(self, *argv: str, profile: str = "default") -> tuple[int, dict]:
+        code, said = self.types("-p", profile, "hub", *argv, "--json")
         return code, json.loads(said)
 
     def log(self) -> str:
@@ -183,6 +183,31 @@ def test_a_port_another_program_holds_has_a_name_and_nothing_is_stopped(owner):
         assert owner.asks("stop")[1]["result"] == "not_running"
         with socket.create_connection(("127.0.0.1", owner.port), timeout=5):
             pass                                             # the other program is still there
+
+
+def test_a_profile_that_does_not_exist_is_not_made_by_a_start(owner):
+    owner.monkeypatch.setattr(hub_cmd, "_spawn", lambda *_a: pytest.fail("a hub was started for it"))
+    code, found = owner.asks("start", profile="wrok")
+    assert (code, found["result"]) == (1, "no_such_profile") and "`nerva profile create wrok`" in found["reason"]
+    assert not Path(found["data_root"]).exists()
+
+
+def test_what_a_named_profile_is_told_to_type_is_about_that_profile(owner):
+    """Typed as it is printed, `nerva hub stop` would end the hub of the default profile."""
+    assert owner.types("profile", "create", "work")[0] == 0
+    hub = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])  # nosec B603
+    try:
+        same = {"pid": hub.pid, "proc_start": ledger._process_start(hub.pid), "served_at": None}
+        owner.root = Path(owner.asks("status", profile="work")[1]["data_root"])
+        _record(owner, **same)
+        assert "`nerva -p work hub stop`" in owner.types("-p", "work", "status")[1]
+        _record(owner, **same, manager="systemd")
+        for argv, told in (("status",), "status"), (("stop", "--force"), "stop"), (("restart",), "restart"):
+            assert f"`nerva -p work service {told}`" in owner.types("-p", "work", "hub", *argv)[1]
+        assert hub.poll() is None
+    finally:
+        hub.kill()
+        hub.wait(10)
 
 
 def test_an_open_address_without_a_token_is_refused_as_ever(owner):

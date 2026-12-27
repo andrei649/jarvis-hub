@@ -221,6 +221,8 @@ async def test_loaded_previous_output_is_sanitized_not_blocked(home):
     "nerva hub stop --force",
     "python -m agents.cli.nerva hub restart",
     "nerva service restart",
+    "nerva -p work hub stop",
+    "python3 -m agents.cli --profile work service stop",
     "python -m agents.cli.nerva uninstall",
     "./uninstall.sh",
     "cmd /c UNINSTALL.bat",
@@ -250,6 +252,7 @@ def test_lifecycle_commands_are_found(text):
     "launchctl list",
     "nerva update status",
     "nerva hub status",
+    "nerva -p work hub status",
     "./start.sh",
 ])
 def test_prose_and_unrelated_commands_are_not_lifecycle(text):

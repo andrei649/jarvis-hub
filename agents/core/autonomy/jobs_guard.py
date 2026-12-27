@@ -555,7 +555,10 @@ def _command_finding(tokens: list[str]) -> str | None:
         if verb is not None and (_hub_args(args) or not _explicit_project(lowered) or _unresolved(args)):
             return f"docker-compose {verb} of the Nerva stack"
     if head == "nerva" or (head.startswith("python") and args[:2] in (["-m", "agents.cli.nerva"], ["-m", "agents.cli"])):
-        rest = verbs[1:] if head.startswith("python") else verbs
+        # `-p work` comes before the verb, and its name is no verb.
+        words = [arg for before, arg in zip(["", *lowered], lowered, strict=False)
+                 if not arg.startswith("-") and before not in ("-p", "--profile")]
+        rest = words[1:] if head.startswith("python") else words
         if ("uninstall" in rest[:2] or rest[:2] in (["update", "apply"], ["update", "rollback"])
                 or (rest[:1] == ["service"] and rest[1:2] in (["install"], ["uninstall"], ["stop"], ["restart"]))
                 or rest[:2] in (["hub", "stop"], ["hub", "restart"])):

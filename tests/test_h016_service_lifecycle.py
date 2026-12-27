@@ -387,6 +387,13 @@ def test_a_service_whose_program_cannot_be_started_is_a_loop_too(desk, word, sta
     assert (code, found["loop"]["state"], found["loop"]["count"]) == (1, state, 41)
     said = desk.service("status")[1]
     assert "exit status 203 (the program could not be started)" in said and "started again 41 times" in said
+    assert ("it does not stop by itself" in said) is (state == "crashing") and "After five" not in said
+
+    desk.monkeypatch.setattr(service_control, "UNBEGUN_SECONDS", 0.1)
+    began = time.monotonic()
+    code, said = desk.service("start")                                           # and a start does not wait for it to the end
+    assert code == 1 and "none has begun" in said and "exit status 203" in said, said
+    assert time.monotonic() - began < 20
 
 
 @each_system

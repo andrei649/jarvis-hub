@@ -63,7 +63,7 @@ class Service:
 
     def says(self, action: str) -> str:
         """The command a person types for it."""
-        return f"`nerva {f'-p {self.names.profile} ' if self.names.profile else ''}{action}`"
+        return si.typed(self.names.profile, action)
 
     @property
     def manager(self) -> str:
@@ -198,6 +198,13 @@ def _outside(service: Service, hub: hubs.Hub) -> bool:
     return hub.running and hub.run is not None and not hub.manager
 
 
+def _nothing_begins(service: Service) -> bool:
+    """Whether no hub is to come: the manager is done, or systemd starts a program that cannot begin over and over."""
+    seen = service.seen()
+    return seen.active is False or (service.kind == "systemd" and bool(seen.last_exit)
+                                    and (seen.restarts or 0) >= UNRECORDED_RESTARTS)
+
+
 def _how_it_goes(service: Service, over: set[str], seconds: float, say) -> int:
     """Watch the start until the hub is ready, or a run of it has ended. *over* holds the runs that had ended before."""
     began = time.monotonic()
@@ -216,7 +223,7 @@ def _how_it_goes(service: Service, over: set[str], seconds: float, say) -> int:
             return si.EXIT_FAILED
         waited = time.monotonic() - began
         # No run at all, and its manager is not trying: nothing is to come.
-        given_up = waited >= UNBEGUN_SECONDS and not hub.running and service.seen().active is False
+        given_up = waited >= UNBEGUN_SECONDS and not hub.running and _nothing_begins(service)
         if given_up or waited >= seconds:
             seen = service.seen()
             say(f"{service.name} was started and the hub is not ready after {waited:.0f} s: "
@@ -283,6 +290,8 @@ _LOOPS = {
     "waiting": ("WAITS: something else holds what it needs, and it is tried again every few seconds ({count} so far)",
                 "free it, or give the hub another port. It then comes up by itself"),
 }
+#: The hub counts its crashes itself, so one that never begins is not stopped after five.
+_UNRECORDED = "fix the cause, or {stop} until you can: it does not stop by itself"
 #: Restarts a manager counts with no run on record: the hub never got as far as keeping one.
 UNRECORDED_RESTARTS = 2
 
@@ -290,7 +299,7 @@ UNRECORDED_RESTARTS = 2
 def report(service: Service) -> dict:
     """The service, its hub and why it keeps ending, for a program."""
     seen, hub, runs = service.seen(), hubs.look(service.data), hubs.runs(service.data)
-    loop = {**ledger.loop(runs), "advice": ""}
+    loop, advice = {**ledger.loop(runs), "advice": ""}, ""
     idle = seen.active is False and (service.kind != "launchd" or seen.word == "not loaded")   # launchd waits between two tries
     if idle and loop["state"] in ("crashing", "waiting"):        # it was stopped: nothing is tried again
         loop.update(state="none", count=0, endings=[])
@@ -300,8 +309,9 @@ def report(service: Service) -> dict:
         gave_up = service.kind == "systemd" and not seen.active      # its own limit, five starts in ten seconds
         loop.update(state="stopped" if gave_up else "crashing", count=seen.restarts,
                     endings=[f"it ends before it can say why, with {seen.last_exit}"])
+        advice = "" if gave_up else _UNRECORDED
     if loop["state"] != "none":
-        loop["advice"] = _LOOPS[loop["state"]][1].format(start=service.says("service start"), stop=service.says("service stop"))
+        loop["advice"] = (advice or _LOOPS[loop["state"]][1]).format(start=service.says("service start"), stop=service.says("service stop"))
     return {"service": service.name, "manager": service.manager, "profile": service.names.profile or "default",
             "installed": seen.installed, "active": seen.active, "manager_says": seen.word, "restarts": seen.restarts,
             "last_exit": seen.last_exit, "file": str(service.path) if service.path else None, "log": service.log,

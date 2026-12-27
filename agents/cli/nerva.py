@@ -2540,8 +2540,13 @@ def cmd_status(ns: argparse.Namespace, ctx: Context) -> int:
         status = client.get("/status")
     except ProfileHubNotFound:
         scheduler = None if ns.json else _scheduler_line(ctx)
+        local = None if ns.json else _local_hub_line(ctx)      # it starts, hangs or stops: no address to ask yet
+        if scheduler or local:
+            ctx.say("nerva — " + ("the hub of the selected profile was not reached" if local
+                                   else "no hub of the selected profile was found"))
+        if local:
+            ctx.say(f"  hub:         {local}")
         if scheduler:
-            ctx.say("nerva — no hub of the selected profile was found")
             ctx.say(f"  scheduler:   {scheduler}")
         raise
     except HubUnavailable:

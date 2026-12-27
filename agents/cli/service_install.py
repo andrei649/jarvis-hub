@@ -100,6 +100,11 @@ def names_for(profile: str = "", unit: str = "") -> Names:
     return Names(profile, f"{_stem(UNIT_NAME)}-{profile}.service", f"{LAUNCHD_LABEL}.{profile}", f"{WINDOWS_TASK}-{profile}")
 
 
+def typed(profile: str, command: str) -> str:
+    """*command* as a person types it for *profile*: without its name it would be about the default hub."""
+    return f"`nerva {f'-p {profile} ' if profile else ''}{command}`"
+
+
 def _systemd_quote(value: str, *, dollar: bool = True) -> str:
     """One ExecStart word: quoted, with systemd's specifier (``%``) and variable (``$``)
     characters escaped. A control character is refused. ``Environment=`` values pass
@@ -435,7 +440,7 @@ def install(*, kind: str, python: str, root: Path, environ, dry_run: bool, force
     for argv in commands:
         code, detail = run(argv)
         if code != 0:
-            say(f"failed: {' '.join(argv)} — {short(detail) or f'exit {code}'}. `nerva service status` says how the hub fares")
+            say(f"failed: {' '.join(argv)} — {short(detail) or f'exit {code}'}. {typed(profile, 'service status')} says how the hub fares")
             return EXIT_FAILED
         say("ran: " + " ".join(argv))
     if not commands:
@@ -473,7 +478,7 @@ def _install_task(names: Names, *, python: str, root: Path, data_dir: Path, port
     say(f"made the task {names.task}" + (" (replaced)" if made is not None else "") + ": it starts the hub when you sign in")
     if now:
         return service_control.start(service_control.Service("windows", names, root, data_dir, run), say)
-    say("start it with: nerva service start")
+    say(f"start it with: {typed(names.profile, 'service start')}")
     return EXIT_OK
 
 

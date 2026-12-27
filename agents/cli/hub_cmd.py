@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 
 from agents.cli.profiles import valid_port
+from agents.cli.service_install import typed
 from agents.core import hub_process as hubs
 from agents.core import lifecycle_ledger
 
@@ -60,6 +61,12 @@ def _repo() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def _typed(ctx, command: str) -> str:
+    from agents.core.paths import profile_name
+
+    return typed(profile_name(ctx.environ) or "", command)
+
+
 def _plain(text: object, limit: int = 400) -> str:
     return "".join(ch if ch.isprintable() else " " for ch in str(text))[:limit]
 
@@ -84,7 +91,7 @@ def running_line(ctx) -> str | None:
     if not hub.running:
         return None
     return (_WORDS[hub.state] + (f" at {hub.url}" if hub.url else "") + (f" (pid {hub.pid})" if hub.pid else "")
-            + (f": {_plain(hub.detail)}" if hub.detail else "") + ". `nerva hub stop` ends it")
+            + (f": {_plain(hub.detail)}" if hub.detail else "") + f". {_typed(ctx, 'hub stop')} ends it")
 
 
 def _status(ns: argparse.Namespace, ctx) -> int:
@@ -100,7 +107,7 @@ def _status(ns: argparse.Namespace, ctx) -> int:
     if hub.running and hub.since:
         ctx.say(f"  since:     {lifecycle_ledger.shown_time(hub.since)}")
     if hub.manager:
-        ctx.say(f"  run by:    {hub.manager} (`nerva service status`)")
+        ctx.say(f"  run by:    {hub.manager} ({_typed(ctx, 'service status')})")
     ctx.say(f"  data:      {root}")
     return code
 
@@ -163,6 +170,8 @@ def _why(root: Path, began: float, code: int) -> str:
 
 
 def start(ns: argparse.Namespace, ctx) -> int:
+    from agents.core.paths import profile_name
+
     root = _root(ctx)
     hub = hubs.look(root)
 
@@ -176,11 +185,15 @@ def start(ns: argparse.Namespace, ctx) -> int:
                       ok=settled, hub=hub.public())
     if not (_repo() / "serve.py").is_file():
         return answer("failed", f"{_repo()} has no serve.py; run nerva from the checkout you want to serve")
+    if profile_name(ctx.environ) and not root.is_dir():      # its log's folder would make it exist
+        name = root.name
+        return answer("no_such_profile", f"the profile {name} does not exist; `nerva profile create {name}` makes it")
+    env = _environment(ctx, root, ns.port)
     path, log = _open_log(root)
     with log:
         offset, began = path.stat().st_size, time.time()
         child = _spawn([sys.executable, str(_repo() / "serve.py"), *(["--safe-mode"] if ns.safe_mode else [])],
-                       _environment(ctx, root, ns.port), log)
+                       env, log)
     until = time.monotonic() + ns.timeout
     while time.monotonic() < until:
         code = child.poll()
@@ -194,17 +207,17 @@ def start(ns: argparse.Namespace, ctx) -> int:
                           status=code, log=str(path), output=said)
         hub = hubs.look(root)
         if hub.state == hubs.READY and (hub.since or 0) >= began - 1:
-            return answer("ready", f"the hub is ready at {hub.url} (pid {hub.pid}). `nerva hub stop` ends it; its output is in {path}",
+            return answer("ready", f"the hub is ready at {hub.url} (pid {hub.pid}). {_typed(ctx, 'hub stop')} ends it; its output is in {path}",
                           ok=True, hub=hub.public(), log=str(path))
         time.sleep(0.2)
     return answer("starting", f"the hub is not ready after {ns.timeout:g} s ({_WORDS[hub.state]}: {_plain(hub.detail)}) and goes on. "
-                  f"`nerva hub status` says when it is ready; its output is in {path}", hub=hub.public(), log=str(path))
+                  f"{_typed(ctx, 'hub status')} says when it is ready; its output is in {path}", hub=hub.public(), log=str(path))
 
 
 # ── stop ──────────────────────────────────────────────────────────────────────
 
 
-def _stop(root: Path, *, timeout: float, force: bool) -> tuple[str, str]:
+def _stop(root: Path, ctx, *, timeout: float, force: bool) -> tuple[str, str]:
     """End the hub of *root*: ``(result, words)``, where only ``stopped`` and ``not_running``
     say that none is left."""
     hub = hubs.look(root)
@@ -217,7 +230,7 @@ def _stop(root: Path, *, timeout: float, force: bool) -> tuple[str, str]:
                            "Stop the container instead (docker compose stop)")
     if force and hub.manager:
         return "managed", (f"this hub is run by {hub.manager}, which starts it again when it is killed. "
-                           "Use `nerva service stop`")
+                           f"Use {_typed(ctx, 'service stop')}")
     mine = hub.run["id"]
     if hub.state != hubs.STOPPING:
         hubs.ask_to_stop(root, hub)
@@ -243,8 +256,8 @@ def _stop(root: Path, *, timeout: float, force: bool) -> tuple[str, str]:
             hubs.signal_run(hub)
         time.sleep(0.2)
     if not force:
-        manager = " `nerva service stop` ends it through its service manager." if hub.manager else (
-            " `nerva hub stop --force` ends it without waiting; what it is doing right now is cut off.")
+        manager = f" {_typed(ctx, 'service stop')} ends it through its service manager." if hub.manager else (
+            f" {_typed(ctx, 'hub stop --force')} ends it without waiting; what it is doing right now is cut off.")
         return "still_running", f"the hub (pid {hub.pid}) is still {_WORDS[hub.state]} after {timeout:g} s.{manager}"
     if not hubs.signal_run(hub, kill=True):
         return "still_running", (f"pid {hub.pid} was not killed: it is not certain that it is still the hub, or it belongs to "
@@ -269,9 +282,9 @@ def _ending(root: Path, run_id: str) -> str:
     return _plain((_run(root, run_id).get("ended") or {}).get("detail") or "it left no reason", 200)
 
 
-def _stopped(root: Path, ns: argparse.Namespace, timeout: float) -> tuple[str, str]:
+def _stopped(root: Path, ns: argparse.Namespace, ctx, timeout: float) -> tuple[str, str]:
     try:
-        return _stop(root, timeout=timeout, force=ns.force)
+        return _stop(root, ctx, timeout=timeout, force=ns.force)
     except PermissionError:
         return "not_allowed", ("this hub belongs to another user of this computer; stop it as that user, or "
                                "through its service manager (sudo systemctl stop jarvis-hub)")
@@ -280,9 +293,9 @@ def _stopped(root: Path, ns: argparse.Namespace, timeout: float) -> tuple[str, s
 def stop(ns: argparse.Namespace, ctx) -> int:
     root = _root(ctx)
     before = hubs.look(root)
-    result, words = _stopped(root, ns, ns.timeout)
+    result, words = _stopped(root, ns, ctx, ns.timeout)
     if result == "stopped" and before.manager:
-        words += f". {before.manager} runs it again when the service is started (`nerva service start`)"
+        words += f". {before.manager} runs it again when the service is started ({_typed(ctx, 'service start')})"
     return _tell(ns, ctx, result, words, ok=result in GONE, pid=before.pid, data_root=str(root))
 
 
@@ -291,9 +304,9 @@ def _restart(ns: argparse.Namespace, ctx) -> int:
     root = _root(ctx)
     hub = hubs.look(root)
     if hub.manager:
-        return _tell(ns, ctx, "managed", f"this hub is run by {hub.manager}: `nerva service restart` restarts it there")
+        return _tell(ns, ctx, "managed", f"this hub is run by {hub.manager}: {_typed(ctx, 'service restart')} restarts it there")
     if hub.running:
-        result, words = _stopped(root, ns, STOP_SECONDS)
+        result, words = _stopped(root, ns, ctx, STOP_SECONDS)
         if result not in GONE:
             return _tell(ns, ctx, result, f"{words} No other hub was started.")
         if not ns.json:

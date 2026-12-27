@@ -67,7 +67,7 @@ tried again.
 anything else. A **restart loop** is named there, with the ending of each start and what to do: `stopped`
 after five crashes (below), `crashing` while it is still tried again, or waiting for a port or a data folder
 that something else holds. A service whose program cannot even be started leaves no record; then the count and
-the exit status come from systemd. `nerva service start` watches the start and says how it went.
+the exit status come from systemd, which tries it until you stop it. `nerva service start` watches the start and says how it went.
 
 ## Operate
 
