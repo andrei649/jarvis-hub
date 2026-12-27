@@ -19,7 +19,7 @@ const PARTS: Record<string, string> = {
 };
 
 const RECORDS: Record<string, string> = {
-  cost_ledger: 'Cost ledger', tool_outcomes: 'How tool calls ended', run_history: 'Agents’ runs', network_ledger: 'Network connections',
+  cost_ledger: 'Cost ledger', tool_outcomes: 'How tool calls ended', size_comparison: 'Token estimates against providers’ counts', run_history: 'Agents’ runs', network_ledger: 'Network connections',
   tool_trail: 'Tool events', traces: 'Traces of turns', computer_watch: 'Watch on memory and disks', hub_parts: 'The hub’s parts',
 };
 

@@ -295,7 +295,7 @@ def test_the_state_of_every_record_is_told_and_what_is_wrong_with_it(hub):
     ended("file_read")
     found = hub.monitoring()
     rows = {row["name"]: row for row in found["records"]}
-    assert set(rows) == {"cost_ledger", "tool_outcomes", "run_history", "network_ledger", "tool_trail", "traces",
+    assert set(rows) == {"cost_ledger", "tool_outcomes", "size_comparison", "run_history", "network_ledger", "tool_trail", "traces",
                          "computer_watch", "hub_parts"}
     kept = {name: row["status"] for name, row in rows.items() if name != "hub_parts"}
     assert set(kept.values()) == {"ok"}, rows

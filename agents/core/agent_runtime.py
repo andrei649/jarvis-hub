@@ -1204,6 +1204,7 @@ class AgentToolRuntime:
         unread: list[dict] = []           # steering already in the transcript that no answer took up yet
         from . import prompt_prefix
         from .llm.request_context import current_session
+        from .token_calibration import CALIBRATION
         first_request = None              # H646: how much of it began like the last turn's
         while budget.consume():
             from .steering import prepare_steering_rows
@@ -1414,9 +1415,12 @@ class AgentToolRuntime:
                         )
 
                     from .turn_compaction import active_compaction
+                    size = None         # H048: what this request is estimated at, when a count can be of the same
                     if (compaction := active_compaction()) is not None:
-                        compaction.note_sent(model, _transcript_tokens(messages, images=images_supported)
-                                             + _specs_tokens(tools), window if switched else effective_window)
+                        size = _transcript_tokens(messages, images=images_supported) + _specs_tokens(tools)
+                        compaction.note_sent(model, size, window if switched else effective_window)
+                    if nudged or guardian_stopped or not _portable_tool_history(messages):
+                        size = None
 
                     if first_request is None and not switched:
                         first_request = await prompt_prefix.observe(
@@ -1455,6 +1459,9 @@ class AgentToolRuntime:
                             "reason": "provider_rejected",
                         })
                         turn = await round_again()
+                if size is not None:
+                    CALIBRATION.note(session=current_session(), agent=agent_id, backend=backend, model=model,
+                                     estimated=size, usage=turn.usage)
                 if fresh_rows:
                     for row in fresh_rows:
                         trajectory.note_message(row)

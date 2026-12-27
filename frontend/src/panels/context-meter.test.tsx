@@ -51,6 +51,15 @@ describe('ContextMeterPanel', () => {
     expect(screen.getByText(/measured the last request at 8,800/)).toBeTruthy();
   });
 
+  it("says how far off the estimate was, in the hub's words (H048)", async () => {
+    const lines = ['Last request compared: Nerva estimated 9,100 tokens and lm-studio counted 10,240 for the same request (+12.5%).',
+      "Over the last 14 requests to lm-studio qwen2.5, its provider's count was +8% to +15% against Nerva's estimate (median +12%). Scaled by that, the context above is 9,720 to 10,350 tokens."];
+    mockRoutes({ '/sessions': { sessions: [{ session_id: 's-1' }] }, '/sessions/s-1/context': { ...METER, comparison: { last: null, model: null, likely: null, error: null, lines } } });
+    render(<ContextMeterPanel />);
+    const said = await screen.findByTestId('comparison');
+    expect(Array.from(said.children).map((line) => line.textContent)).toEqual(lines);
+  });
+
   it('marks a size the provider did not report as estimated, and only that', async () => {
     const show = async (capacity) => {
       mockRoutes({ '/sessions': { sessions: [{ session_id: 's-1' }] }, '/sessions/s-1/context': { ...METER, capacity } });

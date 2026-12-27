@@ -54,6 +54,15 @@ def _tool_outcomes(orch) -> dict[str, Any]:
                 detail="" if found["since"] else "No tool call ended yet")
 
 
+def _size_comparison(orch) -> dict[str, Any]:
+    from agents.core.token_calibration import CALIBRATION
+
+    found, _unsaved, error = CALIBRATION.state()
+    pairs = [pair[2] for row in found["models"].values() for pair in row["pairs"]]
+    return _row("size_comparison", kept="disk", since=_iso(min(pairs, default=None)), last=_iso(max(pairs, default=None)),
+                problem=error, detail=f"The newest requests of {len(found['models'])} models" if pairs else "No request was compared yet")
+
+
 def _run_history(orch) -> dict[str, Any]:
     history = orch.run_history
     if history is None:
@@ -120,7 +129,7 @@ def _parts(orch) -> dict[str, Any]:
                 problem=f"Not started: {', '.join(failed)}. The hub's log says why" if failed else None)
 
 
-_SOURCES = {"cost_ledger": _cost_ledger, "tool_outcomes": _tool_outcomes, "run_history": _run_history,
+_SOURCES = {"cost_ledger": _cost_ledger, "tool_outcomes": _tool_outcomes, "size_comparison": _size_comparison, "run_history": _run_history,
             "network_ledger": _egress_ledger, "tool_trail": _tool_trail, "traces": _traces,
             "computer_watch": _computer_watch, "hub_parts": _parts}
 

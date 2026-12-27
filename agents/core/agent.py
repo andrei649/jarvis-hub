@@ -1414,9 +1414,11 @@ class Agent:
             outcome,
             tell_cut_off,
         )
+        from .llm.moa import MoACommitteeBackend
         from .llm.turn_retry import ask, empty_replies
         from .llm.usage_context import text_usage_scope
         from .steering import prepare_steering_rows
+        from .token_calibration import CALIBRATION
         from .turn_outcome import record_agent_observation, record_model_completion
 
         agent_id = getattr(self, "id", "")
@@ -1492,6 +1494,11 @@ class Agent:
             def counted(usage):
                 answer.usage = usage
                 prompt_prefix.note_usage(seen, usage)
+                # H048: the estimate of the very text that was sent, by the model that was asked first
+                if (seen is not None and uncached_prompt is None and not nudged and not getattr(order, "index", 0)
+                        and type(prompt_prefix.native(backend)) is not MoACommitteeBackend):
+                    CALIBRATION.note(session=current_session(), agent=agent_id, backend=backend, model=model,
+                                     estimated=seen.tokens, usage=usage)
                 if meter is not None:
                     meter(usage)
 

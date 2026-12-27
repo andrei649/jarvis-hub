@@ -17,7 +17,8 @@ _PARTS = {"usage": "the cost ledger", "cloud_requests": "the ledger of cloud req
           "skills": "the skill counters", "learned": "what was learned"}
 
 
-_RECORDS = {"cost_ledger": "cost ledger", "tool_outcomes": "how tool calls ended", "run_history": "agents' runs",
+_RECORDS = {"cost_ledger": "cost ledger", "tool_outcomes": "how tool calls ended",
+            "size_comparison": "token estimates against providers' counts", "run_history": "agents' runs",
             "network_ledger": "network connections", "tool_trail": "tool events", "traces": "traces of turns",
             "computer_watch": "watch on memory and disks", "hub_parts": "the hub's parts"}
 #: The most days and tools printed; --json has all of them.

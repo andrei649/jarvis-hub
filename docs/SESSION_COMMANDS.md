@@ -268,6 +268,13 @@ against the model's window, and where compaction starts. The same numbers are in
 (Work → **Context meter**) and at `GET /sessions/{session_id}/context`. All figures are
 estimates; when the model provider measured the last request, that number is shown too.
 
+It also says how far off the estimates are. Each request is estimated before it leaves and compared with the
+count the provider sends back for the same request: you see both numbers for the last one, the range over the
+last requests to this model (up to 50, also from before a restart), and what the context above comes to when it
+is scaled by that range. Requests with images are not compared, nor are those whose provider sends no count, and
+a count of less than half the estimate is left out and mentioned, because it is what a request that was cut short
+or counted in part looks like. `nerva prompt-size` shows the same for the fixed part of every request.
+
 Below the table it answers two questions about a long conversation:
 
 - **Earlier details**: how many of the names, numbers, dates, files and links said here were in the last

@@ -23,7 +23,9 @@ The next request is split by category, in tokens:
 The categories add up to ``used``; ``free`` is what is left of the window. Every figure
 is an estimate from the runtime's own estimator, and the payload says so; the exact size
 of a request is the one the provider reports back (H673), shown as ``measured`` when
-there is one. ``quality`` (H646) is the answer to "it got forgetful": how many of the details said here
+there is one. ``comparison`` (H048) says how far off the estimate is: the last request of this
+conversation, estimated and counted, and the range over the model's last requests
+(``token_calibration``). ``quality`` (H646) is the answer to "it got forgetful": how many of the details said here
 the last request still had, and how much of it began like the request before
 (``context_quality``, ``prompt_prefix``). Read-only: nothing here compacts, writes or calls a model.
 """
@@ -177,7 +179,7 @@ async def breakdown(orch: Any, session_id: str, *, agent: str = "jarvis") -> dic
     categories[CATEGORIES.index("attachments")]["attached_blocks"] = blocks
     # The provider's own count of this conversation's last request (H673), when one
     # reported it and no turn has been dropped from under it since.
-    from . import compaction_lineage
+    from . import compaction_lineage, token_calibration
 
     measured = None
     row = (getattr(orch, "__dict__", {}).get("_context_measured_by_session") or {}).get(str(session_id))
@@ -200,6 +202,7 @@ async def breakdown(orch: Any, session_id: str, *, agent: str = "jarvis") -> dic
         "engine": _engine(orch),
         "grid": grid(tokens, window),
         "measured": measured if isinstance(measured, int) and measured > 0 else None,
+        "comparison": await asyncio.to_thread(token_calibration.comparison, str(session_id), model, used),
         "estimated": True,
         "note": ("Estimates from the runtime's own token estimator; the provider's own count of "
                  "the last request is 'measured' when it reported one."),
@@ -333,6 +336,8 @@ def render(meter: dict, *, expand: bool = False) -> str:
         lines.extend(meter["quality"]["lines"])
     if meter.get("measured"):
         lines.append(f"The provider measured the last request at {meter['measured']:,} tokens.")
+    if meter.get("comparison"):
+        lines.extend(meter["comparison"]["lines"])
     if not expand:
         lines.append("/context all lists every tool and skill row.")
     return "\n".join(lines)

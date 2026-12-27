@@ -11023,7 +11023,8 @@ def cmd_prompt_size(ns: argparse.Namespace, ctx: Context) -> int:
     import json as _json
     from pathlib import Path
 
-    from agents.core.prompt_size import breakdown, render
+    from agents.core.prompt_size import breakdown, render, render_provider_counts
+    from agents.core.token_calibration import CALIBRATION, StoreUnreadable
 
     root = Path(__file__).resolve().parent.parent          # …/agents
     specs: list = []
@@ -11043,15 +11044,22 @@ def cmd_prompt_size(ns: argparse.Namespace, ctx: Context) -> int:
             "this verb deliberately does not boot one. Run it against a live hub's "
             "`nerva tools` output to add them."
         )
+    # H048: how far off these estimates were for the requests a provider counted, as the hub kept it.
+    try:
+        compared, unread = CALIBRATION.models(), None
+    except StoreUnreadable as exc:
+        compared, unread = [], str(exc)
     if getattr(ns, "json", False):
         payload = report.as_dict()
         floor, soul = report.per_call(getattr(ns, "agent", "") or "")
         payload["per_call_tokens"] = floor
         payload["per_call_soul"] = soul.name if soul else None
+        payload["provider_counts"], payload["provider_counts_error"] = compared, unread
         ctx.out.write(_json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
         return EXIT_OK
     ctx.out.write(render(report, window=int(getattr(ns, "window", 0) or 0),
-                         agent=getattr(ns, "agent", "") or "") + "\n")
+                         agent=getattr(ns, "agent", "") or "") + "\n\n"
+                  + render_provider_counts(compared, report.per_call(getattr(ns, "agent", "") or "")[0], unread) + "\n")
     return EXIT_OK
 
 

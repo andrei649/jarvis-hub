@@ -133,6 +133,9 @@ def _session(sid: str) -> _Session:
 
 def forget(sid: str | None = None) -> None:
     """Drop what is kept of one conversation, or of all."""
+    from .token_calibration import CALIBRATION
+
+    CALIBRATION.forget(sid)
     with _lock:
         if sid is None:
             _sessions.clear()

@@ -6,7 +6,8 @@
    tier where images go first, the hard tier where older text is summarised), so the bar and
    the tier names here are the compressor's own, never a second estimate. Every figure is an
    estimate from the runtime's token estimator and the panel says so; when the provider
-   measured the last request (H673) that number is shown beside it. `capacity` says where the
+   measured the last request (H673) that number is shown beside it, and `comparison` (H048) says in
+   the hub's words how far off the estimate was for that request and for the model's last ones. `capacity` says where the
    window itself comes from; a size the provider did not report carries the word "estimated".
 
    The categories (system, tools, skills, memory, history, attachments) add up to `used`;
@@ -124,6 +125,11 @@ export function ContextMeterPanel() {
           ) : null}
           {meter.measured ? (
             <div style={{ fontSize: 'var(--n-fs-label)', color: 'var(--ink-2)' }}>The provider measured the last request at {Number(meter.measured).toLocaleString()} tokens.</div>
+          ) : null}
+          {arr(meter.comparison, 'lines').length ? (
+            <div style={{ fontSize: 'var(--n-fs-label)', marginTop: 4 }} data-testid="comparison">
+              {arr(meter.comparison, 'lines').map((line: string) => <div key={line}>{line}</div>)}
+            </div>
           ) : null}
           <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>{meter.note}</div>
         </div>
