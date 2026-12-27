@@ -290,7 +290,8 @@ class A2ATasks:
         elif row.get("taken") and state == "working" and not approve:
             self._registry().note(ident, status=INBOUND_REJECTED, work=None, decided_at=self._clock())
         elif state != "waiting":
-            raise A2ATaskError("already_decided")
+            card = self._card(row)
+            raise A2ATaskError("request_expired" if getattr(card, "status", "") == "expired" else "already_decided")
         elif self._card(row) is not None:
             from .autonomy.queue import TaskQueueError, decision_refusal
 

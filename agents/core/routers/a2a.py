@@ -469,7 +469,10 @@ async def a2a_decide(task_id: str, body: A2ADecisionBody):
     try:
         decided = (await tasks.decide(task_id, body.approve) if tasks is not None
                    else _get_a2a_registry().decide(task_id, body.approve))
-    except (A2ATaskError, ValueError):
+    except (A2ATaskError, ValueError) as exc:
+        for reason in ("request_expired", "kernel_refused"):
+            if str(exc) == reason:
+                return nocache_json({"error": reason, "reason": reason}, status_code=409)
         return nocache_json({"error": "task not found or already decided"}, status_code=404)
     await _audit("a2a_inbound_decided", f"peer={decided.get('peer_id')} task={task_id} approved={body.approve}")
     return nocache_json(decided)

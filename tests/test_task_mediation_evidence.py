@@ -2167,6 +2167,10 @@ def test_a_card_accepted_after_20_hours_and_held_until_hour_26_ends_as_expired(d
         day.tick()
     ended = day.queue.get(task)
     assert ended.status == "expired" and ended.expired_at and ended.decision == "accept"
+    from agents.core.autonomy import approval_contract as contract
+
+    told = contract.describe_answer(contract.view(day.orch, str(task)))
+    assert "approved" in told and "did not run" in told and "without an answer" not in told
     day.clean()
     assert [detail["resolution"] for event, detail in day.audit if event == "autonomy.approval.expired"] == [
         "expired_after_approval"]

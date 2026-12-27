@@ -198,7 +198,7 @@ def _task_tool(task: Any) -> tuple[str, dict, dict]:
 
 def _task_view(task: Any, queue: Any = None) -> dict:
     from .file_undo import kept_copy
-    from .queue import approval_is_pending
+    from .queue import approval_is_pending, approved_before_expiry
     from .terminal_risk import task_risk
 
     tool, args, request = _task_tool(task)
@@ -209,6 +209,7 @@ def _task_view(task: Any, queue: Any = None) -> dict:
             "request": request, "tier": tier, "reversible": tier <= 1, "state": str(task.status),
             # A postponed request still waits: the queue takes a later yes or no.
             "waiting": task.status == DEFERRED or approval_is_pending(task),
+            "approved_too_long_ago": approved_before_expiry(task),
             "guardian_denied": queue is not None and queue.guardian_denied(task),
             "command_risk": task_risk(task),
             "created_at": task.created_at, "expires_at": _iso(task.approval_deadline_at),
@@ -482,6 +483,9 @@ def describe_answer(card: dict) -> str:
         return say(f"is {card['state']} and does not wait for an answer", "nu mai așteaptă un răspuns")
     answer = response["answer"]
     if answer == EXPIRED:
+        if card.get("approved_too_long_ago"):
+            return say("was approved, waited too long to start, expired and did not run",
+                       "a fost aprobată, a așteptat prea mult să pornească, a expirat și nu a rulat")
         return say("expired without an answer and did not run", "a expirat fără răspuns și nu a rulat")
     if answer == WITHDRAWN:
         return say("was withdrawn before it was used and did not run", "a fost retrasă înainte de folosire și nu a rulat")

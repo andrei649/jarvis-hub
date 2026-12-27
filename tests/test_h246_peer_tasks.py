@@ -255,6 +255,25 @@ async def test_no_a_card_that_ran_out_a_failure_and_a_stop_are_told_in_words(two
     assert (await owner(two, "POST", f"/api/a2a/inbox/{row['id']}/decide", {"approve": True}))[0] == 404
 
 
+async def test_the_page_hears_why_a_yes_was_not_taken(two, monkeypatch):
+    from agents.core.kernel import Decision, Verdict
+
+    await ask(two)
+    (row,) = two.home.a2a_tasks.inbox()
+    path, yes = f"/api/a2a/inbox/{row['id']}/decide", {"approve": True}
+    with monkeypatch.context() as switched:
+        switched.setenv("JARVIS_ACTION_KERNEL", "1")
+        two.home.autonomy.bind_mediation(lambda _action: Decision(Verdict.DENY, reason="test decision"), None)
+        assert await owner(two, "POST", path, yes) == (409, {"error": "kernel_refused", "reason": "kernel_refused"})
+    assert two.home.a2a_tasks.inbox()[0]["outcome"]["state"] == "waiting"
+    queue = two.home.autonomy_queue
+    queue._conn.execute("UPDATE tasks SET approval_deadline_at='2020-01-01T00:00:00+00:00' WHERE id=?", (row["card"],))
+    queue._conn.commit()
+    for _ in range(2):              # the yes that finds it too late, and one from a page that was not read again
+        assert await owner(two, "POST", path, yes) == (409, {"error": "request_expired", "reason": "request_expired"})
+    assert queue.get(row["card"]).status == "expired" and two.home.turns == []
+
+
 async def test_a_hub_that_ended_while_it_answered_does_not_answer_by_itself_afterwards(two):
     await ask(two)
     two.home.reply = lambda: asyncio.sleep(60)
