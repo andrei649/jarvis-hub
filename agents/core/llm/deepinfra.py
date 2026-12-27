@@ -13,7 +13,14 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..log_safe import log_safe
-from .base import CONTENT_REFUSED_REPLY, LLMBackend, ThinkingStreamFilter, _emit, cloud_cap
+from .base import (
+    CONTENT_REFUSED_REPLY,
+    LLMBackend,
+    ThinkingStreamFilter,
+    _emit,
+    _note_thinking,
+    cloud_cap,
+)
 from .data_handling import DataHandlingRefused
 from .direct_transport import require_direct_async_transport
 from .egress import llm_async_client
@@ -50,7 +57,7 @@ from .request_context import (
 )
 from .tool_dialects import compatible_usage
 from .tool_protocol import ToolSpec, ToolTurn, parse_openai_tool_calls
-from .tool_stream import ChatTurn, LiveText, read_turn
+from .tool_stream import ChatTurn, LiveText, read_turn, reasoning_of
 from .usage_context import report_text_usage
 from .vision_deepinfra import DEEPINFRA_VISION_BASE
 from .vision_openrouter import _validated_base
@@ -239,6 +246,7 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
             if not isinstance(content, str):
                 raise ValueError("invalid DeepInfra answer")
             report_text_usage(compatible_usage(data))
+            _note_thinking(reasoning_of(choice["message"]), content)
             # H393: a reply cut at the output cap that is a repetition loop is dropped.
             return self._or_refused(
                 self._finalize_cloud(content, choice.get("finish_reason"), model), choice.get("finish_reason"),
@@ -262,7 +270,7 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
             "max_tokens": cloud_cap(max_tokens), "temperature": temperature,
             "stream": True,
         }
-        emitted = ""
+        emitted = said = thinking = ""
         filter_ = ThinkingStreamFilter()
         rg = RepetitionStreamGuard()   # H393: never paint a loop live
         finish = None
@@ -339,6 +347,8 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
                                 part = delta.get("content") or ""
                                 if not isinstance(part, str):
                                     raise ValueError("invalid DeepInfra stream content")
+                                said += part
+                                thinking += reasoning_of(delta)
                                 safe = filter_.feed(part)
                                 if safe:
                                     emitted += safe
@@ -358,6 +368,7 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
                     await _emit(on_token, rg.feed(remainder))
             if usage is not None:
                 report_text_usage(usage)
+            _note_thinking(thinking, said)
             answer = self._finalize_cloud(emitted, finish, model)
             if on_token is not None:   # H393: withheld text reaches the bubble iff kept
                 await _emit(on_token, rg.release(self._shown(answer)))
@@ -390,6 +401,7 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
             content = message.get("content", "") or ""
             if not isinstance(content, str):
                 raise ValueError("invalid DeepInfra answer")
+            _note_thinking(reasoning_of(message), content)
             calls = parse_openai_tool_calls(message.get("tool_calls") or [])
             content = self._finalize_cloud(content, choice.get("finish_reason"), model, calls=bool(calls))
             if live is not None:

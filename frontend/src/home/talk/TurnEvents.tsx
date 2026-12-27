@@ -17,10 +17,12 @@ import { DocketEntryView } from '../../docket/DocketEntry';
 import { OutcomeLine } from '../../docket/Outcome';
 import { kindWords } from '../../docket/kinds';
 import { useDocketEntry } from '../../docket/links';
+import { DOCKET_FEED_PATH } from '../../docket/types';
 import { isFloatingDesktop } from '../../desktop';
 import { Mark } from '../../frame/kit';
 import type { MarkKind } from '../../frame/kit/marks';
 import { fmt, langOf, plural } from '../../frame/strings';
+import { refreshPolled } from '../../signals/poll';
 import { ApprovalSlip } from './ApprovalSlip';
 import { talkStrings } from './strings';
 import { SETTLED, STATUS_WORDS, savedTurnEvents, turnEventWords, type ApprovalEvent, type ThoughtEvent, type ToolEvent, type TurnEvent } from './turn-events';
@@ -69,46 +71,55 @@ function ApprovalRow({ row, place, lang, demo }: { row: ApprovalEvent; place: Tu
   const entry = feed.state === 'live' ? feed.value : null;
   const decisions = useDecisions(feed.state === 'live');
   const [open, setOpen] = useState(false);
-  const [armed, setArmed] = useState(false);
-  const [focus, setFocus] = useState<'sign' | 'title' | null>(null);
+  // Another request can take this place (a group's next one). What was opened, typed or armed for
+  // the one before is not for it, as on the docket.
+  const [armed, setArmed] = useState<number | null>(null);
+  const [focus, setFocus] = useState<{ id: number; on: 'sign' | 'title' | null } | null>(null);
   const [now] = useState(() => Date.now());
   const [read, setRead] = useState<{ row?: ApprovalEvent; state: 'reading' | 'failed' | 'read' } | null>(null);
-  const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  // The newest word on it: the hub's record of this turn, read once the docket has let it go.
+  const asks = useRef(0);       // only the newest check may answer, and none once this is gone
+  useEffect(() => () => { asks.current += 1; }, []);
+  // The newest word on it: the docket again, whose last reading can be older than the request, and
+  // the hub's record of this turn, once there is one.
   const shown = read?.row ?? row;
   const status = shown.status ?? '';
   const session = place?.session, exchange = place?.exchange;
   const check = useCallback(async () => {
-    if (!session || !exchange || demo) return;
+    if (demo) return;
+    const mine = asks.current += 1;
+    const say = (next: { row?: ApprovalEvent; state: 'failed' | 'read' }) => { if (asks.current === mine) setRead(next); };
     setRead(previous => ({ row: previous?.row, state: 'reading' }));
     try {
+      await refreshPolled(DOCKET_FEED_PATH, { admin: true });
+      if (!session || !exchange) { say({ state: 'failed' }); return; }
       const got = await apiGet<{ events?: unknown }>(`/sessions/${encodeURIComponent(session)}/turns/${exchange}/events`, { admin: true });
       const found = savedTurnEvents(got?.events).find((one): one is ApprovalEvent => one.kind === 'approval' && one.taskId === row.taskId);
-      if (mounted.current) setRead(found ? { row: found, state: 'read' } : { state: 'failed' });
+      say(found ? { row: found, state: 'read' } : { state: 'failed' });
     } catch {
-      if (mounted.current) setRead(previous => ({ row: previous?.row, state: 'failed' }));
+      say({ state: 'failed' });
     }
   }, [session, exchange, demo, row.taskId]);
   const gone = feed.state === 'empty';
   const waits = !status || status === 'blocked' || status === 'proposed';
-  useEffect(() => { if (gone && waits && !read) void check(); }, [gone, waits, read, check]);
+  // Each time the docket lets it go, not only the first: it may have been held in between.
+  useEffect(() => { if (gone && waits) void check(); }, [gone, check]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (entry) {
     return (
       <div className="n-tevents__card" data-approval-card={row.taskId}>
         <div className="n-docket__table"><ol className="n-docket__list" data-mode="live">
-          <DocketEntryView entry={entry} open={open} lang={known} mode="live" armed={armed} anchored={false} now={now}
+          <DocketEntryView key={entry.taskId} entry={entry} open={open} lang={known} mode="live" armed={armed === entry.taskId} anchored={false} now={now}
             busy={entry.memberIds.some(id => decisions.pending.has(id))} outcome={decisions.records.get(entry.taskId) ?? null}
-            onOpen={(how = {}) => { setOpen(true); setArmed(!!how.arm); setFocus(how.focus ?? null); }} onArm={setArmed}
-            onDecide={decision => decisions.decideEntry(entry, decision)} focus={focus} onFocused={() => setFocus(null)} />
+            onOpen={(how = {}) => { setOpen(true); setArmed(how.arm ? entry.taskId : null); setFocus({ id: entry.taskId, on: how.focus ?? null }); }}
+            onArm={on => setArmed(on ? entry.taskId : null)}
+            onDecide={decision => decisions.decideEntry(entry, decision)} focus={focus?.id === entry.taskId ? focus.on : null} onFocused={() => setFocus(null)} />
         </ol></div>
       </div>
     );
   }
   const word = STATUS_WORDS[status];
-  // "Waits for your decision" is said only while the docket holds it or cannot be read.
-  const state = gone && waits ? (read?.state === 'failed' || !place ? e.checkFailed : e.checking)
+  // "Waits for your decision" is said while the docket holds it or cannot be read, or on the hub's word of now.
+  const state = gone && waits && read?.state !== 'read' ? (read?.state === 'failed' ? e.checkFailed : e.checking)
     : status === 'unknown' ? e.unknown : word ? String(e[word]) : status || e.checkFailed;
   return <>
     <Mark kind={STATUS_MARK[status] ?? 'unknown'} size="sm" lang={lang} />

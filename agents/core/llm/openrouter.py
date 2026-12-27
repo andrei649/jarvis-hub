@@ -76,7 +76,7 @@ from .providers.hook_runtime import ProviderHookRuntimeError
 from .repetition_guard import RepetitionStreamGuard
 from .tool_dialects import compatible_usage
 from .tool_protocol import TokenUsage, ToolSpec, ToolTurn, parse_openai_tool_calls
-from .tool_stream import ChatTurn, LiveText, read_turn, refuses_streaming
+from .tool_stream import ChatTurn, LiveText, read_turn, reasoning_of, refuses_streaming
 from .usage_context import report_text_usage
 
 logger = logging.getLogger("jarvis.llm.openrouter")
@@ -365,6 +365,7 @@ class OpenRouterBackend(LLMBackend):
             cloud_ledger.settle(compatible_usage(data), data)
             choice = first_choice(data)
             content = (choice["message"].get("content", "") or "")
+            _note_thinking(reasoning_of(choice["message"]), content)
             answer = self._or_refused(
                 self._finalize_cloud(content, choice.get("finish_reason"), model), choice.get("finish_reason"),
                 self.profile.id, model, refused=choice["message"].get("refusal"))
@@ -405,7 +406,7 @@ class OpenRouterBackend(LLMBackend):
         prepared = await self._shape_async(payload, block)
         filter_ = ThinkingStreamFilter()
         repeat = RepetitionStreamGuard()
-        emitted = ""
+        emitted = said = thinking = ""
         finish = None
         completed = False
         usage = None
@@ -463,6 +464,8 @@ class OpenRouterBackend(LLMBackend):
                             part = delta.get("content") or ""
                             if not isinstance(part, str):
                                 raise ValueError("invalid compatible stream content")
+                            said += part
+                            thinking += reasoning_of(delta)
                             safe = filter_.feed(part)
                             if safe:
                                 emitted += safe
@@ -482,6 +485,7 @@ class OpenRouterBackend(LLMBackend):
                     await _emit(on_token, repeat.feed(remainder))
             if usage is not None:
                 report_text_usage(usage)
+            _note_thinking(thinking, said)
             answer = self._finalize_cloud(emitted, finish, model)
             if on_token is not None:
                 await _emit(on_token, repeat.release(self._shown(answer)))
@@ -543,7 +547,7 @@ class OpenRouterBackend(LLMBackend):
             cloud_ledger.settle(compatible_usage(data), data)
             choice = first_choice(data)
             message = choice.get("message") or {}
-            _note_thinking(message.get("reasoning") or message.get("reasoning_content"), message.get("content"))
+            _note_thinking(reasoning_of(message), message.get("content"))
             calls = parse_openai_tool_calls(message.get("tool_calls") or [])
             content = self._finalize_cloud(
                 message.get("content", "") or "", choice.get("finish_reason"), model, calls=bool(calls))

@@ -292,6 +292,13 @@ class GeminiTurn:
         return body
 
 
+def reasoning_of(message: dict) -> str:
+    """The thinking in a message, or a piece of one, in OpenAI's format (H194). It is only shown,
+    so a shape nobody knows is no thinking, never a broken answer."""
+    said = message.get("reasoning") or message.get("reasoning_content")
+    return said if isinstance(said, str) else ""
+
+
 class ChatTurn:
     """Chat-completions chunks, as OpenRouter, DeepInfra and every compatible server send them."""
 
@@ -337,7 +344,7 @@ class ChatTurn:
             self._add_call(_object(piece))
         if isinstance(refusal := delta.get("refusal"), str):     # H394: declined, not an empty answer
             self._refusal += refusal
-        self._thought.append(_string(delta.get("reasoning_content") or delta.get("reasoning")))    # H194
+        self._thought.append(reasoning_of(delta))       # H194
         words = _string(delta.get("content"))
         if words:
             self._content.append(words)
@@ -393,4 +400,5 @@ def refuses_streaming(exc: BaseException) -> bool:
     return isinstance(head, str) and (_STREAM_WORD.search(head) is not None or _REASON_WITHHELD in head)
 
 
-__all__ = ["AnthropicTurn", "ChatTurn", "GeminiTurn", "LiveText", "StreamBroken", "read_turn", "refuses_streaming"]
+__all__ = ["AnthropicTurn", "ChatTurn", "GeminiTurn", "LiveText", "StreamBroken", "read_turn", "reasoning_of",
+           "refuses_streaming"]

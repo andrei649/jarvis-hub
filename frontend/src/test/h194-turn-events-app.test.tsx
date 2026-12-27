@@ -2,12 +2,13 @@
    opened again; an approval is decided in its place there; and a message can be edited or answered
    again, in a copy, so the first version stays. The whole page against a small hub. */
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from '../app';
 import { mergeTurnEvent, savedTurnEvents, type TurnEvent } from '../home/talk/turn-events';
 import { composerSend, openComposerMenu } from '../home/talk/test-support';
-import { resetPolling } from '../signals/poll';
+import { DOCKET_FEED_PATH } from '../docket/types';
+import { refreshPolled, resetPolling } from '../signals/poll';
 
 vi.mock('../voice', () => ({ useVoice: () => ({ active: false, toggle: () => {} }) }));
 vi.mock('../mesh', () => ({ NeuralMesh: () => null, isExecutingAgent: () => false }));
@@ -28,7 +29,7 @@ const steps = (status = 'blocked') => [
 ];
 
 /** A hub with one saved chat; what a test changes in it, and what the page asked of it. */
-const hub = { waiting: true, sent: [] as { path: string; body: any }[], frames: [] as object[], revise: null as any };
+const hub = { waiting: true, feed: null as any, sent: [] as { path: string; body: any }[], frames: [] as object[], revise: null as any };
 const asked = (path: string) => hub.sent.filter(call => call.path === path).map(call => call.body);
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
@@ -39,16 +40,17 @@ beforeEach(() => {
   localStorage.setItem('hud.admin_token', 'owner');
   sessionStorage.setItem('nerva.chat.session_id', 'first');
   history.replaceState(null, '', '/v2/chat');
-  Object.assign(hub, { waiting: true, sent: [], frames: [], revise: null });
+  Object.assign(hub, { waiting: true, feed: null, sent: [], frames: [], revise: null });
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const path = String(input).split('?')[0];
     if (init?.method === 'POST') hub.sent.push({ path, body: init.body ? JSON.parse(String(init.body)) : null });
     if (path === '/chat/stream') {
       return new Response(hub.frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
     }
-    if (path === '/autonomy/tasks') return json({ tasks: hub.waiting ? [TASK] : [], total: 1 });
+    if (path === '/autonomy/tasks') return json(hub.feed ?? { tasks: hub.waiting ? [TASK] : [], total: 1 });
     if (path === '/autonomy/tasks/41/decision') { hub.waiting = false; return json({ ok: true, status: 'rejected' }); }
     if (path === `/sessions/first/turns/${TWO}/events`) return json({ events: steps('rejected') });
+    if (path === `/sessions/first/turns/${THREE}/events`) return json({ events: [{ ...steps(hub.waiting ? 'blocked' : 'rejected')[4], seq: 1 }] });
     if (path === '/sessions/first/revise') return hub.revise ?? json({ session_id: 'copy', session_instance: 'copy-1', text: 'question two, better' }, 201);
     if (path === '/sessions/copy/view') return json({ session: 'copy', session_instance: 'copy-1', turns: saved().slice(0, 2) });
     if (path === '/memory' || path === '/sessions/first/view') return json({ session: 'first', session_instance: 'first-1', turns: saved() });
@@ -126,6 +128,53 @@ it('draws the steps while the reply is written, each in its place and once', asy
   fireEvent.click(turnOf('answer three').querySelector('.n-tevents > summary')!);
   await waitFor(() => expect(rows(turnOf('answer three'))).toHaveLength(2));
   expect(more(turnOf('answer three'), 'Answer again')).toBeTruthy();          // the end named it
+});
+
+it('starts a request afresh when the one drawn in its place was decided elsewhere', async () => {
+  const before = { ...TASK, id: 40, title: 'Write another note' };
+  hub.feed = { tasks: [before, TASK], groups: [{ id: 'g', leader_id: 40, member_ids: [40, 41], count: 2, snapshot: 's'.repeat(32) }] };
+  render(<App />);
+  await screen.findByText('answer two');
+  const card = () => turnOf('answer two').querySelector<HTMLElement>('[data-approval-card="41"]')!;
+  await waitFor(() => expect(card()?.textContent).toContain('Write another note'));
+  fireEvent.click(within(card()).getByRole('button', { name: 'Open: Write another note' }));
+  const phrase = card().querySelector<HTMLElement>('[data-phrase]')!.dataset.phrase!;
+  fireEvent.change(card().querySelector('.n-signline__input')!, { target: { value: phrase } });
+  expect(card().querySelector<HTMLButtonElement>('.n-signline__sign')!.disabled).toBe(false);
+  hub.feed = { tasks: [TASK] };                                              // 40 was decided on another screen
+  await act(async () => { await refreshPolled(DOCKET_FEED_PATH, { admin: true }); });
+  expect(card().textContent).toContain('Write the note');
+  // What was typed for the other request signs nothing here.
+  expect(card().querySelector('.n-signline__sign:not([disabled])')).toBeNull();
+  expect(card().querySelector<HTMLInputElement>('.n-signline__input')?.value ?? '').toBe('');
+});
+
+it('draws a request that a reply asks for after the docket was last read, without waiting for its next reading', async () => {
+  hub.waiting = false;
+  let more = (_frame: object) => {};
+  const stream = new ReadableStream({ start(controller) {
+    more = frame => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`));
+    more({ type: 'start', agent: 'jarvis' });
+  } });
+  const plain = globalThis.fetch as any;
+  vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+    const answer = await plain(input, init);
+    return String(input).split('?')[0] === '/chat/stream' ? new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } }) : answer;
+  }));
+  render(<App />);
+  await screen.findByText('answer two');
+  await act(async () => { await refreshPolled(DOCKET_FEED_PATH, { admin: true }); });    // nothing waits yet
+  await send('question three');
+  await waitFor(() => expect(asked('/chat/stream')).toHaveLength(1));
+  hub.waiting = true;
+  await act(async () => { more({ type: 'turn_event', event: { seq: 1, kind: 'approval', task_id: 41 } }); });
+  await waitFor(() => expect(document.querySelector('[data-turn-events="live"] [data-approval-card="41"]')).toBeTruthy());
+  // It is decided there too, and then says so, also when it was read as waiting before.
+  await act(async () => { more({ type: 'end', agent: 'jarvis', text: 'answer three', session_id: 'first', session_instance: 'first-1', exchange: THREE }); });
+  const card = await waitFor(() => { const found = turnOf('answer three').querySelector<HTMLElement>('[data-approval-card="41"]'); expect(found).toBeTruthy(); return found!; });
+  fireEvent.click(within(card).getByRole('button', { name: 'Open: Write the note' }));
+  fireEvent.click(await within(card).findByRole('button', { name: /^Reject/ }));
+  await waitFor(() => expect(rows(turnOf('answer three'))[0].textContent).toContain('Rejected; it did not run'));
 });
 
 it('sends an edited message in a copy that ends before it, and says where the first version is', async () => {

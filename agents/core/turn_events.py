@@ -362,7 +362,8 @@ async def for_display(cp, session: str, instance: str | None, rows: list[dict], 
 
 def carry(cp, source: str, rows: list[dict], target: str) -> None:
     """A copy of a conversation keeps the events of the turns it keeps. Blocking."""
-    marks = [mark for mark in {row.get("exchange") for row in rows} if isinstance(mark, str)]
+    # In the order of the turns: a full record lets go of what was written first (_write).
+    marks = list(dict.fromkeys(mark for row in rows if isinstance(mark := row.get("exchange"), str)))
     if source == target or not marks:
         return
     with cp._lock, cp._conn as db:

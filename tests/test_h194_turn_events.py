@@ -236,6 +236,20 @@ def test_every_way_the_page_opens_a_chat_brings_its_events(worked, monkeypatch):
     assert view(hub, copy.json()["session_id"])[-1]["events"] == expected
 
 
+def test_a_copy_lets_go_of_its_oldest_steps_first(hub, monkeypatch):  # noqa: F811
+    session = hub.new_chat("h194-oldest")
+    for number in range(8):
+        hub.model.script[:] = [{"content": "ok", "reasoning_content": f"thought {number}"}]
+        stream(hub, f"question {number}", session)
+    copy = hub.client.post("/chat", headers=OWNER, json={"message": "/branch", "session_id": session}).json()["session_id"]
+    assert len(kept(hub, copy)) == 8
+    monkeypatch.setattr(turn_events, "MAX_TURNS", 8)
+    hub.model.script[:] = [{"content": "ok", "reasoning_content": "thought 8"}]
+    stream(hub, "question 8", copy)
+    left = "".join(kept(hub, copy))
+    assert [number for number in range(9) if f"thought {number}" in left] == list(range(1, 9))
+
+
 def test_a_long_turn_is_cut_and_says_so():
     log = turn_events.TurnLog()
     for number in range(turn_events.MAX_ROWS + 5):
