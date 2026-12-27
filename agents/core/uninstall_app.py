@@ -164,10 +164,22 @@ def _stay(path: Path | str, what: str, hint: str = "") -> dict:
 
 
 def _other_profiles(data: Path) -> list[Path]:
+    from agents.core.local_profiles import FORGET_ARCHIVES
+
     root = paths.install_root()
     folder = paths.profiles_root(root)
-    homes = [root, *(sorted(p for p in folder.iterdir() if p.is_dir()) if folder.is_dir() else ())]
+    homes = [root, *(sorted(p for p in folder.iterdir() if p.is_dir() and not p.name.endswith(FORGET_ARCHIVES))
+                     if folder.is_dir() else ())]
     return [home for home in homes if home.is_dir() and home.resolve() != data.resolve()]
+
+
+def _copies_of_other_profiles(data: Path) -> list[Path]:
+    """The folders of the copies that a forget kept for them; they lie beside the profiles."""
+    from agents.core.local_profiles import FORGET_ARCHIVES
+
+    homes = paths.profiles_root(paths.install_root())
+    return [p for p in sorted(homes.glob(f"*{FORGET_ARCHIVES}")) if p.is_dir()
+            and p.resolve() != data.resolve().with_name(data.name + FORGET_ARCHIVES)]
 
 
 def _other_services(root: Path) -> list[dict]:
@@ -213,7 +225,7 @@ def keeps(mode: str, root: Path, data: Path, erased: dict | None) -> list[dict]:
             rows.append(_stay(imports["path"], "your_data", "imports of an older version; delete them yourself"))
     if backup._key_dir().is_dir():
         rows.append(_stay(backup._key_dir(), "keys"))
-    return rows + [_stay(home, "profile_data") for home in _other_profiles(data)]
+    return rows + [_stay(path, "profile_data") for path in (*_other_profiles(data), *_copies_of_other_profiles(data))]
 
 
 def _tasks_that_start_it(root: Path, data: Path) -> list[str]:
@@ -281,6 +293,11 @@ def _in_the_way(mode: str, root: Path, data: Path, rows: list[dict]) -> list[tup
         why.append(("no_system_python", f"no Python was found outside .venv to do the removal: {by_hand}"))
     if any(install_identity.hub_lock_taken(home) for home in _other_profiles(data)):
         why.append(("other_profile_runs", "Nerva also runs for another profile from this folder: stop that one first"))
+    shut = [str(lock) for home in (data, *_other_profiles(data))      # the removal holds the lock of each
+            if (lock := home / install_identity.HUB_LOCK_FILE).exists() and not os.access(lock, os.R_OK | os.W_OK)]
+    if shut:
+        why.append(("lock_not_writable", f"the user that runs Nerva may not write to {', '.join(shut)}, so nothing could keep that "
+                                    f"Nerva from starting during the removal: give the file to that user, or {by_hand}"))
     timers = [str(home) for home in (data, *_other_profiles(data)) if jobs_wake.recorded(home) not in ("", "file")]
     if timers:       # it would start a hub on the data being erased, and stay behind with nothing to start
         why.append(("starts_for_jobs", f"a timer of this computer starts Nerva for its scheduled jobs (data folder "

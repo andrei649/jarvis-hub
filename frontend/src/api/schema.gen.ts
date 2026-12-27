@@ -19108,6 +19108,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/ops/uninstall": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Ops Uninstall Summary
+         * @description What an uninstall would remove, for each mode (the desktop app; the program; the program
+         *     and the data): every path that exists with its size, what stays, the ``list_id`` of the list,
+         *     the name to type and each reason why the mode is refused here. Reads only.
+         */
+        get: operations["ops_uninstall_summary_api_admin_ops_uninstall_get"];
+        put?: never;
+        /**
+         * Ops Uninstall
+         * @description Queue a ``system.uninstall`` card (irreversible tier) for the list the owner saw. Nothing is
+         *     removed until a person accepts it; 409 ``changed`` when the list is no longer that one, 400
+         *     ``confirm_required`` when ``typed`` is not the ``phrase`` of the mode.
+         */
+        post: operations["ops_uninstall_api_admin_ops_uninstall_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/media/devices": {
         parameters: {
             query?: never;
@@ -29612,6 +29640,15 @@ export interface components {
              * @enum {string}
              */
             cost_basis: "price_table" | "owner_price" | "local_zero" | "measured_zero" | "unknown";
+        };
+        /** UninstallBody */
+        UninstallBody: {
+            /** Mode */
+            mode: string;
+            /** Typed */
+            typed: string;
+            /** List Id */
+            list_id: string;
         };
         /** UninstallSkillBody */
         UninstallSkillBody: {
@@ -60078,6 +60115,59 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["UpdateChannelBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ops_uninstall_summary_api_admin_ops_uninstall_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    ops_uninstall_api_admin_ops_uninstall_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UninstallBody"];
             };
         };
         responses: {

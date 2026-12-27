@@ -436,6 +436,7 @@ def test_a_declined_card_or_a_list_that_changed_since_removes_nothing(app):
     ("profile", "other_profile_runs", "software"), ("inside", "data_holds_program", "software_and_data"),
     ("nothing", "nothing_installed", "software"), ("timer", "starts_for_jobs", "software"),
     ("profile's timer", "starts_for_jobs", "software_and_data"), ("copy", "copy_goes_too", "software_and_data"), ("stop", "estop_engaged", "software"),
+    ("profile's lock", "lock_not_writable", "software"),
 ])
 def test_where_an_uninstall_cannot_work_it_is_refused_with_the_reason(app, why, code, mode):
     held = None
@@ -465,6 +466,11 @@ def test_where_an_uninstall_cannot_work_it_is_refused_with_the_reason(app, why, 
         home = app.data if why == "timer" else paths.profiles_root(app.data) / "work"
         (home / "jobs").mkdir(parents=True)
         jobs_wake.record_path(home).write_text('{"trigger": "computer"}', encoding="utf-8")
+    elif why == "profile's lock":                 # as `sudo nerva -p work` leaves it
+        lock = paths.profiles_root(app.data) / "work" / install_identity.HUB_LOCK_FILE
+        lock.parent.mkdir(parents=True)
+        lock.touch()
+        app.patch.setattr(uninstall_app.os, "access", lambda path, how, _may=os.access: Path(path) != lock and _may(path, how))
     elif why == "copy":
         app.patch.setenv("JARVIS_FORGET_ARCHIVE_DIR", str(app.data / "archives"))
     elif why == "nothing":
@@ -553,6 +559,25 @@ def test_a_data_folder_written_as_a_relative_path_is_not_taken_for_another_profi
     finally:
         install_identity._unclaim(held)
     assert _helper(app, asked) == 0 and not (app.checkout / ".venv").exists()
+
+
+def test_the_folder_of_the_copies_a_forget_keeps_is_no_profile(app):
+    """It has a profile's name in front and lies beside the profiles."""
+    from agents.core.local_profiles import FORGET_ARCHIVES
+
+    homes = paths.profiles_root(app.data)
+    mine, others = homes / f"work{FORGET_ARCHIVES}", homes / f"play{FORGET_ARCHIVES}"
+    for folder in (homes / "work", homes / "play", mine, others):
+        folder.mkdir(parents=True)
+    app.patch.setenv("JARVIS_PROFILE", "work")
+    stays = [(row["what"], row["path"]) for row in _shown(app, "software_and_data")["keeps"]]
+    assert [what for what, path in stays if path == str(mine)] == ["safety_copy"], "named once, as what it is"
+    assert ("profile_data", str(others)) in stays and ("profile_data", str(homes / "play")) in stays
+    asked = _ask(app).json()
+    _decide(app, asked["task_id"])
+    assert _helper(app, asked) == 0 and not (app.checkout / ".venv").exists()
+    assert (homes / "play" / install_identity.HUB_LOCK_FILE).exists(), "a profile is kept from starting"
+    assert not list(mine.iterdir()) and not list(others.iterdir())
 
 
 def test_the_helper_removes_nothing_but_the_approved_list_and_names_what_is_left(app, monkeypatch):
