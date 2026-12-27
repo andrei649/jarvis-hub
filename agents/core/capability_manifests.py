@@ -380,6 +380,23 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
         ),
         implementation="agents.core.routers.key_pools:_change",
     ),
+    # H190 — maintenance the owner starts by hand. What can be undone differs by operation:
+    # the Command Center says it for each one before the press.
+    "admin.maintenance": _action(
+        "admin.maintenance",
+        "Close the open conversations, forget the owner's content, reset the long-term memory or "
+        "rebuild the code index.",
+        required=("op",),
+        risk="irreversible_or_money",
+        supports=("memory_clear", "forget", "memory_reset", "code_reindex"),
+        rollback=RollbackContract(
+            mode="implementation_specific",
+            description="A forget keeps one copy of the data beside the data folder, made before it "
+                        "erases anything. A rebuilt index is rebuilt again.",
+            limitations="A memory reset and what closing the conversations drops do not come back.",
+        ),
+        implementation="agents.core.routers._maintenance:refused_by_kernel",
+    ),
     "memory.forget": _action(
         "memory.forget",
         "Remove an owner-reviewed set of tracking and matching living memory records.",

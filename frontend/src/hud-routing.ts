@@ -30,7 +30,7 @@ export function parseHudRoute(pathname: string, search = '', hash = '', floating
   return { mode, panel: panel?.id || null, path, valid: true, title: pageTitle({ mode, panel: panel?.id || null }) };
 }
 
-const NAMED = /^#(?:skill|workshop-board)=/;
+const NAMED = /^#(?:skill|workshop-board|section)=/;
 export function routeHref(path: string, href = window.location.href): string {
   const url = new URL(href, window.location.origin);
   // What a page was opened on (a skill, a board) stays with that page.
@@ -133,6 +133,10 @@ export function useCinemaAddress(floating: boolean): [boolean, (open: boolean) =
 /** The thing on a page that its address names in the hash (#skill=tidy-notes, #workshop-board=board-1); null when none. */
 export function namedOnPage(name: string): string | null {
   return new URLSearchParams(window.location.hash.slice(1)).get(name) || null;
+}
+/** The same, followed while the page is open: Back, Forward and a link change it. */
+export function useNamedValue(name: string): string | null {
+  return useSyncExternalStore(subscribe, () => namedOnPage(name), () => null);
 }
 /** Takes it out of the address, once the page shows something else: the same link can then open it again. */
 export function dropNamedOnPage(name: string): void {

@@ -1395,14 +1395,38 @@ class MemoryManager:
                 await self.conversation.clear(session_id)
             else:
                 await self.conversation.clear()
-            cp = getattr(self, "_checkpoint_mgr", None)
-            if cp is not None and getattr(cp, "_conn", None) is not None:
-                from .. import turn_events
-                from ..held_input import clear as clear_held
-                from .interrupted import clear
-                await asyncio.to_thread(clear, cp, session_id)
-                await asyncio.to_thread(turn_events.clear, cp, session_id)
-                await asyncio.to_thread(clear_held, cp, session_id)     # H060: unsent words go too
+            await self._clear_unfinished(session_id)
+
+    async def _clear_unfinished(self, session_id: str | None) -> None:
+        cp = getattr(self, "_checkpoint_mgr", None)
+        if cp is not None and getattr(cp, "_conn", None) is not None:
+            from .. import turn_events
+            from ..held_input import clear as clear_held
+            from .interrupted import clear
+            await asyncio.to_thread(clear, cp, session_id)
+            await asyncio.to_thread(turn_events.clear, cp, session_id)
+            await asyncio.to_thread(clear_held, cp, session_id)     # H060: unsent words go too
+
+    async def close_conversations(self) -> dict:
+        """H190 — the owner empties the working memory. Every open conversation that the disk
+        holds whole leaves memory and loads again with its next message; one it does not hold
+        stays open. What waits to be sent, unfinished answers and the steps under replies go.
+
+        Not :meth:`clear`: after that a chat that goes on under the same id starts at nothing,
+        and its first message is saved over the whole conversation."""
+        from ..chat_reconnect import cancel
+
+        await cancel()
+        async with self._lock:
+            conversation = self.conversation
+            await conversation.settled()
+            current, conversation.current_session_id = conversation.current_session_id, None
+            try:
+                closed = [sid for sid in list(conversation.sessions) if await conversation.evict(sid)]
+            finally:
+                conversation.current_session_id = current
+            await self._clear_unfinished(None)
+            return {"closed": len(closed), "left_open": sum(1 for turns in conversation.sessions.values() if turns)}
 
     def _vector_count(self) -> Optional[int]:
         """Number of stored vectors, or None if the backend could not be reached.

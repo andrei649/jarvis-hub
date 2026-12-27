@@ -107,7 +107,7 @@ export function bundleFileName(d: any): string {
   return stamp ? `nerva-support-bundle-${stamp}.json` : 'nerva-support-bundle.json';
 }
 
-function SupportBundleCard() {
+export function SupportBundleCard() {
   const [logLines, setLogLines] = useState<number>(0);
   const path = logLines > 0 ? `/api/support/bundle?log_lines=${logLines}` : '/api/support/bundle';
   const { d, e, loading, reload } = useApi(path, true, true);   // admin-tier read

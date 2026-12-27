@@ -507,6 +507,11 @@ async def forget_data(req: Request):
         return JSONResponse(
             {"error": "backup_first must be true or false"}, status_code=400,
         )
+    from agents.core.routers._maintenance import refused_by_kernel
+
+    refused = refused_by_kernel(req, "forget")      # H190: before anything is read or erased
+    if refused is not None:
+        return refused
     # Capture known session ids and clear live memory before the file purge.
     orch = get_orch()
     session_ids: list[str] = []

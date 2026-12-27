@@ -85,7 +85,12 @@ MINOR / COSMETIC.
 
 ## 04.2 Start — `CommandCenterPanel`
 
-Single card, single fetch: **`GET /api/onboarding/command-center`** · tier **user** · `gap.tsx:2670-2809` ·
+Since H190 the page (`/v2/console/command-center`) has four tabs, Sessions, System, Usage and Maintenance
+(`frontend/src/panels/command-center.tsx`, `maintenance.tsx`), and opens on System. The card below is the first
+one there, and the only one in the first-run gate. Auto for the tabs: ✅`frontend/src/test/command-center-sections.test.tsx`,
+✅`tests/test_h190_maintenance.py`, and `frontend/e2e/command-center.spec.ts` on a real hub.
+
+The card: single fetch: **`GET /api/onboarding/command-center`** · tier **user** · `gap.tsx:2670-2809` ·
 backend `agents/core/routers/onboarding.py:388-478`. Auto: ✅`tests/test_first_run_command_center.py`,
 ✅`frontend/src/test/command-center-panel.test.tsx`, ✅`frontend/src/test/first-run-gate.test.tsx`.
 

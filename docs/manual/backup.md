@@ -1,9 +1,9 @@
 ---
 summary: Copies of everything Nerva holds, a way to try them, moving to another computer, updates you can take back, and a check-up when something is wrong.
-pages: /v2/console/backup, /v2/console/restart-update, /v2/console/settings
+pages: /v2/console/backup, /v2/console/restart-update, /v2/console/settings, /v2/console/command-center
 commands: nerva backup create, nerva backup verify, nerva backup restore, nerva backup restore-clone, nerva update status, nerva update rollback, nerva doctor, nerva uninstall
 variables: NERVA_KEY_DIR, NERVA_UPDATE_VERIFY_SECONDS, NERVA_UPDATE_MAX_BOOTS
-tests: tests/test_backup_inplace_restore.py, tests/test_restore_into_a_paused_clone.py, tests/test_backup_retention.py, tests/test_h162_backup_auth_modes.py, tests/test_h624_update_apply.py, tests/test_h624_interrupted_update.py, tests/test_data_purge.py, tests/test_h174_uninstall_from_the_app.py, tests/test_doctor.py
+tests: tests/test_backup_inplace_restore.py, tests/test_restore_into_a_paused_clone.py, tests/test_backup_retention.py, tests/test_h162_backup_auth_modes.py, tests/test_h624_update_apply.py, tests/test_h624_interrupted_update.py, tests/test_data_purge.py, tests/test_h174_uninstall_from_the_app.py, tests/test_doctor.py, tests/test_h190_maintenance.py
 ---
 # Backup, update and recovery
 
@@ -20,6 +20,7 @@ While Nerva runs, it copies its data each night at 3:20 and keeps the newest sev
 - **Checks itself.** The doctor looks at the installation, the data folder, the model servers and the indexes, and names one reason for each problem.
 - **Uninstalls itself.** **Settings → Restart and update → Uninstall** shows each file and folder that would go and what stays: for the desktop app alone, for Nerva without your data, or for Nerva with your data.
 - **Forgets.** **forget me…** erases what Nerva learned and what you said. **export my data** writes a readable file first, without keys.
+- **Shows it in one place.** **Home → Command center → Maintenance** lists backup, restore, export and forget with the support bundle, the skill curator and the tools for memory. Each says what it does and whether it can be undone, before you press anything.
 
 ## Example
 

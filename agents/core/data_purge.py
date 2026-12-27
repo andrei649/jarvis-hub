@@ -204,7 +204,7 @@ def _data_purge_contract_template() -> ContractTemplate:
 
     def source_known(view, now):
         return view.get("source") in {"function", "api.admin.forget", "api.sessions.prune", "api.sessions.delete",
-                                       "api.sessions.purge_copies"}
+                                       "api.sessions.purge_copies", "api.admin.memory.clear"}
 
     def flags_are_bool(view, now):
         return isinstance(view.get("backup_first"), bool) and isinstance(view.get("memory"), bool)

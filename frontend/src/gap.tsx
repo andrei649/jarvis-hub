@@ -94,7 +94,8 @@ import { ReviewQualityPanel } from './panels/review-quality';
 import { TrustOpsPanel } from './panels/trust-ops';
 import { WritebackDigestPanel } from './panels/writeback-digest';
 import { FirstYes } from './panels/first-yes';
-import { SupportVoicePanel } from './panels/support-voice';
+import { SupportBundleCard, SupportVoicePanel } from './panels/support-voice';
+import { CommandCenterSections, type Contents } from './panels/command-center';
 import { AgentsArenaPanel } from './panels/agents-arena';
 import { MissionCanvasPanel } from './panels/mission-canvas';
 import { ContextMeterPanel } from './panels/context-meter';
@@ -5388,9 +5389,9 @@ export function BackupPanel() {
   // Backup-first.
   const forget = () => {
     actA('/api/admin/forget', { confirm: 'FORGET' }, (r) => {
-      setMsg(r && r.ok !== false ? 'forgotten · backup-first purge complete' : 'forget failed');
+      setMsg(r && r.ok !== false ? 'forgotten · backup-first purge complete' : (r?.warning || 'forget failed'));
       reload();
-    });
+    }, (x) => setMsg(notDone('forget failed', x)));
   };
   return (
     <Card title="BACKUP · EXPORT · FORGET" live={asLive(d)} sub={d ? `${backups.length} snapshots` : null} onReload={reload}>
@@ -6793,8 +6794,31 @@ export function FirstRunGate({ onClose, scope = null }) {
   );
 }
 
+/* H190 — the Command Center page: the panels that own each section (panels/command-center.tsx).
+   CommandCenterPanel above stays the card that the first-run gate shows by itself. */
+const SessionUsageCard = () => <Card title="SESSION USAGE" live="live"><SessionUsage /></Card>;
+const COMMAND_CENTER: Contents = {
+  sessions: { first: [SessionsPanel], more: [
+    { name: { en: 'How full a conversation is', ro: 'Cât de plină e o conversație' }, page: 'context-meter', Panel: ContextMeterPanel },
+  ] },
+  system: { first: [CommandCenterPanel, SystemProfilePanel], more: [
+    { name: { en: 'Restart and update', ro: 'Repornire și actualizare' }, page: 'restart-update', Panel: SystemUpdatePanel },
+    { name: { en: 'Host readiness', ro: 'Pregătirea gazdei' }, page: 'host-readiness', Panel: HostReadinessPanel },
+    { name: { en: 'Logs', ro: 'Jurnale' }, page: 'logs', Panel: LogsPanel },
+    { name: { en: 'Action Kernel decisions', ro: 'Deciziile nucleului de acțiuni' }, page: 'kernel-metrics', Panel: KernelMetricsPanel },
+    { name: { en: 'Cognition', ro: 'Cogniție' }, page: 'cognition', Panel: CognitionPanel },
+    { name: { en: 'Model files', ro: 'Fișierele modelelor' }, page: 'model-info', Panel: ModelInfoPanel },
+  ] },
+  usage: { first: [UsagePage], more: [
+    { name: { en: 'One conversation', ro: 'O conversație' }, page: 'apm', Panel: SessionUsageCard },
+    { name: { en: 'Provider quota and daily spend', ro: 'Cota furnizorilor și cheltuiala zilei' }, page: 'provider-quota', Panel: ProviderQuotaPanel },
+  ] },
+  tools: { support: SupportBundleCard, backup: BackupPanel, curator: SkillCuratorPanel, hygiene: MemoryHygienePanel, memory: LongTermMemoryPanel },
+};
+function CommandCenterPage() { return <CommandCenterSections contents={COMMAND_CENTER} />; }
+
 const PANEL_COMPONENTS = {
-  CommandCenterPanel,
+  CommandCenterPage,
   UsagePage,
   TodayReceiptPanel,
   ModelSetupPanel,

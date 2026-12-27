@@ -358,6 +358,8 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     # admin.provider_key_pool — H372's key pool changes run only from admin routes, the HUD and
     # the CLI, never as an autonomy task.
     "admin.provider_key_pool": (),
+    # admin.maintenance — H190's maintenance operations run only from admin routes.
+    "admin.maintenance": (),
     # skill.generation — H330's gate on every write of a skill's bytes runs inline in the
     # batch, proposal and loader paths (they answer ``kernel_denied`` themselves), never as
     # an autonomy task, so no handler here returns a refusal for it.

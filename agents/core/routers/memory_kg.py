@@ -1944,7 +1944,7 @@ async def memory_write_approval(body: MemoryApprovalBody):
 
 
 @router.post("/api/memory/reset", dependencies=[Depends(admin_guard)])
-async def memory_reset(body: dict):
+async def memory_reset(body: dict, request: Request = None):
     """H422 — erase the agent's notes, the user profile or both, for good (Hermes's
     ``POST /api/memory/reset``). Body ``{"target": "all"|"memory"|"user", "confirm":
     "RESET"}``: the target defaults to ``all``, and the word is required like the
@@ -1969,6 +1969,11 @@ async def memory_reset(body: dict):
         return shown_json({"ok": False, "reason": "memory_reset_unconfirmed",
                              "error": f'a reset erases memory for good — send {{"confirm": "{RESET_CONFIRM}"}}',
                              "would_erase": {target: stores[target] for target in targets}}, status_code=400)
+    from agents.core.routers._maintenance import refused_by_kernel
+
+    refused = refused_by_kernel(request, "memory_reset")      # H190
+    if refused is not None:
+        return refused
     try:
         # Each ring's clear waits for its cross-process file lock: off the event loop.
         result = await asyncio.to_thread(reset, body.get("target", "all"), living=living,

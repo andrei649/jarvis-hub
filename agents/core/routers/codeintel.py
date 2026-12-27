@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
 from agents.core.routers._deps import admin_guard, user_guard
@@ -54,9 +54,14 @@ async def codeintel_search(q: str = "", kind: str = "", limit: int = Query(50, g
 
 
 @router.post("/api/codeintel/reindex", dependencies=[Depends(admin_guard)])
-async def codeintel_reindex():
+async def codeintel_reindex(request: Request = None):
     """Rebuild the cached project index (admin)."""
     from agents.core import codeintel
+    from agents.core.routers._maintenance import refused_by_kernel
+
+    refused = refused_by_kernel(request, "code_reindex")      # H190
+    if refused is not None:
+        return refused
     # Every reindex re-walks the repo synchronously — offload it (house pattern:
     # routers/admin.py offloads its blocking sqlite audit the same way).
     idx = await asyncio.to_thread(codeintel.reindex)

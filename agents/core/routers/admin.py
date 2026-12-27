@@ -1677,15 +1677,35 @@ async def admin_get_audit(page: int = Query(1, ge=1), limit: int = Query(50, ge=
 
 
 @router.post("/api/admin/memory/clear", dependencies=[Depends(admin_guard)])
-async def admin_memory_clear():
+async def admin_memory_clear(request: Request):
+    """Close every conversation the hub holds open (``MemoryManager.close_conversations``). The
+    saved ones stay and load again; what waits to be sent, unfinished answers and the steps
+    under replies go for good. ``left_open`` counts those the disk does not hold whole."""
+    from agents.core.data_purge import purge_contract_denial
+    from agents.core.routers._maintenance import refused_by_kernel
+    from agents.core.routers.integrations_setup import _audit
+
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
-    await orch.memory.clear()
+    refused = refused_by_kernel(request, "memory_clear")
+    if refused is not None:
+        return refused
+    held = len(getattr(getattr(orch.memory, "conversation", None), "sessions", None) or {})
+    denied = purge_contract_denial(source="api.admin.memory.clear", backup_first=False, memory=True,
+                                   session_count=held)
+    if denied is not None:
+        return nocache_json({"error": f"contract denied: {denied}"}, status_code=403)
+    try:
+        await _audit(f"session memory clear: {held} conversation(s) open", "session_memory_clear", required=True)
+    except Exception:  # noqa: BLE001 — what nobody can trace is not cleared
+        return nocache_json({"error": "the clear could not be written to the audit log; nothing was cleared",
+                             "reason": "audit_unavailable"}, status_code=503)
+    result = await orch.memory.close_conversations()
     from agents.core.skills.tools import LEDGER
 
     LEDGER.clear()                              # H326: no session carries its skill loads on
-    return {"ok": True, "message": "Session memory cleared"}
+    return {"ok": True, "message": "Session memory cleared", **result}
 
 
 @router.get("/api/admin/agents/stats", dependencies=[Depends(admin_guard)])

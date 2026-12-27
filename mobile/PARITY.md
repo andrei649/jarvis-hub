@@ -1136,3 +1136,4 @@ tokens each offered tool's definition costs, and the whole offer.
 **2026-12-27 (H174):** the desktop's Restart and update page lists what an uninstall would remove and keep, and asks for it with an approval card (`GET` and `POST /api/admin/ops/uninstall`, admin). mobile: frozen, 2026-11-25.
 **2026-12-27 (H286, H416):** the Usage page shows the limits of one answer as the hub enforces them (`GET /api/analytics/turn-limits`, admin; `nerva limits`), and an answer that reaches one ends with what it has. mobile: frozen, 2026-11-25.
 **2026-12-27 (H515):** for a picture made on this computer the hub unloads the chat model and loads it again after; the desktop's Images page says what became of it. mobile: frozen, 2026-11-25.
+**2026-12-27 (H190):** the desktop's Command center page has sessions, system, usage and maintenance as tabs; Maintenance lists each upkeep operation with whether it can be undone. mobile: frozen, 2026-11-25.

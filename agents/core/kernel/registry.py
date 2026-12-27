@@ -88,6 +88,10 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     # account the hub acts as, so each change crosses the kernel through the same admin helper
     # before the encrypted store is written. The payload never holds the key.
     "admin.provider_key_pool": Mediation.KERNEL,
+    # H190 — the owner's maintenance operations that had only the admin guard before them:
+    # closing the open conversations, "forget me", a reset of the long-term memory and a
+    # rebuild of the code index. Each asks through the same admin helper before it starts.
+    "admin.maintenance": Mediation.KERNEL,
     # Wave 3/4b — externally-driven KG writes (the /api/kg/* mutating HTTP handlers) are
     # mediated with a MANDATORY capability token (kernel.TOKEN_MANDATORY_KINDS); the
     # high-frequency *internal* ingestion path (incremental.ingest from

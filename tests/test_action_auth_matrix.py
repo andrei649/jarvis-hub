@@ -506,6 +506,32 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         assert reply.status_code == (403 if spy.calls and spy._verdict is Verdict.DENY else 503)
         if reply.status_code != 403:
             spy.past("change attempted")
+    elif kind == "admin.maintenance":
+        # H190: closing the open conversations crosses the kernel before the audit row and the
+        # clear; the stub orch has no audit log, so the clear is refused afterwards (503).
+        import asyncio
+
+        import agents.web as web
+        from agents.core.autonomy.policy import AutonomyPolicy
+        from agents.core.routers import admin
+        from agents.core.security.capability import CapabilityBroker, KillSwitch
+
+        class _Orch:
+            kill_switch = KillSwitch(tmp_path / "kill.json")
+            capabilities = CapabilityBroker()
+            autonomy_policy = AutonomyPolicy()
+            intent_log = None
+            memory = None
+
+        class _Req:
+            headers: dict = {}
+
+        monkeypatch.setattr(web, "orch", _Orch())
+        monkeypatch.setattr("agents.core.kernel.binding.make_action_kernel", lambda orch: spy)
+        reply = asyncio.run(admin.admin_memory_clear(_Req()))
+        assert reply.status_code == (403 if spy.calls and spy._verdict is Verdict.DENY else 503)
+        if reply.status_code != 403:
+            spy.past("clear attempted")
     elif kind == "kg.write":
         # Externally-driven KG write (HTTP route): drive the REAL kg_upsert_entity handler.
         # The stub orch must carry memory.graph so _kg() resolves (else 503 before the gate).

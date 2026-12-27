@@ -1,0 +1,13 @@
+[
+  { "id": "support_bundle", "group": "diagnostics", "undo": "nothing", "asks": "press", "kinds": [], "route": "GET /api/support/bundle" },
+  { "id": "backup", "group": "diagnostics", "undo": "nothing", "asks": "press", "kinds": [], "route": "POST /api/admin/backup" },
+  { "id": "restore", "group": "diagnostics", "undo": "yes", "asks": "card", "kinds": ["backup.restore"], "route": "POST /api/admin/backup/restore" },
+  { "id": "code_reindex", "group": "diagnostics", "undo": "nothing", "asks": "press", "kinds": ["admin.maintenance"], "route": "POST /api/codeintel/reindex" },
+  { "id": "curator", "group": "curator", "undo": "yes", "asks": "card", "kinds": ["skill.install", "skill.generation"], "route": "POST /api/curator/request" },
+  { "id": "curator_purge", "group": "curator", "undo": "yes", "asks": "card", "kinds": ["skill.install"], "route": "POST /api/curator/request" },
+  { "id": "export", "group": "memory", "undo": "nothing", "asks": "press", "kinds": [], "route": "POST /api/admin/export" },
+  { "id": "memory_remove", "group": "memory", "undo": "no", "asks": "card", "kinds": ["memory.forget"], "route": "POST /api/memory/decay/forget" },
+  { "id": "memory_reset", "group": "memory", "undo": "no", "asks": "word", "kinds": ["admin.maintenance"], "route": "POST /api/memory/reset" },
+  { "id": "memory_clear", "group": "memory", "undo": "no", "asks": "word", "kinds": ["admin.maintenance"], "route": "POST /api/admin/memory/clear" },
+  { "id": "forget", "group": "memory", "undo": "while_kept", "asks": "word", "kinds": ["admin.maintenance"], "route": "POST /api/admin/forget" }
+]

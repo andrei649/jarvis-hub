@@ -122,7 +122,7 @@ const SPEC: readonly AreaSpec[] = [
         panel('ambient-watch', 'Ambient watch', 'Supraveghere ambientală'),
       ] },
       { id: 'start', en: 'Start here', ro: 'Începe aici', pages: [
-        panel('command-center', 'Command center', 'Centru de comandă', MORE),
+        panel('command-center', 'Command center', 'Centru de comandă', { aliases: ['Maintenance', 'Întreținere', 'Operator console', 'Consola operatorului'] }),
         panel('docs', 'Documentation', 'Documentație', MORE),
       ] },
     ],
