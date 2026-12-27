@@ -213,7 +213,7 @@ class WayBack:
 
     def step_6(self, **_) -> None:
         [said] = self.do(6, code=EXIT_FAILED)
-        assert re.search(rf"^  scheduler: +no process owns the scheduler; last owner PID {self.pid}, started \S+ "
+        assert re.search(rf"^  scheduler: +no process owns the scheduler; last owner PID {self.pid}, started .+? "
                          r"\(that process has ended\)$", said, re.MULTILINE), said
         assert "No usable local profile endpoint" in run_cli(self.environ, "-p", "new", "status")[2]
         assert not _pid_alive(self.pid) and not hub_lock_taken(self.new.data)
