@@ -307,27 +307,32 @@ class LocalCapacity:
         self.lock = asyncio.Lock()
         self._wait = wait
 
-    async def plan(self, server: str, model: str, *, in_use: str = "") -> Plan:
+    async def plan(self, server: str, model: str, *, in_use: str = "", again: bool = False) -> Plan:
+        """*again*: the model was loaded a moment ago (H515). It may take what it had, also of the
+        ordinary memory that a new load leaves to the system; what is not free it cannot have."""
         seen = await look(server)
+        if again:
+            seen = replace(seen, memory=replace(seen.memory, ram_free=seen.memory.ram_available))
         need, source = await size_of(server, model) if not seen.why_not else (None, "")
         return decide(seen, model, need, source, in_use=in_use)
 
-    async def before_load(self, server: str, model: str, *, unload: Unload | None = None, in_use: str = "") -> Load:
+    async def before_load(self, server: str, model: str, *, unload: Unload | None = None, in_use: str = "",
+                          again: bool = False) -> Load:
         """Measure, and with *unload* (the owner asked for it) make the room that is missing."""
         try:
-            load = Load(await self.plan(server, model, in_use=in_use))
+            load = Load(await self.plan(server, model, in_use=in_use, again=again))
             while unload is not None and load.plan.verdict == "no_room":
                 victim, before = load.plan.unload[0].model, load.plan.seen
                 if not await unload(victim):
                     break
                 load.unloaded.append(victim)
                 await self._gone(server, (victim,), before)
-                again = await self.plan(server, model, in_use=in_use)
-                if again.verdict == "no_room" and any(row.model == victim for row in again.unload):
-                    load.plan = replace(again, reason=f"{local_keys.LABELS[server]} still holds {victim} after it was "
+                now = await self.plan(server, model, in_use=in_use, again=again)
+                if now.verdict == "no_room" and any(row.model == victim for row in now.unload):
+                    load.plan = replace(now, reason=f"{local_keys.LABELS[server]} still holds {victim} after it was "
                                         "told to unload it")
                     break
-                load.plan = again
+                load.plan = now
             return load
         except Exception:  # noqa: BLE001 — a measurement that fails must not stop a load
             logger.warning("the memory for %s could not be checked", model, exc_info=True)

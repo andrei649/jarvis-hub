@@ -49,7 +49,10 @@ picture needs that memory. Around one approved picture Nerva does this:
    tag (`cloud` or `-cloud`).
 4. It has ComfyUI free its memory (`POST /free`) and loads the same models again, with
    the context size they had. An Ollama model keeps the time it had left; an idle limit
-   (TTL) in LM Studio is not kept. The picture shows once the models are back.
+   (TTL) in LM Studio is not kept. A model that used some of the tenth of the ordinary
+   memory that Nerva leaves to the system at any other load gets it again. When another
+   program took that memory meanwhile, the model is not loaded and the page says so.
+   The picture shows once this is done.
 
 This also happens when the picture fails or is stopped, and at the next start when
 the hub was ended in between. When ComfyUI's answer was lost or the hub was ended, the

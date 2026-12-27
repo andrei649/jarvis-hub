@@ -363,6 +363,34 @@ async def test_a_server_that_cannot_be_controlled_leaves_the_picture_as_it_was(s
     assert "free" not in studio.log and CHAT in studio.computer.held
 
 
+@pytest.mark.parametrize("server", ["lm-studio", "ollama"])
+@pytest.mark.parametrize("taken_meanwhile", [False, True])
+async def test_a_model_that_used_the_memory_kept_for_the_system_comes_back_unless_it_is_gone(
+        studio, monkeypatch, server, taken_meanwhile):
+    monkeypatch.setattr(gpu_handoff, "ROOM_SECONDS", 0.0)
+    name = CHAT if server == "lm-studio" else "big:latest"
+    (studio.box.lm if server == "lm-studio" else studio.box.ollama).models = {name: 51 * GIB}
+    studio.computer.load(name, 51 * GIB + GIB // 2)     # 24 GiB on the card, all but half a GiB of the rest
+    studio.comfy.finish.clear()
+    number = await studio.approved(prompt="a blue boat")
+    run = asyncio.create_task(studio.worker.tick())
+    await _until(lambda: "prompt" in studio.log)
+    if taken_meanwhile:
+        studio.computer.idle_ram += 4 * GIB             # another program
+    studio.comfy.finish.set()
+    await run
+    receipt = studio.queue.get(number).result["result"]["handoff"]
+    if taken_meanwhile:
+        assert receipt["state"] == "not_restored" and name not in studio.computer.held
+        assert "needs 51" in receipt["not_restored"][0]["reason"] and studio.log[-1] == "free"
+    else:
+        assert receipt["restored"] == [name] and name in studio.computer.held, receipt
+        studio.computer.drop(name)                      # asked for by hand it is refused: a tenth stays free
+        controller = studio.orch.lmstudio if server == "lm-studio" else studio.orch.ollama
+        by_hand = await controller.load_model(name)
+        assert by_hand["status"] == "no_room" and name not in studio.computer.held, by_hand
+
+
 # ── answers and pictures take turns ──────────────────────────────────────────────
 
 async def _until(done, seconds=10):

@@ -134,12 +134,14 @@ class OllamaController:
         )
 
     async def load_model(self, model: str, agent: str = "jarvis", *, make_room: bool = False,
-                         refresh: bool = True, context: int = 0, keep_alive: int = -1) -> dict:
+                         refresh: bool = True, context: int = 0, keep_alive: int = -1,
+                         again: bool = False) -> dict:
         """Load *model* when it fits the memory that is free now (H382). *make_room*: the owner
         asked that loaded models are unloaded for it, as few as it takes. Without *refresh* the
         router is left alone: looking for its servers again closes the client of every answer
         that is under way. *context* and *keep_alive* load it again as it was (H515): with that
-        many tokens, for that many seconds."""
+        many tokens, for that many seconds. *again*: it was loaded a moment ago, see
+        ``LocalCapacity.plan``."""
         if not self.enabled:
             return self._done("disabled", "load_model", model=model,
                               reason="Ollama control is disabled")
@@ -170,7 +172,7 @@ class OllamaController:
                 return (await self._unload(victim, agent)).get("status") == "ok"
 
             load = await self.capacity.before_load("ollama", model, unload=unload if make_room else None,
-                                                   in_use=getattr(self.router, "active_model", None) or "")
+                                                   in_use=getattr(self.router, "active_model", None) or "", again=again)
             if load.refused:
                 return self._done("no_room", "load_model", model=model, **load.refusal())
             result = await self._load(model, refresh, context, keep_alive)  # one that is loaded already is kept loaded from now on

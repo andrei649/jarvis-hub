@@ -308,7 +308,7 @@ class GpuHandoff:
             if told.get("status") == "ok":
                 self.receipt["unloaded"].append(row.model)
             elif told.get("status") in ("disabled", "blocked") or told.get("program_missing"):
-                self._gone.remove(row)
+                del self._gone[-1]
                 note = f"{row.model} stayed loaded: {str(told.get('reason') or 'its server cannot be controlled')[:200]}"
                 self.receipt["why"] = "; ".join(filter(None, (self.receipt["why"], note)))
             else:
@@ -334,10 +334,10 @@ class GpuHandoff:
         if row.server == "ollama":
             options["refresh"] = False                       # looking again closes the client of a running answer
             if action == "load":
-                options.update(context=row.context, keep_alive=_keep_alive(row.expires))
+                options.update(context=row.context, again=True, keep_alive=_keep_alive(row.expires))
         elif action == "load":
             name = row.key or row.model
-            options.update(context=row.context, identifier="" if name == row.model else row.model)
+            options.update(context=row.context, again=True, identifier="" if name == row.model else row.model)
         token = _own_change.set(True)
         try:
             return await getattr(controller, f"{action}_model")(name, agent="jarvis", **options)

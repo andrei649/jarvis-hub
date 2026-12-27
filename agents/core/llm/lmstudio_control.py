@@ -167,10 +167,11 @@ class LMStudioController:
                           online=recovered, output=_clip(result))
 
     async def load_model(self, model: str, agent: str = "jarvis", *, make_room: bool = False, context: int = 0,
-                         identifier: str = "") -> dict:
+                         identifier: str = "", again: bool = False) -> dict:
         """Load *model* when it fits the memory that is free now (H382). *make_room*: the owner
         asked that loaded models are unloaded for it, as few as it takes. *context* and
-        *identifier* load it again as it was: with that many tokens, under that name (H515)."""
+        *identifier* load it again as it was: with that many tokens, under that name (H515).
+        *again*: it was loaded a moment ago, see ``LocalCapacity.plan``."""
         if not self.enabled:
             return self._done("disabled", "load_model", model=model, reason="LM Studio control is disabled")
         blocked = self._gate(agent, "load_model")
@@ -214,7 +215,7 @@ class LMStudioController:
                 return (await self._unload(victim, agent)).get("status") == "ok"
 
             load = await self.capacity.before_load("lm-studio", target, unload=unload if make_room else None,
-                                                   in_use=getattr(self.router, "active_model", None) or "")
+                                                   in_use=getattr(self.router, "active_model", None) or "", again=again)
             if load.already:                    # a second `lms load` would load a second copy
                 await self._refresh_router()
                 return self._done("ok", "load_model", model=target, already_loaded=True,
