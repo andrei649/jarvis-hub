@@ -514,3 +514,17 @@ def test_the_hub_leaves_its_restart_to_the_keeper(monkeypatch):
     assert serve._restart_path({"NERVA_SERVICE_WRAPPER": "task-scheduler"}) == "service"
     assert ledger.manager({"NERVA_SERVICE_WRAPPER": "task-scheduler"}, pid=5, ppid=4) == "task-scheduler"
     assert serve.RESTART_EXIT_CODE == service_keeper.AGAIN
+
+
+@pytest.mark.parametrize("words, home", [
+    (["JARVIS_PORT=8080", "JARVIS_HOME=/srv/data"], "/srv/data"),
+    (["NERVA_HOME=/srv/a=b"], "/srv/a=b"),
+    (["NERVA_USER_HOME=/other"], None),
+])
+def test_the_data_folder_of_an_nssm_service_is_read_under_either_spelling(monkeypatch, words, home):
+    asked = []
+    registry = SimpleNamespace(HKEY_LOCAL_MACHINE=0, OpenKey=lambda _root, path: nullcontext(asked.append(path)),
+                               QueryValueEx=lambda _key, _name: (words, 7))
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    assert service_control.nssm_data_root("JarvisHub") == (Path(home) if home else None)
+    assert asked[0].endswith("\\JarvisHub\\Parameters")

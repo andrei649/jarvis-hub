@@ -408,7 +408,9 @@ def nssm_data_root(name: str) -> Path | None:
             words, _ = winreg.QueryValueEx(key, "AppEnvironmentExtra")
     except (ImportError, OSError, AttributeError):
         return None
-    return next((Path(word.partition("=")[2]) for word in words if word.partition("=")[0] in ("JARVIS_HOME", "NERVA_HOME")), None)
+    from agents.core.env_alias import canonical  # either spelling of the variable
+
+    return next((Path(word.partition("=")[2]) for word in words if canonical(word.partition("=")[0]) == "JARVIS_HOME"), None)
 
 
 __all__ = ["Seen", "Service", "report", "restart", "run", "services", "start", "status", "stop"]
