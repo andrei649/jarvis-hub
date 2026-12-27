@@ -121,7 +121,8 @@ def test_one_message_to_the_bot_is_answered_by_one_message_that_grows_under_one_
     # H105, on the message that asked: taken up, then answered, and the typing sign between them.
     assert reactions(calls) == ["👀", "👍"] and "sendChatAction" in [m for m, _f, _ in calls]
     # What the conversation keeps is what the chat shows.
-    thread, = hub.client.get("/api/channels/inbox", headers=ADMIN).json()["threads"]
+    threads = hub.client.get("/api/channels/inbox", headers=ADMIN).json()["threads"]     # also those of other files' tests
+    thread = next(t for t in threads if str(OWNER) in json.dumps(t))
     kept = hub.client.get(f"/api/channels/inbox/{thread['thread_id']}", headers=ADMIN).json()
     assert ANSWER in json.dumps(kept, ensure_ascii=False)
 

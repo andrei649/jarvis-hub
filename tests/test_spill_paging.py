@@ -477,7 +477,9 @@ def _wire_coordinator(monkeypatch, *, home: Path, roots: Path | None,
         monkeypatch.setenv("JARVIS_FILE_TOOLS", "1")
     else:
         monkeypatch.delenv("JARVIS_FILE_TOOLS", raising=False)
-    orch = SimpleNamespace(agents={}, config=SimpleNamespace(agents=agents or {}))
+    orch = SimpleNamespace(agents={}, config=SimpleNamespace(agents=agents or {}),
+                           # H672: whether the loop is on is asked again before every call.
+                           get_setting=lambda key, default=None: True if key == "llm.tool_loop_enabled" else default)
     runtime = AutonomyCoordinator(orch)._wire_agent_tool_runtime()
     return orch, runtime
 

@@ -3,7 +3,8 @@
 The hub's Telegram channel speaks only to ``https://api.telegram.org``, and nothing in it is replaced:
 its profile names this server as the HTTPS proxy and trusts the certificate this server shows for
 that one host. What arrives is what the hub really puts on the wire. A tunnel to any other host is
-refused and written down in ``refused_hosts``.
+refused and written down in ``refused_hosts``, except for the word list that counts tokens: a hub whose
+machine has none yet asks for it once, and counts in another way without it.
 
 ::
 
@@ -75,6 +76,9 @@ class Chat:
         return answer
 
 
+WORD_LIST = "openaipublic.blob.core.windows.net"
+
+
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server: _Server
@@ -86,7 +90,8 @@ class _Handler(BaseHTTPRequestHandler):
         sink = self.server.sink
         self.host = self.path.removesuffix(":443")
         if self.host not in sink.hosts:
-            sink.refused_hosts.append(self.path)
+            if self.host != WORD_LIST:
+                sink.refused_hosts.append(self.path)
             self.send_error(403)
             return
         self.send_response(200)

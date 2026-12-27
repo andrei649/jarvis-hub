@@ -2555,7 +2555,7 @@ class Orchestrator:
             # reads the stricter of the owner's value and its shipped default, before and
             # after the product posture (which it forces off) is applied.
             flat = safe_mode.override_settings(apply_to_runtime_settings(safe_mode.override_settings(flat)))
-            before, self._runtime_settings = self._runtime_settings, flat
+            before, self._runtime_settings = getattr(self, "_runtime_settings", {}), flat
             self._settings_seen = (identity, live_changes.settings_digest(stored))
             live_changes.switch_plugins_off(self, before, flat)      # H672: off counts at once
             live_changes.note_restarts(self, before, flat)
@@ -2608,7 +2608,7 @@ class Orchestrator:
         except Exception as e:
             # A failed initial policy read must never turn inline defaults into
             # authority, even when the storage layer raised a raw I/O error.
-            if not self._runtime_settings:
+            if not getattr(self, "_runtime_settings", None):
                 raise
             log_error(logger, E_INTERNAL_UNEXPECTED, component="settings_db", detail=str(e))
 

@@ -619,11 +619,11 @@ def test_config_list_get_set_and_check_work_on_the_data_root(temp_settings):
     assert code == EXIT_OK and out.strip() == "false"
 
     code, out, _err, _hub = _run(["config", "set", "llm.tool_loop_enabled", "on"])
-    assert code == EXIT_OK and "llm.tool_loop_enabled = true" in out and "30 s" in out
+    assert code == EXIT_OK and "llm.tool_loop_enabled = true" in out and "from its next message on" in out     # H672
     assert settings_db.get_value("llm", "tool_loop_enabled") is True
 
     code, out, _err, _hub = _run(["config", "set", "llm.tool_loop_max_iterations", "12"])
-    assert code == EXIT_OK and settings_db.get_value("llm", "tool_loop_max_iterations") == 12
+    assert code == EXIT_OK and settings_db.get_value("llm", "tool_loop_max_iterations") == 12 and "30 s" in out
 
     code, out, _err, _hub = _run(["config", "list", "llm"])
     assert code == EXIT_OK and "llm.tool_loop_max_iterations = 12  (number, set)" in out   # H273: changed from 8

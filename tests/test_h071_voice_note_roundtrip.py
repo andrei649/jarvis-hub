@@ -27,6 +27,7 @@ from tests.platform_marks import helper_program_posix
 from tests.support import telegram_live
 from tests.support.telegram_live import OWNER, Phone, hurry
 from tests.support.telegram_setup import nerva
+from tests.support.trusted_python import NO_TRUSTED_PYTHON, trusted_python
 from tests.telegram_hub import ogg_opus, ogg_page
 
 world = proof.world
@@ -125,7 +126,8 @@ def ready(_phone, world):
     for side in argv:
         write(folder / f"{side}.py", LISTEN if side == "stt" else SPEAK)
     world.speech = folder
-    world.command = {side: [os.path.realpath(sys.executable), str(folder / f"{side}.py"), *more] for side, more in argv.items()}
+    program = trusted_python() or pytest.skip(NO_TRUSTED_PYTHON)
+    world.command = {side: [program, str(folder / f"{side}.py"), *more] for side, more in argv.items()}
     for side in argv:
         approve(world, side)
     settings_db.put_category("voice", {"stt_engine": "command", "tts_voice": "command", "stt_language": "en"})

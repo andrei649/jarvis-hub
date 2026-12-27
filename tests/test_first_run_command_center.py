@@ -697,6 +697,7 @@ def new_computer(tmp_path_factory):
 
     from agents import web
     from agents.core import install_identity
+    from agents.core.security import anchor
 
     before = dict(os.environ)
     patch = pytest.MonkeyPatch()
@@ -733,6 +734,8 @@ def new_computer(tmp_path_factory):
         for answer in ("no", "yes"):
             hub = saw[answer] = SimpleNamespace(data=tmp_path_factory.mktemp(answer) / "data")
             patch.setenv("JARVIS_HOME", str(hub.data))
+            # Its own signed log too: the one of this process may hold what other tests signed with other keys.
+            patch.setattr(anchor, "INTENT_PATH", hub.data / "security" / "intent_log.json")
             install_identity.forget_cache()
             with TestClient(web.app, client=("127.0.0.1", 50000)) as client:
                 install(hub, client)

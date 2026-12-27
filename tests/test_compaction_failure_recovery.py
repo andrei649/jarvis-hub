@@ -29,6 +29,16 @@ def _marks(text, name):
     return sorted({int(n) for n in re.findall(rf"{name}-(\d+)", text)})
 
 
+def _long_reply(n):
+    return _prose(f"REPLY-{n}") + f"END-{n}"
+
+
+def _whole(text):
+    """The long replies that *text* carries from the first word to the last. Without tiktoken's word list tokens are
+    counted in another way, a summary has more room, and then it can keep the end of a reply; that is not a whole one."""
+    return [n for n in range(1, 14) if _long_reply(n) in text]
+
+
 class _Talk:
     """The conversation, and what each model request of a turn carried."""
 
@@ -151,14 +161,14 @@ async def test_a_long_conversation_folds_older_replies_and_keeps_the_users_words
     hub.on(context_compression=True, compression_micro_compact=True, compression_summarizer=by_model,
            compression_max_tokens=2000)
     await hub.orch.memory.new_session("conv-1")
-    talk = _Talk(hub, answer=lambda n: _prose(f"REPLY-{n}") + f"END-{n}")
+    talk = _Talk(hub, answer=_long_reply)
     asks = [f"ASK-{n}: move the {n} o'clock call. " + "Mind the detail near the end of this. " * 6 + f"LAST-{n}"
             for n in range(1, 11)]
     for text in asks:
         shown = await talk.turn(text)
     # Before the tenth request, exchange 9 is recent and exchanges 1 to 8 are older.
     assert all(text in shown for text in asks[:9]), "every message of the user, word for word"
-    assert _marks(shown, "END") == [9], "only the recent reply is whole"
+    assert _whole(shown) == [9], "only the recent reply is whole"
     assert len(shown) // 4 < 2000
     assert shown.index(asks[0]) < shown.index(asks[7]) < shown.index(asks[8])
     if by_model:
@@ -191,7 +201,7 @@ async def test_a_rolling_view_catches_up_with_the_older_turns_it_has_not_folded(
     hub.orch.memory.conversation.persist = True
     hub.on(context_compression=True, compression_micro_compact=not late, compression_max_tokens=2000)
     await hub.orch.memory.new_session("conv-1")
-    talk = _Talk(hub, answer=lambda n: _prose(f"REPLY-{n}") + f"END-{n}")
+    talk = _Talk(hub, answer=_long_reply)
     asks = [f"ASK-{n}: move the {n} o'clock call. LAST-{n}" for n in range(1, 13)]
     for n, text in enumerate(asks, 1):
         if n == 9 and late:
@@ -202,5 +212,5 @@ async def test_a_rolling_view_catches_up_with_the_older_turns_it_has_not_folded(
         if n >= 10:
             assert all(earlier in shown for earlier in asks[:n - 1]), "the user's messages, word for word"
             assert late or shown.count("LOST-1") == 1
-            assert n - 1 in _marks(shown, "END") and 1 not in _marks(shown, "END")
+            assert n - 1 in _whole(shown) and 1 not in _whole(shown)
             assert len(shown) // 4 < 2000

@@ -114,7 +114,8 @@ async def test_a_new_models_window_and_price_are_used_offline_after_a_restart_an
         settings_db.put_category("memory", {"context_compression": True, "compression_max_tokens": 0,
                                             "context_window": 40})
         hub.orch.load_runtime_settings()
-        await hub.orch.memory.add_turn("selected", "user", "a long note " * 8000 + "LAST-WORDS", channel="web")
+        note = "a long note " * 8000 + "LAST-WORDS"
+        await hub.orch.memory.add_turn("selected", "user", note, channel="web")
         await hub.orch.memory.add_turn("selected", "assistant", "A long answer. " * 6000, agent_id=AGENT, channel="web")
 
         assert (await hub.app.post(f"{CATALOG}/refresh")).status_code == 200
@@ -154,7 +155,7 @@ async def test_a_new_models_window_and_price_are_used_offline_after_a_restart_an
         server.seen.clear()
         said = await hub.orch.handle_input("Friday, and now?", channel="voice", agent_override=AGENT, session_id="selected")
         assert said == server.reply
-        assert "LAST-WORDS" in str(server.seen[-1].body["messages"])
+        assert note in str(server.seen[-1].body["messages"])
 
         # A conversation with a model of its own is measured, and cut, by that model's size.
         settings_db.put_category("llm", {"chat_cloud_models": True})
@@ -171,7 +172,7 @@ async def test_a_new_models_window_and_price_are_used_offline_after_a_restart_an
         saved.write_bytes(saved.read_bytes()[:-300])
         server.seen.clear()
         said = await hub.orch.handle_input("Friday, and now?", channel="voice", agent_override=AGENT, session_id="selected")
-        assert said == server.reply and "LAST-WORDS" not in str(server.seen[-1].body["messages"])
+        assert said == server.reply and note not in str(server.seen[-1].body["messages"])         # cut: at most its ends
         assert ledger()["today_unpriced_calls"] == 1
         view = (await hub.app.get(CATALOG)).json()
         assert view["origin"] == "shipped" and "cannot be used" in view["problem"]

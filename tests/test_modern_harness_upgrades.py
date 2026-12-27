@@ -24,6 +24,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from agents.core import settings_db
 from agents.core.commands import Principal, build_default_registry
 from agents.core.conversation_clock import ClockSnapshot, clock_scope
 from agents.core.file_tools import FileScope, FileTools
@@ -142,7 +143,7 @@ def test_prompt_memo_hits_on_identical_inputs_and_invalidates_per_agent():
 
 @pytest.mark.parametrize("provider", ["anthropic", "lm-studio"])
 async def test_prompt_order_and_cached_prefix_after_a_skill_and_a_platform_change(
-        hub, monkeypatch, tmp_path, provider):  # noqa: F811
+        hub, monkeypatch, tmp_path, provider, request):  # noqa: F811
     """One session, real turns, read from the request the model server got: a skill that comes
     or goes changes only the skills block of the message, a change of platform changes only the
     platform's paragraph of the prefix, and the same inputs give the same prefix again."""
@@ -153,8 +154,10 @@ async def test_prompt_order_and_cached_prefix_after_a_skill_and_a_platform_chang
     home.mkdir()
     monkeypatch.setenv("JARVIS_USER_HOME", str(home))
     monkeypatch.setattr(orch.skills, "skills", dict(orch.skills.skills))    # the hub is shared by the module
+    before = settings_db.get_value("llm", "tool_loop_enabled")
+    settings_db.put_category("llm", {"tool_loop_enabled": True})        # H672: a changed skill reads the store again
+    request.addfinalizer(lambda: settings_db.put_category("llm", {"tool_loop_enabled": before}))
     orch.load_runtime_settings()
-    orch._runtime_settings["llm.tool_loop_enabled"] = True
     orch.llm_router._claude_available = provider == "anthropic"
     orch.llm_router._cloud_available = False
     for backend in hub.clients:

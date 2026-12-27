@@ -589,6 +589,7 @@ def from_outside(hub, monkeypatch):
         ring = orch.cognition.module("memory").core
         ring.put(PRIVATE)
         yield
+        settings_db.put_category("cognition", {"enabled": False})          # in the store too: a turn reads it again
         orch._runtime_settings["cognition.enabled"] = False
 
     @contextmanager

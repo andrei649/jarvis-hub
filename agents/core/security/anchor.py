@@ -112,8 +112,8 @@ class IntentLog(JsonStore):
     sealed = False   # its entries are scrubbed before they are signed
 
 
-    def __init__(self, path: str | Path = INTENT_PATH, secret_key: Optional[str] = None) -> None:
-        super().__init__(path)
+    def __init__(self, path: str | Path | None = None, secret_key: Optional[str] = None) -> None:
+        super().__init__(INTENT_PATH if path is None else path)
         # The signing key must be STABLE across restarts, else past entries can't
         # verify. Priority: explicit arg → env → a persisted per-install key file.
         self._key = self._resolve_key(secret_key)

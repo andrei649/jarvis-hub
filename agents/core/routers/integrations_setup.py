@@ -438,7 +438,7 @@ def _return_address(request: Request) -> str:
     return return_address(request)[0]
 
 
-def _listing(redirect_uri: str) -> dict:
+def _listing(redirect_uri: str = "") -> dict:
     from agents.core import integrations_catalog
     from agents.core.llm import selection_proof
 

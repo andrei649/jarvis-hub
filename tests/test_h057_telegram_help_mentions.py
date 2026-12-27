@@ -36,6 +36,7 @@ async def _help(adapter, *, channel="telegram", scope="group", admin=True, regis
 @pytest.mark.asyncio
 async def test_group_help_qualifies_only_registered_names_and_quick_headers(monkeypatch):
     monkeypatch.setattr(slash_access, "_policy", lambda: {})
+    monkeypatch.setattr(slash_access, "ROOM_COMMANDS", slash_access.ROOM_COMMANDS | {"guide"})     # H278: one a group may see
     reads = []
 
     def configured():
@@ -54,7 +55,7 @@ async def test_group_help_qualifies_only_registered_names_and_quick_headers(monk
     assert "/custom@nerva_bot — quick alias  (owner)" in reply
     assert "/pause@nerva_bot [reason|off] —" in reply
     assert "/pause@nerva_bot — quick" not in reply
-    assert reads == [True]
+    assert 1 <= len(reads) <= 2          # once for the list, once for whether a group may see an alias (H278)
 
 
 @pytest.mark.asyncio

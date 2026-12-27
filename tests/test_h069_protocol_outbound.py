@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -227,7 +228,7 @@ def test_workspace_stores_and_delivers_sanitized_assistant_prose(workspace, cred
     assert message_row(workspace.conn, message["id"])["content"] == message["content"]
 
 
-def test_workspace_history_rechecks_late_secret_and_preserves_user_input(workspace, monkeypatch):
+def test_workspace_history_masks_a_secret_the_hub_learned_of_later_in_both_messages(workspace, monkeypatch):
     raw = "late known secret 987654"
     workspace.ws.use_engine(FakeEngine(reply=f"Answer contains {raw}."))
     created = ask(workspace.client, workspace.csrf, workspace.conversation_id, raw)
@@ -238,27 +239,40 @@ def test_workspace_history_rechecks_late_secret_and_preserves_user_input(workspa
     history = workspace.client.get(f"/api/workspace/conversations/{workspace.conversation_id}")
     assert history.status_code == 200
     user, assistant = history.json()["messages"]
-    assert user["role"] == "user" and user["content"] == raw
+    assert user["role"] == "user" and user["content"] == "[REDACTED:JARVIS_H069_LATE_TOKEN]"      # H495
     assert assistant["role"] == "assistant" and raw not in assistant["content"]
     assert "[REDACTED:JARVIS_H069_LATE_TOKEN]" in assistant["content"]
     assert raw in message_row(workspace.conn, assistant_id)["content"]
 
 
-def test_workspace_opaque_redactor_failure_withholds_stream_and_storage(workspace, monkeypatch):
-    def broken(_text):
-        raise RuntimeError("redactor offline")
+def _broken(_text):
+    raise RuntimeError("redactor offline")
 
-    monkeypatch.setattr(outbound_safety, "_known_redactor", broken)
+
+def test_workspace_keeps_no_question_that_it_cannot_check_and_asks_no_model(workspace, monkeypatch):
+    """What a person types may be a credential. While the known ones cannot be read nothing is stored (H495)."""
+    engine = FakeEngine(reply="never asked")
+    workspace.ws.use_engine(engine)
+    monkeypatch.setattr(outbound_safety, "_known_redactor", _broken)
+    monkeypatch.setattr(workspace.client._transport, "raise_server_exceptions", False)
     raw = "private unclassified credential"
-    workspace.ws.use_engine(FakeEngine(reply=raw))
-    response, body = ask_stream(workspace.client, workspace.csrf,
-                                workspace.conversation_id, "What is this?")
-    events = parse_sse(body)
-    message = events[-1][1]["assistant_message"]
-    assert response.status_code == 200
-    assert message["content"] == "A reply could not be checked before sending, so it was withheld."
-    assert raw not in body
-    assert message_row(workspace.conn, message["id"])["content"] == message["content"]
+    refused = ask(workspace.client, workspace.csrf, workspace.conversation_id, raw)
+    assert refused.status_code == 500 and raw not in refused.text
+    assert workspace.conn.execute("SELECT count(*) FROM messages").fetchone()[0] == 0 and engine.calls == []
+
+
+def test_workspace_withholds_an_answer_that_it_can_no_longer_check(workspace, monkeypatch):
+    raw = "private unclassified credential"
+
+    def reply(**_asked):
+        monkeypatch.setattr(outbound_safety, "_known_redactor", _broken)           # it fails while the model writes
+        return raw
+
+    workspace.ws.use_engine(FakeEngine(reply=reply))
+    response, body = ask_stream(workspace.client, workspace.csrf, workspace.conversation_id, "What is this?")
+    assert response.status_code == 200 and raw not in body and parse_sse(body)[-1][0] == "error"
+    kept = [dict(row) for row in workspace.conn.execute("SELECT * FROM messages ORDER BY id")]
+    assert raw not in json.dumps(kept) and kept[-1]["content"] == ""
 
 
 def test_workspace_stream_holds_provider_marker_and_suppresses_silence(workspace):

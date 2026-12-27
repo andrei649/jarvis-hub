@@ -23,6 +23,7 @@ from agents.core.permission_ledger import PermissionLedger
 from agents.core.voice import kokoro_local, tts, voice_capability, voice_catalogue, voice_consent
 from agents.core.voice import local_providers as lp
 from tests.platform_marks import helper_program_posix
+from tests.support.trusted_python import NO_TRUSTED_PYTHON, trusted_python
 from tests.telegram_hub import OWNER, booted, methods, words
 
 VOICES = "/api/permissions/voices"
@@ -41,6 +42,11 @@ def sound(level: int) -> bytes:
 
 
 STOCK, MINE, OTHER = sound(1), sound(2), sound(3)
+
+
+def python() -> str:
+    """An interpreter that the check of a command accepts: GitHub's own lies where every user can write."""
+    return trusted_python() or pytest.skip(NO_TRUSTED_PYTHON)
 
 
 def program(path, option: str, clip: bytes, ran) -> None:
@@ -103,7 +109,7 @@ class World:
         script = self.root / "opt" / file
         program(script, "--out", clip, self.ran_file)
         asked = self.client.post(COMMANDS, json={"side": "tts", "provider_id": name, **said,
-                                                 "argv": [os.path.realpath(sys.executable), str(script), "--out", "{output}", *more]})
+                                                 "argv": [python(), str(script), "--out", "{output}", *more]})
         assert asked.status_code == 202, asked.text
         done = self.decide(asked.json()["pending"])
         assert done.status == "done", done.result
@@ -200,7 +206,7 @@ def test_what_the_owner_declares_on_the_card_decides_unless_the_command_names_a_
 @helper_program_posix
 def test_the_declaration_is_part_of_what_is_approved(hub):
     program(hub.root / "opt" / "say.py", "--out", MINE, hub.ran_file)
-    body = {"side": "tts", "provider_id": "said", "argv": [os.path.realpath(sys.executable), str(hub.root / "opt" / "say.py"),
+    body = {"side": "tts", "provider_id": "said", "argv": [python(), str(hub.root / "opt" / "say.py"),
                                                             "--out", "{output}"]}
     asked = hub.client.post(COMMANDS, json={**body, "voice_capability": "cloning"})
     card = hub.queue.get(asked.json()["pending"])

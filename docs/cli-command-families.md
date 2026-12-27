@@ -81,6 +81,7 @@ Hermes plugins can add families of their own (`hermes honcho`, `hermes meet`, `h
 
 | Family | What it does |
 |---|---|
+| `accounts` | connects a Google or Spotify account, tests it, and ends the sign-in |
 | `agents` | lists, creates, renames and retires agents |
 | `channels` | connects the Telegram bot and tests it |
 | `company` | reads the work runs and lets a parked one go |
