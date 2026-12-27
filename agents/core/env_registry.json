@@ -8363,7 +8363,7 @@
     "set_in": "the process environment only (set by the service or package that installs Nerva)"
    },
    "section": "",
-   "purpose": "Which service manager started the hub (nssm or launchd), written by the service installer.",
+   "purpose": "Which service manager started the hub (nssm, launchd or task-scheduler), written by the service installer.",
    "required_when": "",
    "doc": "scripts/gen_env_registry.py"
   },
