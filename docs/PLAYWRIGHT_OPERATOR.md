@@ -115,7 +115,8 @@ them with `attached_browser_own_steps_only`.
   the page is left, and the result lists it under `dialogs_closed`.
 - An `alert` has one answer. It is closed at once and listed there too.
 - An approval holds for one dialog. When the open one says something else, or is a later one with the same words
-  than the one you were shown, nothing is answered (`browser_dialog_changed`).
+  than the one you were shown, nothing is answered (`browser_dialog_changed`, or `browser_no_dialog` when yours was
+  answered already).
 - A dialog of more than 1,000 characters does not fit on a card, so it can only be dismissed
   (`browser_dialog_too_long`).
 
@@ -125,11 +126,15 @@ page, not in its frames, and can read what the page can: the cookies of this fre
 `HttpOnly`, and what was typed into a field, a password field too. So read a script before you approve it. The
 site rules hold for whatever it loads. `read_js` also refuses a few harmless reads that Chrome cannot tell from a
 change, such as `localStorage` and `new URL(...)` (`browser_script_would_change_page`). A script that fails ends
-the plan with `browser_script_failed` or `browser_script_timeout`.
+the plan with `browser_script_failed` or `browser_script_timeout`. What an `execute_js` left waiting in the page, such
+as a timer, can still act later, also after its time was up. A script that goes to another page or sends something has
+to wait for it, or a `wait` step has to follow: between approved steps the page may load nothing. When the script
+ended because its page was left, the result has `left_page`.
 
 **A look at the page.** The picture goes to the vision model you set up (`NERVA_VLM_BACKEND`, `NERVA_VLM_MODEL`,
 or the `NERVA_ROLE_VISION_*` names) and only when it runs on this computer; a remote one is refused with
-`browser_vision_not_local` before a card is raised. The card names the model and its address, and the approval
+`browser_vision_not_local` before a card is raised. So is a model that Ollama runs in its own cloud, told by its name
+(`…-cloud`, `…:cloud`). The card names the model and its address, and the approval
 does not hold for another one (`browser_vision_changed`). Nerva does not keep the picture. The answer has at most
 2,000 characters and is as untrusted as the page. A plan can look three times.
 

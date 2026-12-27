@@ -4,6 +4,7 @@ The page is played (``tests/support/browser_page.py``); the same with a real Chr
 """
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -121,6 +122,53 @@ async def test_a_yes_to_one_dialog_is_no_yes_to_a_later_one_with_the_same_words(
     assert hub.page.dialogs[1].answered is None and sid in hub.runtime.sessions
 
 
+@pytest.mark.parametrize('before', [[], [{'action': 'wait', 'timeout_ms': 50}]])
+async def test_a_yes_to_an_answered_dialog_does_not_wait_for_the_next_one_with_the_same_words(hub, monkeypatch, before):
+    monkeypatch.setattr(browser_dialogs, 'OPEN_SECONDS', 2)
+    sid, _result = await in_session(hub, DELETE)
+    first = await hub.ask([YES], mode='act', session_id=sid)
+    second = await hub.ask([*before, YES], mode='act', session_id=sid)
+    assert (await (await hub.accept(first['task_id'])))['ok'] is True
+    asks_again = asyncio.get_running_loop().call_later(0.6, hub.page.asks, *ASKS)
+    await (await hub.accept(second['task_id']))
+    assert hub.queue.get(second['task_id']).result['reason'] == 'browser_no_dialog'
+    asks_again.cancel()
+    assert [box.answered for box in hub.page.dialogs] in ([('accept',)], [('accept',), None])
+    assert sid in hub.runtime.sessions
+
+
+async def test_a_yes_that_waits_is_not_given_to_another_dialog_that_took_the_place_of_the_approved_one(hub):
+    sid, _result = await in_session(hub, DELETE)
+    asked = await hub.ask([{'action': 'console'}, YES], mode='act', session_id=sid)
+    driver = hub.runtime.sessions[sid].driver
+    look = driver.console
+
+    async def replaced():           # the frame that asked is taken away, and another one asks the same
+        seen = await look()
+        await hub.page.dialogs[0].dismiss()
+        driver.dialogs.forget()
+        hub.page.asks(*ASKS)
+        return seen
+
+    driver.console = replaced
+    result = await (await hub.accept(asked['task_id']))
+    assert (result['reason'], result['stopped_at']) == ('browser_dialog_changed', 2), result
+    assert hub.page.dialogs[1].answered is None
+
+
+async def test_a_page_that_floods_a_plan_with_alerts_does_not_end_it(hub):
+    async def noisy():
+        for _ in range(6):
+            hub.page.asks('alert', '\U0001F600' * 300)
+
+    hub.page.moves = noisy
+    result = await hub.run([OPEN, *[{'action': 'click', 'selector': '#save'}] * 15])
+    del hub.page.moves
+    assert result['ok'] is True and len(json.dumps(result['trace'], ensure_ascii=False).encode()) <= 20_000, result
+    told = [len(row.get('dialogs_closed', [])) + row.get('more_dialogs_closed', 0) for row in result['trace'][1:]]
+    assert told == [6] * 15, told
+
+
 async def test_a_dialog_that_opens_before_an_approved_step_stops_it_and_keeps_the_session(hub):
     sid, _result = await in_session(hub)
     asked = await hub.ask([READ], mode='act', session_id=sid)
@@ -223,6 +271,38 @@ async def test_what_a_script_returns_or_throws_is_cut_and_a_failure_keeps_the_se
     result = await hub.run([{'action': 'execute_js', 'script': 'throw 1'}, READ], mode='act', session_id=sid)
     assert (result['reason'], result['stopped_at']) == ('browser_script_failed', 1)
     assert len(result['error']) == browser_scripts.MAX_ERROR_CHARS and sid in hub.runtime.sessions
+
+
+async def test_characters_outside_the_basic_plane_are_neither_miscounted_nor_cut_in_half(hub):
+    sid, _result = await in_session(hub)
+
+    async def returned(text, length):
+        hub.page.script = lambda _source: {'result': {'value': {'kind': 'string', 'text': text, 'length': length}}}
+        result = await hub.run([{'action': 'read_js', 'script': 'x'}], mode='act', session_id=sid)
+        assert result['ok'] is True, result
+        return result['trace'][0]['result']['text'], result['trace'][0]['result']['truncated']
+
+    assert await returned('\U0001F600' * 10, 20) == ('\U0001F600' * 10, False)     # two units each in the page
+    assert await returned('a\ud83d', 3) == ('a\ufffd', True)
+    hub.page.script = lambda _source: {'exceptionDetails': {'exception': {'description': 'Error: \ud83d'}}}
+    result = await hub.run([{'action': 'read_js', 'script': 'x'}], mode='act', session_id=sid)
+    assert (result['reason'], result['error']) == ('browser_script_failed', 'Error: \ufffd') and sid in hub.runtime.sessions
+
+
+async def test_a_script_that_leaves_its_page_says_so_and_keeps_the_session(hub):
+    def arrives():
+        hub.page.url = ORIGIN + '/next'
+        hub.page.handlers['framenavigated'](hub.page.main_frame)
+
+    def leaves(_source):
+        asyncio.get_running_loop().call_later(0.1, arrives)         # told a moment after the script ended
+        raise RuntimeError('CDPSession.send: Protocol error (Runtime.evaluate): Inspected target navigated or closed')
+
+    sid, _result = await in_session(hub)
+    hub.page.script = leaves
+    result = await hub.run([{'action': 'execute_js', 'script': "location.href = '/next'; await done"}], mode='act', session_id=sid)
+    assert result['ok'] is True and result['trace'][0]['result']['left_page'] is True, result
+    assert result['trace'][0]['result']['url'] == ORIGIN + '/next' and sid in hub.runtime.sessions
 
 
 # ── what is refused before a card ────────────────────────────────────────────────

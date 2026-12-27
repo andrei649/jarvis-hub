@@ -36,12 +36,17 @@ _READ = '(() => {\n  const value = (\n%s\n  );\n  ' + _SHOWN + '})()'
 _EXECUTE = '(async () => {\n  const value = await (async () => {\n%s\n  })();\n  ' + _SHOWN + '})()'
 
 
+def plain(text: str) -> str:
+    """*text* without half characters: a page can cut one in two, and such a half cannot be stored."""
+    return text.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'replace')
+
+
 class ScriptRefused(Exception):
     """A script that did not end well; the text is a key of :data:`DETAILS`."""
 
     def __init__(self, reason: str, error: str = '') -> None:
         super().__init__(reason)
-        self.reason, self.error = reason, error[:MAX_ERROR_CHARS]
+        self.reason, self.error = reason, plain(error)[:MAX_ERROR_CHARS]
 
 
 def valid_script(script: object) -> bool:
@@ -73,6 +78,9 @@ async def run_script(devtools, dialogs: DialogWatch, script: str, *, may_change:
     except Exception as exc:
         if 'terminated' in str(exc):
             raise ScriptRefused('browser_script_timeout') from None
+        if may_change and 'navigated' in str(exc):          # it went to another page, and ended with its own
+            return {'observation': 'javascript', 'kind': 'undefined', 'text': '', 'truncated': False,
+                    'untrusted': True, 'left_page': True}
         raise
     problem = answer.get('exceptionDetails')
     if problem:
@@ -85,6 +93,6 @@ async def run_script(devtools, dialogs: DialogWatch, script: str, *, may_change:
         raise ScriptRefused('browser_script_failed')
     text, length = value.get('text'), value.get('length')
     text = text[:MAX_RESULT_CHARS] if type(text) is str else ''
-    length = length if type(length) is int else len(text)
-    return {'observation': 'javascript', 'kind': str(value.get('kind'))[:16], 'text': text,
-            'truncated': length > len(text), 'untrusted': True}
+    units = len(text.encode('utf-16-le', 'surrogatepass')) // 2         # the page counts an emoji as two
+    return {'observation': 'javascript', 'kind': plain(str(value.get('kind')))[:16], 'text': plain(text),
+            'truncated': type(length) is int and length > units, 'untrusted': True}

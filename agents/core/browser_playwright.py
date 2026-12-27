@@ -231,6 +231,8 @@ class PlaywrightBrowserDriver:
         self.dialogs = DialogWatch()
         self.stopped: PlaywrightStepStopped | None = None
         self._devtools = None
+        #: How many pages the main frame has gone to.
+        self._pages_seen = 0
         #: The browser or its page ended without being asked to.
         self.lost = False
 
@@ -295,6 +297,7 @@ class PlaywrightBrowserDriver:
         # Console locations cannot identify an execution frame. Any frame
         # navigation discards unknown-origin records; main navigation clears all.
         if self._page is None or frame is self._page.main_frame:
+            self._pages_seen += 1
             self._clear_console()
             return
         self._console_epoch += 1
@@ -1075,6 +1078,7 @@ class PlaywrightBrowserDriver:
         self._assert_execution_current()
         if self._devtools is None:
             self._devtools = await self._context.new_cdp_session(page)
+        seen = self._pages_seen
         try:
             result = await browser_scripts.run_script(self._devtools, self.dialogs, script, may_change=may_change)
         except browser_scripts.ScriptRefused as exc:
@@ -1084,6 +1088,12 @@ class PlaywrightBrowserDriver:
                 raise self._stop('browser_dialog_open') from None
             result = {'waits_for_dialog': True}     # what it returns after the answer is not kept
         self._assert_execution_current()
+        if result.get('left_page'):
+            with contextlib.suppress(TimeoutError):         # the script ends a moment before the next page is named
+                async with asyncio.timeout(3):
+                    while self._pages_seen == seen:
+                        await asyncio.sleep(0.02)
+            await self._require_landing(page)
         return {**result, 'url': self._bounded_text(str(page.url), 2_048)}
 
     async def upload(self, *, selector: str, paths: list[str] | str) -> dict:

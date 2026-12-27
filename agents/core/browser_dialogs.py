@@ -93,6 +93,9 @@ class DialogWatch:
         #: Whether somebody can still answer. False closes every dialog as it comes.
         self.hold = False
         self.open: OpenDialog | None = None
+        #: The number of the dialog the approval was given for, until it is answered; None when the card was
+        #: made before any was open. Its yes neither waits for a later dialog nor fits one.
+        self.approved: int | None = None
         self._opened = asyncio.Event()
         self._number = 0
         self._stopped: asyncio.Task | None = None
@@ -153,14 +156,16 @@ class DialogWatch:
     async def answer(self, step: dict) -> str:
         """Give the approved answer and let the page finish what the dialog had stopped. Returns how that step
         ended: ``finished``, ``failed``, ``waiting`` behind a second dialog, or '' when none was stopped."""
-        if self.open is None:
+        if self.open is None and self.approved is None:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._opened.wait(), OPEN_SECONDS)
         found = self.open
         refused = found.fits(step) if found is not None else 'browser_no_dialog'
+        if not refused and self.approved not in (None, found.number):
+            refused = 'browser_dialog_changed'
         if refused:
             raise DialogRefused(refused)
-        self.open = None
+        self.open = self.approved = None
         self._opened.clear()
         try:
             if step['answer'] == 'accept':

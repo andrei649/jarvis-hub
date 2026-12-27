@@ -179,6 +179,12 @@ async def test_chrome_itself_keeps_a_read_from_changing_or_sending_anything(tmp_
         assert result['ok'] is True and result['trace'][2]['result']['text'] == 'true', result
         result = await act({'action': 'execute_js', 'script': 'await new Promise(() => {})'})
         assert result['reason'] == 'browser_script_timeout' and (await act(read('title')))['ok'] is True
+        # Half an emoji at the cut, and a script that goes to another page of the site, end by name too.
+        result = await act({'action': 'read_js', 'script': "'a'.repeat(3999) + '\U0001F600'"})
+        assert result['ok'] is True and result['trace'][0]['result']['text'][-2:] == 'a\ufffd', result
+        result = await act({'action': 'execute_js', 'script': "location.href = '/leaving'; await new Promise(() => {})"}, read('title'))
+        assert result['ok'] is True and result['trace'][0]['result']['url'] == hub.site.origin + '/leaving', result
+        assert result['trace'][0]['result']['left_page'] is True and result['trace'][1]['result']['text'] == 'Draft', result
 
 
 async def test_a_reference_into_a_frame_ends_with_the_frame_and_the_new_one_can_be_used(tmp_path, monkeypatch):

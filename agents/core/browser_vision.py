@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 
+from .browser_scripts import plain
+
 MAX_QUESTION = 1_000
 MAX_ANSWER_CHARS = 2_000
 #: Vision steps in one plan, and how long a local model may take for one.
@@ -47,6 +49,7 @@ def valid_question(question: object) -> bool:
 
 def _configured():
     """The owner's image model and its frozen identity, or :class:`VisionRefused`."""
+    from .llm.howard_model import cloud_name
     from .llm.vision_policy import interactive_local_identity
     from .llm.vlm import resolve_vlm_config
 
@@ -54,7 +57,7 @@ def _configured():
         config = resolve_vlm_config()
     except Exception:           # not set up, or set up in a way that names no model
         raise VisionRefused('browser_vision_unavailable') from None
-    if not config.is_local:
+    if not config.is_local or cloud_name(config.model):     # Ollama on this computer hands such a one to its cloud
         raise VisionRefused('browser_vision_not_local')
     try:
         return config, interactive_local_identity(config)
@@ -102,7 +105,7 @@ async def ask(picture: bytes, question: str, *, approved: dict) -> dict:
     finally:
         if not closed:
             await backend.aclose()
-    text = ' '.join(said.split()) if isinstance(said, str) else ''
+    text = plain(' '.join(said.split())) if isinstance(said, str) else ''
     if not text or text == '[VLM error]':
         raise VisionRefused('browser_vision_failed')
     return {'observation': 'vision', 'text': text[:MAX_ANSWER_CHARS], 'truncated': len(text) > MAX_ANSWER_CHARS,

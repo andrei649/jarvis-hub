@@ -292,6 +292,10 @@ def _append_within_budget(trace: list, outcome: dict, budget: int = _TRACE_BYTES
     trace.append(outcome)
     if _trace_bytes(trace) <= budget:
         return
+    if noted := outcome.pop('dialogs_closed', None):        # a page that floods the plan with alerts: count them
+        outcome['more_dialogs_closed'] = outcome.get('more_dialogs_closed', 0) + len(noted)
+        if _trace_bytes(trace) <= budget:
+            return
     key = _FITTED_FIELDS.get(outcome.get('action'))
     result = outcome.get('result')
     if key is None or type(result) is not dict or type(result.get(key)) not in (str, list):
@@ -581,9 +585,12 @@ class BrowserRuntime:
         """The approval still fits, or :class:`BrowserPlanRefused` says what changed."""
         if _looks(steps) and self._own_step_binding(steps)['vision'] != binding['vision']:
             raise BrowserPlanRefused('browser_vision_changed')
-        found = session.driver.dialogs.open if 'dialog' in binding and session is not None else None
-        if found is not None and found.number != binding['dialog']:     # another one, whatever it says
-            raise BrowserPlanRefused('browser_dialog_changed')
+        if 'dialog' in binding and session is not None:
+            found = session.driver.dialogs.open
+            if found is None:                               # answered since, and a later one is another question
+                raise BrowserPlanRefused('browser_no_dialog')
+            if found.number != binding['dialog']:           # another one, whatever it says
+                raise BrowserPlanRefused('browser_dialog_changed')
 
     def _attached(self) -> dict[str, str]:
         broker = self.attached_browsers()
@@ -1311,6 +1318,8 @@ class BrowserRuntime:
                                   action_executor=executor, transport=session.pins)
         trace = []
         deadline = asyncio.get_running_loop().time() + _plan_seconds(request.steps)
+        if isinstance(getattr(driver, 'dialogs', None), browser_dialogs.DialogWatch):
+            driver.dialogs.approved = args['_binding'].get('dialog')
 
         async def run(step):
             if step['action'] == 'snapshot':

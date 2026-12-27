@@ -76,6 +76,8 @@ async def test_a_session_asks_a_second_question_on_a_card_of_its_own(hub, model)
 
 @pytest.mark.parametrize(('change', 'reason'), [
     ({'JARVIS_VLM_URL': 'https://images.example.com/v1'}, 'browser_vision_not_local'),
+    ({'JARVIS_VLM_MODEL': 'qwen3-vl:235b-cloud'}, 'browser_vision_not_local'),      # Ollama here hands it on
+    ({'JARVIS_VLM_MODEL': 'played:cloud'}, 'browser_vision_not_local'),
     ({'JARVIS_VLM_BACKEND': 'off', 'JARVIS_VLM_URL': ''}, 'browser_vision_unavailable'),
 ])
 async def test_without_a_model_on_this_computer_no_card_is_raised_and_the_model_is_not_told_of_it(
@@ -116,6 +118,9 @@ async def test_an_answer_that_fails_ends_the_steps_and_a_long_one_is_cut(hub, mo
     result = await hub.run([OPEN, LOOK], mode='start')
     said = result['trace'][1]['result']
     assert len(said['text']) == browser_vision.MAX_ANSWER_CHARS and said['truncated'] is True
+    model.says = 'half \ud83d'
+    halved = await hub.run([LOOK], mode='act', session_id=result['session_id'])
+    assert halved['ok'] is True and halved['trace'][0]['result']['text'] == 'half \ufffd', halved
     model.status = 500
     failed = await hub.run([LOOK, {'action': 'extract', 'selector': 'body'}], mode='act', session_id=result['session_id'])
     assert (failed['reason'], failed['stopped_at']) == ('browser_vision_failed', 1), failed
