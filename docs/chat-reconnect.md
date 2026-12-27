@@ -168,7 +168,8 @@ on the Skills page.
 
 Words may be in any order, without accents. All saved sessions are searched by title, archived ones too, and
 an earlier title of a continued session leads to where it continues. To search what was said, use the search in
-**Sessions**. You can also paste a whole session ID, or at least its first eight characters.
+**Sessions**. You can also paste a whole session ID, or at least its first eight characters. A conversation in
+which only visitors or guests wrote is found by its whole session ID alone.
 
 Opening a session changes nothing else: the conversation that the rest of Nerva uses stays. If you have
 unsent text or a reply is still being written, the page stays on the current conversation and says so.

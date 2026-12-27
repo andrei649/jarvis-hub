@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandSheet, type CommandSheetProps } from './CommandSheet';
 import { RECENT_KEY } from './commands';
+import { loadOwnerSession } from '../api/owner-session';
 
 type Answer = { status?: number; body?: unknown } | 'down' | 'silent';
 let hub: Record<string, Answer | ((body: any) => Answer)>;
@@ -151,6 +152,26 @@ describe('every saved session', () => {
     await act(async () => { answer(); });
     await waitFor(() => expect(names()).toContain('session:o9'));
     expect(chosen()).toBe(before);
+  });
+
+  it('asks for one letter too: in some scripts it is a whole word', async () => {
+    hub['POST /sessions/resolve'] = (body) => ({ body: { total: 1, sessions: body.selector === '\u732b' ? [found('o1', '\u732b')] : [] } });
+    await show('\u732b');
+    expect(names()).toEqual(['session:o1']);
+  });
+
+  it('reads again when the sign-in is settled while it looks, and does not wait for ever', async () => {
+    hub['GET /api/auth/session'] = { body: { signed_in: true, csrf: 'c1' } };
+    try {
+      render(<CommandSheet {...props()} />);
+      type('atlas');
+      await act(async () => { await loadOwnerSession(true); });
+      await settled();
+      expect(names()).toEqual(expect.arrayContaining(['skill:atlas', 'session:s2', 'project:b1']));
+    } finally {
+      hub['GET /api/auth/session'] = { body: { signed_in: false } };
+      await act(async () => { await loadOwnerSession(true); });
+    }
   });
 
   it('says so when more sessions match than it lists', async () => {

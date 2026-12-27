@@ -10,9 +10,9 @@
    also asked of the hub (POST /sessions/resolve with `suggest`), which looks through every saved
    session, archived ones too, and knows a pasted session id. Every read is one attempt that neither
    prompts nor signs in: the sheet says which of the three it could not search. */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { apiFetchOnce } from '../api/client';
-import { isNetworkedOrigin, loadOwnerSession, ownerSession } from '../api/owner-session';
+import { isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession } from '../api/owner-session';
 import { historyOwnerKey } from '../chat-history-search';
 import { showStamp } from '../clock';
 import { defineStrings, fmt, pick, type Lang } from '../frame/strings';
@@ -70,7 +70,7 @@ interface Asked { text: string; state: 'ready' | 'signin' | 'failed'; rows: Sess
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const ASK_AFTER_MS = 200;
-const ASK_MIN = 2, ASK_MAX = 128;   // agents/core/session_selectors.py suggest()
+const ASK_MAX = 128;   // agents/core/session_selectors.py suggest()
 const READ_LIMIT_MS = 20_000;
 
 const text = (v: unknown, max = 200): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
@@ -161,7 +161,9 @@ const NOTHING: EntitySearch = { commands: [], looking: false, partial: false, no
 export function useEntitySearch(context: EntityContext | undefined, query: string, lang: Lang): EntitySearch {
   const on = !!context && !context.demo;
   const open = context?.open;
-  const owner = on ? historyOwnerKey() : '';   // another sign-in may read other things
+  // Another sign-in may read other things. One that is settled while the sheet is open starts the reads again.
+  const signedIn = useSyncExternalStore(onOwnerSession, historyOwnerKey);
+  const owner = on ? signedIn : '';
   const [states, setStates] = useState<Record<Source, State>>({ sessions: 'loading', projects: 'loading', skills: 'loading' });
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [projects, setProjects] = useState<ProjectRow[]>([]);
@@ -200,7 +202,7 @@ export function useEntitySearch(context: EntityContext | undefined, query: strin
   // Every saved session, asked of the hub once the typing pauses. A guest's list is all there is for them.
   const typed = query.trim();
   const guest = states.sessions === 'latest' || states.sessions === 'signin';
-  const wanted = on && !guest && typed.length >= ASK_MIN && typed.length <= ASK_MAX ? typed : '';
+  const wanted = on && !guest && typed.length <= ASK_MAX ? typed : '';
   useEffect(() => {
     if (!wanted) return;
     const stop = new AbortController();

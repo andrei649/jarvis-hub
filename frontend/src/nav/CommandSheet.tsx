@@ -125,7 +125,8 @@ function Sheet(props: CommandSheetProps & {
   const listId = `${uid}-list`;
   const [query, setQuery] = useState('');
   const [scope, setScope] = useState<'panels' | null>(props.filter);
-  // By row, not by place: rows that arrive while the owner reads must not move the choice to another one.
+  // By row, not by place: rows that arrive later must not move a choice the owner made to another one.
+  // null: none made yet, so the best match so far is the one that Enter runs.
   const [active, setActive] = useState<string | null>(null);
   const [recent] = useState(() => readRecent());
   const inputRef = useRef<HTMLInputElement>(null);
