@@ -8,7 +8,7 @@ export const SRC = join(__dirname, '..');
 /** What makes a catalogue; each of them ends in `defineCatalog` (frame/strings.ts). */
 const MAKERS = new Set(['defineCatalog', 'defineStrings', 'defineMessages']);
 const LOCALE = /^(?:en|ro|ja|zh|zh-hant|de|fr|es|it|pt|nl|pl|hu|ru|uk|tr|ar|he|ko)$/;
-const LANGUAGE = /\b(?:ro|isRo|romanian|lang|language|locale)\b/i;
+const LANGUAGE = /\b(?:ro|isRo|lang|language|locale)\b|romanian/i;
 const ROMANIAN = /[ăâîșțşţĂÂÎȘȚŞŢ]/;
 
 /** Source files of the two apps: no test, no generated file, no type file. */
@@ -31,6 +31,12 @@ const literal = (node: Node | null): string | null => {
   const at = bare(node);
   if (at?.type === 'Literal' && typeof at.value === 'string') return at.value;
   return at?.type === 'TemplateLiteral' ? at.quasis.map((q: Node, i: number) => (i ? '{}' : '') + q.value.cooked).join('') : null;
+};
+/** The table that a side of a choice reads: `{…}`, `[…]`, `{…}[state]` or `{…}[state] || state`. */
+const read = (node: Node | null): Node | null => {
+  const at = bare(node);
+  if (at?.type === 'LogicalExpression') return read(at.left);
+  return at?.type === 'MemberExpression' ? bare(at.object) : at;
 };
 const isTable = (node: Node | null) => /^(?:Object|Array)Expression$/.test(bare(node)?.type ?? '');
 
@@ -59,6 +65,7 @@ export function catalogsIn(code: string, file = 'page.tsx'): Found {
   };
 
   let inMaker = false;   // defineStrings calls defineCatalog
+  let inNamed = false;   // within a table that is listed by its name
   /** `{ done: 'gata', failed: 'eșuat' }`: in a function, what is put together from values is no catalogue. */
   const onlyTexts = (node: Node | null) => bare(node)?.type === 'ObjectExpression' && bare(node)!.properties.every((p: Node) => literal(p.value ?? null) !== null);
   /** Texts, not a style or a set of options. */
@@ -98,15 +105,15 @@ export function catalogsIn(code: string, file = 'page.tsx'): Found {
       }
     }
     if (node.type === 'ConditionalExpression' && LANGUAGE.test(code.slice(node.test.start, node.test.end))
-      && [node.consequent, node.alternate].map(bare).map((side) => (side?.type === 'MemberExpression' ? bare(side.object) : side))
-        .some((side) => side?.type === 'ObjectExpression' && side.properties.length > 1 && isWords(side))) {
+      && [node.consequent, node.alternate].map(read).some((side) => (side?.type === 'ObjectExpression' && side.properties.length > 1 && isWords(side))
+        || (side?.type === 'ArrayExpression' && side.elements.length > 1 && side.elements.every((x: Node) => literal(x) !== null) && isWords(side)))) {
       found.loose.push(line(node));
       return;
     }
     if (node.type === 'VariableDeclarator' && (!inFunction || onlyTexts(node.init)) && isTable(node.init) && (romanianIn(node.init) > 0 || (/(?:^|_)RO$|^ro$/.test(name) && isWords(node.init)))
       && !(bare(node.init)!.type === 'ObjectExpression' && bare(node.init)!.properties.some((p: Node) => LOCALE.test(keyOf(p))))) {
       const pairsBefore = found.pairs.length;
-      see(node.init, inFunction, name);
+      inNamed = true; see(node.init, inFunction, name); inNamed = false;
       if (found.pairs.length === pairsBefore) {
         const rows: string[][] = [];
         each(node.init, (x) => {
@@ -115,6 +122,11 @@ export function catalogsIn(code: string, file = 'page.tsx'): Found {
         });
         found.oneSided.push({ name, rows });
       }
+      return;
+    }
+    // Romanian words by name in the middle of an expression: `t(kind, { added: 'Adăugate', removed: 'Eliminate' }[kind])`.
+    if (!inNamed && node.type === 'ObjectExpression' && node.properties.length > 1 && onlyTexts(node) && romanianIn(node) > 0 && isWords(node)) {
+      found.loose.push(line(node));
       return;
     }
     const down = inFunction || /Function|^MethodDefinition/.test(node.type);

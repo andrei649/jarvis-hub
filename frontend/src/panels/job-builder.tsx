@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { inpS } from '../panel-kit';
 import { inTwo } from '../page-lang';
-import { defineStrings, pick } from '../frame/strings';
+import { defineCatalog, defineStrings, pick } from '../frame/strings';
 
 const REASONING_EFFORTS = ['none','minimal','low','medium','high','xhigh','max','ultra'] as const;
 export type JobOptions = { repeat?: number | null; deliver?: string[]; model?: string; provider?: string; script?: string; no_agent?: boolean; workdir?: string; enabled_toolsets?: string[] | null; reasoning_effort?: typeof REASONING_EFFORTS[number] };
@@ -17,6 +17,11 @@ const ROUTES_RO: Record<string, [string, string]> = {
 const ACTION_KINDS = defineStrings({
   en: {remind:'remind', ask:'ask', brief:'brief', task:'task'},
   ro: {remind:'memento', ask:'întreabă un agent', brief:'rezumat', task:'sarcină cu aprobare'},
+});
+
+const DAY_NAMES = defineCatalog({
+  en: ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'],
+  ro: ['Duminică','Luni','Marți','Miercuri','Joi','Vineri','Sâmbătă'],
 });
 
 export function ScheduleBuilder({ onChange, ro = false }: { onChange: (value: string) => void; ro?: boolean }) {
@@ -37,7 +42,7 @@ export function ScheduleBuilder({ onChange, ro = false }: { onChange: (value: st
     </select>
     {mode !== 'interval' && <input aria-label="schedule time" type="time" style={inpS} value={time} onChange={e => { setTime(e.target.value); update(mode,e.target.value,day,interval); }} />}
     {mode === 'weekly' && <select aria-label="schedule day" style={inpS} value={day} onChange={e => { setDay(e.target.value); update(mode,time,e.target.value,interval); }}>
-      {(ro ? ['Duminică','Luni','Marți','Miercuri','Joi','Vineri','Sâmbătă'] : ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday']).map((name,i) => <option key={i} value={i}>{name}</option>)}
+      {pick(DAY_NAMES, ro ? 'ro' : 'en').map((name,i) => <option key={i} value={i}>{name}</option>)}
     </select>}
     {mode === 'interval' && <select aria-label="schedule interval" style={inpS} value={interval} onChange={e => { setInterval(e.target.value); update(mode,time,day,e.target.value); }}>
       {[5,10,15,20,30].map(n=><option key={n} value={n}>{n}{t(' minutes', n >= 20 ? ' de minute' : ' minute')}</option>)}

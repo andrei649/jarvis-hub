@@ -292,10 +292,18 @@ type Delivery = { id: number; job_id: string; run_id: number; target: string; st
   requested?: string | null; resolved_from?: string; route?: string | null;
   revision: string; attempts: number; created_at: string; can_retry: boolean; can_acknowledge: boolean };
 
+const DELIVERY_STATES = defineStrings({
+  en: {unsent: 'unsent', held: 'held', unknown: 'unknown', sent: 'sent', acknowledged: 'acknowledged'},
+  ro: {unsent: 'netrimis', held: 'în așteptare', unknown: 'incert', sent: 'trimis', acknowledged: 'închis'},
+});
+const INCIDENT_STATES = defineStrings({
+  en: {detected: 'detected', alerted: 'alerted', closed: 'closed'},
+  ro: {detected: 'detectat', alerted: 'notificat', closed: 'închis'},
+});
+
 function DeliveryReview({ro, jobs}: {ro: boolean; jobs: any[]}) {
   const label = (english: string, romanian: string) => ro ? romanian : english;
-  const statusText = (status: string) => ro ? ({unsent: 'netrimis', held: 'în așteptare',
-    unknown: 'incert', sent: 'trimis', acknowledged: 'închis'} as Record<string, string>)[status] || status : status;
+  const statusText = (status: string) => (pick(DELIVERY_STATES, ro ? 'ro' : 'en') as Record<string, string>)[status] || status;
   const [includeClosed, setIncludeClosed] = useState(false);
   const [before, setBefore] = useState<number | null>(null);
   const [refresh, setRefresh] = useState(0);
@@ -1133,7 +1141,7 @@ export function JobsPanel() {
               <span style={mono}>#{inc.id}</span>
               <span style={{ fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere', minWidth: 0 }}>
                 {jobs.find(job => String(job.id) === String(inc.job_id))?.name || (ro ? 'Sarcină absentă din lista curentă' : 'Job not in current list')} ({inc.job_id}){' · '}
-                {ro ? ({detected:'detectat', alerted:'notificat', closed:'închis'} as Record<string,string>)[inc.state] || 'stare indisponibilă' : inc.state || 'state unavailable'}{' · '}
+                {(pick(INCIDENT_STATES, ro ? 'ro' : 'en') as Record<string, string>)[inc.state] || (ro ? 'stare indisponibilă' : inc.state || 'state unavailable')}{' · '}
                 {inc.state === 'closed' ? (ro ? 'confirmat' : 'acknowledged') : (ro ? 'neconfirmat' : 'not acknowledged')}{' · '}
                 {inc.failure_type || (ro ? 'tip necunoscut' : 'unknown type')}{' · '}
                 {ro ? 'apariții' : 'occurrences'}: {inc.occurrences ?? '?'}{' · '}

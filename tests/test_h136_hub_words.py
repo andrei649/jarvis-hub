@@ -58,6 +58,17 @@ def test_the_two_routing_words_are_those_of_the_hub():
     assert {jobs_routes.ORIGIN, jobs_routes.ALL} == {"origin", "all"}
 
 
+def test_the_sentences_of_a_run_that_have_romanian_words_are_ones_the_hub_writes():
+    source = (PAGES / "panels/job-words.ts").read_text(encoding="utf-8")
+    body = re.search(r"const SUMMARIES\b[^=]*= \{(.*?)\};", source, re.S)
+    assert body
+    rows = re.findall(rf"{QUOTED}:\s*{QUOTED}", body[1])
+    hub = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "agents/core/autonomy").glob("jobs*.py"))
+    assert len(rows) == 4 and all(romanian.strip() for _, romanian in rows)
+    # A reminder's sentence is "reminder " and then what became of its delivery.
+    assert [sentence for sentence, _ in rows if f'"{sentence.removeprefix("reminder ")}"' not in hub] == []
+
+
 #: What people say to Nerva in each language, not what it says to them: one language may have more of those.
 HEARD = {"agents/core/voice/dictation.py"}
 

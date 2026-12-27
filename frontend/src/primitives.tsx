@@ -2,6 +2,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { V2 } from './data';
 import { onOwnerClock, showHour, two } from './clock';
+import { defineCatalog, pick } from './frame/strings';
 
 /* ---- line icons (stroke, currentColor) ---- */
 function Icon({ d, size, sw }: { d?: any; size?: any; sw?: any }) {
@@ -63,10 +64,12 @@ function useClock(){
 }
 function fmtTime(d){ const p = onOwnerClock(d); return `${two(p.hour)}:${two(p.minute)}:${two(p.second)}`; }
 function fmtTimeShort(d){ return showHour(d); }
+const DATE_WORDS = defineCatalog({
+  en: { days: ['SUN','MON','TUE','WED','THU','FRI','SAT'], months: ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'] },
+  ro: { days: ['DUM','LUN','MAR','MIE','JOI','VIN','SÂM'], months: ['IAN','FEB','MAR','APR','MAI','IUN','IUL','AUG','SEP','OCT','NOI','DEC'] },
+});
 function fmtDate(d,lang){
-  const days = lang==='ro' ? ['DUM','LUN','MAR','MIE','JOI','VIN','SÂM'] : ['SUN','MON','TUE','WED','THU','FRI','SAT'];
-  const mon = lang==='ro' ? ['IAN','FEB','MAR','APR','MAI','IUN','IUL','AUG','SEP','OCT','NOI','DEC']
-                          : ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+  const { days, months: mon } = pick(DATE_WORDS, lang);
   const p = onOwnerClock(d);
   return `${days[p.weekday]} ${two(p.day)} ${mon[p.month - 1]} ${p.year}`;
 }

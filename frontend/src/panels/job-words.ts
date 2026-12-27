@@ -8,15 +8,17 @@ const STATUS: Record<string, string> = { ok: 'reușită', failed: 'eșuată', sk
 
 export const statusWord = (status: string, ro: boolean): string => (ro && STATUS[status]) || status;
 
+const SUMMARIES: Record<string, string> = { 'reminder held until quiet hours end': 'memento reținut până la sfârșitul orelor de liniște',
+  'one-shot already ran': 'a rulat deja o dată', 'emergency stop engaged': 'oprirea de urgență este activă',
+  'Text prepared for delivery': 'text pregătit pentru livrare' };
+
 /** What a run says of itself, when it is one of the hub's own sentences; an agent's answer stays as it is. */
 export function summaryWords(summary: string, ro: boolean): string {
   if (!ro) return summary;
   const sent = /^reminder delivered to ([\w-]+)$/.exec(summary);
   if (sent) return `memento trimis pe ${sent[1]}`;
   if (summary.startsWith('paused: ')) return `în pauză: ${summary.slice(8)}`;
-  return ({ 'reminder held until quiet hours end': 'memento reținut până la sfârșitul orelor de liniște',
-    'one-shot already ran': 'a rulat deja o dată', 'emergency stop engaged': 'oprirea de urgență este activă',
-    'Text prepared for delivery': 'text pregătit pentru livrare' } as Record<string, string>)[summary] || summary;
+  return SUMMARIES[summary] || summary;
 }
 
 const SOURCES = 'Folosește ce poate face agentul ales; sursele indisponibile sunt spuse explicit.';

@@ -146,7 +146,7 @@ import { chordOf, displayChord, loadOverrides } from './shortcuts';
 import { phraseFor } from './docket/phrases';
 import { isMoney } from './docket/kinds';
 import { tierKey } from './frame/kit/marks';
-import { defineCatalog, pick, type Lang } from './frame/strings';
+import { defineCatalog, defineStrings, pick, type Lang } from './frame/strings';
 
 function MediaOutcome({ value }) {
   if (!value) return null;
@@ -3402,6 +3402,16 @@ export function LearningPanel() {
   </Card>;
 }
 /* ── Admin ─────────────────────────────────────────────── */
+const MODEL_ACTIONS = defineStrings({
+  en: { configure: 'configure', load: 'load', unload: 'unload' },
+  ro: { configure: 'Selectare', load: 'Încărcare', unload: 'Eliberare' },
+});
+const MODEL_STATES = defineStrings({
+  en: { loaded: 'loaded', ready: 'ready', unavailable: 'unavailable', 'residency unknown': 'residency unknown', 'availability unknown': 'availability unknown' },
+  ro: { loaded: 'încărcat', ready: 'disponibil', unavailable: 'indisponibil',
+    'residency unknown': 'încărcare necunoscută', 'availability unknown': 'disponibilitate necunoscută' },
+});
+
 export function LMStudioPanel() {
   const { d, e, loading, reload } = useApi('/api/models/local', true, true);
   const ro = useRomanian();
@@ -3437,7 +3447,7 @@ export function LMStudioPanel() {
   const say = (r) => { setNote(typeof r === 'object' ? (r.detail || r.status || (r.ok ? 'ok' : JSON.stringify(r).slice(0, 60))) : String(r)); reload(); };
   const runAction = (label, path, id, provider = '', extra = {}) => {
     setBlocked(null);
-    const action = ro ? ({configure: 'Selectare', load: 'Încărcare', unload: 'Eliberare'}[label] || label) : label;
+    const action = pick(MODEL_ACTIONS, ro ? 'ro' : 'en')[label] || label;
     setNote(`${action}…`);
     const body = provider ? { model: id, provider } : { model: id, ...extra };
     apiPost(path, body, { admin: true }).then(say).catch((err) => {
@@ -3471,10 +3481,7 @@ export function LMStudioPanel() {
       const lmStudioLifecycle = provider.trim().toLowerCase() === 'lm-studio';
       const key = `${provider}:${id}`;
       const status = localModelStatus(m);
-      const statusLabel = ro ? ({
-        loaded: 'încărcat', ready: 'disponibil', unavailable: 'indisponibil',
-        'residency unknown': 'încărcare necunoscută', 'availability unknown': 'disponibilitate necunoscută',
-      }[status] || status) : status;
+      const statusLabel = pick(MODEL_STATES, ro ? 'ro' : 'en')[status] || status;
       const statusColor = status === 'loaded' ? 'var(--green)'
         : status.includes('unknown') ? 'var(--amber)'
           : 'var(--ink-2)';

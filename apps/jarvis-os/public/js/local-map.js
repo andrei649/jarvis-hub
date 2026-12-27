@@ -150,7 +150,8 @@ function detectLang() {
 const $ = id => document.getElementById(id);
 const LANG = detectLang();
 const LOCALE = LANG === "en" ? "en-US" : "ro-RO";
-const T = I18N[LANG];
+// A text that a language lacks, or has blank, is the English one (H136).
+const T = { ...I18N.en, ...Object.fromEntries(Object.entries(I18N[LANG]).filter(([, text]) => typeof text !== "string" || text.trim())) };
 
 function setTrailingText(el, text) {
   if (!el) return;

@@ -90,6 +90,32 @@ it('renders full English copy when ?lang=en is passed without writing to localSt
   }
 });
 
+it('says in English what the Romanian of the map lacks, and the rest in Romanian (H136)', async () => {
+  const dom = new JSDOM(fs.readFileSync(path.join(root, 'local-map.html'), 'utf8'), {
+    runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/os/?view=local&lang=ro',
+  });
+  const w = dom.window;
+  const el = id => w.document.getElementById(id);
+  w.createScene = () => ({setData: vi.fn(), select: vi.fn(), filter: vi.fn(), fit: vi.fn(), showAllEdges: vi.fn()});
+  w.folderColor = () => 'blue';
+  w.obsidianOpenUri = obsidianOpenUri;
+  w.matchMedia = () => ({matches: false});
+  w.apiGet = vi.fn(async () => ({ok: true, json: async () => ({ ok: true, connected: true, vault: 'Personal', revision: 'r1',
+    notes: ['RootNote.md', 'Work/Plan.md'], edges: [[0, 1]], unresolved: 2, unreadable: 1 })}));
+  w.setInterval = () => {};
+  try {
+    const code = fs.readFileSync(path.join(root, 'js/local-map.js'), 'utf8').replace(/^import .*;\r?\n/gm, '')
+      .replace('    folders: "Foldere",\n', '').replace('vaultRoot: "Rădăcina vaultului"', 'vaultRoot: " "');
+    w.eval(code);
+    await vi.waitFor(() => expect(el('count').textContent).toBe('2'));
+    expect(el('list-title').textContent).toBe('Folders');
+    expect(el('results').textContent).toContain('Vault root');
+    expect(el('limits').textContent).toContain('Am omis 2 trimiteri');
+  } finally {
+    w.close();
+  }
+});
+
 /** api.js as the hub serves it, over a hub that answers the map only to `accepts`, and other routes to anyone. */
 function hubApi(saved, accepts) {
   const dom = new JSDOM('<head><meta name="jarvis-os-hub" content=""></head>', {

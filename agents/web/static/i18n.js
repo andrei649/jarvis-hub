@@ -437,8 +437,9 @@ document.documentElement.setAttribute('lang', window.currentLocale);
 
 // 4. Translate function helper
 function _t(key) {
-  const translations = LOCALES[window.currentLocale] || LOCALES['ro'];
-  return translations[key] || key;
+  // A text that a language lacks, or has blank, is the English one (H136).
+  const own = (LOCALES[window.currentLocale] || LOCALES['en'])[key];
+  return (/\S/.test(own || '') && own) || LOCALES['en'][key] || key;
 }
 
 window._t = _t;

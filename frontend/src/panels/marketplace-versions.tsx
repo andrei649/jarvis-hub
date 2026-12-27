@@ -7,6 +7,7 @@ import { PackageScan, scanBlocks, type Scan } from './package-scan';
 import { SkillAsks, type Asks } from './skill-asks';
 import { SkillPublish } from './marketplace-publish';
 import { showDateTime, showStamp } from '../clock';
+import { defineStrings, pick } from '../frame/strings';
 
 type Revision = {
   revision: string; sha256: string; version: string; published_at: string;
@@ -15,6 +16,11 @@ type Revision = {
 };
 type Versions = { name: string; current: Revision; archived: Revision[] };
 type Preview = { source_revision: string; installed: boolean; added: string[]; changed: string[]; removed: string[]; unchanged: number; signature_check?: 'verified' | 'integrity_only' | 'unverified'; scan?: Scan; privileges?: Asks; added_privileges?: Asks; changed_code?: string[] };
+
+const FILE_CHANGES = defineStrings({
+  en: { added: 'added', changed: 'changed', removed: 'removed' },
+  ro: { added: 'Adăugate', changed: 'Modificate', removed: 'Eliminate' },
+});
 
 export function MarketplacePanel() {
   const ro = useRomanian();
@@ -184,7 +190,7 @@ export function MarketplacePanel() {
         {!preview && !previewError && <div role="status">{t('Installed files not checked yet.', 'Fișierele instalate nu au fost verificate încă.')}</div>}
         {preview && <>
           <div>{preview.installed ? t('A local copy is installed.', 'O copie locală este instalată.') : t('No local copy is installed.', 'Nu există o copie locală instalată.')} {t('Unchanged files', 'Fișiere neschimbate')}: {preview.unchanged}</div>
-          {(['added', 'changed', 'removed'] as const).map((kind) => <div key={kind}>{t(kind, { added: 'Adăugate', changed: 'Modificate', removed: 'Eliminate' }[kind])}: {preview[kind].length ? <ul>{preview[kind].map((path) => <li key={path} style={{ ...mono, overflowWrap: 'anywhere' }}>{path}</li>)}</ul> : '—'}</div>)}
+          {(['added', 'changed', 'removed'] as const).map((kind) => <div key={kind}>{pick(FILE_CHANGES, ro ? 'ro' : 'en')[kind]}: {preview[kind].length ? <ul>{preview[kind].map((path) => <li key={path} style={{ ...mono, overflowWrap: 'anywhere' }}>{path}</li>)}</ul> : '—'}</div>)}
           <SkillAsks asks={preview.privileges} added={preview.added_privileges} changedCode={arr(preview, 'changed_code')} update={preview.installed} />
           <div style={{ ...noteS, color: 'var(--amber)' }}>{t('Back up local edits first. Installing replaces the local files and removes prior execution approval.', 'Faceți mai întâi o copie de siguranță a modificărilor locale. Instalarea înlocuiește fișierele locale și elimină aprobarea anterioară de execuție.')}</div>
         </>}

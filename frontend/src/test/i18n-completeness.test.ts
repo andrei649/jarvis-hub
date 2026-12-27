@@ -2,16 +2,19 @@
 // same texts as English, with none blank. Fails CI on a missing/extra/blank translation so a half-localized string
 // can't ship, and on a catalogue that this file would not see. The pages' own words (romanian/catalogue.json) are
 // compared with the pages in romanian-pages.test.tsx.
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { beforeAll, describe, it, expect } from 'vitest';
 import { V2 } from '../data';
 import { catalogProblems, catalogs, textsOf, type Tables } from '../frame/strings';
 import pagesInRomanian from '../romanian/catalogue.json';
-import { catalogsIn, named, sources, textOf } from './catalog-scan';
+import { catalogsIn, named, sources, SRC, textOf } from './catalog-scan';
 
 /** Romanian for what the hub names by a code or in English. A name that is not here is shown as the hub wrote it;
- *  tests/test_h136_hub_words.py compares these with the names the hub has. */
+ *  tests/test_h136_hub_words.py compares these with the names the hub has, all but STATUS: the hub has no list of
+ *  the states of a run. */
 const HUB_WORDS: Record<string, string[]> = {
-  'panels/job-words.ts': ['STATUS', 'BLUEPRINTS', 'FIELDS'],
+  'panels/job-words.ts': ['STATUS', 'SUMMARIES', 'BLUEPRINTS', 'FIELDS'],
   'panels/job-builder.tsx': ['ROUTES_RO'],
   'panels/search-memory.tsx': ['RO'],
   'turn-failure.tsx': ['FAILURE_RO', 'SIGN_IN_RO', 'PORTAL_RO'],
@@ -83,6 +86,26 @@ describe('every catalogue', () => {
   });
 });
 
+// The admin page with the older desktop, and the map of the notes, are plain scripts, without a build: each has one table.
+describe('every catalogue of the plain scripts', () => {
+  const ROOT = join(SRC, '../..');
+  const TABLES: Record<string, string> = { 'agents/web/static/i18n.js': 'LOCALES', 'apps/jarvis-os/public/js/local-map.js': 'I18N' };
+
+  it('is one of the two that this gate reads', () => {
+    const scripts = ['agents/web/static', 'apps/jarvis-os/public/js'].flatMap((dir) => readdirSync(join(ROOT, dir)).filter((name) => /(?<!\.min)\.js$/.test(name)).map((name) => `${dir}/${name}`));
+    expect(scripts.length).toBeGreaterThan(20);
+    const found = scripts.flatMap((file) => { return catalogsIn(textOf(join(ROOT, file)), file).loose.map(() => file); });
+    expect(found).toEqual(Object.keys(TABLES));
+  });
+
+  it.each(Object.entries(TABLES))('has the same texts in both languages, none blank: %s', (file, name) => {
+    const written = new RegExp(`^const ${name} = (\\{.*?^\\});?\\r?$`, 'ms').exec(textOf(join(ROOT, file)))![1];
+    const tables = new Function(`return ${written}`)() as Tables;
+    expect(textsOf(tables.en).length).toBeGreaterThan(50);
+    expect(catalogProblems(tables)).toEqual([]);
+  });
+});
+
 describe('what finds the catalogues', () => {
   const found = (code: string) => { const { loose, oneSided, made } = catalogsIn(code); return { loose: loose.length, oneSided: oneSided.map((t) => t.name), made }; };
   it.each([
@@ -92,6 +115,11 @@ describe('what finds the catalogues', () => {
     ['one made of functions', "const copy = { en: (n: number) => `${n} open`, ro: (n: number) => `${n} deschise` };"],
     ['a choice between two tables', "const words = (lang: string) => lang === 'ro' ? { a: 'Deschide', b: 'Gata' } : { a: 'Open', b: 'Done' };"],
     ['a choice looked up at once', "const word = (ro: boolean, s: 'a' | 'b') => ro ? { a: 'rulează', b: 'oprit' }[s] : s;"],
+    ['a choice between two lists', "const days = (ro: boolean) => ro ? ['Luni', 'Vineri'] : ['Monday', 'Friday'];"],
+    ['a choice looked up, or the name itself', "const word = (ro: boolean, s: string) => ro ? ({ a: 'pornit', b: 'oprit' } as Record<string, string>)[s] || s : s;"],
+    ['a choice by the language of the page', "const f = () => pageIsRomanian() ? { a: 'Deschide', b: 'Gata' } : { a: 'Open', b: 'Done' };"],
+    ['Romanian returned on its own', "function f(lang: string) { if (lang === 'ro') return { a: 'Șterge', b: 'Gata' }; return { a: 'Delete', b: 'Done' }; }"],
+    ['Romanian inside a call', "const word = (kind: 'a' | 'b') => t(kind, { a: 'Adăugate', b: 'Eliminate' }[kind]);"],
     ['one that is made at each call', "const f = () => defineStrings({ en: { a: 'Open' }, ro: { a: 'Deschide' } });"],
   ])('sees %s', (_, code) => { expect(found(code)).toEqual({ loose: 1, oneSided: [], made: 0 }); });
 
