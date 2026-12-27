@@ -205,12 +205,14 @@ A speech service's answer over 8 MiB, or one that is not a sound file, is not us
 
 ### A sound clip on request: `text_to_speech` (H524)
 
-Ask in the chat or on Telegram for a voice note or a sound file. The model calls `text_to_speech` with the text and,
+Ask in the chat or on Telegram for a voice note or a sound file. The model's tools have to be on
+(`llm.tool_loop_enabled`, off in a new install). The model calls `text_to_speech` with the text and,
 if you named one, the voice. The clip stands in the answer: a player in the desktop chat, a sound message on Telegram.
 
 - **A voice of this computer** makes it at once. Nothing leaves.
-- **Any other voice waits for your approval.** The card shows the whole text, the voice and who gets the text. The clip
-  comes to the same conversation after you approve it, also when Nerva was restarted in between. Nothing is sent before,
+- **Any other voice waits for your approval.** Its card in the app and in the terminal shows the whole text, the voice
+  and who gets the text. A Telegram chat shows them on `/approve <id>`; a text too long to be shown there whole is
+  approved in the app. The clip comes to the same conversation after you approve it, also when Nerva was restarted in between. Nothing is sent before,
   and nothing is sent when the address has changed since. If the approved voice does not answer, a voice of this
   computer speaks instead, or none; no other service gets the text.
 - **Refused:** a text over 1,500 characters (it is never cut), one with something that looks like a key, one with

@@ -4685,16 +4685,18 @@ function LocalImageProposalPreview({ args }: { args: any }) {
    demo sample is on none of them is enabled; nor are the approve and reject of the skill
    changes and skill batches below, which this page passes the demo flag (§1.4). */
 /** H062: the words a card would send and the chat they go to, in view before the decision.
-    H648: also the review a webhook drafted, with its pull request and commit. */
+    H648: also the review a webhook drafted, with its pull request and commit.
+    H524: and the text of a sound clip, with the service that gets it and the voice. */
 function MessageToSend({ task }) {
   const t = inTwo(useRomanian());
   const tool = task.kind === 'toolrpc.channel_send';
   const review = task.kind === 'writeback.github.review_pull' ? task.payload?.fields : null;
-  const text = tool ? task.payload?.args?.text : review ? review.body : task.kind === 'channel.reply' ? task.payload?.text : null;
+  const clip = task.kind === 'toolrpc.text_to_speech';
+  const text = tool || clip ? task.payload?.args?.text : review ? review.body : task.kind === 'channel.reply' ? task.payload?.text : null;
   if (typeof text !== 'string' || !text) return null;
   return (
     <div role="region" aria-label={t('Message to send', 'Mesajul de trimis')} style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', maxHeight: 320, overflow: 'auto', overflowWrap: 'anywhere' }}>
-      <div style={{ color: 'var(--ink-2)' }}>{t('To', 'Către')} {tool ? `${task.payload.args.channel} (${task.payload.args.destination})`
+      <div style={{ color: 'var(--ink-2)' }}>{t('To', 'Către')} {clip ? `${task.payload.text_is_sent_to}, ${task.payload.args.voice}` : tool ? `${task.payload.args.channel} (${task.payload.args.destination})`
         : review ? `${review.repo}#${review.pull}, ${t('a comment-only review of commit', 'o recenzie doar cu comentarii pentru commitul')} ${review.commit}` : task.payload.channel}</div>
       <div style={{ whiteSpace: 'pre-wrap' }}>{text}</div>
     </div>
@@ -5104,7 +5106,7 @@ export function DecisionInboxPanel() {
                     <div style={{ display: 'flex', gap: 5, marginTop: 3, flexWrap: 'wrap', alignItems: 'center' }}>
                       {preview.data.irreversible && <Tag c="var(--red)">{say('irreversible', 'nu se poate anula')}</Tag>}
                       <Tag c={preview.data.would_execute ? 'var(--green)' : 'var(--ink-2)'}>{preview.data.would_execute ? say('would execute', 'ar rula') : say('would queue', 'ar intra în coadă')}</Tag>
-                      {['toolrpc.terminal_run', 'toolrpc.file_patch', 'toolrpc.channel_send', 'toolrpc.skill_run', 'toolrpc.outside_agent', 'toolrpc.browser_run', 'channel.reply', 'writeback.github.review_pull', 'media.present', 'media.restore', 'skills.publish', 'skills.publish_target'].includes(t.kind)
+                      {['toolrpc.terminal_run', 'toolrpc.file_patch', 'toolrpc.channel_send', 'toolrpc.text_to_speech', 'toolrpc.skill_run', 'toolrpc.outside_agent', 'toolrpc.browser_run', 'channel.reply', 'writeback.github.review_pull', 'media.present', 'media.restore', 'skills.publish', 'skills.publish_target'].includes(t.kind)
                         ? (preview.data.effects || []).map((ef, k) => (
                           <div key={k} style={{ width: '100%', overflowWrap: 'anywhere' }}>
                             {ef.field} <code style={{ whiteSpace: 'pre-wrap' }}>{String(ef.value)}</code>

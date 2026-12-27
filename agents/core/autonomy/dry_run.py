@@ -131,6 +131,21 @@ def agent_request(task: Union[dict, object]) -> list[tuple[str, str]] | None:
             ("task", sanitize_text(str(args.get("task") or "")))]
 
 
+def clip_request(task: Union[dict, object]) -> list[tuple[str, str]] | None:
+    """All that the card of a sound clip approves (H524): who gets the text, the voice and the whole text, else None.
+    Not part of :func:`outgoing_message`, which also writes the words into the card sent to Telegram: before the
+    approval this text goes nowhere."""
+    from ..channels.outbound_safety import sanitize_text
+
+    t = _as_dict(task)
+    payload = t.get("payload")
+    args = payload.get("args") if isinstance(payload, dict) and t.get("kind") == "toolrpc.text_to_speech" else None
+    if not isinstance(args, dict):
+        return None
+    return [("sent to", str(payload.get("text_is_sent_to") or "not named")), ("voice", str(args.get("voice") or "")),
+            ("text", sanitize_text(str(args.get("text") or "")))]
+
+
 def browser_request(task: Union[dict, object]) -> list[tuple[str, str]] | None:
     """All that the card of a browser plan approves (H246), every step whole and in its order, one ``(name, text)`` a
     line, else None. Written as quoted strings, like a script's arguments; what looks like a secret is masked."""

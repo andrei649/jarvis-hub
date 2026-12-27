@@ -371,6 +371,23 @@ def test_a_call_that_was_taken_away_meanwhile_sends_nothing_and_the_chat_is_told
 
 
 @helper_program_posix
+def test_the_pages_and_the_terminal_that_approve_show_the_whole_text_the_voice_and_who_gets_it(hub):
+    from agents.cli import chat_prompts
+
+    text = "Dinner is ready. " * 80 + "This is the last word."
+    card = hub.queue.get(hub.call(text, voice="en-GB-RyanNeural")["task_id"])
+    said = card.payload["args"]["text"]
+    assert said.endswith("the last word.") and len(said) > 1300
+    shown = hub.client.get(f"/api/autonomy/tasks/{card.id}/preview").json()
+    assert shown["target"] == "Microsoft Edge voices (cloud)"
+    assert "".join(row["value"] for row in shown["effects"] if row["field"].startswith("text")) == said
+    assert {"field": "voice", "value": "en-GB-RyanNeural"} in shown["effects"]
+    lines = "\n".join(chat_prompts.clip_lines(card.to_dict()))
+    assert "en-GB-RyanNeural" in lines and "Microsoft Edge voices (cloud)" in lines and "the last word." in lines
+    assert chat_prompts.clip_lines({"kind": "toolrpc.speak", "payload": card.payload}) == []
+
+
+@helper_program_posix
 def test_a_refused_card_sends_nothing(hub):
     asked = hub.call(voice="en-GB-RyanNeural")
     files = hub.files()

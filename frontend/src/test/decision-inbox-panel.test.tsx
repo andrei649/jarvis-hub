@@ -382,6 +382,8 @@ describe('DecisionInboxPanel — the north-star resolve action is live', () => {
     ['channel.reply', { channel: 'telegram', text: 'build is green\nship it' }, 'telegram'],
     ['writeback.github.review_pull', { fields: { repo: 'acme/widgets', pull: '12', commit: 'b'.repeat(40), body: 'build is green\nship it' } },
       `acme/widgets#12, a comment-only review of commit ${'b'.repeat(40)}`],
+    ['toolrpc.text_to_speech', { args: { text: 'build is green\nship it', voice: 'en-GB-RyanNeural' }, text_is_sent_to: 'Microsoft Edge voices (cloud)' },
+      'Microsoft Edge voices (cloud), en-GB-RyanNeural'],
   ])('shows the whole message of a %s card and where it goes, without a click', async (kind, payload, to) => {
     mockFetch({ tasks: [{ id: 8, title: 'Send', kind, risk_tier: 2, status: 'blocked', payload }] });
     render(<DecisionInboxPanel />);
