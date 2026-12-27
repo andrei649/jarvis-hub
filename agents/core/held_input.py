@@ -32,6 +32,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from .owner_language import say
 from .persistence.shared_file import reading
 from .security.store_seal import SealUnavailable, unopened
 
@@ -321,16 +322,24 @@ def _receipt(db: sqlite3.Connection, row: tuple, *, first: bool = False) -> Rece
     waiting = _waiting(db, session, scope)
     if state == "held":
         on = _paused(db, session, scope) or (session, scope) in _unsaved
-        text = (("Held, not sent" if first else "Already held, not sent") + f" (#{number}). "
-                + ("You stopped a reply here, so new messages wait. " if on else "")
-                + f"/queue send {number} sends it" + ("; /queue resume lets new messages run again." if on else "."))
+        text = say(("Held, not sent" if first else "Already held, not sent") + f" (#{number}). "
+                   + ("You stopped a reply here, so new messages wait. " if on else "")
+                   + f"/queue send {number} sends it" + ("; /queue resume lets new messages run again." if on else "."),
+                   ("Reținut, netrimis" if first else "Deja reținut, netrimis") + f" (#{number}). "
+                   + ("Ai oprit aici un răspuns, așa că mesajele noi așteaptă. " if on else "")
+                   + f"/queue send {number} îl trimite" + ("; /queue resume lasă mesajele noi să se trimită." if on else "."))
         return Receipt("held" if first else "already_held", text, ident, number, waiting)
     if state == "dropped":
-        return Receipt("dropped", f"Message #{number} was dropped. Nothing was sent.", ident, number, waiting)
+        return Receipt("dropped", say(f"Message #{number} was dropped. Nothing was sent.",
+                                      f"Mesajul #{number} a fost șters. Nu s-a trimis nimic."), ident, number, waiting)
     if state == "sent" and run != RUN:
-        return Receipt("unconfirmed", f"Message #{number} was sent before, and its reply was cut off. It may have had "
-                       "effects: check the conversation and activity. Nothing was sent again.", ident, number, waiting)
-    return Receipt("already_sent", f"Message #{number} was already sent. Nothing was sent again.", ident, number, waiting)
+        return Receipt("unconfirmed", say(
+            f"Message #{number} was sent before, and its reply was cut off. It may have had "
+            "effects: check the conversation and activity. Nothing was sent again.",
+            f"Mesajul #{number} a mai fost trimis, iar răspunsul s-a întrerupt. Se poate să fi avut "
+            "efecte: verifică în conversație și în activitate. Nu s-a mai trimis nimic."), ident, number, waiting)
+    return Receipt("already_sent", say(f"Message #{number} was already sent. Nothing was sent again.",
+                                          f"Mesajul #{number} a fost deja trimis. Nu s-a mai trimis nimic."), ident, number, waiting)
 
 
 _ROW = "id,session_id,scope,number,state,run"
@@ -358,10 +367,14 @@ def hold(orch: Any, session: str | None, scope: str | None, text: str, *, agent:
     session = str(session or "")
     cp = _store(orch)
     if cp is None or not session or not scope:
-        return Receipt("refused", "Not sent and not kept: this hub cannot hold messages here.")
+        return Receipt("refused", say("Not sent and not kept: this hub cannot hold messages here.",
+                                      "Nu a fost trimis și nu s-a păstrat: hub-ul nu poate reține mesaje aici."))
     if len(text.encode("utf-8", "surrogatepass")) > MAX_BYTES:
-        return Receipt("refused", f"Not sent and not kept: a message that waits can hold {MAX_BYTES // 1024} KB. "
-                       "Resume the chat (/queue resume), then send it again.")
+        return Receipt("refused", say(
+            f"Not sent and not kept: a message that waits can hold {MAX_BYTES // 1024} KB. "
+            "Resume the chat (/queue resume), then send it again.",
+            f"Nu a fost trimis și nu s-a păstrat: un mesaj care așteaptă poate avea {MAX_BYTES // 1024} KB. "
+            "Reia conversația (/queue resume), apoi trimite-l din nou."))
     now, ident = time.time(), uuid.uuid4().hex
     key = _key(request_id, text) if request_id else ident
     try:
@@ -373,11 +386,15 @@ def hold(orch: Any, session: str | None, scope: str | None, text: str, *, agent:
                 return _receipt(db, known)
             instance = _instance(db, session)
             if instance is None:
-                return Receipt("refused", "Not sent and not kept: this conversation is not saved on the hub.")
+                return Receipt("refused", say("Not sent and not kept: this conversation is not saved on the hub.",
+                                              "Nu a fost trimis și nu s-a păstrat: conversația aceasta nu este salvată pe hub."))
             waiting = _waiting(db, session, scope)
             if waiting >= MAX_WAITING:
-                return Receipt("full", f"Not sent and not kept: {waiting} messages already wait in this chat. "
-                               "Send or drop one first (/queue lists them).", waiting=waiting)
+                return Receipt("full", say(
+                    f"Not sent and not kept: {waiting} messages already wait in this chat. "
+                    "Send or drop one first (/queue lists them).",
+                    f"Nu a fost trimis și nu s-a păstrat: aici așteaptă deja {waiting} mesaje. "
+                    "Trimite sau șterge întâi unul (/queue le arată)."), waiting=waiting)
             number = db.execute("SELECT COALESCE(MAX(number),0)+1 FROM held_inputs WHERE session_id=? AND scope=?",
                                 (session, scope)).fetchone()[0]
             db.execute("INSERT INTO held_inputs VALUES(?,?,?,?,?,?,?,?,?,?,'held','',?,?)",
@@ -390,12 +407,18 @@ def hold(orch: Any, session: str | None, scope: str | None, text: str, *, agent:
             return _receipt(db, (ident, session, scope, number, "held", ""), first=True)
     except SealUnavailable:
         logger.warning("a held message could not be encrypted, so it was not kept")
-        return Receipt("refused", "Not sent and not kept: your message holds a credential, and the hub could not encrypt "
-                       "it. Resume the chat (/queue resume), then send it again.")
+        return Receipt("refused", say(
+            "Not sent and not kept: your message holds a credential, and the hub could not encrypt "
+            "it. Resume the chat (/queue resume), then send it again.",
+            "Nu a fost trimis și nu s-a păstrat: mesajul conține o cheie sau o parolă, iar hub-ul nu a putut-o cripta. "
+            "Reia conversația (/queue resume), apoi trimite-l din nou."))
     except sqlite3.Error:
         logger.warning("a held message could not be saved", exc_info=True)
-        return Receipt("refused", "Not sent and not kept: the hub could not save it. Copy your text, "
-                       "check the hub's disk, then send it again.")
+        return Receipt("refused", say(
+            "Not sent and not kept: the hub could not save it. Copy your text, "
+            "check the hub's disk, then send it again.",
+            "Nu a fost trimis și nu s-a păstrat: hub-ul nu l-a putut salva. Copiază-ți textul, verifică discul hub-ului, "
+            "apoi trimite-l din nou."))
 
 
 def gate(orch: Any, session: str | None, scope: str | None, text: str, *, agent: str = "", surface: str,
@@ -411,8 +434,11 @@ def gate(orch: Any, session: str | None, scope: str | None, text: str, *, agent:
     if not paused(orch, session, scope):
         return None
     if not plain:
-        return Receipt("refused", "Not sent. You stopped a reply here, so new messages wait, and one with an "
-                       "attachment or a reviewed source cannot. Resume the chat (/queue resume), then send it again.")
+        return Receipt("refused", say(
+            "Not sent. You stopped a reply here, so new messages wait, and one with an "
+            "attachment or a reviewed source cannot. Resume the chat (/queue resume), then send it again.",
+            "Nu a fost trimis. Ai oprit aici un răspuns, așa că mesajele noi așteaptă, iar unul cu atașament "
+            "sau cu o sursă revăzută nu poate. Reia conversația (/queue resume), apoi trimite-l din nou."))
     return hold(orch, session, scope, text, agent=agent, surface=surface, options=options, request_id=request_id)
 
 
@@ -437,7 +463,8 @@ def take(orch: Any, session: str | None, scope: str | None, ident: str, *, was: 
     when it arrived; edited while it waited for the lease (H193), the message stays unsent."""
     session = str(session or "")
     cp = _store(orch)
-    gone = Receipt("unknown", "There is no such waiting message in this chat. Nothing was sent.")
+    gone = Receipt("unknown", say("There is no such waiting message in this chat. Nothing was sent.",
+                                  "Niciun astfel de mesaj nu așteaptă aici. Nu s-a trimis nimic."))
     if cp is None or not scope:
         return gone
     with cp._lock, cp._conn as db:
@@ -445,8 +472,11 @@ def take(orch: Any, session: str | None, scope: str | None, ident: str, *, was: 
         waits_as = db.execute("SELECT number,text FROM held_inputs WHERE id=? AND session_id=? AND scope=? AND state='held'",
                               (ident, session, scope)).fetchone()
         if waits_as is not None and unopened(waits_as[1]):          # H495: not the words that were written
-            return Receipt("refused", f"Message #{waits_as[0]} was not sent: it holds a credential that was encrypted with "
-                           f"a key this hub no longer has. Drop it (/queue drop {waits_as[0]}) and write it again.",
+            return Receipt("refused", say(
+                f"Message #{waits_as[0]} was not sent: it holds a credential that was encrypted with "
+                f"a key this hub no longer has. Drop it (/queue drop {waits_as[0]}) and write it again.",
+                f"Mesajul #{waits_as[0]} nu a fost trimis: conține o cheie sau o parolă criptată cu "
+                f"o cheie pe care hub-ul nu o mai are. Șterge-l (/queue drop {waits_as[0]}) și scrie-l din nou."),
                            ident, waits_as[0], _waiting(db, session, scope))
         if waits_as is not None and was is not None and waits_as[1] != was:
             return Receipt("changed", f"Message #{waits_as[0]} was not sent: its words were changed meanwhile. It still waits "
@@ -483,7 +513,8 @@ def drop(orch: Any, session: str | None, scope: str | None, ident: str) -> Recei
     session = str(session or "")
     cp = _store(orch)
     if cp is None or not scope:
-        return Receipt("unknown", "There is no such waiting message in this chat.")
+        return Receipt("unknown", say("There is no such waiting message in this chat.",
+                                      "Niciun astfel de mesaj nu așteaptă aici."))
     with cp._lock, cp._conn as db:
         db.execute("BEGIN IMMEDIATE")
         done = db.execute("UPDATE held_inputs SET state='dropped', text='', changed_at=? WHERE id=? AND session_id=? "
@@ -492,12 +523,14 @@ def drop(orch: Any, session: str | None, scope: str | None, ident: str) -> Recei
         row = db.execute(f"SELECT {_ROW} FROM held_inputs WHERE id=? AND session_id=? AND scope=?",  # nosec B608 - fixed columns
                          (ident, session, scope)).fetchone()
         if row is None:
-            return Receipt("unknown", "There is no such waiting message in this chat.")
+            return Receipt("unknown", say("There is no such waiting message in this chat.",
+                                      "Niciun astfel de mesaj nu așteaptă aici."))
         found = _receipt(db, row)
     if not done:
         return found
-    return Receipt("dropped", f"Dropped message #{found.number}. It was not sent again."
-                   if row[5] else f"Dropped message #{found.number}. It was not sent.", ident, found.number, found.waiting)
+    return Receipt("dropped", say(
+        f"Dropped message #{found.number}. It was not sent" + (" again." if row[5] else "."),
+        f"Am șters mesajul #{found.number}. Nu a" + (" mai fost trimis." if row[5] else " fost trimis.")), ident, found.number, found.waiting)
 
 
 def edit(orch: Any, session: str | None, scope: str | None, ident: str, text: str, *, was: str) -> Receipt:
@@ -506,14 +539,19 @@ def edit(orch: Any, session: str | None, scope: str | None, ident: str, text: st
     Its number, agent and options stay; a send that names the old words is then refused."""
     session = str(session or "")
     cp = _store(orch)
-    gone = Receipt("unknown", "There is no such waiting message in this chat. Nothing was changed.")
+    gone = Receipt("unknown", say("There is no such waiting message in this chat. Nothing was changed.",
+                                  "Niciun astfel de mesaj nu așteaptă aici. Nu s-a schimbat nimic."))
     if cp is None or not scope:
         return gone
     if not text.strip() or not waits(orch, text):
-        return Receipt("refused", "A command does not wait; send it on its own. Nothing was changed." if text.strip()
-                       else "A message needs words. Nothing was changed.")
+        return Receipt("refused", say("A command does not wait; send it on its own. Nothing was changed.",
+                                      "O comandă nu așteaptă; trimite-o singură. Nu s-a schimbat nimic.") if text.strip()
+                       else say("A message needs words. Nothing was changed.",
+                                "Un mesaj are nevoie de cuvinte. Nu s-a schimbat nimic."))
     if len(text.encode("utf-8", "surrogatepass")) > MAX_BYTES:
-        return Receipt("refused", f"Nothing was changed: a message that waits can hold {MAX_BYTES // 1024} KB.")
+        return Receipt("refused", say(
+            f"Nothing was changed: a message that waits can hold {MAX_BYTES // 1024} KB.",
+            f"Nu s-a schimbat nimic: un mesaj care așteaptă poate avea {MAX_BYTES // 1024} KB."))
     try:
         with cp._lock, cp._conn as db:
             db.execute("BEGIN IMMEDIATE")
@@ -525,18 +563,27 @@ def edit(orch: Any, session: str | None, scope: str | None, ident: str, text: st
                 return _receipt(db, row[:6])
             number, waiting = row[3], _waiting(db, session, scope)
             if row[6] not in (was, text):
-                return Receipt("changed", f"Message #{number} was changed somewhere else meanwhile, so it was left as it "
-                               "is. Look at it (/queue), then change it again.", ident, number, waiting)
+                return Receipt("changed", say(
+                    f"Message #{number} was changed somewhere else meanwhile, so it was left as it "
+                    "is. Look at it (/queue), then change it again.",
+                    f"Mesajul #{number} a fost schimbat între timp din altă parte, așa că a rămas cum este. "
+                    "Uită-te la el (/queue), apoi schimbă-l din nou."), ident, number, waiting)
             db.execute("UPDATE held_inputs SET text=?, changed_at=? WHERE id=?", (text, time.time(), ident))
-            return Receipt("edited", f"Changed message #{number}. It still waits: /queue send {number} sends it.",
-                           ident, number, waiting)
+            return Receipt("edited", say(
+                f"Changed message #{number}. It still waits: /queue send {number} sends it.",
+                f"Am schimbat mesajul #{number}. Încă așteaptă: /queue send {number} îl trimite."), ident, number, waiting)
     except SealUnavailable:
         logger.warning("new words for a held message could not be encrypted, so they were not kept")
-        return Receipt("refused", "Nothing was changed: the new words hold a credential, and the hub could not encrypt it.")
+        return Receipt("refused", say(
+            "Nothing was changed: the new words hold a credential, and the hub could not encrypt it.",
+            "Nu s-a schimbat nimic: textul nou conține o cheie sau o parolă, iar hub-ul nu a putut-o cripta."))
     except sqlite3.Error:
         logger.warning("new words for a held message could not be saved", exc_info=True)
-        return Receipt("refused", "Nothing was changed: the hub could not save it. Copy your text, "
-                       "check the hub's disk, then try again.")
+        return Receipt("refused", say(
+            "Nothing was changed: the hub could not save it. Copy your text, "
+            "check the hub's disk, then try again.",
+            "Nu s-a schimbat nimic: hub-ul nu l-a putut salva. Copiază-ți textul, verifică discul hub-ului, "
+            "apoi încearcă din nou."))
 
 
 def listing(orch: Any, session: str | None, scope: str | None) -> dict:
@@ -598,8 +645,11 @@ class Entry:
             if found is None:
                 return None                     # the command itself answers that there is none
             if private_to_hub(found["agent"], self.surface):
-                return Receipt("refused", f"Message #{self.number} is for {found['agent']}, which answers only in "
-                               "Nerva's own window or terminal. It still waits there.", found["id"], self.number)
+                return Receipt("refused", say(
+                    f"Message #{self.number} is for {found['agent']}, which answers only in "
+                    "Nerva's own window or terminal. It still waits there.",
+                    f"Mesajul #{self.number} este pentru {found['agent']}, care răspunde doar în "
+                    "fereastra sau în terminalul Nervei. Încă așteaptă acolo."), found["id"], self.number)
             ident = found["id"]
         if ident is not None and (kept := self._elsewhere(session, ident)) is not None:
             return kept

@@ -32,6 +32,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from . import owner_language
+from .owner_language import known, one_answer, say
 from .principal import Principal
 
 logger = logging.getLogger("jarvis.commands")
@@ -85,7 +87,7 @@ def telegram_menu(commands) -> list[dict]:
         name = str(command.name)
         if _TELEGRAM_NAME.match(name) and name_allowed(name, name):
             menu.append({"command": name,
-                         "description": safe_description(str(command.description or name), 256)})
+                         "description": safe_description(known(str(command.description or name)), 256)})
         if len(menu) >= TELEGRAM_MENU_MAX:
             break
     return menu
@@ -280,8 +282,8 @@ class SlashCommand:
     @property
     def summary(self) -> str:
         usage = f" {self.usage}" if self.usage else ""
-        owner = "  (owner)" if self.tier == ADMIN else ""
-        return f"/{self.name}{usage} — {self.description}{owner}"
+        owner = say("  (owner)", "  (proprietar)") if self.tier == ADMIN else ""
+        return f"/{self.name}{usage} — {known(self.description)}{owner}"
 
 
 @dataclass(frozen=True)
@@ -336,19 +338,24 @@ def _oversized(name: str, text: str) -> CommandOutcome | None:
     if len(text.strip()) <= _MAX_ARGS:
         return None
     if name in {"rollback", "checkpoints"}:
-        return CommandOutcome(name, "refused", "Checkpoint command is too long; nothing changed.")
+        return CommandOutcome(name, "refused", say("Checkpoint command is too long; nothing changed.",
+            "Comanda pentru puncte de revenire este prea lungă; nu s-a schimbat nimic."))
     if name == "kanban":
-        return CommandOutcome(name, "refused", "Kanban command is too long; nothing changed.")
+        return CommandOutcome(name, "refused", say("Kanban command is too long; nothing changed.",
+            "Comanda Kanban este prea lungă; nu s-a schimbat nimic."))
     if name == "blueprint":
         # H458: the end of a cut line is the instruction the owner did not see dropped.
-        return CommandOutcome(name, "refused", f"/{name} is longer than {_MAX_ARGS} characters; nothing was scheduled.")
+        return CommandOutcome(name, "refused", say(f"/{name} is longer than {_MAX_ARGS} characters; nothing was scheduled.",
+            f"/{name} are mai mult de {_MAX_ARGS} de caractere; nu s-a programat nimic."))
     if name == "learn":
-        return CommandOutcome(name, "refused", f"/{name} is longer than {_MAX_ARGS} characters; nothing was drafted.")
+        return CommandOutcome(name, "refused", say(f"/{name} is longer than {_MAX_ARGS} characters; nothing was drafted.",
+            f"/{name} are mai mult de {_MAX_ARGS} de caractere; nu s-a schițat nimic."))
     if name in {"goal", "subgoal"}:
         # H462: a goal cut short is a different goal — a dropped "must not" line
         # would reach the approval card looking complete.
         return CommandOutcome(
-            name, "refused", f"/{name} is longer than {_MAX_ARGS} characters; nothing was proposed or added.")
+            name, "refused", say(f"/{name} is longer than {_MAX_ARGS} characters; nothing was proposed or added.",
+                f"/{name} are mai mult de {_MAX_ARGS} de caractere; nu s-a propus și nu s-a adăugat nimic."))
     return None
 
 
@@ -438,10 +445,11 @@ class CommandRegistry:
             return ""
         if not names:
             return ""
-        described = {command.name: command.description for command in visible}
+        described = {command.name: known(command.description) for command in visible}
         options = [f"/{item} ({described[item][:60]})" for item in names]
-        joined = options[0] if len(options) == 1 else ", ".join(options[:-1]) + " or " + options[-1]
-        return f" Did you mean {joined}?"
+        joined = options[0] if len(options) == 1 else ", ".join(options[:-1]) + say(" or ", " sau ") + options[-1]
+        return say(f" Did you mean {joined}?",
+            f" Ai vrut {joined}?")
 
     @staticmethod
     def parse(text: str) -> tuple[str, str] | None:
@@ -469,11 +477,17 @@ class CommandRegistry:
         parsed = self.parse(text)
         if parsed is None:
             return None
-        name, args = parsed
+        with one_answer():
+            return await self._answer(*parsed, text=text, orch=orch, principal=principal, agent=agent,
+                                      _quick_seen=_quick_seen)
+
+    async def _answer(self, name: str, args: str, *, text: str, orch: Any, principal: Principal, agent: str,
+                      _quick_seen: frozenset[str]) -> CommandOutcome:
         command = self.get(name)
         if name == "nerva":
             return self._observed(CommandOutcome(
-                "nerva", "refused", "Use /nerva <command> [arguments]; this command needs its direct slash form."))
+                "nerva", "refused", say("Use /nerva <command> [arguments]; this command needs its direct slash form.",
+                    "Folosește /nerva <comandă> [argumente]; comanda aceasta are nevoie de forma ei directă.")))
         if command is None:
             from .quick_commands import dispatch_quick
 
@@ -488,7 +502,8 @@ class CommandRegistry:
             # Deliberately NOT observed. `name` here is whatever the sender typed, so
             # emitting it would push arbitrary message text through a field that
             # promises to carry command names — a body leak wearing a safe label.
-            return CommandOutcome(name, "unknown", f"Unknown command /{name}.{self._suggest(name, principal, orch)} Try /help.")
+            return CommandOutcome(name, "unknown", say(f"Unknown command /{name}.{self._suggest(name, principal, orch)} Try /help.",
+                f"Comandă necunoscută: /{name}.{self._suggest(name, principal, orch)} Încearcă /help."))
         from .slash_access import refusal
 
         # H058, the cold path: the access gate answers first — before any handler, and
@@ -504,14 +519,18 @@ class CommandRegistry:
             return self._observed(CommandOutcome(
                 name,
                 "refused",
-                f"/{name} is an owner command — send it from the owner's channel or with an admin token.",
+                say(f"/{name} is an owner command — send it from the owner's channel or with an admin token.",
+                    f"/{name} este o comandă a proprietarului — trimite-o de pe canalul proprietarului sau cu un "
+                    "jeton de administrator."),
             ))
         oversized = _oversized(name, text)
         if oversized is not None:
             return self._observed(oversized)
         if name == "resume" and args:
             return self._observed(CommandOutcome(
-                name, "refused", "/resume and /unpause take no arguments. To continue a chat, use /open <title or ID>. Emergency stop unchanged."))
+                name, "refused", say("/resume and /unpause take no arguments. To continue a chat, use /open <title or ID>. Emergency stop unchanged.",
+                    "/resume și /unpause nu primesc argumente. Ca să continui o conversație, folosește /open <titlu "
+                    "sau ID>. Oprirea de urgență a rămas cum era.")))
         from . import command_scope
 
         if command_scope.edits_a_setting(command.name, args):
@@ -539,14 +558,16 @@ class CommandRegistry:
 
             if isinstance(result, TurnRewrite):
                 if not principal.admin:          # only an owner command may continue a turn
-                    return self._observed(CommandOutcome(name, "refused", "Nothing changed."))
+                    return self._observed(CommandOutcome(name, "refused", say("Nothing changed.",
+                        "Nu s-a schimbat nimic.")))
                 return self._observed(CommandOutcome(name, "continue", result.reply, continuation=result))
             own = not quoted and (command.name in OWN_WORDS or isinstance(result, HubWords))
             return self._observed(CommandOutcome(name, "answered", str(result), own_words=own,
                                                  unlisted=not own and not quoted))
         except Exception:
             logger.warning("slash command /%s failed", name, exc_info=True)
-            return self._observed(CommandOutcome(name, "failed", f"/{name} failed — check the hub log.",
+            return self._observed(CommandOutcome(name, "failed", say(f"/{name} failed — check the hub log.",
+                f"/{name} a eșuat — vezi jurnalul hub-ului."),
                                                  own_words=True))
 
     @staticmethod
@@ -620,9 +641,12 @@ def _help(ctx: CommandContext) -> str:
             name, separator, rest = line.partition(" — quick ")
             lines.append(f"{name}{suffix}{separator}{rest}" if suffix and separator else line)
     if not ctx.principal.admin:
-        lines.append("Owner commands (such as /pause, /resume, /stop, /remind and /refine) answer only "
-                     "the owner's channel.")
-    return "\n".join(lines) if lines else "No commands are registered."
+        lines.append(say("Owner commands (such as /pause, /resume, /stop, /remind and /refine) answer only "
+                     "the owner's channel.",
+            "Comenzile proprietarului (cum sunt /pause, /resume, /stop, /remind și /refine) răspund doar pe "
+            "canalul proprietarului."))
+    return "\n".join(lines) if lines else say("No commands are registered.",
+        "Nu este înregistrată nicio comandă.")
 
 
 def _commands(ctx: CommandContext) -> str:
@@ -669,12 +693,17 @@ def _status(ctx: CommandContext) -> str:
 
     mode = global_mode(orch)     # H484: what the policy runs, never the raw setting
     lines = [
-        f"Nerva {__version__} — backend {backend}, {len(agents)} agents loaded",
-        f"autonomy mode: {mode}",
+        say(f"Nerva {__version__} — backend {backend}, {len(agents)} agents loaded",
+            f"Nerva {__version__} — motor {backend}, {len(agents)} agenți încărcați"),
+        say(f"autonomy mode: {mode}",
+            f"mod de autonomie: {mode}"),
         (
-            f"e-stop: ENGAGED since {owner_clock.stamp(state.get('engaged_at') or '?')} — {state.get('reason') or 'no reason given'}"
+            say(f"e-stop: ENGAGED since {owner_clock.stamp(state.get('engaged_at') or '?')} — {state.get('reason') or 'no reason given'}",
+                f"oprirea de urgență: ACTIVATĂ din {owner_clock.stamp(state.get('engaged_at') or '?')} — "
+                f"{state.get('reason') or 'fără motiv'}")
             if state is not None
-            else "e-stop: not engaged"
+            else say("e-stop: not engaged",
+                "oprirea de urgență: neactivată")
         ),
     ]
     if ctx.principal.admin is True:
@@ -692,7 +721,8 @@ async def _list_sessions(ctx: CommandContext) -> str:
     H438: with a verb, what ``session_verbs`` does with it, for the owner."""
     if ctx.args.strip():
         if ctx.principal.admin is not True:
-            return "Only the owner can manage conversations. /sessions alone lists the recent ones."
+            return say("Only the owner can manage conversations. /sessions alone lists the recent ones.",
+                "Doar proprietarul poate administra conversațiile. /sessions singur le arată pe cele recente.")
         from . import session_verbs
 
         return await _with_state(ctx, await session_verbs.run(ctx.orch, ctx.args) or "")
@@ -715,12 +745,15 @@ def _sessions(ctx: CommandContext) -> str:
     if not owner and ctx.principal.channel != "web":
         sid = getattr(ctx.orch, "session_id", None)
         shared = getattr(ctx.orch, "on_shared_session", None)
-        return f"This conversation: {sid}" if sid and callable(shared) and not shared() else "No sessions recorded."
+        return say(f"This conversation: {sid}",
+            f"Conversația aceasta: {sid}") if sid and callable(shared) and not shared() else say("No sessions recorded.",
+            "Nu este înregistrată nicio conversație.")
     apart = {"guest_only": True} if guest_turn() and not owner else {}
     rows = (checkpoints.get_sessions(limit=5, archived=False, native_only=not owner, hide_continuations=True, **apart)
             if checkpoints is not None else [])
     if not rows:
-        return "No sessions recorded."
+        return say("No sessions recorded.",
+            "Nu este înregistrată nicio conversație.")
     from agents.core import own_messages
     from agents.core.session_commands import imported
     from agents.core.session_titles import title_fields
@@ -736,11 +769,15 @@ def _sessions(ctx: CommandContext) -> str:
         title = title_fields(row.get("metadata"))["title"] if owner else ""
         if title and (own_messages.others(checkpoints, sid) or imported(ctx.orch, sid)):
             note_outside_words()       # H443: someone else's opening words
-        note = "  (earlier part, still in use)" if sid in continued else ""
-        here = "  (this conversation)" if owner and sid == getattr(ctx.orch, "session_id", None) else ""
+        note = say("  (earlier part, still in use)",
+            "  (o parte mai veche, încă folosită)") if sid in continued else ""
+        here = say("  (this conversation)",
+            "  (conversația aceasta)") if owner and sid == getattr(ctx.orch, "session_id", None) else ""
         lines.append(f"{sid}  {started}  {title}".rstrip() + note + here)
-    how = " (/open <title or ID> switches to one)" if owner else ""
-    return f"Recent sessions{how}:\n" + "\n".join(lines)
+    how = say(" (/open <title or ID> switches to one)",
+        " (/open <titlu sau ID> trece la una)") if owner else ""
+    return say(f"Recent sessions{how}:\n",
+        f"Conversații recente{how}:\n") + "\n".join(lines)
 
 
 def _title(ctx: CommandContext) -> str:
@@ -751,24 +788,33 @@ def _title(ctx: CommandContext) -> str:
     session = getattr(ctx.orch, "session_id", None)
     store = getattr(ctx.orch, "checkpoints", None)
     if not session or not is_valid_session_id(session) or store is None:
-        return "There is no conversation here to title."
+        return say("There is no conversation here to title.",
+            "Nu este aici nicio conversație căreia să-i dai un titlu.")
     if not ctx.args:
         current = store.session_title(session)["title"]
-        return f"This conversation is titled {current}" if current else "This conversation has no title yet."
+        return say(f"This conversation is titled {current}",
+            f"Conversația aceasta se numește {current}") if current else say("This conversation has no title yet.",
+            "Conversația aceasta nu are încă un titlu.")
     title = human_title(ctx.args)
     if not title:
-        return "A title must be one line of 1 to 100 characters. Nothing changed."
+        return say("A title must be one line of 1 to 100 characters. Nothing changed.",
+            "Un titlu are un singur rând, cu 1 până la 100 de caractere. Nu s-a schimbat nimic.")
     try:
         done = store.rename_session(session, title)
     except TitleRefused as exc:
         if exc.reason == "title_taken":
-            return "Another conversation already goes by that name. Nothing changed."
-        return "That name is reserved for selecting a conversation. Nothing changed."
+            return say("Another conversation already goes by that name. Nothing changed.",
+                "Altă conversație are deja numele acesta. Nu s-a schimbat nimic.")
+        return say("That name is reserved for selecting a conversation. Nothing changed.",
+            "Numele acesta este rezervat pentru alegerea unei conversații. Nu s-a schimbat nimic.")
     if done is None:
-        return "The session store is unavailable. Nothing changed."
+        return say("The session store is unavailable. Nothing changed.",
+            "Conversațiile salvate nu sunt disponibile. Nu s-a schimbat nimic.")
     if not done:
-        return "This conversation was not found. Nothing changed."
-    return f"This conversation is now titled {title}"
+        return say("This conversation was not found. Nothing changed.",
+            "Conversația aceasta nu a fost găsită. Nu s-a schimbat nimic.")
+    return say(f"This conversation is now titled {title}",
+        f"Conversația aceasta se numește acum {title}")
 
 
 async def _rename(ctx: CommandContext) -> str:
@@ -800,7 +846,7 @@ async def _pause(ctx: CommandContext) -> str:
     session = str(getattr(ctx.orch, "session_id", None) or "")
     if ctx.name != "stop":
         reply = _engage(ctx)
-        if not reply.startswith("Emergency stop lifted"):
+        if not reply.startswith(("Emergency stop lifted", "Oprirea de urgență a fost ridicată")):
             return reply
         return reply + await _held_input_back(ctx, session)
     stopped, held = _stop_here(ctx, session)          # first: the brake must not wait for the sentinel
@@ -808,11 +854,16 @@ async def _pause(ctx: CommandContext) -> str:
     if stopped:
         await held_input.record(ctx.orch, "chat.stop", session=session, surface=ctx.principal.channel,
                                 stopped=stopped, held=held)
-        reply = ("Emergency stop engaged: no new autonomous work starts, and work already in flight finishes; "
+        reply = (say("Emergency stop engaged: no new autonomous work starts, and work already in flight finishes; "
                  "/resume lifts it. The reply being written in this chat was stopped; a step it had already "
-                 "started may still finish, so check what changed.")
+                 "started may still finish, so check what changed.",
+            "Oprirea de urgență este activată: nu mai pornește nimic autonom, iar ce rulează deja se "
+            "termină; /resume o ridică. Răspunsul care se scria aici a fost oprit; un pas pe care îl "
+            "începuse se poate termina totuși, așa că verifică ce s-a schimbat."))
     if held:
-        reply += " New messages here wait unsent until /resume, or /queue resume to lift only that. /queue lists them."
+        reply += say(" New messages here wait unsent until /resume, or /queue resume to lift only that. /queue lists them.",
+            " Mesajele noi de aici așteaptă netrimise până la /resume sau până la /queue resume, care ridică "
+            "doar asta. /queue le arată.")
     return reply
 
 
@@ -840,8 +891,12 @@ async def _held_input_back(ctx: CommandContext, session: str) -> str:
     if lifted:
         await held_input.record(ctx.orch, "chat.resume", session=session, surface=ctx.principal.channel)
     waiting = len(held_input.listing(ctx.orch, session, scope)["items"])
-    return ((" New messages in this chat run again." if lifted else "")
-            + (f" {waiting} still {'waits' if waiting == 1 else 'wait'} unsent: /queue lists them." if waiting else ""))
+    return ((say(" New messages in this chat run again.",
+        " Mesajele noi din conversația aceasta se trimit din nou.") if lifted else "")
+            + (say(f" {waiting} still {'waits' if waiting == 1 else 'wait'} unsent: /queue lists them.",
+                f" {waiting} "
+                f"{'mesaj așteaptă încă netrimis' if waiting == 1 else 'mesaje așteaptă încă netrimise'}: /queue "
+                "le arată.") if waiting else ""))
 
 
 def _engage(ctx: CommandContext) -> str:
@@ -857,22 +912,28 @@ def _engage(ctx: CommandContext) -> str:
             try:
                 already = estop.get_state() is not None
             except Exception:
-                return "Emergency stop state unavailable; nothing changed."
+                return say("Emergency stop state unavailable; nothing changed.",
+                    "Starea opririi de urgență nu este disponibilă; nu s-a schimbat nimic.")
             if already:
-                return "Emergency stop is already engaged. Use /pause off to resume."
+                return say("Emergency stop is already engaged. Use /pause off to resume.",
+                    "Oprirea de urgență este deja activată. Folosește /pause off ca să reiei.")
     who = f"{ctx.principal.channel}:{ctx.principal.sender or 'owner'}"
     reason = ctx.args or f"/{ctx.name} from {who}"
     estop.engage(reason)
     return (
-        "Emergency stop engaged: no new autonomous work starts; chat keeps working; "
-        "work already in flight finishes — there is no kill for a running step yet. /resume lifts it."
+        say("Emergency stop engaged: no new autonomous work starts; chat keeps working; "
+        "work already in flight finishes — there is no kill for a running step yet. /resume lifts it.",
+            "Oprirea de urgență este activată: nu mai pornește nimic autonom; conversația merge mai departe; "
+            "ce rulează deja se termină — un pas în curs nu poate fi încă oprit. /resume o ridică.")
     )
 
 
 def _resume(ctx: CommandContext) -> str:
     from agents.core import estop
 
-    return "Emergency stop lifted; autonomous work resumes on the next tick." if estop.disengage() else "The emergency stop was not engaged."
+    return say("Emergency stop lifted; autonomous work resumes on the next tick.",
+        "Oprirea de urgență a fost ridicată; lucrul autonom se reia la următorul ciclu.") if estop.disengage() else say("The emergency stop was not engaged.",
+        "Oprirea de urgență nu era activată.")
 
 
 #: What still works while the hub drains for a restart: the emergency stop and its release.
@@ -898,27 +959,36 @@ async def _queue(ctx: CommandContext) -> str:
         if lifted:
             await held_input.record(ctx.orch, "chat.resume", session=session, surface=surface)
         waiting = len(held_input.listing(ctx.orch, session, scope)["items"])
-        return ("New messages in this chat run again." if lifted else "This chat was not paused.") + (
-            f" {waiting} still {'waits' if waiting == 1 else 'wait'} unsent: /queue lists them." if waiting else "")
+        return (say("New messages in this chat run again.",
+            "Mesajele noi din conversația aceasta se trimit din nou.") if lifted else say("This chat was not paused.",
+            "Conversația aceasta nu era în pauză.")) + (
+            say(f" {waiting} still {'waits' if waiting == 1 else 'wait'} unsent: /queue lists them.",
+                f" {waiting} "
+                f"{'mesaj așteaptă încă netrimis' if waiting == 1 else 'mesaje așteaptă încă netrimise'}: /queue "
+                "le arată.") if waiting else "")
     if verb == "hold":
         # The whole message as typed: ``args`` is cut to a command's length.
         typed = re.fullmatch(r"/(?:nerva\s+)?\S+\s+hold\s+(.+)", ctx.raw_text.strip(), re.DOTALL | re.IGNORECASE)
         if typed is None:
-            return _QUEUE_USAGE
+            return known(_QUEUE_USAGE)
         if not held_input.waits(ctx.orch, typed.group(1)):
-            return "A command does not wait; send it on its own. Nothing was kept."
+            return say("A command does not wait; send it on its own. Nothing was kept.",
+                "O comandă nu așteaptă; trimite-o singură. Nu s-a păstrat nimic.")
         return held_input.hold(ctx.orch, session, scope, typed.group(1), agent=ctx.agent, surface=surface).text
     if verb == "edit":
         typed = re.fullmatch(r"/(?:nerva\s+)?\S+\s+edit\s+(#?\d+)\s+(.+)", ctx.raw_text.strip(), re.DOTALL | re.IGNORECASE)
         number = held_input.number_in(typed.group(1)) if typed else None
         if number is None:
-            return _QUEUE_USAGE
+            return known(_QUEUE_USAGE)
         found = held_input.find(ctx.orch, session, scope, number=number)
         if found is None:
-            return f"No message #{number} waits in this chat. Nothing was changed. /queue lists them."
+            return say(f"No message #{number} waits in this chat. Nothing was changed. /queue lists them.",
+                f"Niciun mesaj #{number} nu așteaptă în conversația aceasta. Nu s-a schimbat nimic. /queue le arată.")
         if held_input.private_to_hub(found["agent"], surface):
-            return (f"Message #{number} is for {found['agent']}: it is changed only in Nerva's own window or terminal. "
-                    "Nothing was changed.")
+            return say(f"Message #{number} is for {found['agent']}: it is changed only in Nerva's own window or terminal. "
+                "Nothing was changed.",
+                f"Mesajul #{number} este pentru {found['agent']}: se schimbă doar în fereastra sau în terminalul Nervei. "
+                "Nu s-a schimbat nimic.")
         receipt = held_input.edit(ctx.orch, session, scope, found["id"], typed.group(2), was=found["text"])
         if receipt.state == "edited":
             await held_input.record(ctx.orch, "chat.held.edit", session=session, surface=surface, number=number)
@@ -926,36 +996,48 @@ async def _queue(ctx: CommandContext) -> str:
     if verb in {"send", "drop"}:
         number = held_input.number_in(rest)
         if number is None:
-            return _QUEUE_USAGE
+            return known(_QUEUE_USAGE)
         found = held_input.find(ctx.orch, session, scope, number=number)
         if found is None:
-            return f"No message #{number} waits in this chat. Nothing was sent or dropped. /queue lists them."
+            return say(f"No message #{number} waits in this chat. Nothing was sent or dropped. /queue lists them.",
+                f"Niciun mesaj #{number} nu așteaptă în conversația aceasta. Nu s-a trimis și nu s-a șters nimic. "
+                "/queue le arată.")
         if verb == "send":
-            return f"Message #{number} was not sent from here; it still waits. Send /queue send {number} on its own in the chat."
+            return say(f"Message #{number} was not sent from here; it still waits. Send /queue send {number} on its own in the chat.",
+                f"Mesajul #{number} nu a fost trimis de aici; încă așteaptă. Trimite /queue send {number} singur, "
+                "în conversație.")
         receipt = held_input.drop(ctx.orch, session, scope, found["id"])
         if receipt.state == "dropped":
             await held_input.record(ctx.orch, "chat.held.drop", session=session, surface=surface, number=number)
         return receipt.text
     if verb:
-        return _QUEUE_USAGE
+        return known(_QUEUE_USAGE)
     shown = held_input.listing(ctx.orch, session, scope)
-    head = ("This chat is paused since you stopped a reply: new messages wait. /queue resume lets them run again."
+    head = (say("This chat is paused since you stopped a reply: new messages wait. /queue resume lets them run again.",
+        "Conversația aceasta este în pauză de când ai oprit un răspuns: mesajele noi așteaptă. /queue "
+        "resume le lasă să se trimită din nou.")
             if shown["paused"] else "")
     lines = [head] if head else []
     for item in shown["items"]:
         text = item["text"]
         if held_input.private_to_hub(item["agent"], surface):
-            text = f"(for {item['agent']}; shown only in Nerva's own window or terminal)"
+            text = say(f"(for {item['agent']}; shown only in Nerva's own window or terminal)",
+                f"(pentru {item['agent']}; se vede doar în fereastra sau în terminalul Nervei)")
         cut = " ".join(text.split())
-        cut = cut if len(cut) <= 300 else cut[:300] + "… (cut here; all of it is sent)"
-        mark = "" if item["state"] == "held" else " (was sent, its reply was cut off: check what it did; it is not sent again)"
+        cut = cut if len(cut) <= 300 else cut[:300] + say("… (cut here; all of it is sent)",
+            "… (tăiat aici; se trimite tot)")
+        mark = "" if item["state"] == "held" else say(" (was sent, its reply was cut off: check what it did; it is not sent again)",
+            " (a fost trimis, dar răspunsul s-a întrerupt: verifică ce a făcut; nu se mai trimite o dată)")
         lines.append(f"#{item['number']}{mark} {cut}")
     if not shown["items"]:
-        lines.append("Nothing waits in this chat.")
+        lines.append(say("Nothing waits in this chat.",
+            "Nimic nu așteaptă în conversația aceasta."))
     else:
-        lines.append("/queue send N sends one, /queue edit N <new words> changes it, /queue drop N removes it.")
+        lines.append(say("/queue send N sends one, /queue edit N <new words> changes it, /queue drop N removes it.",
+            "/queue send N trimite unul, /queue edit N <textul nou> îl schimbă, /queue drop N îl șterge."))
     for other, count in held_input.elsewhere(ctx.orch, session, scope):
-        lines.append(f"{count} more in another conversation, {other}: open that one to send it.")
+        lines.append(say(f"{count} more in another conversation, {other}: open that one to send it.",
+            f"încă {count} în altă conversație, {other}: deschide-o ca să le trimiți."))
     return "\n".join(lines)
 
 
@@ -968,7 +1050,8 @@ _JOB_WORDS_RO = {"paused": "în pauză", "on": "activ", "off": "oprit", "ok": "r
 def _jobs(ctx: CommandContext) -> str:
     runner = getattr(ctx.orch, "jobs", None)
     if runner is None:
-        return "Scheduled jobs are not available on this hub."
+        return say("Scheduled jobs are not available on this hub.",
+            "Sarcinile programate nu sunt disponibile pe acest hub.")
     from . import owner_clock, owner_language
 
     romanian = owner_language.of_the_pages() == owner_language.ROMANIAN
@@ -1012,7 +1095,8 @@ def _jobs(ctx: CommandContext) -> str:
 def _remind(ctx: CommandContext) -> str:
     runner = getattr(ctx.orch, "jobs", None)
     if runner is None:
-        return "Scheduled jobs are not available on this hub."
+        return say("Scheduled jobs are not available on this hub.",
+            "Sarcinile programate nu sunt disponibile pe acest hub.")
     when, sep, message = ctx.args.partition("|")
     when, message = when.strip(), message.strip()
     from . import owner_language
@@ -1053,7 +1137,8 @@ def _voice_not_used() -> str:
         return ""
     # A named command that is gone is not replaced (H517): the reply stays text.
     gone = found.backend == "provider" and answer.reason == "unusable"
-    return f" {'Nothing is spoken' if gone else 'A stock voice speaks'} for now: {answer.message}"
+    return say(f" {'Nothing is spoken' if gone else 'A stock voice speaks'} for now: {answer.message}",
+               f" {'Nu se rostește nimic' if gone else 'Vorbește o voce standard'} deocamdată: {answer.message}")
 
 
 async def _voice(ctx: CommandContext) -> str:
@@ -1069,31 +1154,40 @@ async def _voice(ctx: CommandContext) -> str:
     chat = ctx.principal.chat
     if not chat:
         return (
-            "Voice mode is set per chat on a chat channel such as Telegram; "
-            "there is no chat here to set it for."
+            say("Voice mode is set per chat on a chat channel such as Telegram; "
+            "there is no chat here to set it for.",
+                "Modul de voce se alege pentru fiecare conversație de pe un canal, de exemplu Telegram; aici nu "
+                "este o astfel de conversație.")
         )
     speaker = SpokenReply()
     engine = (
-        f"Replies would be spoken by {speaker.backend_label()}."
+        say(f"Replies would be spoken by {speaker.backend_label()}.",
+            f"Răspunsurile ar fi rostite cu {speaker.backend_label()}.")
         if speaker.is_available
-        else "No text-to-speech engine is installed on this host yet, so replies stay text "
+        else say("No text-to-speech engine is installed on this host yet, so replies stay text "
         "until one is (pip install edge-tts, or pip install piper-tts for a fully local voice "
-        "with its .onnx models in <data>/voice/piper, or pip install kokoro-onnx for English; docs/VOICE.md)."
+        "with its .onnx models in <data>/voice/piper, or pip install kokoro-onnx for English; docs/VOICE.md).",
+            "Pe acest calculator nu este instalat încă niciun motor de voce, așa că răspunsurile rămân text "
+            "(pip install edge-tts, sau pip install piper-tts pentru o voce complet locală, cu modelele "
+            ".onnx în <data>/voice/piper, sau pip install kokoro-onnx pentru engleză; docs/VOICE.md).")
     ) + await asyncio.to_thread(_voice_not_used)
-    usage = "Usage: /voice off | voice | always."
+    usage = say("Usage: /voice off | voice | always.",
+        "Folosire: /voice off | voice | always.")
     store = voice_mode.default_store()
     wanted = (ctx.args or "").strip().lower()
     if not wanted:
         mode = store.get(ctx.principal.channel, chat)
         return (
-            f"Voice mode here: {mode} — {voice_mode.DESCRIPTIONS[mode]}. {usage} {engine}"
+            say("Voice mode here: ", "Vocea aici: ") + f"{mode} — {known(voice_mode.DESCRIPTIONS[mode])}. {usage} {engine}"
         )
     if wanted not in voice_mode.MODES:
-        return f"Unknown voice mode {wanted[:24]!r}. {usage}"
+        return say(f"Unknown voice mode {wanted[:24]!r}. {usage}",
+            f"Mod de voce necunoscut: {wanted[:24]!r}. {usage}")
     store.set(ctx.principal.channel, chat, wanted)
     if wanted == voice_mode.OFF:
-        return "Voice mode here is now off — text only."
-    return f"Voice mode here is now {wanted} — {voice_mode.DESCRIPTIONS[wanted]}. {engine}"
+        return say("Voice mode here is now off — text only.",
+            "Vocea este acum oprită aici — doar text.")
+    return say("Voice mode here is now ", "Vocea aici este acum: ") + f"{wanted} — {known(voice_mode.DESCRIPTIONS[wanted])}. {engine}"
 
 
 def _verbose(ctx: CommandContext) -> str:
@@ -1103,22 +1197,30 @@ def _verbose(ctx: CommandContext) -> str:
     who = ctx.principal
     adapter = (getattr(ctx.orch, "channels", None) or {}).get(who.channel)
     if not who.chat or not reply_stream.can_edit(adapter):
-        return ("What a long turn shows is set per chat, on a channel where a message can be edited, such as "
-                "Telegram. There is no such chat here; nothing changed.")
-    usage = "Usage: /verbose quiet | tools | log | default."
+        return (say("What a long turn shows is set per chat, on a channel where a message can be edited, such as "
+                "Telegram. There is no such chat here; nothing changed.",
+            "Ce arată un mesaj lung se alege pentru fiecare conversație de pe un canal unde mesajele se pot "
+            "modifica, de exemplu Telegram. Aici nu este o astfel de conversație; nu s-a schimbat nimic."))
+    usage = say("Usage: /verbose quiet | tools | log | default.",
+        "Folosire: /verbose quiet | tools | log | default.")
     wanted = (ctx.args or "").strip().lower()
     if wanted and wanted not in (*turn_progress.LEVELS, "default"):
-        return f"Unknown level {wanted[:24]!r}; nothing changed. {usage}"
+        return say(f"Unknown level {wanted[:24]!r}; nothing changed. {usage}",
+            f"Nivel necunoscut: {wanted[:24]!r}; nu s-a schimbat nimic. {usage}")
     store = turn_progress.levels()
     if wanted:
         store.set(who.channel, who.chat, None if wanted == "default" else wanted)
     level = turn_progress.level_for(ctx.orch.get_setting, who.channel, who.chat, owner=True, group=who.scope != "dm")
     own = store.get(who.channel, who.chat) is not None
-    whose = "set for this chat" if own else f"from {turn_progress.SETTING}"
-    where = (" Everyone in this group reads the names." if level == turn_progress.TOOLS and who.scope != "dm" else
-             f" The file is {turn_progress.TOOL_LOG.path().name} in the hub's data folder." if level == turn_progress.LOG
+    whose = (say("set for this chat", "ales pentru conversația aceasta") if own
+             else say(f"from {turn_progress.SETTING}", f"din {turn_progress.SETTING}"))
+    where = (say(" Everyone in this group reads the names.",
+        " Toți cei din grup citesc numele.") if level == turn_progress.TOOLS and who.scope != "dm" else
+             say(f" The file is {turn_progress.TOOL_LOG.path().name} in the hub's data folder.",
+                 f" Fișierul este {turn_progress.TOOL_LOG.path().name}, în dosarul de date al hub-ului.") if level == turn_progress.LOG
              else "")
-    return f"Progress here: {level} ({whose}): {turn_progress.DESCRIPTIONS[level]}.{where} {usage}"
+    return (say("Progress here: ", "Ce se arată aici: ")
+            + f"{level} ({whose}): {known(turn_progress.DESCRIPTIONS[level])}.{where} {usage}")
 
 
 _REFINE_REFUSALS = {
@@ -1158,23 +1260,30 @@ async def _refine(ctx: CommandContext) -> str:
     learning loop is on."""
     refine = getattr(ctx.orch, "refine", None)
     if refine is None:
-        return _REFINE_REFUSALS["unavailable"]
+        return known(_REFINE_REFUSALS["unavailable"])
     focus = " ".join((ctx.args or "").split())[:200]
     result = await refine(focus=focus)
     if not result.get("ran"):
-        return _REFINE_REFUSALS.get(str(result.get("reason")), "The review did not run.")
+        return known(_REFINE_REFUSALS.get(str(result.get("reason")), "The review did not run."))
     actions = [str(a) for a in result.get("actions") or []]
     if not actions:
-        return "Reviewed this conversation: nothing worth keeping."
-    head = f"Reviewed this conversation (focus: {focus}):" if focus else "Reviewed this conversation:"
+        return say("Reviewed this conversation: nothing worth keeping.",
+            "Am revizuit conversația: nimic de păstrat.")
+    head = say(f"Reviewed this conversation (focus: {focus}):",
+        f"Am revizuit conversația (subiect: {focus}):") if focus else say("Reviewed this conversation:",
+        "Am revizuit conversația:")
     lines = [head, *[f"- {a}" for a in actions]]
     if any("patch proposed" in a for a in actions):
-        lines.append("A skill change waits for your approval in the Decision Inbox.")
+        lines.append(say("A skill change waits for your approval in the Decision Inbox.",
+            "O schimbare de abilitate așteaptă aprobarea ta la Cereri de decizie."))
     if any("memory write" in a and "proposed" in a for a in actions):
-        lines.append("Nothing was written to memory yet: read the held writes in Long-Term Memory "
-                     "(GET /api/memory/proposals) and approve or reject them there or in the Decision Inbox.")
+        lines.append(say("Nothing was written to memory yet: read the held writes in Long-Term Memory "
+                     "(GET /api/memory/proposals) and approve or reject them there or in the Decision Inbox.",
+            "Nu s-a scris încă nimic în memorie: citește scrierile reținute la Memorie de lungă durată (GET "
+            "/api/memory/proposals) și aprobă-le sau respinge-le acolo ori la Cereri de decizie."))
     if any("quarantined" in a for a in actions):
-        lines.append("A new skill waits in the pending skills list (SELF-IMPROVEMENT) until you approve it.")
+        lines.append(say("A new skill waits in the pending skills list (SELF-IMPROVEMENT) until you approve it.",
+            "O abilitate nouă așteaptă în lista abilităților în așteptare până o aprobi."))
     return "\n".join(lines)
 
 
@@ -1214,22 +1323,26 @@ async def _btw(ctx: CommandContext) -> str:
 
     question = " ".join((ctx.args or "").split())[:BTW_QUESTION_CHARS]
     if not question:
-        return ("Usage: /btw <question> — ask a side question about this conversation "
-                "(e.g. /btw what did I ask first?); nothing is added to it.")
+        return (say("Usage: /btw <question> — ask a side question about this conversation "
+                "(e.g. /btw what did I ask first?); nothing is added to it.",
+            "Folosire: /btw <întrebare> — pune o întrebare alăturată despre conversația aceasta (de ex. /btw "
+            "ce am întrebat prima dată?); nu i se adaugă nimic."))
     orch = ctx.orch
     # As /recap: a turn with no session of its own runs on the owner's shared one, and
     # only the owner may ask about it. No probe counts as shared (fail closed).
     probe = getattr(orch, "on_shared_session", None)
     shared = bool(probe()) if callable(probe) else True
     if shared and not ctx.principal.admin:
-        return "This conversation is the owner's: /btw answers about it only for the owner."
+        return say("This conversation is the owner's: /btw answers about it only for the owner.",
+            "Conversația aceasta este a proprietarului: /btw răspunde despre ea doar proprietarului.")
     memory = getattr(orch, "memory", None)
     session = getattr(orch, "session_id", None)
     if memory is None or not session:
-        return "There is no conversation here to ask about yet."
+        return say("There is no conversation here to ask about yet.",
+            "Nu este încă aici nicio conversație despre care să întrebi.")
     router = getattr(orch, "llm_router", None)
     if router is None:
-        return _BTW_NO_MODEL
+        return known(_BTW_NO_MODEL)
     from agents.core.day_report import default_redactor
     from agents.core.learning.background_review import conversation_snapshot
     from agents.core.llm.data_handling import DataHandlingRefused
@@ -1262,7 +1375,8 @@ async def _btw(ctx: CommandContext) -> str:
 
     transcript = transcript_of(turns)
     if not transcript:
-        return "There is no conversation here to ask about yet."
+        return say("There is no conversation here to ask about yet.",
+            "Nu este încă aici nicio conversație despre care să întrebi.")
     from agents.core import side_fork
     from agents.core.turn_usage import detached_turn_usage, turn_usage_scope
 
@@ -1292,16 +1406,20 @@ async def _btw(ctx: CommandContext) -> str:
                        transcript_system=_BTW_SYSTEM, transcript_prompt=side_transcript(transcript, question),
                        usage=collector.snapshot())
     except SelectionError:
-        return "A job model pin is in force for this turn, and side questions do not run under one."
+        return say("A job model pin is in force for this turn, and side questions do not run under one.",
+            "Pentru mesajul acesta este fixat un model al sarcinii, iar întrebările alăturate nu rulează cu "
+            "unul.")
     except DataHandlingRefused as exc:
-        return f"The side question could not be answered: {exc}"
+        return say(f"The side question could not be answered: {exc}",
+            f"Nu s-a putut răspunde la întrebarea alăturată: {exc}")
     except Exception:
         logger.warning("/btw: the local model did not answer", exc_info=True)
-        return _BTW_NO_MODEL + _btw_asked(ctx.principal, started)
+        return known(_BTW_NO_MODEL) + _btw_asked(ctx.principal, started)
     from agents.core.security.rag_guard import strip_egress_memory_fences
 
     answer = strip_egress_memory_fences(str(answer or "")).strip()
-    return answer or "The local model gave no answer to that."
+    return answer or say("The local model gave no answer to that.",
+        "Modelul local nu a dat niciun răspuns.")
 
 
 def _btw_route(router) -> tuple[object, str]:
@@ -1356,19 +1474,27 @@ def _steer(ctx: CommandContext) -> str:
     from .turn_steer import MAX_STEER_CHARS, steer_owner_session
 
     if not ctx.principal.admin:
-        return "/steer is an owner command — send it from the owner's channel or with an admin token."
+        return say("/steer is an owner command — send it from the owner's channel or with an admin token.",
+            "/steer este o comandă a proprietarului — trimite-o de pe canalul proprietarului sau cu un jeton "
+            "de administrator.")
     instruction = " ".join((ctx.args or "").split())[:MAX_STEER_CHARS]
     if not instruction:
-        return ("Usage: /steer <instruction> — guide a running turn in this conversation "
-                "without stopping it (never approves pending actions).")
+        return (say("Usage: /steer <instruction> — guide a running turn in this conversation "
+                "without stopping it (never approves pending actions).",
+            "Folosire: /steer <instrucțiune> — îndrumă un răspuns în curs din conversația aceasta fără să-l "
+            "oprească (nu aprobă niciodată acțiunile în așteptare)."))
     session = str(getattr(ctx.orch, "session_id", "") or "default")
     status, pending = steer_owner_session(session, instruction)
     if status == "queued":
-        return (f"Delivered mid-turn guidance to the running turn ({pending} queued for the next step). "
-                "Pending approvals still require your explicit decision.")
+        return (say(f"Delivered mid-turn guidance to the running turn ({pending} queued for the next step). "
+                "Pending approvals still require your explicit decision.",
+            f"Îndrumarea a ajuns la răspunsul în curs ({pending} la rând pentru pasul următor). Aprobările în "
+            "așteptare au nevoie tot de hotărârea ta."))
     if status == "queue_full":
-        return "The running turn's steering inbox is full (32 messages waiting); wait for the next step."
-    return "No turn is running in this conversation right now; send your message directly."
+        return say("The running turn's steering inbox is full (32 messages waiting); wait for the next step.",
+            "Răspunsul în curs are deja 32 de îndrumări în așteptare; așteaptă pasul următor.")
+    return say("No turn is running in this conversation right now; send your message directly.",
+        "Niciun răspuns nu este în curs în conversația aceasta; trimite direct mesajul.")
 
 
 async def _recap(ctx: CommandContext) -> str:
@@ -1382,11 +1508,13 @@ async def _recap(ctx: CommandContext) -> str:
     probe = getattr(orch, "on_shared_session", None)
     shared = bool(probe()) if callable(probe) else True
     if shared and not ctx.principal.admin:
-        return "This conversation is the owner's: /recap reads it back only for the owner."
+        return say("This conversation is the owner's: /recap reads it back only for the owner.",
+            "Conversația aceasta este a proprietarului: /recap o recitește doar proprietarului.")
     memory = getattr(orch, "memory", None)
     session = getattr(orch, "session_id", None)
     if memory is None or not session:
-        return "There is no conversation here to recap yet."
+        return say("There is no conversation here to recap yet.",
+            "Nu este încă aici nicio conversație de recapitulat.")
     from agents.core.memory.recap import DEFAULT_EXCHANGES, render_recap
 
     arg = (ctx.args or "").strip()
@@ -1415,14 +1543,17 @@ async def _context_meter(ctx: CommandContext):
     orch = ctx.orch
     session = getattr(orch, "session_id", None)
     if not session or getattr(orch, "memory", None) is None:
-        return "There is no conversation here to measure yet."
+        return say("There is no conversation here to measure yet.",
+            "Nu este încă aici nicio conversație de măsurat.")
     if not callable(getattr(orch, "_compaction_policy", None)):
-        return "The context meter is not available on this hub."
+        return say("The context meter is not available on this hub.",
+            "Măsurarea contextului nu este disponibilă pe acest hub.")
     try:
         with _next_message(ctx, session):
             meter = await breakdown(orch, str(session))
     except MeterUnavailable as exc:
-        return f"The context meter could not run: {exc}."
+        return say(f"The context meter could not run: {exc}.",
+            f"Contextul nu a putut fi măsurat: {exc}.")
     return await _with_state(
         ctx, render(meter, expand=(ctx.args or "").strip().lower() in {"all", "full", "expand"}))
 
@@ -1442,14 +1573,17 @@ async def _compress(ctx: CommandContext) -> str:
         return await _session_change(ctx)
     session = getattr(ctx.orch, "session_id", None)
     if not session or getattr(ctx.orch, "memory", None) is None:
-        return "There is no conversation here to measure yet."
+        return say("There is no conversation here to measure yet.",
+            "Nu este încă aici nicio conversație de măsurat.")
     if not callable(getattr(ctx.orch, "_compaction_policy", None)):
-        return "The context meter is not available on this hub."
+        return say("The context meter is not available on this hub.",
+            "Măsurarea contextului nu este disponibilă pe acest hub.")
     try:
         with _next_message(ctx, session):
             report = compress_report(await breakdown(ctx.orch, str(session)))
     except MeterUnavailable as exc:
-        return f"The context meter could not run: {exc}."
+        return say(f"The context meter could not run: {exc}.",
+            f"Contextul nu a putut fi măsurat: {exc}.")
     return await _with_state(ctx, f"{report}\n{await compress_preview(ctx.orch, str(session), keep)}")
 
 
@@ -1515,14 +1649,17 @@ def _personality(ctx: CommandContext) -> str:
 
     store = pp.default_store()
     session = getattr(ctx.orch, "session_id", None)
-    usage = "Usage: /personality [<name> [--once] | none [--once] | default | global <name|none>]."
-    untouched = "The SOUL and its version history are untouched."
+    usage = say("Usage: /personality [<name> [--once] | none [--once] | default | global <name|none>].",
+        "Folosire: /personality [<nume> [--once] | none [--once] | default | global <nume|none>].")
+    untouched = say("The SOUL and its version history are untouched.",
+        "SOUL și istoricul versiunilor lui rămân neatinse.")
     words = (ctx.args or "").split()
     once = "--once" in words
     words = [word for word in words if word != "--once"]
     wanted = words[0].lower() if words else ""
     if once and wanted in ("", "list", "global", pp.DEFAULT, "reset"):
-        return f"--once goes with a preset name or none; nothing changed. {usage}"
+        return say(f"--once goes with a preset name or none; nothing changed. {usage}",
+            f"--once merge cu un nume de personalitate sau cu none; nu s-a schimbat nimic. {usage}")
     suspended = safe_mode.enabled()
     if not wanted or wanted == "list":
         rows = []
@@ -1535,53 +1672,69 @@ def _personality(ctx: CommandContext) -> str:
             rows.append(f"- {name}.md [owner file] (ignored: {why}{instead})")
         now, after = _personality_here(ctx, session), _personality_here(ctx, session, once=False)
         lines = [
-            f"Personality here: {_personality_label(*now, ' — {}')}",
-            *([f"After it: {_personality_label(*after, ' — {}')}"] if now[1] == "once" else []),
-            f"Hub-wide default: {store.get_global() or 'none'}",
+            say(f"Personality here: {_personality_label(*now, ' — {}')}",
+                f"Personalitatea de aici: {_personality_label(*now, ' — {}')}"),
+            *([say(f"After it: {_personality_label(*after, ' — {}')}",
+                f"După mesajul următor: {_personality_label(*after, ' — {}')}")] if now[1] == "once" else []),
+            say(f"Hub-wide default: {store.get_global() or 'none'}",
+                f"Implicit pentru tot hub-ul: {store.get_global() or 'none'}"),
             "Presets:", *rows,
-            f"Add your own as {pp.presets_dir()}/<name>.md. {usage}",
+            say(f"Add your own as {pp.presets_dir()}/<name>.md. {usage}",
+                f"Adaugă-ți propria personalitate ca {pp.presets_dir()}/<nume>.md. {usage}"),
         ]
         if suspended:
-            lines.insert(0, "Safe mode is on: no personality overlay is applied (every turn runs on "
+            lines.insert(0, say("Safe mode is on: no personality overlay is applied (every turn runs on "
                             "the plain SOUL) and the choices below cannot be changed until the hub "
-                            "restarts without safe mode.")
+                            "restarts without safe mode.",
+                "Modul sigur este pornit: nu se aplică nicio personalitate (se răspunde doar după SOUL), iar "
+                "alegerile de mai jos nu pot fi schimbate până când hub-ul repornește fără modul sigur."))
         return "\n".join(lines)
     if suspended:
         safe_mode.note("personality_overlays")
-        return ("Safe mode is on: personality overlays are suspended and cannot be changed; "
-                "nothing changed. Restart the hub without safe mode to use /personality.")
+        return (say("Safe mode is on: personality overlays are suspended and cannot be changed; "
+                "nothing changed. Restart the hub without safe mode to use /personality.",
+            "Modul sigur este pornit: personalitățile sunt suspendate și nu pot fi schimbate; nu s-a "
+            "schimbat nimic. Repornește hub-ul fără modul sigur ca să folosești /personality."))
     if wanted == "global":
         target = words[1].lower() if len(words) > 1 else ""
         if target in (pp.NONE, pp.DEFAULT, "off"):
             store.set_global(None)
-            return f"Hub-wide default personality cleared. {untouched}"
+            return say(f"Hub-wide default personality cleared. {untouched}",
+                f"Personalitatea implicită a hub-ului a fost scoasă. {untouched}")
         preset = pp.resolve(target)
         refusal = _personality_refusal(preset, target, usage)
         if refusal:
             return refusal
         store.set_global(preset.name)
-        return (f"Hub-wide default personality is now {preset.name}; a conversation's own choice, "
-                f"or its channel's, still wins. {untouched}")
+        return (say(f"Hub-wide default personality is now {preset.name}; a conversation's own choice, "
+                f"or its channel's, still wins. {untouched}",
+            f"Personalitatea implicită a hub-ului este acum {preset.name}; alegerea unei conversații sau a "
+            f"canalului ei are tot întâietate. {untouched}"))
     if not session:
-        return "There is no conversation here to set a personality for."
+        return say("There is no conversation here to set a personality for.",
+            "Nu este aici nicio conversație căreia să-i alegi o personalitate.")
     if once:
         return _personality_once(session, wanted, usage)
     if wanted in (pp.NONE, "off"):
         store.set_session(session, pp.NONE)
-        return (f"This conversation now runs on the plain SOUL, with no personality overlay. {untouched}"
+        return (say(f"This conversation now runs on the plain SOUL, with no personality overlay. {untouched}",
+            f"Conversația aceasta merge acum doar după SOUL, fără personalitate. {untouched}")
                 + _personality_still_next(session))
     if wanted in (pp.DEFAULT, "reset"):
         store.set_session(session, None)
         follows = _personality_label(*_personality_here(ctx, session, once=False), " ({})")
-        return (f"This conversation's personality choice is cleared; it follows {follows}. {untouched}"
+        return (say(f"This conversation's personality choice is cleared; it follows {follows}. {untouched}",
+            f"Alegerea acestei conversații a fost scoasă; urmează {follows}. {untouched}")
                 + _personality_still_next(session))
     preset = pp.resolve(wanted)
     refusal = _personality_refusal(preset, wanted, usage)
     if refusal:
         return refusal
     store.set_session(session, preset.name)
-    return (f"Personality for this conversation is now {preset.name} ({preset.source}) — from the next "
-            f"reply. /personality none drops it. {untouched}" + _personality_still_next(session))
+    return (say(f"Personality for this conversation is now {preset.name} ({preset.source}) — from the next "
+            f"reply. /personality none drops it. {untouched}",
+        f"Personalitatea acestei conversații este acum {preset.name} ({preset.source}) — de la următorul "
+        f"răspuns. /personality none o scoate. {untouched}") + _personality_still_next(session))
 
 
 _PERSONALITY_SOURCES = {"once": "for your next message only", "session": "this conversation's choice",
@@ -1602,15 +1755,18 @@ def _personality_here(ctx: CommandContext, session, *, once: bool = True) -> tup
 def _personality_label(name: str | None, source: str, by: str) -> str:
     from .cognition import personality_presets as pp
 
-    who, problem = _PERSONALITY_SOURCES.get(source, ""), pp.not_applied(name) if name else ""
-    return (name or "none (plain SOUL)") + (f" (not applied: {problem})" if problem else "") + (by.format(who) if who else "")
+    who, problem = known(_PERSONALITY_SOURCES.get(source, "")), pp.not_applied(name) if name else ""
+    return (name or say("none (plain SOUL)",
+        "niciuna (doar SOUL)")) + (say(f" (not applied: {problem})",
+        f" (neaplicată: {problem})") if problem else "") + (by.format(who) if who else "")
 
 
 def _personality_still_next(session) -> str:
     from .session_runtime import default_store
 
     once = default_store().get("once", session).get("personality")
-    return f" Your next message still runs with {once}, set with --once." if once else ""
+    return say(f" Your next message still runs with {once}, set with --once.",
+        f" Mesajul următor merge tot cu {once}, ales cu --once.") if once else ""
 
 
 def _personality_once(session, wanted: str, usage: str) -> str:
@@ -1628,16 +1784,22 @@ def _personality_once(session, wanted: str, usage: str) -> str:
     try:
         default_store().update("once", session, personality=name)
     except (OSError, RuntimeChoiceError) as exc:
-        return str(exc) if isinstance(exc, RuntimeChoiceError) else "The choice could not be saved; nothing changed."
-    return f"Your next message runs with personality {name}; after it this conversation is as it was."
+        return str(exc) if isinstance(exc, RuntimeChoiceError) else say("The choice could not be saved; nothing changed.",
+            "Alegerea nu a putut fi salvată; nu s-a schimbat nimic.")
+    return say(f"Your next message runs with personality {name}; after it this conversation is as it was.",
+        f"Mesajul următor merge cu personalitatea {name}; după el, conversația este ca înainte.")
 
 
 def _personality_refusal(preset, wanted: str, usage: str) -> str:
     if preset is None:
-        return f"Unknown personality {wanted[:32]!r}; nothing changed. /personality lists them. {usage}"
+        return say(f"Unknown personality {wanted[:32]!r}; nothing changed. /personality lists them. {usage}",
+            f"Personalitate necunoscută: {wanted[:32]!r}; nu s-a schimbat nimic. /personality le arată. "
+            f"{usage}")
     if preset.blocked:
-        return (f"The personality file {preset.name}.md was blocked by the injection scan; "
-                "nothing changed. Edit the file and try again.")
+        return (say(f"The personality file {preset.name}.md was blocked by the injection scan; "
+                "nothing changed. Edit the file and try again.",
+            f"Fișierul personalității {preset.name}.md a fost blocat de verificarea de injecții; nu s-a "
+            "schimbat nimic. Modifică fișierul și încearcă din nou."))
     return ""
 
 
@@ -1651,15 +1813,18 @@ def _bundles(ctx: CommandContext) -> str:
         return bundles.list_reply((getattr(loader, "skills", None) or {}).values())
     except OSError:
         logger.warning("/bundles: the skill bundles could not be read", exc_info=True)
-        return "The skill bundles could not be read."
+        return say("The skill bundles could not be read.",
+            "Pachetele de abilități nu au putut fi citite.")
 
 
 def _bundle(ctx: CommandContext) -> str:
     """H026 — ``/bundle <name> [instruction]``. The orchestrator loads the bundle into the
     owner's turn before the registry is asked (``Orchestrator._begin_bundle_load``); the
     registry answers only where no turn loads one (an alias, a surface without skills)."""
-    return ("/bundle <name> [instruction] loads every skill of a bundle into a conversation turn: "
-            "send it as a message of its own. /bundles lists the bundles.")
+    return (say("/bundle <name> [instruction] loads every skill of a bundle into a conversation turn: "
+            "send it as a message of its own. /bundles lists the bundles.",
+        "/bundle <nume> [instrucțiune] încarcă într-un mesaj toate abilitățile unui pachet: trimite-o ca "
+        "mesaj separat. /bundles arată pachetele."))
 
 
 def _looser_note(approval_mode, orch, *, still: bool) -> str:
@@ -1668,11 +1833,13 @@ def _looser_note(approval_mode, orch, *, still: bool) -> str:
     if not looser:
         return ""
     names = ", ".join(f"{agent}: {mode}" for agent, mode in sorted(looser.items()))
-    verb = "still asks less" if still else "asks less than the global mode"
     if still:
-        return (f"A per-agent override {verb} than this for: {names}. "
-                "Change one with the HUD's per-agent mode control.")
-    return f"A per-agent override {verb} for: {names}."
+        return say(f"A per-agent override still asks less than this for: {names}. "
+                   "Change one with the HUD's per-agent mode control.",
+                   f"O excepție pe agent întreabă tot mai puțin decât atât, la: {names}. "
+                   "Schimb-o din comutatorul agentului, în pagini.")
+    return say(f"A per-agent override asks less than the global mode for: {names}.",
+               f"O excepție pe agent întreabă mai puțin decât modul general, la: {names}.")
 
 
 async def _approvals(ctx: CommandContext) -> str:
@@ -1688,7 +1855,8 @@ async def _approvals(ctx: CommandContext) -> str:
 
     from .autonomy import mode as approval_mode
 
-    usage = f"Usage: /approvals [{approval_mode.USAGE}]"
+    usage = say(f"Usage: /approvals [{approval_mode.USAGE}]",
+        f"Folosire: /approvals [{approval_mode.USAGE}]")
     current = approval_mode.global_mode(ctx.orch)
     words = (ctx.args or "").split()
 
@@ -1700,6 +1868,10 @@ async def _approvals(ctx: CommandContext) -> str:
             waiting = 0
         if not waiting:
             return ""
+        if owner_language.of_the_pages() == owner_language.ROMANIAN:
+            tasks = "O sarcină întoarsă de modul oprit te" if waiting == 1 else f"{waiting} sarcini întoarse de modul oprit te"
+            return (f"{tasks} așteaptă" + (" încă" if still else "")
+                    + ("; nu se reiau singure." if still else "."))
         tasks = "1 task" if waiting == 1 else f"{waiting} tasks"
         verb = ("is" if waiting == 1 else "are") + (" still" if still else "")
         return (f"{tasks} recalled by off {verb} waiting in your inbox"
@@ -1710,18 +1882,21 @@ async def _approvals(ctx: CommandContext) -> str:
 
         return await expire_command(ctx, words[1:])
     if not words:
-        lines = [f"Approval mode: {current} — {approval_mode.meaning(current)}."]
+        lines = [say("Approval mode: ", "Mod de aprobare: ") + f"{current} — {known(approval_mode.meaning(current))}."]
         overrides = approval_mode.agent_modes(ctx.orch)
         if overrides:
             listed = ", ".join(f"{agent}: {mode}" for agent, mode in sorted(overrides.items()))
-            lines.append(f"Per-agent overrides: {listed}."
-                         + (" None applies while the global mode is off." if current == "off" else ""))
+            lines.append(say(f"Per-agent overrides: {listed}.",
+                f"Excepții pe agent: {listed}.")
+                         + (say(" None applies while the global mode is off.",
+                             " Nu se aplică niciuna cât timp modul general este oprit.") if current == "off" else ""))
         floor = approval_mode.floor_text(ctx.orch)
         if floor:
             lines.append(floor[0].upper() + floor[1:] + ".")
         rooms = approval_mode.room_modes(ctx.orch)
         if rooms:
-            lines.append("Rooms that ask more: " + ", ".join(f"{room}: {mode}" for room, mode in sorted(rooms.items())) + ".")
+            lines.append(say("Rooms that ask more: ",
+                "Camere care întreabă mai mult: ") + ", ".join(f"{room}: {mode}" for room, mode in sorted(rooms.items())) + ".")
         looser = _looser_note(approval_mode, ctx.orch, still=False)
         if looser:
             lines.append(looser)
@@ -1731,44 +1906,58 @@ async def _approvals(ctx: CommandContext) -> str:
 
         limit = expiry_minutes(ctx.orch)
         if limit:
-            lines.append(f"New requests expire unanswered after {span(limit * 60)} and then do not run "
-                         "(/approvals expire).")
-        lines.append("No position turns approvals off: the kernel's owner-approval floor asks "
-                     f"in every mode. {usage}")
+            lines.append(say(f"New requests expire unanswered after {span(limit * 60)} and then do not run "
+                         "(/approvals expire).",
+                f"Cererile noi fără răspuns expiră după {span(limit * 60)} și apoi nu rulează (/approvals expire)."))
+        lines.append(say("No position turns approvals off: the kernel's owner-approval floor asks "
+                     f"in every mode. {usage}",
+            "Nicio poziție nu oprește aprobările: pragul de aprobare al nucleului întreabă în orice mod. "
+            f"{usage}"))
         return "\n".join(lines)
     if not ctx.principal.admin:
-        return "Only the owner can change the approval mode; nothing changed."
+        return say("Only the owner can change the approval mode; nothing changed.",
+            "Doar proprietarul poate schimba modul de aprobare; nu s-a schimbat nimic.")
     wanted = approval_mode.parse_requested(words[0]) if len(words) == 1 else None
     if wanted is None:
-        return f"{usage}\nApproval mode remains {current}; nothing changed."
+        return say(f"{usage}\nApproval mode remains {current}; nothing changed.",
+            f"{usage}\nModul de aprobare rămâne {current}; nu s-a schimbat nimic.")
     actor = f"{ctx.principal.channel}:{ctx.principal.sender or 'owner'}"
     try:
         result = await asyncio.to_thread(
             approval_mode.set_global_mode, ctx.orch, wanted, actor=actor, surface="chat")
     except approval_mode.ModeManaged as exc:      # G1: name the administrator's file
-        return f"Approval mode remains {approval_mode.global_mode(ctx.orch)}; {exc}."
+        return say("Approval mode remains ", "Modul de aprobare rămâne ") + f"{approval_mode.global_mode(ctx.orch)}; {exc}."
     except Exception:  # noqa: BLE001 — a store that refused the write: say what still holds
         logger.warning("/approvals: the mode could not be saved", exc_info=True)
-        return (f"Approval mode remains {approval_mode.global_mode(ctx.orch)}; "
-                "the requested value did not become effective.")
+        return (say(f"Approval mode remains {approval_mode.global_mode(ctx.orch)}; "
+                "the requested value did not become effective.",
+            f"Modul de aprobare rămâne {approval_mode.global_mode(ctx.orch)}; valoarea cerută nu s-a aplicat."))
     live = approval_mode.global_mode(ctx.orch)
     if live != wanted:
-        return (f"Approval mode remains {live}; the requested value did not become effective: "
+        return (say(f"Approval mode remains {live}; the requested value did not become effective: "
                 f"the settings store holds {live} (another write, or a store that could not be "
-                "read back). The stricter mode stays in force.")
-    lines = [f"Approval mode: {live} (persistent setting) — {approval_mode.meaning(live)}."]
+                "read back). The stricter mode stays in force.",
+            f"Modul de aprobare rămâne {live}; valoarea cerută nu s-a aplicat: setările salvate au {live} "
+            "(altă scriere sau un depozit care nu a putut fi recitit). Rămâne modul mai strict."))
+    lines = [say(f"Approval mode: {live} (persistent setting)", f"Mod de aprobare: {live} (setare păstrată)")
+             + f" — {known(approval_mode.meaning(live))}."]
     if live == "off":
-        lines.append("This is the strictest position, and no per-agent override loosens it: Nerva has "
+        lines.append(say("This is the strictest position, and no per-agent override loosens it: Nerva has "
                      "no position that turns approvals off. Work approved by anything but you (the "
                      "policy, the smart reviewer, a standing consent) returns to your inbox instead of "
-                     "running, and waits there until you decide it — also after you leave off.")
+                     "running, and waits there until you decide it — also after you leave off.",
+            "Aceasta este poziția cea mai strictă și nicio excepție pe agent nu o slăbește: Nerva nu are o "
+            "poziție care să oprească aprobările. Ce a fost aprobat de altcineva decât tine (politica, "
+            "revizorul, un consimțământ permanent) se întoarce la tine în loc să ruleze și așteaptă "
+            "hotărârea ta — și după ce ieși din modul oprit."))
     looser = _looser_note(approval_mode, ctx.orch, still=True)
     if looser:
         lines.append(looser)
     if result["was"] == "off" and live != "off" and recalled(True):
         lines.append(recalled(True))
     if not result["audited"]:
-        lines.append("The change is in effect, but it could not be recorded in the audit log.")
+        lines.append(say("The change is in effect, but it could not be recorded in the audit log.",
+            "Schimbarea se aplică, dar nu a putut fi scrisă în jurnalul de audit."))
     return "\n".join(lines)
 
 
@@ -1819,10 +2008,13 @@ async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
     from .learning.review_policy import STAGE_REASONS
 
     if not ctx.principal.admin:
-        return "Only the owner can read or decide held memory writes; nothing changed."
+        return say("Only the owner can read or decide held memory writes; nothing changed.",
+            "Doar proprietarul poate citi sau hotărî scrierile de memorie reținute; nu s-a schimbat nimic.")
     if ctx.principal.scope != "dm":
-        return ("Held memory writes are the owner's: /memory answers only in a direct conversation "
-                "with you, never in a group. Nothing was read or changed.")
+        return (say("Held memory writes are the owner's: /memory answers only in a direct conversation "
+                "with you, never in a group. Nothing was read or changed.",
+            "Scrierile de memorie reținute sunt ale proprietarului: /memory răspunde doar într-o conversație "
+            "directă cu tine, niciodată într-un grup. Nu s-a citit și nu s-a schimbat nimic."))
     orch = ctx.orch
     store = getattr(orch, "memory_proposals", None)
     words = (ctx.args or "").split()
@@ -1830,14 +2022,19 @@ async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
     if sub == "approval":
         if len(words) == 1:
             on = await asyncio.to_thread(mp.write_approval_required)
-            return (f"Memory write approval is {'on' if on else 'off'}. It covers post-turn review, "
+            return (say(f"Memory write approval is {'on' if on else 'off'}. It covers post-turn review, "
                     "/refine, the nightly reflection, the model's memory tool, remember requests from the "
                     "API or MCP, graph edits, consolidation, folder and Drive indexing, new message exports, "
                     "notes saved into the vault, situation awareness and the names a turn mentions. "
-                    "Untrusted background proposals still need review when this is off.")
+                    "Untrusted background proposals still need review when this is off.",
+                f"Aprobarea scrierilor de memorie este {'on' if on else 'off'}. Ea acoperă revizuirea de după "
+                "mesaj, /refine, reflecția de noapte, unealta de memorie a modelului, cererile de ținut minte "
+                "prin API sau MCP, modificările hărții, consolidarea, indexarea dosarelor și a Drive-ului, "
+                "exporturile de mesaje noi, notele salvate în vault, atenția la situație și numele pomenite "
+                "într-un mesaj. Propunerile nesigure din fundal au nevoie de revizuire și când este oprită."))
         wanted = {"on": True, "off": False}.get(words[1].lower()) if len(words) == 2 else None
         if wanted is None:
-            return _MEMORY_USAGE
+            return known(_MEMORY_USAGE)
         actor = f"{ctx.principal.channel}:{ctx.principal.sender or 'owner'}"
         try:
             await asyncio.to_thread(mp.set_write_approval, wanted, audit=getattr(orch, "intent_log", None),
@@ -1845,12 +2042,16 @@ async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
         except Exception:
             logger.warning("/memory approval: the gate could not be changed", exc_info=True)
             now = await asyncio.to_thread(mp.write_approval_required)
-            return (f"Memory write approval stays {'on' if now else 'off'}: the change or its audit "
-                    "record could not be saved.")
+            return (say(f"Memory write approval stays {'on' if now else 'off'}: the change or its audit "
+                    "record could not be saved.",
+                f"Aprobarea scrierilor de memorie rămâne {'on' if now else 'off'}: schimbarea sau înregistrarea "
+                "ei în audit nu a putut fi salvată."))
         now = await asyncio.to_thread(mp.write_approval_required)
-        return f"Memory write approval is now {'on' if now else 'off'}."
+        return say(f"Memory write approval is now {'on' if now else 'off'}.",
+            f"Aprobarea scrierilor de memorie este acum {'on' if now else 'off'}.")
     if store is None:
-        return "Held memory writes are not available on this hub."
+        return say("Held memory writes are not available on this hub.",
+            "Scrierile de memorie reținute nu sunt disponibile pe acest hub.")
     settle = getattr(orch, "settle_memory_proposals", None)
     if callable(settle):
         await settle()
@@ -1859,18 +2060,23 @@ async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
     if sub == "pending" and len(words) == 1:
         stats = await asyncio.to_thread(store.stats)
         if not waiting:
-            lines = ["No memory writes are waiting for you."]
+            lines = [say("No memory writes are waiting for you.",
+                "Nicio scriere de memorie nu te așteaptă.")]
         else:
-            lines = [f"{len(waiting)} memory write proposal(s) wait for you "
-                     f"(oldest {_memory_age(stats.get('oldest_pending_age_s'))}):"]
+            lines = [say(f"{len(waiting)} memory write proposal(s) wait for you "
+                     f"(oldest {_memory_age(stats.get('oldest_pending_age_s'))}):",
+                f"{len(waiting)} propuneri de scriere în memorie te așteaptă (cea mai veche: "
+                f"{_memory_age(stats.get('oldest_pending_age_s'))}):")]
         here = str(ctx.principal.channel or "").strip().lower()
         local = here in OPERATOR_TURN_CHANNELS
         current = str(getattr(orch, "session_id", "") or "default")
         for rec in waiting[:20]:
             ops = rec.get("operations") or []
             if rec.get("origin") in mp.DIRECT:
-                lines.append(f"- {rec['id']}: {rec['origin']} ({rec['status']}). "
-                             "Read the exact changes in Long-Term Memory before approving this ID.")
+                lines.append(say(f"- {rec['id']}: {rec['origin']} ({rec['status']}). "
+                             "Read the exact changes in Long-Term Memory before approving this ID.",
+                    f"- {rec['id']}: {rec['origin']} ({rec['status']}). Citește schimbările exacte la Memorie de "
+                    "lungă durată înainte de a aproba acest ID."))
                 if local:
                     import json
                     shown.append(rec["id"])
@@ -1879,10 +2085,13 @@ async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
                 continue
             why = STAGE_REASONS.get(str(rec.get("reason")), str(rec.get("reason") or "held"))
             lines.append(f"- {rec['id']}: {len(ops)} write(s), {why}"
-                         + (" [approved, retrying]" if rec.get("status") == mp.STATUS_APPLYING else ""))
+                         + (say(" [approved, retrying]",
+                             " [aprobată, se încearcă din nou]") if rec.get("status") == mp.STATUS_APPLYING else ""))
             if rec.get("imported"):
                 if not local:
-                    lines.append("    Read it and the file it came from in Long-Term Memory before approving this ID.")
+                    lines.append(say("    Read it and the file it came from in Long-Term Memory before approving this ID.",
+                        "    Citește-o împreună cu fișierul din care vine, la Memorie de lungă durată, înainte de a "
+                        "aproba acest ID."))
                     continue
                 shown.append(rec["id"])
                 lines.append(f"    {mp.TARGET_LABELS['memory']}: \u201c{' '.join(op['text'] for op in ops)}\u201d")
@@ -1895,22 +2104,33 @@ async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
                     lines.append(f"    {mp.TARGET_LABELS.get(op.get('target'), op.get('target'))}: "
                                  f"\u201c{text[:80]}{'\u2026' if len(text) > 80 else ''}\u201d")
                 if len(ops) > 12:
-                    lines.append(f"    \u2026 and {len(ops) - 12} more; read them all in Long-Term Memory.")
+                    lines.append(say(f"    \u2026 and {len(ops) - 12} more; read them all in Long-Term Memory.",
+                        f"    … și încă {len(ops) - 12}; citește-le pe toate la Memorie de lungă durată."))
         if len(waiting) > 20:
-            lines.append(f"\u2026 and {len(waiting) - 20} more (Long-Term Memory in the HUD lists them all).")
+            lines.append(say(f"\u2026 and {len(waiting) - 20} more (Long-Term Memory in the HUD lists them all).",
+                f"… și încă {len(waiting) - 20} (Memorie de lungă durată, în pagini, le arată pe toate)."))
         if stats.get("dropped_at_cap"):
-            lines.append(f"{stats['dropped_at_cap']} held write(s) were not kept because the waiting "
-                         "list was full.")
+            lines.append(say(f"{stats['dropped_at_cap']} held write(s) were not kept because the waiting "
+                         "list was full.",
+                f"{stats['dropped_at_cap']} scrieri reținute nu s-au păstrat, fiindcă lista de așteptare era "
+                "plină."))
         if store.imports.get("error"):
-            lines.append("What `nerva import` queued could not be read now (imports/imports.db in this profile's "
-                         "data folder); none of it is in memory.")
+            lines.append(say("What `nerva import` queued could not be read now (imports/imports.db in this profile's "
+                         "data folder); none of it is in memory.",
+                "Ce a pus `nerva import` în așteptare nu a putut fi citit acum (imports/imports.db din dosarul "
+                "de date al acestui profil); nimic din asta nu este în memorie."))
         elif store.imports.get("waiting"):
-            lines.append(f"{store.imports['waiting']} more imported fact(s) wait; they are listed as you decide these.")
+            lines.append(say(f"{store.imports['waiting']} more imported fact(s) wait; they are listed as you decide these.",
+                f"Încă {store.imports['waiting']} fapte importate așteaptă; apar pe măsură ce le hotărăști pe "
+                "acestea."))
         if waiting:
-            lines.append("Decide with /memory approve <id|all> or /memory reject <id|all> [reason].")
+            lines.append(say("Decide with /memory approve <id|all> or /memory reject <id|all> [reason].",
+                "Hotărăște cu /memory approve <id|all> sau /memory reject <id|all> [motiv]."))
         if shown:
-            lines.append("This conversation now holds the text above, so what Nerva would save from it waits for "
-                         "you too. A new conversation (/new) does not.")
+            lines.append(say("This conversation now holds the text above, so what Nerva would save from it waits for "
+                         "you too. A new conversation (/new) does not.",
+                "Conversația aceasta conține acum textul de mai sus, așa că și ce ar salva Nerva din ea te "
+                "așteaptă. O conversație nouă (/new) nu."))
         from .approval_commands import literal
 
         return literal(ctx, "\n".join(lines))
@@ -1923,15 +2143,18 @@ async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
             # H065: why, kept on the held write's card with who said it.
             why_not = normalize_reason(" ".join(words[2:]) or None)
         except ValueError as exc:
-            return f"Nothing changed: {exc}."
+            return say(f"Nothing changed: {exc}.",
+                f"Nu s-a schimbat nimic: {exc}.")
         target = words[1]
         chosen = [rec["id"] for rec in waiting if rec.get("status") == mp.STATUS_PENDING] if target == "all" \
             else [target]
         if not chosen:
-            return "No memory writes are waiting for you; nothing changed."
+            return say("No memory writes are waiting for you; nothing changed.",
+                "Nicio scriere de memorie nu te așteaptă; nu s-a schimbat nimic.")
         decide = getattr(orch, "decide_memory_proposal", None)
         if not callable(decide):
-            return "Held memory writes cannot be decided on this hub; nothing changed."
+            return say("Held memory writes cannot be decided on this hub; nothing changed.",
+                "Scrierile de memorie reținute nu pot fi hotărâte pe acest hub; nu s-a schimbat nimic.")
         by = f"{ctx.principal.channel}:{ctx.principal.sender or 'owner'}"
         lines = []
         individual = {rec["id"]: "direct writes individually" for rec in waiting if rec.get("origin") in mp.DIRECT}
@@ -1942,13 +2165,15 @@ async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
                 lines.append(f"- {pid}: still pending. Review and approve {individual[pid]}.")
                 continue
             if not ctx.principal.admin:          # the owner, re-checked at the write
-                return "Only the owner can decide held memory writes."
+                return say("Only the owner can decide held memory writes.",
+                    "Doar proprietarul poate hotărî scrierile de memorie reținute.")
             with responder_scope(responder_for(ctx.principal)):
                 result = await (decide(pid, approved, by=by, reason=why_not) if why_not
                                 else decide(pid, approved, by=by))
             reason = str(result.get("reason") or "")
             if reason == "unknown_proposal":
-                lines.append(f"- {pid}: no such held write")
+                lines.append(say(f"- {pid}: no such held write",
+                    f"- {pid}: nu există o astfel de scriere reținută"))
             elif approved and result.get("applied"):
                 lines.append(f"- {pid}: approved, {result.get('written', 0)} written")
             elif approved and result.get("status") == mp.STATUS_FAILED:
@@ -1957,16 +2182,21 @@ async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
                     outcome = proposal["operations"][0].get("outcome", "unknown")
                     lines.append(f"- {pid}: {outcome}. Check Long-Term Memory before trying again.")
                 elif why := _import_waits(proposal):
-                    lines.append(f"- {pid}: approved, nothing written ({why}); it still waits for you "
-                                 "under a new ID (/memory pending)")
+                    lines.append(say(f"- {pid}: approved, nothing written ({why}); it still waits for you "
+                                 "under a new ID (/memory pending)",
+                        f"- {pid}: aprobată, dar nu s-a scris nimic ({why}); încă te așteaptă, sub un ID nou (/memory "
+                        "pending)"))
                 else:
-                    lines.append(f"- {pid}: approved, nothing written (memory is off, or every fact was refused)")
+                    lines.append(say(f"- {pid}: approved, nothing written (memory is off, or every fact was refused)",
+                        f"- {pid}: aprobată, dar nu s-a scris nimic (memoria este oprită sau fiecare fapt a fost refuzat)"))
             elif not approved and result.get("status") == mp.STATUS_REJECTED:
-                lines.append(f"- {pid}: rejected, nothing written")
+                lines.append(say(f"- {pid}: rejected, nothing written",
+                    f"- {pid}: respinsă, nu s-a scris nimic"))
             elif reason == "superseded":
                 lines.append(f"- {pid}: not decided, {result.get('error')}")
             elif reason == "apply_incomplete":
-                lines.append(f"- {pid}: approved, not written yet (a memory file was busy); it is retried")
+                lines.append(say(f"- {pid}: approved, not written yet (a memory file was busy); it is retried",
+                    f"- {pid}: aprobată, încă nescrisă (un fișier de memorie era ocupat); se încearcă din nou"))
             elif reason.startswith("not_pending:"):
                 # Decided elsewhere first (the HUD, another command): say how, not "not decided".
                 status = reason.split(":", 1)[1]
@@ -1977,7 +2207,7 @@ async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
             else:
                 lines.append(f"- {pid}: not decided ({reason or result.get('status') or 'unknown'})")
         return "\n".join(lines)
-    return _MEMORY_USAGE
+    return known(_MEMORY_USAGE)
 
 
 def build_default_registry() -> CommandRegistry:
@@ -2304,7 +2534,9 @@ async def _session_change(ctx: CommandContext) -> str:
     this answers where that did not happen."""
     change = getattr(ctx.orch, "_direct_session_command", None)
     if change is None:
-        return "Conversation change unavailable; nothing was applied."
+        return say("Conversation change unavailable; nothing was applied.",
+            "Schimbarea conversației nu este disponibilă; nu s-a aplicat nimic.")
     result = await change(f"/{ctx.name} {ctx.args}".strip(), ctx.principal.channel,
                           getattr(ctx.orch, "session_id", None))
-    return result or "Conversation change unavailable; nothing was applied."
+    return result or say("Conversation change unavailable; nothing was applied.",
+        "Schimbarea conversației nu este disponibilă; nu s-a aplicat nimic.")

@@ -2721,6 +2721,7 @@
 "Images": "Imagini",
 "images": "imagini",
 "images are read in the browser into data: URIs — the backend rejects file paths, so no host file can be smuggled through this control": "imaginile sunt citite în browser ca URI-uri data: — hub-ul respinge căile de fișiere, deci niciun fișier de pe calculator nu poate trece pe aici",
+"Images attached in the app (auto = the agent's own model when it runs in Ollama or the vision role is auto, and it reads images, else the vision model answers; native = only the agent's own model; described = a vision model writes a description and the agent answers from it)": "Imaginile atașate în aplicație (auto = modelul agentului, când rulează în Ollama sau rolul de vedere este auto și citește imagini, altfel răspunde modelul de vedere; native = doar modelul agentului; described = un model de vedere scrie o descriere, iar agentul răspunde după ea)",
 "immutable": "nu se poate schimba",
 "import": "importă",
 "import .pet.zip": "importă .pet.zip",

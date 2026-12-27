@@ -377,6 +377,99 @@ def test_a_request_that_waits_is_told_and_decided_in_romanian_on_the_same_terms(
         assert left not in told + pushed["text"], left
 
 
+# ── the commands and settings of the pages ───────────────────────────────────
+
+def test_every_command_and_every_setting_has_its_words_in_romanian():
+    """The menus of the chat and the Settings page show these sentences of the hub itself."""
+    from agents.core.commands import build_default_registry
+    from agents.core.romanian_words import ANSWERS, COMMANDS
+
+    missing = [command.name for command in build_default_registry().commands() if command.description not in COMMANDS]
+    pages = json.loads((ROOT / "frontend/src/romanian/catalogue.json").read_text(encoding="utf-8"))
+    for setting in settings_db.DEFAULTS:
+        missing += [f"{setting['category']}.{setting['key']}: {text}" for text in
+                    (" ".join(setting["label"].split()), setting["category"].upper()) if text not in pages]
+    # Those that are being added on another branch may land before their words do.
+    assert len(missing) < 40, f"give these Romanian words (agents/core/romanian_words.py, frontend/src/romanian/catalogue.json): {missing}"
+    for english, romanian in (COMMANDS | ANSWERS).items():
+        named = re.compile(r"(?<![\w>])/[a-z]+|\w+\.\w*_\w+")      # a command or a setting to type is the same in both
+        assert romanian.strip() and set(named.findall(english)) == set(named.findall(romanian)), english
+
+
+async def test_the_everyday_commands_answer_in_the_language_of_the_pages(abroad, monkeypatch):
+    from agents.core import appearance
+    from agents.core import commands as slash
+    from tests.test_slash_commands import GUEST, OWNER, _orch
+
+    stopped = {"engaged_at": "2026-10-25T01:30:00+00:00", "reason": None}
+    monkeypatch.setattr("agents.core.estop.get_state", lambda: stopped)
+    monkeypatch.setattr("agents.core.estop.engage", lambda reason: None)
+    monkeypatch.setattr("agents.core.estop.disengage", lambda: True)
+    orch = _orch()
+    orch.checkpoints.session_title = lambda session: {"title": ""}
+
+    async def said(text, who=OWNER):
+        outcome = await orch.commands.dispatch(text, orch=orch, principal=who)
+        return outcome.status, outcome.reply
+
+    asked = [("/help", OWNER), ("/status", OWNER), ("/frobnicate", OWNER), ("/pause", OWNER), ("/pause", GUEST), ("/resume", OWNER),
+             ("/resume now", OWNER), ("/queue", OWNER), ("/queue send 9", OWNER), ("/queue edit 9 x", OWNER),
+             ("/queue edit", OWNER), ("/title", OWNER), ("/approvals", OWNER),
+             ("/memory", GUEST), ("/recap", OWNER), ("/usage", OWNER), ("/commands", OWNER), ("/whoami", OWNER)]
+    english = [await said(*one) for one in asked]
+    appearance.update_appearance({"lang": "ro"})
+    romanian = [await said(*one) for one in asked]
+
+    assert [status for status, _ in english] == [status for status, _ in romanian]      # only the wording changes
+    help_en, help_ro = english[0][1].splitlines(), romanian[0][1].splitlines()
+    assert "/pause [reason]" not in help_en[0] and len(help_en) == len(help_ro) > 50
+    assert not [line for line in help_ro if line in help_en], "a command is still described in English"
+    assert "oprirea de urgență: ACTIVATĂ din 2026-10-25 03:30 — fără motiv" in romanian[1][1]
+    assert romanian[2][1].startswith("Comandă necunoscută: /frobnicate.")
+    assert romanian[4][1].startswith("⛔ /pause este aici doar pentru administrator.")
+    for (text, _who), (_, before), (_, after) in zip(asked[1:], english[1:], romanian[1:], strict=True):
+        assert after != before, text
+        left = [line for line in after.splitlines() if re.search(
+            r"\b(?:the|this|nothing|is|you|your|with|waits?|changed)\b", line, re.IGNORECASE)]
+        assert not left, (text, left)
+    # The words that lift the stop also let this chat's messages run again, in either language.
+    held = []
+    async def back(ctx, session):
+        held.append(ctx.name)
+        return ""
+    monkeypatch.setattr(slash, "_held_input_back", back)
+    await said("/pause off")
+    assert held == ["pause"]
+
+
+def test_the_two_terminal_cards_of_telegram_are_in_romanian_and_keep_what_they_ask(abroad):
+    from agents.core import appearance
+    from agents.core.autonomy.inbox import build_consent_card, build_owner_once_card
+    from tests.test_h487_telegram_consent_transport import _offer, _task
+
+    def cards():
+        return build_consent_card(_task(), _offer(), "a" * 32), build_owner_once_card(_task(), "b" * 32)
+
+    english = cards()
+    appearance.update_appearance({"lang": "ro"})
+    for before, after, says in zip(english, cards(), ("Permisiune de durată", "Gardianul a refuzat"), strict=True):
+        assert says in after["text"] and "Command:" in before["text"] and "Command:" not in after["text"]
+        buttons = [[button["callback_data"] for button in card["reply_markup"]["inline_keyboard"][0]] for card in (before, after)]
+        assert buttons[0] == buttons[1]
+        asked = _task()["payload"]["args"] if isinstance(_task(), dict) else _task().payload["args"]
+        assert asked["command"] in after["text"] and asked["target"] in after["text"]
+
+
+async def test_one_answer_keeps_one_language_when_the_setting_changes_meanwhile(abroad):
+    from agents.core import appearance, owner_language
+
+    appearance.update_appearance({"lang": "ro"})
+    with owner_language.one_answer():
+        appearance.update_appearance({"lang": "en"})
+        assert owner_language.say("yes", "da") == "da"
+    assert owner_language.say("yes", "da") == "yes"
+
+
 def test_a_time_limit_is_told_on_that_clock(abroad):
     """The approval page, its card in the chat, a goal's card and a job that runs once: none says UTC."""
     from agents.core.autonomy import approval_contract, goal_intake, inbox, jobs

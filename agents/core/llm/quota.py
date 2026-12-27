@@ -476,8 +476,11 @@ def usage() -> list[dict]:
 
 def render(rows: list[dict]) -> str:
     """``/usage`` as text: one line per backend, model and key."""
+    from ..owner_language import say
+
     if not rows:
-        return "No provider quota seen yet: it is read from each cloud provider's responses."
+        return say("No provider quota seen yet: it is read from each cloud provider's responses.",
+                   "Încă nu se știe nicio cotă: se citește din răspunsurile fiecărui furnizor din cloud.")
     lines = []
     for row in rows:
         parts = []
@@ -485,13 +488,14 @@ def render(rows: list[dict]) -> str:
             if q["remaining"] is None:
                 continue
             left = f"{q['remaining']}" + (f"/{q['limit']}" if q["limit"] is not None else "")
-            reset = f", resets in {q['resets_in']:.0f}s" if q["resets_in"] is not None else ""
+            reset = say(f", resets in {q['resets_in']:.0f}s", f", se reface în {q['resets_in']:.0f}s") if q["resets_in"] is not None else ""
             parts.append(f"{kind} {left}{reset}")
-        block = f" — BLOCKED for {row['blocked_for']:.0f}s after a {row['block_status']}" if row["blocked"] else ""
-        key = f" (key {row['key'][:6]})" if row["key"] else ""
+        block = say(f" — BLOCKED for {row['blocked_for']:.0f}s after a {row['block_status']}",
+                    f" — BLOCAT {row['blocked_for']:.0f}s după un {row['block_status']}") if row["blocked"] else ""
+        key = say(f" (key {row['key'][:6]})", f" (cheia {row['key'][:6]})") if row["key"] else ""
         model = f" {row['model']}" if row.get("model") else ""
-        lines.append(f"{row['backend']}{model}{key}: {', '.join(parts) or 'no quota headers'}{block}")
-    return "Provider quota:\n" + "\n".join(lines)
+        lines.append(f"{row['backend']}{model}{key}: {', '.join(parts) or say('no quota headers', 'fără date de cotă')}{block}")
+    return say("Provider quota:\n", "Cota la furnizori:\n") + "\n".join(lines)
 
 
 __all__ = [

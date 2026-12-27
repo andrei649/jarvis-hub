@@ -24,6 +24,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from . import own_messages, turn_status
+from .owner_language import known, say
 from .turn_status import COMPACTION
 
 logger = logging.getLogger("jarvis.session_commands")
@@ -121,13 +122,15 @@ def _title(raw: str) -> str:
         return ""
     title = human_title(raw)
     if not title:
-        raise ChangeRefused(f"A title must be one line of 1 to 100 characters. {_UNCHANGED}")
+        raise ChangeRefused(say(f"A title must be one line of 1 to 100 characters. {_UNCHANGED}",
+            f"Un titlu are un singur rând, cu 1 până la 100 de caractere. {known(_UNCHANGED)}"))
     return title
 
 
 def _number(raw: str, high: int, usage: str) -> int:
     if not (raw.isascii() and raw.isdigit() and len(raw) <= 4 and 1 <= int(raw) <= high):
-        raise ChangeRefused(f"Use {usage}, with a number from 1 to {high}. {_UNCHANGED}")
+        raise ChangeRefused(say(f"Use {usage}, with a number from 1 to {high}. {_UNCHANGED}",
+            f"Folosește {usage}, cu un număr de la 1 la {high}. {known(_UNCHANGED)}"))
     return int(raw)
 
 
@@ -142,7 +145,7 @@ def compress_options(args: str) -> tuple[bool, int]:
         elif word == "--keep" and words:
             keep = _number(words.pop(0), MAX_KEEP, usage)
         else:
-            raise ChangeRefused(f"Use {usage}. {_UNCHANGED}")
+            raise ChangeRefused(f"Use {usage}. {known(_UNCHANGED)}")
     return preview, keep
 
 
@@ -161,24 +164,29 @@ def parse(text: str) -> SessionChange | None:
         if not args:
             return None
         if first.lower() != "new":
-            raise ChangeRefused(f"Use /topic to see this topic's conversation or /topic new [title]. {_UNCHANGED}")
+            raise ChangeRefused(say(f"Use /topic to see this topic's conversation or /topic new [title]. {_UNCHANGED}",
+                "Folosește /topic ca să vezi conversația acestui subiect sau /topic new [titlu]. "
+                f"{known(_UNCHANGED)}"))
         return SessionChange("topic", text=_title(rest.strip()))
     if name == "undo":
         return SessionChange("undo", _number(args, MAX_UNDO, "/undo [N]") if args else 1)
     if name == "retry":
         if args:
-            raise ChangeRefused(f"/retry takes no arguments; it sends your last message again. {_UNCHANGED}")
+            raise ChangeRefused(say(f"/retry takes no arguments; it sends your last message again. {_UNCHANGED}",
+                f"/retry nu primește argumente; trimite din nou ultimul tău mesaj. {known(_UNCHANGED)}"))
         return SessionChange("retry")
     if name == "branch":
         through = re.match(r"--through(?:=|\s+)(\S+)\s*(.*)\Z", args, re.DOTALL)
         if through is None and args.startswith("--"):
-            raise ChangeRefused(f"Use /branch [--through N] [title]. {_UNCHANGED}")
+            raise ChangeRefused(say(f"Use /branch [--through N] [title]. {_UNCHANGED}",
+                f"Folosește /branch [--through N] [titlu]. {known(_UNCHANGED)}"))
         count, title = ((_number(through.group(1), 9_999, "/branch --through N"), through.group(2))
                         if through else (0, args))
         return SessionChange("branch", count, _title(title))
     if name == "open":
         if not args:
-            raise ChangeRefused(f"Use /open <title or ID>; /sessions lists recent conversations. {_UNCHANGED}")
+            raise ChangeRefused(say(f"Use /open <title or ID>; /sessions lists recent conversations. {_UNCHANGED}",
+                f"Folosește /open <titlu sau ID>; /sessions arată conversațiile recente. {known(_UNCHANGED)}"))
         return SessionChange("open", text=args)
     if name == "compress":
         preview, keep = compress_options(args)
@@ -235,19 +243,23 @@ async def state_line(orch, sid: str | None) -> str:
     """One line on a session: its id, its name and how much is in it. Never raises: the
     change it reports on has already happened."""
     if not sid:
-        return "Session: none."
-    parts = [f"Session: {sid}."]
+        return say("Session: none.",
+            "Conversație: niciuna.")
+    parts = [say(f"Session: {sid}.", f"Conversație: {sid}.")]
     try:
         named = getattr(getattr(orch, "checkpoints", None), "session_title", None)
         title = (await asyncio.to_thread(named, sid))["title"] if callable(named) else ""
-        parts.append(f"Title: {title}." if title else "No title yet.")
+        parts.append(say(f"Title: {title}.", f"Titlu: {title}.") if title else say("No title yet.",
+            "Încă fără titlu."))
         turns = await orch.memory.get_history(sid)
         held = messages(orch, turns)
         parts.append(f"{_count(len(exchanges(orch, turns)), 'exchange')}, {_count(held, 'message')}."
-                     if held else "No messages yet.")
+                     if held else say("No messages yet.",
+                         "Încă fără mesaje."))
     except Exception:
         logger.debug("a session's state could not be read", exc_info=True)
-        parts.append("Its details could not be read.")
+        parts.append(say("Its details could not be read.",
+            "Detaliile ei nu au putut fi citite."))
     return " ".join(parts)
 
 
@@ -265,7 +277,8 @@ async def report(orch, sid: str, prepared: Prepared) -> str:
         turn_status.say(COMPACTION, turn_status.DONE, _headline(prepared.lead),
                         outcome="fallback" if prepared.lineage.get("fallback") else "compacted")
     text = f"{prepared.lead} {await state_line(orch, sid)}"
-    return f"{text}\nRemoved prompt, to edit and send again:\n{prepared.echo}" if prepared.echo else text
+    return say(f"{text}\nRemoved prompt, to edit and send again:\n{prepared.echo}",
+        f"{text}\nMesajul scos, ca să-l modifici și să-l trimiți din nou:\n{prepared.echo}") if prepared.echo else text
 
 
 def _echo(content: str, notes: str = "") -> str:
@@ -351,13 +364,18 @@ def undone(turns: list[dict], users: list[int], change: SessionChange, notes: st
     """The conversation without its last N exchanges, and the first prompt taken back
     (as it was typed: without the session *notes* the web puts in front of a message)."""
     if not users:
-        raise ChangeRefused("There is no conversation to undo; nothing changed.")
+        raise ChangeRefused(say("There is no conversation to undo; nothing changed.",
+            "Nu este nicio conversație de anulat; nu s-a schimbat nimic."))
     count = min(change.count or 1, len(users))
     cut = users[-count]
-    what = "the last exchange" if count == 1 else f"the last {count} exchanges"
+    what = say("the last exchange",
+        "ultimul schimb de mesaje") if count == 1 else say(f"the last {count} exchanges",
+        f"ultimele {count} schimburi de mesaje")
     sent = _sent_since(turns, cut)
-    return Prepared([*turns[:cut], *sent], f"Removed {what}. Earlier conversation is preserved."
-                    + (" What Nerva sent on its own since then stays." if sent else ""),
+    return Prepared([*turns[:cut], *sent], say(f"Removed {what}. Earlier conversation is preserved.",
+        f"Am scos {what}. Conversația de dinainte este păstrată.")
+                    + (say(" What Nerva sent on its own since then stays.",
+                        " Ce a trimis Nerva de la sine de atunci rămâne.") if sent else ""),
                     echo=_echo(turns[cut]["content"], notes))
 
 
@@ -365,34 +383,45 @@ def _prepare_retry(orch, source: str, turns: list[dict], users: list[int]) -> Pr
     from .context_refs import MARKER, has_references
 
     if not users:
-        raise ChangeRefused(f"There is no message here to send again. {_UNCHANGED}")
+        raise ChangeRefused(say(f"There is no message here to send again. {_UNCHANGED}",
+            f"Nu este aici niciun mesaj de trimis din nou. {known(_UNCHANGED)}"))
     cut = users[-1]
     exchange = turns[cut:next((i for i in range(cut + 1, len(turns)) if turns[i].get("role") == "user"), len(turns))]
     text = str(turns[cut]["content"])
     if not own_messages.holds(getattr(orch, "checkpoints", None), source, text):
         # A guest, a group member or an import may have written it: never run as the owner's.
-        raise ChangeRefused("The last message here is not one you sent from your own account to this conversation. "
-                            f"Send it again yourself. {_UNCHANGED}")
+        raise ChangeRefused(say("The last message here is not one you sent from your own account to this conversation. "
+                            f"Send it again yourself. {_UNCHANGED}",
+            "Ultimul mesaj de aici nu este unul trimis de tine, din contul tău, în conversația aceasta. "
+            f"Trimite-l tu din nou. {known(_UNCHANGED)}"))
     # The stored row holds the words, not the picture, file or reviewed source beside them:
     # sent again alone they would ask a different question.
     if (any(turn.get("media") for turn in exchange) or MARKER in text or has_references(text)
             or _MACHINE_READ in text
             or any(turns[cut].get(name) for name in ("history_source", "board_sources", "workshop_source"))):
-        raise ChangeRefused("Your last message came with an image, a file, a page or a saved source that is not "
-                            f"kept with it. Send it again with the attachment. {_UNCHANGED}")
+        raise ChangeRefused(say("Your last message came with an image, a file, a page or a saved source that is not "
+                            f"kept with it. Send it again with the attachment. {_UNCHANGED}",
+            "Ultimul tău mesaj a venit cu o imagine, un fișier, o pagină sau o sursă salvată care nu se "
+            f"păstrează cu el. Trimite-l din nou cu atașamentul. {known(_UNCHANGED)}"))
     return Prepared([*turns[:cut], *_sent_since(turns, cut)],
-                    "Sent your last message again; the earlier reply stays in the previous session.", retry=text)
+                    say("Sent your last message again; the earlier reply stays in the previous session.",
+                        "Am trimis din nou ultimul tău mesaj; răspunsul de dinainte rămâne în conversația anterioară."), retry=text)
 
 
 def _prepare_branch(orch, source: str, turns: list[dict], users: list[int], change: SessionChange) -> Prepared:
     if not messages(orch, turns):
-        raise ChangeRefused(f"There is nothing in this conversation to copy yet. {_UNCHANGED}")
+        raise ChangeRefused(say(f"There is nothing in this conversation to copy yet. {_UNCHANGED}",
+            f"Nu este încă nimic de copiat în conversația aceasta. {known(_UNCHANGED)}"))
     count = change.count or len(users)
     if count > len(users):
-        raise ChangeRefused(f"This conversation has {_count(len(users), 'exchange')}, not {count}. {_UNCHANGED}")
+        raise ChangeRefused(say(f"This conversation has {_count(len(users), 'exchange')}, not {count}. {_UNCHANGED}",
+            f"Conversația aceasta are {_count(len(users), 'exchange')}, nu {count}. {known(_UNCHANGED)}"))
     kept = turns[:users[count]] if change.count and count < len(users) else turns
-    what = "this conversation" if len(kept) == len(turns) else f"the first {count} of {len(users)} exchanges"
-    return Prepared(kept, f"Copied {what} into a new one and switched to it. The original ({source}) is unchanged.",
+    what = say("this conversation",
+        "conversația aceasta") if len(kept) == len(turns) else say(f"the first {count} of {len(users)} exchanges",
+        f"primele {count} din {len(users)} schimburi de mesaje")
+    return Prepared(kept, say(f"Copied {what} into a new one and switched to it. The original ({source}) is unchanged.",
+        f"Am copiat {what} într-una nouă și am trecut la ea. Originalul ({source}) este neschimbat."),
                     title=change.text, continues=False, exact=True,
                     branch_from={"session_id": source, "source": "native", "through_turn": len(kept) - 1})
 
@@ -412,11 +441,15 @@ async def _prepare_compress(orch, source: str, turns: list[dict], users: list[in
 
     cut = _split_for_compress(users, change.count)
     if not cut:
-        raise ChangeRefused(f"Nothing to compress: this conversation has {_count(len(users), 'exchange')} and the "
-                            f"last {change.count} are kept word for word. {_UNCHANGED}", "no_op")
+        raise ChangeRefused(say(f"Nothing to compress: this conversation has {_count(len(users), 'exchange')} and the "
+                            f"last {change.count} are kept word for word. {_UNCHANGED}",
+            f"Nimic de comprimat: conversația aceasta are {_count(len(users), 'exchange')}, iar ultimele "
+            f"{change.count} se păstrează cuvânt cu cuvânt. {known(_UNCHANGED)}"), "no_op")
     older, kept = _count(messages(orch, turns[:cut]), "message"), _count(change.count, "exchange")
-    turn_status.say(COMPACTION, "started", f"Compressing this conversation: a summary replaces the older {older}, "
-                                           f"the last {kept} stay word for word")
+    turn_status.say(COMPACTION, "started", say(f"Compressing this conversation: a summary replaces the older {older}, "
+                                           f"the last {kept} stay word for word",
+        f"Se comprimă conversația: un rezumat ia locul mesajelor vechi ({older}), iar ultimele ({kept}) "
+        "rămân cuvânt cu cuvânt"))
     build = getattr(orch, "_compression_summarizer", None)
 
     # Strictly local or nothing: the summariser reads the raw conversation, and with no
@@ -433,16 +466,24 @@ async def _prepare_compress(orch, source: str, turns: list[dict], users: list[in
     result = await compressor.compress(turns)
     if result.get("checkpoint_aborted"):
         why = str(result["checkpoint_aborted"]).split(": ", 1)[-1].rstrip(".")
-        raise ChangeRefused("Compression aborted: the older messages have to be kept before they are summarised, "
-                            f"and that did not work: {why}. {_UNCHANGED}", "aborted")
+        raise ChangeRefused(say("Compression aborted: the older messages have to be kept before they are summarised, "
+                            f"and that did not work: {why}. {_UNCHANGED}",
+            "Comprimare abandonată: mesajele vechi trebuie păstrate înainte de a fi rezumate, iar asta nu a "
+            f"mers: {why}. {known(_UNCHANGED)}"), "aborted")
     if not result["compressed"]:
-        what = "the summary model gave no summary, and a fixed digest" if result.get("summary_failed") else "a summary"
-        raise ChangeRefused(f"Compression refused: {what} would be no shorter than the messages it replaces. "
-                            f"{_UNCHANGED}")
+        what = (say("the summary model gave no summary, and a fixed digest",
+                    "modelul de rezumat nu a dat niciun rezumat, iar un extras fix") if result.get("summary_failed")
+                else say("a summary", "un rezumat"))
+        raise ChangeRefused(say(f"Compression refused: {what} would be no shorter than the messages it replaces. "
+                            f"{_UNCHANGED}",
+            f"Comprimare refuzată: {what} nu ar fi mai scurt decât mesajele pe care le înlocuiește. "
+            f"{known(_UNCHANGED)}"))
     # H390: the compressor says who wrote the text. An answer that held nothing usable is no summary.
     answered = result.get("summary_method") == "model"
     tier = str(getattr(make, "tier", "") or "")
-    model = "the cloud model you chose for summaries" if tier == "cloud-auxiliary" else "the local model"
+    model = say("the cloud model you chose for summaries",
+        "modelul din cloud ales de tine pentru rezumate") if tier == "cloud-auxiliary" else say("the local model",
+        "modelul local")
     text = result["summary"]
     if not text.startswith("[summary of earlier conversation]"):
         text = "[summary of earlier conversation]\n" + text
@@ -456,14 +497,21 @@ async def _prepare_compress(orch, source: str, turns: list[dict], users: list[in
     before_tokens = sum(compressor.estimate_tokens(str(turn.get("content") or "")) for turn in turns)
     size = f", about {before_tokens:,} → {int(result['tokens']):,} tokens"
     if answered:
-        lead = f"Compressed{size}: summarised the older {older} with {model}"
+        lead = say(f"Compressed{size}: summarised the older {older} with {model}",
+            f"Comprimată{size}: am rezumat mesajele vechi ({older}) cu {model}")
     else:
-        lead = (f"Compressed with a fallback{size}. {FALLBACKS.get(lineage['fallback'], FALLBACKS['no_model'])}, "
-                f"so a fixed digest stands for the older {older}. Details can be missing from it. Nerva")
-    turn_status.say(COMPACTION, "saving", "Saving the shorter conversation; the full one stays saved")
+        why = known(FALLBACKS.get(lineage["fallback"], FALLBACKS["no_model"]))
+        lead = say(f"Compressed with a fallback{size}. {why}, "
+                   f"so a fixed digest stands for the older {older}. Details can be missing from it. Nerva",
+                   f"Comprimată cu o rezervă{size}. {why}, așa că un extras fix ține locul mesajelor vechi ({older}). "
+                   "Pot lipsi detalii din el. Nerva")
+    turn_status.say(COMPACTION, "saving", say("Saving the shorter conversation; the full one stays saved",
+        "Se salvează conversația mai scurtă; cea întreagă rămâne salvată"))
     return Prepared([summary, *turns[cut:]],
-                    f"{lead}{' and' if answered else ''} kept the last {kept} word for word. "
-                    "The full conversation is still saved.",
+                    say(f"{lead}{' and' if answered else ''} kept the last {kept} word for word. "
+                        "The full conversation is still saved.",
+                        f"{lead}{' și' if answered else ''} a păstrat cuvânt cu cuvânt ultimele ({kept}). "
+                        "Conversația întreagă este tot salvată."),
                     lineage=lineage)
 
 
@@ -473,10 +521,14 @@ async def compress_preview(orch, sid: str, keep: int) -> str:
     users = exchanges(orch, turns)
     cut = _split_for_compress(users, keep)
     if not cut:
-        return f"/compress --keep {keep} has nothing to summarise yet; {_count(len(users), 'exchange')} here."
+        return say(f"/compress --keep {keep} has nothing to summarise yet; {_count(len(users), 'exchange')} here.",
+            f"/compress --keep {keep} nu are încă ce rezuma; aici sunt {_count(len(users), 'exchange')}.")
     size = sum(len(str(turn.get("content") or "")) for turn in turns[:cut]) // 4
-    return (f"/compress --keep {keep} would summarise the older {_count(messages(orch, turns[:cut]), 'message')} "
-            f"(about {size:,} tokens) in a new session and keep the last {_count(keep, 'exchange')} word for word.")
+    return (say(f"/compress --keep {keep} would summarise the older {_count(messages(orch, turns[:cut]), 'message')} "
+            f"(about {size:,} tokens) in a new session and keep the last {_count(keep, 'exchange')} word for word.",
+        f"/compress --keep {keep} ar rezuma mesajele vechi "
+        f"({_count(messages(orch, turns[:cut]), 'message')}, cam {size:,} de jetoane) într-o conversație "
+        f"nouă și ar păstra ultimele ({_count(keep, 'exchange')}) cuvânt cu cuvânt."))
 
 
 async def prepare(orch, source: str, change: SessionChange) -> Prepared:
@@ -491,7 +543,8 @@ async def prepare(orch, source: str, change: SessionChange) -> Prepared:
 
 def refusal(change: SessionChange, why: str) -> str:
     """*why* a conversation cannot be changed; for ``/compress`` with the first words that say so."""
-    return f"Compression refused: {why[0].lower()}{why[1:]}" if change.kind == "compress" else why
+    return say(f"Compression refused: {why[0].lower()}{why[1:]}",
+        f"Comprimare refuzată: {why[0].lower()}{why[1:]}") if change.kind == "compress" else why
 
 
 def not_done(change: SessionChange, otherwise: str) -> str:
@@ -499,7 +552,9 @@ def not_done(change: SessionChange, otherwise: str) -> str:
     unless it was a ``/compress``, which names its end like any other of its ends."""
     if change.kind != "compress":
         return otherwise
-    reply = f"Compression aborted: the shorter conversation could not be made or saved. {_UNCHANGED}"
+    reply = say(f"Compression aborted: the shorter conversation could not be made or saved. {_UNCHANGED}",
+        "Comprimare abandonată: conversația mai scurtă nu a putut fi făcută sau salvată. "
+        f"{known(_UNCHANGED)}")
     turn_status.say(COMPACTION, turn_status.DONE, _headline(reply), outcome="aborted")
     return reply
 
@@ -511,11 +566,14 @@ def _headline(reply: str) -> str:
 
 async def _prepare(orch, source: str, change: SessionChange) -> Prepared:
     if change.kind in {"new", "reset", "topic"}:
-        return Prepared(lead="Started a new conversation. Your previous conversation is still saved.",
+        return Prepared(lead=say("Started a new conversation. Your previous conversation is still saved.",
+            "Am început o conversație nouă. Cea de dinainte este tot salvată."),
                         title=change.text, copied=False)
     if await asyncio.to_thread(imported, orch, source):
-        raise ChangeRefused(refusal(change, "This conversation holds history imported from another tool. "
-                                            f"Review and copy it from Sessions on the desktop. {_UNCHANGED}"))
+        raise ChangeRefused(refusal(change, say("This conversation holds history imported from another tool. "
+                                            f"Review and copy it from Sessions on the desktop. {_UNCHANGED}",
+            "Conversația aceasta conține istoric importat din alt program. Revizuiește-o și copiaz-o din "
+            f"pagina Conversații. {known(_UNCHANGED)}")))
     reader = orch.memory.get_history
     turns = await (reader(source, include_board_sources=True) if change.kind in {"retry", "branch"}
                    else reader(source))
@@ -527,7 +585,8 @@ async def _prepare(orch, source: str, change: SessionChange) -> Prepared:
         prepared = _prepare_branch(orch, source, turns, exchanges(orch, turns), change)
         prepared.complete = complete
         if not complete:
-            prepared.lead += " Some of its oldest messages were already missing there."
+            prepared.lead += say(" Some of its oldest messages were already missing there.",
+                " Câteva dintre cele mai vechi mesaje ale ei lipseau deja.")
         return prepared
     users = exchanges(orch, turns)
     if change.kind == "undo":
@@ -539,9 +598,11 @@ async def _prepare(orch, source: str, change: SessionChange) -> Prepared:
         prepared = await _prepare_compress(orch, source, turns, users, change)
     earlier = await asyncio.to_thread(_not_loaded, orch, source, turns)
     if earlier:
-        prepared.lead += (f" The {_count(earlier, 'oldest message')} of this long conversation "
+        prepared.lead += (say(f" The {_count(earlier, 'oldest message')} of this long conversation "
                           f"{'is' if earlier == 1 else 'are'} not in the new session; the original ({source}) keeps "
-                          f"{'it' if earlier == 1 else 'them'}.")
+                          f"{'it' if earlier == 1 else 'them'}.",
+            f" În conversația nouă nu intră {_count(earlier, 'oldest message')} de la începutul acestei "
+            f"conversații lungi; originalul ({source}) le păstrează."))
     return prepared
 
 
@@ -596,11 +657,15 @@ def _name(checkpoints, sid: str, title: str) -> str:
     try:
         if checkpoints is not None and checkpoints.rename_session(sid, title):
             return ""
-        why = "the session store is unavailable"
+        why = say("the session store is unavailable",
+            "conversațiile salvate nu sunt disponibile")
     except TitleRefused as exc:
-        why = ("another conversation already goes by that name" if exc.reason == "title_taken"
-               else "that name is reserved")
-    return f" The title was not set: {why}."
+        why = (say("another conversation already goes by that name",
+            "altă conversație are deja numele acesta") if exc.reason == "title_taken"
+               else say("that name is reserved",
+                   "numele acesta este rezervat"))
+    return say(f" The title was not set: {why}.",
+        f" Titlul nu a fost pus: {why}.")
 
 
 def follow(source: str, target: str, prepared: Prepared, *, channel: str | None = None) -> None:
@@ -626,12 +691,17 @@ def open_refusal(exc) -> str:
     """The answer for a ``/open`` that named no one conversation."""
     if exc.reason == "ambiguous_selector":
         rows = "\n".join(f"{row['id']}  {row['title']}".rstrip() for row in exc.candidates)
-        return f"More than one conversation matches; use an ID. {_UNCHANGED}\n{rows}"
+        return say(f"More than one conversation matches; use an ID. {_UNCHANGED}\n{rows}",
+            f"Se potrivesc mai multe conversații; folosește un ID. {known(_UNCHANGED)}\n{rows}")
     if exc.reason == "session_not_found":
-        return f"No saved conversation matches that; /sessions lists recent ones. {_UNCHANGED}"
+        return say(f"No saved conversation matches that; /sessions lists recent ones. {_UNCHANGED}",
+            "Nu se potrivește nicio conversație salvată; /sessions le arată pe cele recente. "
+            f"{known(_UNCHANGED)}")
     if exc.reason == "store_unavailable":
-        return f"The session store is unavailable. {_UNCHANGED}"
-    return f"That is not a conversation title or ID. {_UNCHANGED}"
+        return say(f"The session store is unavailable. {_UNCHANGED}",
+            f"Conversațiile salvate nu sunt disponibile. {known(_UNCHANGED)}")
+    return say(f"That is not a conversation title or ID. {_UNCHANGED}",
+        f"Acela nu este un titlu sau un ID de conversație. {known(_UNCHANGED)}")
 
 
 async def find(orch, selector: str) -> tuple[str, str | None]:
@@ -644,7 +714,8 @@ async def find(orch, selector: str) -> tuple[str, str | None]:
     except SessionSelectionError as exc:
         raise ChangeRefused(open_refusal(exc)) from exc
     if acp_sessions.is_editor_conversation(sid):
-        raise ChangeRefused(f"That conversation belongs to an editor; open it there. {_UNCHANGED}")
+        raise ChangeRefused(say(f"That conversation belongs to an editor; open it there. {_UNCHANGED}",
+            f"Conversația aceea este a unui editor; deschide-o acolo. {known(_UNCHANGED)}"))
     return sid, instance
 
 
@@ -657,9 +728,11 @@ async def load(orch, sid: str, instance: str | None) -> None:
     try:
         loaded = await orch.memory.resume_session(sid)
     except (ContinuationRefused, ForeignHistoryRefused, RewindRefused) as exc:
-        raise ChangeRefused(f"That conversation's messages could not be read. {_UNCHANGED}") from exc
+        raise ChangeRefused(say(f"That conversation's messages could not be read. {_UNCHANGED}",
+            f"Mesajele acelei conversații nu au putut fi citite. {known(_UNCHANGED)}")) from exc
     if not loaded or current_instance(orch.checkpoints, sid) != instance:
-        raise ChangeRefused(f"That conversation's messages could not be read. {_UNCHANGED}")
+        raise ChangeRefused(say(f"That conversation's messages could not be read. {_UNCHANGED}",
+            f"Mesajele acelei conversații nu au putut fi citite. {known(_UNCHANGED)}"))
 
 
 # ── the commands that only read ──────────────────────────────────────────────
@@ -670,13 +743,16 @@ async def topic_command(ctx) -> str:
     orch, sid = ctx.orch, getattr(ctx.orch, "session_id", None)
     route = channel_route.get()
     if route is None:
-        return ("This conversation keeps its own history. /topic new [title] starts another.\n"
+        return (say("This conversation keeps its own history. /topic new [title] starts another.\n",
+            "Conversația aceasta își ține istoricul ei. /topic new [titlu] începe alta.\n")
                 + await state_line(orch, sid))
     from .channels.session_reset import generation_key
 
     base, generation = route
-    lines = ["This topic keeps its own conversation, apart from every other topic and chat. "
-             "/topic new [title] starts another here.", await state_line(orch, sid)]
+    lines = [say("This topic keeps its own conversation, apart from every other topic and chat. "
+             "/topic new [title] starts another here.",
+        "Subiectul acesta își ține conversația lui, separat de orice alt subiect și de orice altă "
+        "conversație. /topic new [titlu] începe alta aici."), await state_line(orch, sid)]
     checkpoints = getattr(orch, "checkpoints", None)
     earlier = []
     for number in range(generation, max(-1, generation - 6), -1):
@@ -684,12 +760,22 @@ async def topic_command(ctx) -> str:
         if key != sid and checkpoints is not None and checkpoints.session_row(key) is not None:
             earlier.append(f"{key}  {checkpoints.session_title(key)['title']}".rstrip())
     if earlier:
-        lines += ["Earlier here (/open <title or ID> goes back):", *earlier]
+        lines += [say("Earlier here (/open <title or ID> goes back):",
+            "Mai devreme aici (/open <titlu sau ID> se întoarce la una):"), *earlier]
     return "\n".join(lines)
 
 
+#: One and more of what these answers count, in Romanian.
+_COUNTED = {"exchange": ("schimb de mesaje", "schimburi de mesaje"), "message": ("mesaj", "mesaje"),
+            "oldest message": ("cel mai vechi mesaj", "cele mai vechi mesaje"), "model call": ("apel la model", "apeluri la model"),
+            "call": ("apel", "apeluri"), "day": ("zi", "zile"), "conversation": ("conversație", "conversații")}
+
+
 def _count(value: int, word: str) -> str:
-    return f"{value:,} {word}{'' if value == 1 else 's'}"
+    one, more = _COUNTED[word]
+    of = "de " if value and (value % 100 == 0 or value % 100 > 19) else ""      # 25 de mesaje
+    return say(f"{value:,} {word}{'' if value == 1 else 's'}",
+               f"{value:,}".replace(",", ".") + f" {one if value == 1 else of + more}")
 
 
 def session_usage_line(sid: str | None) -> str:
@@ -698,10 +784,13 @@ def session_usage_line(sid: str | None) -> str:
 
     row = cost_tracker.session_usage(sid) if sid else None
     if row is None:
-        return "This conversation: no model use recorded yet."
+        return say("This conversation: no model use recorded yet.",
+            "Conversația aceasta: încă nu s-a folosit niciun model.")
     purposes = ", ".join(f"{name} {slot['calls']}" for name, slot in sorted(row["purposes"].items()))
-    return (f"This conversation: {_count(row['calls'], 'model call')}, {row['input_tokens']:,} tokens in, "
-            f"{row['output_tokens']:,} out, about ${row['cost_usd']:.4f}" + (f" ({purposes})." if purposes else "."))
+    return (say(f"This conversation: {_count(row['calls'], 'model call')}, {row['input_tokens']:,} tokens in, "
+            f"{row['output_tokens']:,} out, about ${row['cost_usd']:.4f}",
+        f"Conversația aceasta: {_count(row['calls'], 'model call')}, {row['input_tokens']:,} jetoane "
+        f"trimise, {row['output_tokens']:,} primite, aproximativ ${row['cost_usd']:.4f}") + (f" ({purposes})." if purposes else "."))
 
 
 def _insights(orch, days: int) -> list[str]:
@@ -731,37 +820,48 @@ def _insights(orch, days: int) -> list[str]:
             calls, unpriced = calls + row["calls"], unpriced + row["unpriced_calls"]
             tokens_in, tokens_out = tokens_in + row["input_tokens"], tokens_out + row["output_tokens"]
             models[row["model"]] = models.get(row["model"], 0) + row["calls"]
-    lines = [f"Last {_count(days, 'day')}: {_count(sessions, 'conversation')}, {_count(messages, 'message')}, "
-             f"{_count(calls, 'model call')}, {tokens_in:,} tokens in, {tokens_out:,} out."]
+    lines = [say(f"Last {_count(days, 'day')}: {_count(sessions, 'conversation')}, {_count(messages, 'message')}, "
+             f"{_count(calls, 'model call')}, {tokens_in:,} tokens in, {tokens_out:,} out.",
+        f"Ultimele {_count(days, 'day')}: {_count(sessions, 'conversation')}, "
+        f"{_count(messages, 'message')}, {_count(calls, 'model call')}, {tokens_in:,} jetoane trimise, "
+        f"{tokens_out:,} primite.")]
     if longest and longest[0]:
-        lines.append(f"Longest: {longest[2] or longest[1]} with {_count(longest[0], 'message')}.")
+        name, held = longest[2] or longest[1], _count(longest[0], "message")
+        lines.append(say(f"Longest: {name} with {held}.", f"Cea mai lungă: {name}, cu {held}."))
     if models:
         top = sorted(models.items(), key=lambda item: (-item[1], item[0]))[:3]
-        lines.append("Most used: " + ", ".join(f"{name} ({count})" for name, count in top) + ".")
+        lines.append(say("Most used: ",
+            "Cele mai folosite: ") + ", ".join(f"{name} ({count})" for name, count in top) + ".")
     if unpriced:
-        lines.append(f"{_count(unpriced, 'call')} ran on a model with no known price.")
+        lines.append(say(f"{_count(unpriced, 'call')} ran on a model with no known price.",
+            f"{_count(unpriced, 'call')} fără un preț cunoscut al modelului."))
     return lines
 
 
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_WEEKDAYS_RO = ("lunea", "marțea", "miercurea", "joia", "vinerea", "sâmbăta", "duminica")
 
 
 def _measured(found: dict) -> list[str]:
     """H417: the cost, the tools and the busiest time of a period, as short lines."""
     lines = []
     if found["usage"] is not None:
-        lines.append(f"Estimated cost: ${found['usage']['cost_usd']:,.4f}.")
+        lines.append(say(f"Estimated cost: ${found['usage']['cost_usd']:,.4f}.",
+            f"Cost estimat: ${found['usage']['cost_usd']:,.4f}."))
     tools, activity = found["tools"], found["activity"]
     if tools is None:
-        lines.append("The saved chats could not be read, so tools and activity are not shown.")
+        lines.append(say("The saved chats could not be read, so tools and activity are not shown.",
+            "Conversațiile salvate nu au putut fi citite, așa că uneltele și activitatea nu se arată."))
     elif tools["calls"]:
         top = ", ".join(f"{row['tool']} ({row['calls']:,})" for row in tools["top"][:3])
-        lines.append(f"Tools: {'' if tools['complete'] else 'at least '}{_count(tools['calls'], 'call')}, mostly {top}.")
+        used = ("" if tools["complete"] else say("at least ", "cel puțin ")) + _count(tools["calls"], "call")
+        lines.append(say(f"Tools: {used}, mostly {top}.", f"Unelte: {used}, mai ales {top}."))
     if activity is not None and sum(activity["by_hour"]):
         day = max(range(7), key=activity["by_weekday"].__getitem__)
         hour = max(range(24), key=activity["by_hour"].__getitem__)
-        lines.append(f"Most messages came in on a {_WEEKDAYS[day]} and between {hour:02}:00 and {(hour + 1) % 24:02}:00 "
-                     f"({activity['timezone']}).")
+        hours = (f"{hour:02}:00", f"{(hour + 1) % 24:02}:00", activity["timezone"])
+        lines.append(say("Most messages came in on a {} and between {} and {} ({}).".format(_WEEKDAYS[day], *hours),
+                         "Cele mai multe mesaje au venit {}, între {} și {} ({}).".format(_WEEKDAYS_RO[day], *hours)))
     return lines
 
 
@@ -778,6 +878,7 @@ async def insights_command(ctx) -> str:
         return exc.reply
     except Exception:
         logger.warning("insights unavailable", exc_info=True)
-        return "The hub's usage records could not be read."
+        return say("The hub's usage records could not be read.",
+            "Înregistrările de folosire ale hub-ului nu au putut fi citite.")
     sid = getattr(ctx.orch, "session_id", None)
     return "\n".join([*lines, session_usage_line(sid), await state_line(ctx.orch, sid)])

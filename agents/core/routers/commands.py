@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from agents.core.app_state import get_orch
 from agents.core.command_shortcuts import MAX_ROWS, project
 from agents.core.commands import CommandRegistry
+from agents.core.owner_language import known
 from agents.core.routers._deps import _web, user_guard
 from agents.core.web_helpers import nocache_json
 
@@ -57,7 +58,7 @@ async def command_catalog(request: Request, agent: Annotated[str | None, Query(m
     visible = registry.visible(principal)
     commands = [
         {"name": command.name, "command": f"/{command.name}",
-         "description": command.description, "tier": command.tier, "usage": command.usage}
+         "description": known(command.description), "tier": command.tier, "usage": command.usage}
         for command in visible[:MAX_ROWS]
     ]
     truncated = len(visible) > MAX_ROWS

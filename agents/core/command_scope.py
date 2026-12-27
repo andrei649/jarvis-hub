@@ -12,6 +12,8 @@ import os
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from .owner_language import say
+
 #: Commands that change a setting of the running profile, and when their words do. The
 #: others read, work, act on one conversation, or stop every profile at once.
 _EDITS: dict[str, Callable[[list[str]], bool]] = {
@@ -66,5 +68,7 @@ def told_first(principal: Any, session: str | None) -> str | None:
     if len(_shown) >= _MAX_SHOWN:
         _shown.clear()
     _shown.add(here)
-    return (f"Applies to profile: {profile}. The other profiles of this installation keep their own setting. "
-            "Nothing was changed yet: send the command again to change it here.")
+    return say(f"Applies to profile: {profile}. The other profiles of this installation keep their own setting. "
+               "Nothing was changed yet: send the command again to change it here.",
+               f"Se aplică profilului {profile}. Celelalte profiluri ale instalării își păstrează setarea. "
+               "Nu s-a schimbat încă nimic: trimite din nou comanda ca să o schimbi aici.")

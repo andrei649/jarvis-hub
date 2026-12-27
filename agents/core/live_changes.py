@@ -170,6 +170,7 @@ def personas_waiting(orch: Any) -> list[str]:
 def status_lines(orch: Any) -> list[str]:
     """What the owner changed and this hub does not use yet, for ``/status``."""
     from . import owner_config
+    from .owner_language import say
 
     lines = []
     fresh = getattr(orch, "settings_as_stored", None)
@@ -177,11 +178,13 @@ def status_lines(orch: Any) -> list[str]:
         fresh()
     if names := personas_waiting(orch):
         compression = orch.get_setting("memory.context_compression", False) is True
-        when = ("when a conversation is compacted, in the first message of a new conversation, or at a restart"
-                if compression else "from the next message on")
-        lines.append(f"persona changed on disk: {_names(names)} — used {when}")
+        when = (say("when a conversation is compacted, in the first message of a new conversation, or at a restart",
+                    "când o conversație se comprimă, în primul mesaj al unei conversații noi sau la repornire")
+                if compression else say("from the next message on", "de la mesajul următor"))
+        lines.append(say(f"persona changed on disk: {_names(names)} — used {when}",
+                         f"personalitate schimbată pe disc: {_names(names)} — se folosește {when}"))
     if waiting := owner_config.pending_restart():
-        lines.append(f"waiting for a restart: {_names(waiting)}")
+        lines.append(say(f"waiting for a restart: {_names(waiting)}", f"așteaptă o repornire: {_names(waiting)}"))
     return lines
 
 

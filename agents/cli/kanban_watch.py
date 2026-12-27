@@ -11,6 +11,7 @@ import sys
 import time
 from urllib.parse import urlencode
 
+from . import owner_time
 from .client import HubError, HubUnavailable, ProfileHubNotFound
 
 LEAST_S, MOST_S = 0.2, 3600.0
@@ -19,7 +20,7 @@ LEAST_S, MOST_S = 0.2, 3600.0
 def _printed(event: dict) -> str:
     from .nerva import _plain
 
-    parts = [f"[{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(event.get('created_at') or 0))}]",
+    parts = [f"[{owner_time.shown(event.get('created_at') or 0, owner_time.RUN)}]",
              _plain(event.get("task_id"), 64), _plain(event.get("kind"), 64)]
     if event.get("run_id") is not None:
         parts.append(f"run #{event['run_id']}")

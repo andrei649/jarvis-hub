@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import re
 
+from .owner_language import say
+
 PAGE_SIZE = 20
 _PAGE = re.compile(r"[1-9][0-9]{0,5}\Z")
 _SKILL_NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
@@ -18,10 +20,11 @@ def reply(ctx) -> str:
 
     raw = ctx.args.strip() or "1"
     if not _PAGE.fullmatch(raw):
-        return "Usage: /commands [page] — choose a positive page number."
+        return say("Usage: /commands [page] — choose a positive page number.",
+                   "Folosire: /commands [pagina] — alege un număr de pagină pozitiv.")
     registry = getattr(ctx.orch, "commands", None)
     if not isinstance(registry, CommandRegistry):
-        return "No commands are registered."
+        return say("No commands are registered.", "Nu este înregistrată nicio comandă.")
     visible = registry.visible(ctx.principal)
     if ctx.principal.admin is not True:
         allowed = listed_names(registry, ctx.principal, orch=ctx.orch)
@@ -45,9 +48,9 @@ def reply(ctx) -> str:
         except OSError:
             # Bundle lookup precedes skills: neither shortcut is usable then.
             stored = None
-            note = "Skill and bundle discovery is unavailable."
+            note = say("Skill and bundle discovery is unavailable.", "Abilitățile și pachetele nu pot fi citite acum.")
         if stored is not None:
-            rows.extend(f"/bundle {bundle.slug} — bundle ({len(bundle.skills)} skills)" for bundle in stored)
+            rows.extend(f"/bundle {bundle.slug} — " + say(f"bundle ({len(bundle.skills)} skills)", f"pachet ({len(bundle.skills)} abilități)") for bundle in stored)
             bundle_names = {bundle.slug for bundle in stored}
             loader = turn_view(getattr(ctx.orch, "skills", None))
             skills = (getattr(loader, "skills", None) or {}).values()
@@ -67,19 +70,22 @@ def reply(ctx) -> str:
                     if inv is None or inv.ambiguous or inv.skill_name != skill.name:
                         continue
                 except Exception:
-                    note = "Some skills could not be checked and are omitted."
+                    note = say("Some skills could not be checked and are omitted.", "Unele abilități nu au putut fi verificate și lipsesc.")
                     continue
                 shown.add(name)
                 # The resolver accepts this Telegram spelling of skill mentions.
-                rows.append(f"/{label} — skill")
+                rows.append(f"/{label} — " + say("skill", "abilitate"))
         if collisions:
             logger.warning("Skill command collision refusals: %d", collisions)
     total = max(1, (len(rows) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = int(raw)
     if page > total:
-        return f"Usage: /commands [page] — choose a page from 1 to {total}."
+        return say(f"Usage: /commands [page] — choose a page from 1 to {total}.",
+                   f"Folosire: /commands [pagina] — alege o pagină de la 1 la {total}.")
     selected = rows[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
-    footer = f"Next: /commands {page + 1}" if page < total else "End of command list."
+    footer = (say(f"Next: /commands {page + 1}", f"Mai departe: /commands {page + 1}") if page < total
+              else say("End of command list.", "Aici se termină lista de comenzi."))
     if note:
         footer += " " + note
-    return '\n'.join([f"Commands — page {page}/{total} ({len(rows)} entries)", *selected, footer])
+    return '\n'.join([say(f"Commands — page {page}/{total} ({len(rows)} entries)",
+                          f"Comenzi — pagina {page}/{total} (în total {len(rows)})"), *selected, footer])

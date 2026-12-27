@@ -276,20 +276,32 @@ def _commands_line(names: list[str]) -> str:
 
 
 def denial_reply(name: str, allowed: list[str], *, owner_tier: bool, scope: str) -> str:
-    reply = (f"⛔ /{name} is admin-only here. You can run: {_commands_line(allowed)}. "
-             "Use /whoami for the full list.")
+    from .owner_language import say
+
+    reply = say(f"⛔ /{name} is admin-only here. You can run: {_commands_line(allowed)}. "
+                "Use /whoami for the full list.",
+                f"⛔ /{name} este aici doar pentru administrator. Poți rula: {_commands_line(allowed)}. "
+                "/whoami arată lista întreagă.")
     if owner_tier:
-        return reply + f" /{name} is an owner command — {_OWNER_HINT}."
+        return reply + say(f" /{name} is an owner command — {_OWNER_HINT}.",
+                           f" /{name} este o comandă a proprietarului — trimite-o de pe canalul lui sau cu un jeton "
+                           "de administrator.")
     where = "a DM" if scope == "dm" else "a group"
-    return reply + f" The owner can allow it in {where} here with {SETTING}."
+    return reply + say(f" The owner can allow it in {where} here with {SETTING}.",
+                       f" Proprietarul o poate permite {'în privat' if scope == 'dm' else 'în grupuri'} aici, din {SETTING}.")
 
 
 def _room_reply(name: str, principal, *, listable: bool) -> str:
-    reply = (f"/{name} can show what is yours, and everyone in this group reads the answer. Ask me in a direct "
-             "chat. Nothing was read or changed.")
+    from .owner_language import say
+
+    reply = say(f"/{name} can show what is yours, and everyone in this group reads the answer. Ask me in a direct "
+                "chat. Nothing was read or changed.",
+                f"/{name} poate arăta lucruri ale tale, iar toți cei din grup citesc răspunsul. Întreabă-mă într-o "
+                "conversație directă. Nu s-a citit și nu s-a schimbat nimic.")
     if not listable:
         return reply
-    return reply + (f" To have it answered in groups anyway, add it to {SETTING}: "
+    return reply + (say(f" To have it answered in groups anyway, add it to {SETTING}: ",
+                        f" Ca să răspundă totuși și în grupuri, adaug-o în {SETTING}: ") +
                     f'{{"{_safe(principal.channel, 32)}": {{"group": ["{name}"]}}}}.')
 
 
@@ -371,7 +383,11 @@ def whoami(registry, principal, *, orch: Any = None) -> str:
     """Hermes ``/whoami``: platform, scope, sender id, tier and the exact command list —
     what this door will run for the sender (``listed_names``)."""
     scope = "DM" if principal.scope == "dm" else "group"
-    lines = [f"You — {principal.channel or '?'} ({scope})", f"Sender ID: {principal.sender or '?'}"]
+    from .owner_language import say
+
+    lines = [say("You", "Tu") + f" — {principal.channel or '?'} ({scope})",
+             say("Sender ID: ", "ID-ul expeditorului: ") + (principal.sender or "?")]
+    can_run = say("Slash commands you can run: ", "Comenzile pe care le poți rula: ")
     if principal.admin is True:
         from .quick_commands import configured
 
@@ -381,13 +397,16 @@ def whoami(registry, principal, *, orch: Any = None) -> str:
                             if registry.get(name) is None and answers_the_room(principal, name, quick=True))
         except Exception:  # noqa: BLE001 — the owner still sees the registry
             logger.debug("quick commands unreadable for /whoami", exc_info=True)
-        lines += ["Tier: admin (the owner) — " + (
-                      "every command answers you here" if audience_of(principal) == PRIVATE else
-                      "this group reads the answers, so the commands that show what is yours answer only in a "
-                      "direct chat"),
-                  "Slash commands you can run: " + ", ".join(f"/{name}" for name in names)]
+        private = audience_of(principal) == PRIVATE
+        lines += [say("Tier: admin (the owner) — ", "Nivel: administrator (proprietarul) — ") + (
+                      say("every command answers you here", "orice comandă îți răspunde aici") if private else
+                      say("this group reads the answers, so the commands that show what is yours answer only in a "
+                          "direct chat", "grupul acesta citește răspunsurile, așa că ce arată lucrurile tale răspunde "
+                          "doar într-o conversație directă")),
+                  can_run + ", ".join(f"/{name}" for name in names)]
     else:
         names = listed_names(registry, principal, orch=orch) or list(FLOOR)
-        lines += [f"Tier: user — owner commands answer only the owner; {SETTING} sets the rest",
-                  "Slash commands you can run: " + ", ".join(f"/{name}" for name in names)]
+        lines += [say(f"Tier: user — owner commands answer only the owner; {SETTING} sets the rest",
+                      f"Nivel: utilizator — comenzile proprietarului îi răspund doar lui; restul se alege din {SETTING}"),
+                  can_run + ", ".join(f"/{name}" for name in names)]
     return "\n".join(lines)

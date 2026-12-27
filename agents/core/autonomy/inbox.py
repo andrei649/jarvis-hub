@@ -14,12 +14,16 @@ exactly that request.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional, Tuple
 
 from agents.core import owner_clock
+from agents.core.owner_language import say
+
+logger = logging.getLogger("jarvis.autonomy.inbox")
 
 # callback_data prefix; Telegram limits callback_data to 64 bytes.
 CALLBACK_PREFIX = "aut"
@@ -82,24 +86,29 @@ def build_consent_card(task, offer, nonce: str) -> dict:
         descriptions = terminal_consent_descriptions()
         categories = tuple(descriptions.get(item.key, item.key) for item in offer.categories)
         text = "\n".join((
-            f"⚠️ Reusable terminal consent for request #{t['id']}",
-            "Choose a scope for the reviewed warning categories.",
-            "Session: this session and matching reviewed target. Always: matching future sessions where the category permits it.",
-            "Session-only categories remain session-only. Deny runs nothing.",
-            "Warnings: " + "; ".join(categories),
-            "Risk: " + classify(command)["summary"],
-            "Target: " + redacted_target,
-            "Command: " + redacted_command,
-            f"Pending identical requests in this offer: {len(offer.member_ids)}",
+            say(f"⚠️ Reusable terminal consent for request #{t['id']}",
+                f"⚠️ Permisiune de durată pentru terminal, la cererea #{t['id']}"),
+            say("Choose a scope for the reviewed warning categories.",
+                "Alege cât ține permisiunea pentru avertismentele de mai jos."),
+            say("Session: this session and matching reviewed target. Always: matching future sessions where the category permits it.",
+                "Conversația: conversația aceasta și aceeași țintă. Mereu: și conversațiile viitoare, unde avertismentul permite asta."),
+            say("Session-only categories remain session-only. Deny runs nothing.",
+                "Ce ține doar de conversație rămâne doar pentru ea. Refuzul nu rulează nimic."),
+            say("Warnings: ", "Avertismente: ") + "; ".join(categories),
+            say("Risk: ", "Risc: ") + classify(command)["summary"],
+            say("Target: ", "Țintă: ") + redacted_target,
+            say("Command: ", "Comandă: ") + redacted_command,
+            say(f"Pending identical requests in this offer: {len(offer.member_ids)}",
+                f"Cereri identice în așteptare: {len(offer.member_ids)}"),
         ))
         if len(text.encode("utf-16-le")) // 2 > 24_576:
             raise ValueError("consent card exceeds delivery budget")
     except (UnicodeError, KeyError, AttributeError) as exc:
         raise ValueError("consent card cannot be rendered") from exc
     return {"text": text, "reply_markup": {"inline_keyboard": [[
-        {"text": "✅ This session", "callback_data": f"autc:{nonce}:s"},
-        {"text": "✅ Always", "callback_data": f"autc:{nonce}:a"},
-        {"text": "❌ Deny", "callback_data": f"autc:{nonce}:d"},
+        {"text": say("✅ This session", "✅ Conversația aceasta"), "callback_data": f"autc:{nonce}:s"},
+        {"text": say("✅ Always", "✅ Mereu"), "callback_data": f"autc:{nonce}:a"},
+        {"text": say("❌ Deny", "❌ Refuză"), "callback_data": f"autc:{nonce}:d"},
     ]]}}
 
 
@@ -140,12 +149,13 @@ def build_owner_once_card(task, nonce: str) -> dict:
         return redacted
 
     text = "\n".join((
-        f"⚠️ Guardian denied terminal request #{t['id']}.",
-        "Approve this exact request once, or keep it denied.",
-        "Tool: terminal_run",
-        f"Risk: {classify(args['command'])['summary']}",
-        f"Target: {preview(args.get('target'), 96)}",
-        f"Command: {preview(args.get('command'), 24_000)}",
+        say(f"⚠️ Guardian denied terminal request #{t['id']}.", f"⚠️ Gardianul a refuzat cererea de terminal #{t['id']}."),
+        say("Approve this exact request once, or keep it denied.",
+            "Aprobă o singură dată exact această cerere sau las-o refuzată."),
+        say("Tool: ", "Unealtă: ") + "terminal_run",
+        say("Risk: ", "Risc: ") + classify(args["command"])["summary"],
+        say("Target: ", "Țintă: ") + preview(args.get("target"), 96),
+        say("Command: ", "Comandă: ") + preview(args.get("command"), 24_000),
     ))
     try:
         if len(text.encode("utf-16-le")) // 2 > 24_576:
@@ -153,8 +163,8 @@ def build_owner_once_card(task, nonce: str) -> dict:
     except UnicodeEncodeError:
         raise ValueError("owner-once card contains invalid Unicode") from None
     return {"text": text, "reply_markup": {"inline_keyboard": [[
-        {"text": "✅ Allow once", "callback_data": f"aut1:{nonce}:a"},
-        {"text": "❌ Deny", "callback_data": f"aut1:{nonce}:r"},
+        {"text": say("✅ Allow once", "✅ Permite o dată"), "callback_data": f"aut1:{nonce}:a"},
+        {"text": say("❌ Deny", "❌ Refuză"), "callback_data": f"aut1:{nonce}:r"},
     ]]}}
 
 
@@ -252,7 +262,7 @@ def build_decision_card(task, *, group: dict | None = None) -> dict:
         from .dry_run import preview_task
         lines.append(f"_Preview:_ {_md(preview_task(t)['summary'])}")
     except Exception:
-        pass
+        logger.debug("no preview for a request card", exc_info=True)
 
     lines.extend(_message_lines(t, "\n".join(lines)))
 
