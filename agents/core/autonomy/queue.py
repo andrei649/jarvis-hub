@@ -80,7 +80,7 @@ from .consent_types import (
 )
 from .decision_reasons import normalize_reason, responder_fields
 from .owner_once import OwnerOnceClaim, OwnerOnceOffer, OwnerOnceOwner
-from .smart_approvals import SmartApprovalResult, board_request, edit_args
+from .smart_approvals import CHILD_TREE, SmartApprovalResult, board_request, edit_args, own_tree
 
 logger = logging.getLogger("jarvis.autonomy.queue")
 LEARNING_PROPOSAL_KINDS = ("prompt_optimization", "agent_promotion")
@@ -124,6 +124,7 @@ def _smart_terminal_args(task: Task) -> dict | None:
         or not {"tool", "args"} <= set(payload)
         or set(payload) - {"tool", "args", "target", "tainted", "taint_source"}
         - ({"submission_id", "kanban_child", "labels"} if board_request(payload) else set())
+        - ({CHILD_TREE} if own_tree(payload) else set())
         or payload.get("tool") != "terminal_run"
         or ("target" in payload and payload["target"] != "terminal_run")
     ):

@@ -39,6 +39,10 @@ When the owner has settled every request it made (approved and run, refused, exp
 
 What a command or script read is not known, and other tools that open files are not listed. The list is kept with the durable row, so it is still there after a restart, under **show retained jobs**. Paths are given to the admin token only (`files` and `files_more` in `GET /api/subagents/{id}/transcript`); the user token sees their number (`files_total`).
 
+### A child with its own copy of the project
+
+With `autonomy.subagent_worktrees` on, a child works in a git worktree of its own, and so do the commands it asks for: the card names the copy and the branch, and the approved command can write nowhere else, has no network and cannot commit ([FLAGS.md](FLAGS.md) has the whole rule). Give such a child work that needs neither: fetch packages and commit from the parent, or after you looked at its branch.
+
 ### Limits of one child
 
 `limits` on `POST /api/subagents/spawn`, on each task of `/batch` and of `delegate_task`, and in `SubagentLifecycleAPI` holds up to three numbers. Each can only be lower than what the hub allows; a value that means nothing is refused before anything starts (`422 invalid_limits`).

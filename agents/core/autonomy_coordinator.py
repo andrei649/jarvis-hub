@@ -16,6 +16,7 @@ via the back-ref so the public surface stays byte-compatible.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import logging
 import math
@@ -24,7 +25,7 @@ import time
 from collections.abc import Mapping
 from functools import partial
 
-from . import owner_clock, subagent_files
+from . import child_terminal, owner_clock, subagent_files, worktrees
 from .autonomy import TaskExecutor
 from .autonomy.inbox import UNBOUND_APPROVALS, build_decision_card, chosen_language
 from .autonomy.queue import LEARNING_PROPOSAL_KINDS
@@ -1433,7 +1434,12 @@ class AutonomyCoordinator:
                 except Exception:
                     return False
 
+            stored = getattr(approved, 'payload', None)
+            child_tree = (stored[child_terminal.KEY] or {}) if isinstance(stored, dict) and child_terminal.KEY in stored else None
+
             def current_request(task_id, request):
+                if child_tree is not None and not child_terminal.current(child_tree):
+                    return False
                 if approved is not None and isinstance(approved.payload, dict) and 'kanban_child' in approved.payload:
                     from .kanban.workspace_context import current_workspace
 
@@ -1483,6 +1489,15 @@ class AutonomyCoordinator:
                 if binding is None or args.get('target') != 'local-host' or args.get('cwd') != str(binding.cwd):
                     return {'ok': False, 'reason': 'kanban_terminal_execution_unbound'}
                 child_transport = LocalHostTransport([binding.cwd], default_timeout=default_timeout())
+            elif child_tree is not None:                    # H402: the card named the sub-agent's own tree
+                from .environments.local_transport import default_timeout
+
+                if getattr(self._target_registry().snapshot(args.get("target")), "backend", "") != "local":
+                    return {"ok": False, "reason": "child_tree_target",
+                            "detail": "A sub-agent's command runs only in its own copy of the project, on this computer. Nothing ran."}
+                if not await asyncio.to_thread(child_terminal.current, child_tree):
+                    return {"ok": False, "reason": child_terminal.CHANGED, "detail": child_terminal.CHANGED_DETAIL}
+                child_transport = child_terminal.transport(child_tree, timeout=default_timeout())
 
             runner = GovernedTargetRunner(
                 self._target_registry(),
@@ -1507,17 +1522,21 @@ class AutonomyCoordinator:
             # D05: which checkouts it changes is known by comparing them; only this computer's.
             local = getattr(self._target_registry().snapshot(args["target"]), "backend", "") == "local"
             before = await asyncio.to_thread(server.checkouts.before_command, approved_task_id, args["command"],
-                                             args.get("cwd")) if local else None
+                                             args.get("cwd"), child_tree) if local else None
             origin_token = bind_action_origin(getattr(approved, 'origin', 'generated'))
             result = {}
             try:
-                result = await runner.run(
-                    target=args["target"], agent=getattr(approved, 'agent', ''),
-                    command=args["command"], approved_task_id=approved_task_id,
-                    cwd=args.get("cwd"), timeout=args.get("timeout"),
-                    background_minutes=args.get("background_minutes"), ready_port=args.get("ready_port"),
-                    ready_path=args.get("ready_path"),
-                )
+                # A sub-agent may have ended by now: no reclaim takes its tree while the command runs.
+                with worktrees.lease(child_tree["path"]) if child_tree is not None else contextlib.nullcontext():
+                    result = await runner.run(
+                        target=args["target"], agent=getattr(approved, 'agent', ''),
+                        command=args["command"], approved_task_id=approved_task_id,
+                        cwd=args.get("cwd"), timeout=args.get("timeout"),
+                        background_minutes=args.get("background_minutes"), ready_port=args.get("ready_port"),
+                        ready_path=args.get("ready_path"),
+                    )
+                if child_tree is not None and "exit_code" in result:
+                    result = {**result, "branch": child_tree["branch"], "confined": child_terminal.RAN}
             finally:
                 reset_action_origin(origin_token)
                 if result.get("process_id"):           # H302: what it changed is known once it ended
@@ -1585,7 +1604,7 @@ class AutonomyCoordinator:
 
             title = delegated_title("Tool 'terminal_run' via RPC")
             payload = {'tool': 'terminal_run', 'target': 'terminal_run', 'args': dict(args),
-                       **child_adapter.payload(child)}
+                       **child_adapter.payload(child), **(child_terminal.request_facts() if child is None else {})}
             _refuse_at_closed_door(worker, actor, 'toolrpc.terminal_run')
             # Production worker intake owns the bridge and creates one exact
             # typed Action; do not leave a broad tool.rpc decision for that CAS.
@@ -1668,8 +1687,12 @@ class AutonomyCoordinator:
             """Refused before a card or a reviewing model sees it: a command the runner finds too
             long or the floor never runs (H481), and one that spells out a key the hub holds (H493)."""
             from .environments.execution import _MAX_COMMAND_CHARS
-            from .tool_rpc import ToolRPCValidationError
+            from .tool_rpc import ToolRPCValidationError, checking_a_card
 
+            if not checking_a_card():               # H402: what a sub-agent asks for is held to its own tree
+                args = child_terminal.bind_request(
+                    args, is_local=getattr(self._target_registry().snapshot(args.get("target")), "backend", "") == "local",
+                    local_target=self._background_target())
             if len(str(args.get("command") or "")) > _MAX_COMMAND_CHARS:
                 # The runner refuses it even once approved, and reading it would hold the hub.
                 raise ToolRPCValidationError(
@@ -2518,6 +2541,14 @@ class AutonomyCoordinator:
             return {"description": "Run one bounded shell command on a named governed target. "
                                    "No target it can run on is enabled, so every call is refused."}
         offered = {"properties": {"target": {"enum": names[:64]}}}
+        child = worktrees.bound_child_tree()
+        if child is not None and (own := self._background_target()):      # H402
+            return {"description": "Run one bounded shell command in your own copy of the project. It can write only there, has no "
+                                   "network, and cannot commit: report what you changed instead.",
+                    "properties": {"target": {"enum": [own]},
+                                   "cwd": {"description": f"A folder inside {child['path']}, which is the default."},
+                                   **{key: {"description": "Not available to a sub-agent."}
+                                      for key in ("background_minutes", "ready_port", "ready_path")}}}
         if not self._background_target():          # H302
             offered["description"] = "Run one bounded shell command on a named governed target."
             for key in ("background_minutes", "ready_port", "ready_path"):
@@ -3289,7 +3320,7 @@ class AutonomyCoordinator:
         (``llm.project_dir``) is set or it is not a repository: there is nothing to
         isolate. A project outside the owner's file roots, a repository whose config could
         make the version-control tool run a program, the emergency stop, plan mode on the
-        delegating session, or (kernel on) anything but a ``file.write`` grant raises
+        delegating session, or (kernel on) anything but a ``file.write`` grant at the reversible tier raises
         ``WorktreeRefused``: the spawn fails rather than run unisolated."""
         from pathlib import Path
 
@@ -3310,7 +3341,8 @@ class AutonomyCoordinator:
         refusal = worktrees.write_refusal(
             session_id=current_session(), authorizer=None if approved else getattr(self, "_g18_kernel", None),
             title="Create a worktree for a sub-agent",
-            payload={"path": str(repo / worktrees.TREES_DIR), "operation": "worktree_add"})
+            payload={"path": str(repo / worktrees.TREES_DIR), "operation": "worktree_add"},
+            reversible=True)       # a folder and a branch of its own; nothing that exists is changed
         if refusal is not None:
             raise worktrees.WorktreeRefused(refusal)
         return worktrees.create_child_tree(repo, spawn_id)

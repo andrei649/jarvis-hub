@@ -1697,6 +1697,7 @@ class SubAgentManager:
                       {"spawn_id": spawn_id, "parent": parent, "turn": caller_turn,
                        "goal": task[:DELEGATION_GOAL_CHARS * 4]},
                       isolation={"tree": (rec["worktree"] or {}).get("path") or (confine if read_only else None),
+                                 "own_tree": rec["worktree"],
                                  "read_only": bool(read_only), "tools": allowed, "transcript": transcript,
                                  "runtime": runtime,
                                  "session": await self._conversation_of(parent_session)}))
@@ -2646,12 +2647,13 @@ class SubAgentManager:
                 from .session_checkouts import child_scope
 
                 stack.enter_context(child_scope(isolation.get("session"), spawn_id))
-                # G18 (H402): a child with its own worktree has its file tools confined
-                # to it (and the tree is held in use, so no reclaim takes it meanwhile).
+                # G18 (H402): a child with its own worktree has its file tools and its commands
+                # confined to it (and the tree is held in use, so no reclaim takes it meanwhile).
                 if isolation.get("tree"):
-                    from .worktrees import tree_scope
+                    from .worktrees import child_tree_scope, tree_scope
 
-                    stack.enter_context(tree_scope(isolation["tree"]))
+                    own = isolation.get("own_tree")
+                    stack.enter_context(child_tree_scope(own) if own else tree_scope(isolation["tree"]))
                 # G18 (H404): the reviewer runs under the kernel's read-only floor.
                 if isolation.get("read_only"):
                     from .kernel.plan_mode import read_only_floor

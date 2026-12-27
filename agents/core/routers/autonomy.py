@@ -184,6 +184,18 @@ def _review_publication(preview: dict, payload: dict) -> None:
         for field, value in lines for index, part in enumerate(_docket_parts(value), 1)]
 
 
+def _tree_effects(tree: object) -> list[dict]:
+    """H402: the worktree that an edit is held to, and the branch it is on now."""
+    from agents.core.worktrees import tree_branch
+
+    if not isinstance(tree, str) or not tree:
+        return []
+    found = tree_branch(tree)
+    return [{"field": name if index == 1 else f"{name} ({index})", "value": part}
+            for name, value in (("tree", tree), *((("branch", found[1]),) if found else ()))
+            for index, part in enumerate(_docket_parts(value), 1)]
+
+
 def _review_tool_args(preview: dict, payload: dict) -> None:
     """Keep argument details on the admin card, out of shared previews and notifications."""
     from agents.core.autonomy.dry_run import (
@@ -235,6 +247,9 @@ def _review_tool_args(preview: dict, payload: dict) -> None:
         return
     tool = payload.get("tool")
     args = payload.get("args")
+    if tool in ("file_write", "file_delete") and preview["kind"] == f"toolrpc.{tool}" and isinstance(args, dict):
+        preview["effects"] += _tree_effects(args.get("tree"))
+        return
     if (tool not in ("terminal_run", "file_patch") or preview["kind"] != f"toolrpc.{tool}"
             or not isinstance(args, dict)):
         return
@@ -261,8 +276,16 @@ def _review_tool_args(preview: dict, payload: dict) -> None:
             fields[key] = shown
 
     if tool == "terminal_run":
-        for key in ("target", "cwd", "command"):
+        from agents.core.child_terminal import CARD, card_facts, folder_inside
+
+        own, inside = card_facts(payload), folder_inside(payload, args.get("cwd"))
+        for key in ("target", "command") if inside is not None else ("target", "cwd", "command"):
             show(key)
+        if own is not None:                  # H402: shown whole or, past what Docket shows, in parts
+            named = {"sub-agent's copy": own[0], "branch": own[1], **({"folder in it": inside} if inside else {})}
+            for name, value in named.items():
+                fields.update((name if index == 1 else f"{name} ({index})", part)
+                              for index, part in enumerate(_docket_parts(value), 1))
         risk = preview.get("command_risk") or {}
         minutes, port = args.get("background_minutes"), args.get("ready_port")
         goes_on = ""
@@ -271,9 +294,10 @@ def _review_tool_args(preview: dict, payload: dict) -> None:
             goes_on = (f"It keeps running in the background for up to {minutes} minutes"
                        + (f", and the hub waits for port {port} to answer" if type(port) is int else "") + ".")
         preview["summary"] = " ".join(filter(None, (
-            goes_on, risk.get("summary"), "Review the command and destination. Changes may be permanent.")))
+            goes_on, CARD if own is not None else "", risk.get("summary"), "Review the command and destination. Changes may be permanent.")))
     else:
         show("tree")
+        fields.update((row["field"], row["value"]) for row in _tree_effects(args.get("tree")) if row["field"] == "branch")
         show("path")
         if isinstance(args.get("patch"), str) and args["patch"].strip():
             show("patch", quoted=True)

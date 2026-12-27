@@ -7,7 +7,8 @@ Three callers make and reclaim git worktrees, and they all go through here:
 * **Delegated children** (H402, :mod:`agents.core.subagents`): with
   ``autonomy.subagent_worktrees`` on, each child spawned against a git project gets
   ``<repo>/.worktrees/sub-<n>`` on ``sub/<spawn id>``, branched from the project's HEAD,
-  and its file tools are confined to that tree.
+  and its file tools and its terminal commands are confined to that tree
+  (:mod:`agents.core.child_terminal`).
 * **Owner sessions** (H474, ``/worktree new``): a conversation is moved into its own
   tree on ``nerva/<name>``; its turns read the project from there and its file tools
   resolve inside it until ``/worktree off``.
@@ -943,6 +944,61 @@ def tree_scope(path: Path | str) -> Iterator[Path]:
         _BOUND.reset(token)
 
 
+#: The tree of the delegated child whose code is in flight: a child's own, never a session's.
+_CHILD: ContextVar[dict | None] = ContextVar("nerva_worktree_child", default=None)
+
+
+def bound_child_tree() -> dict | None:
+    """``{"path", "branch"}`` of the running child's own worktree, or None outside such a child."""
+    child = _CHILD.get()
+    return dict(child) if child else None
+
+
+@contextlib.contextmanager
+def child_tree_scope(row: dict) -> Iterator[Path]:
+    """:func:`tree_scope` for a delegated child in its own tree (*row*: :meth:`ChildTree.to_dict`), which also
+    ties its terminal commands to that tree."""
+    with tree_scope(row["path"]) as tree:
+        token = _CHILD.set({"path": str(tree), "branch": str(row.get("branch") or "")})
+        try:
+            yield tree
+        finally:
+            _CHILD.reset(token)
+
+
+def tree_branch(path: Path | str) -> tuple[Path, str] | None:
+    """``(the repository's .git, the branch)`` of the linked worktree at *path*, or None. Read from git's own files,
+    without a program, so it is cheap enough to ask again right before a command starts."""
+    try:
+        tree = Path(path)
+        pointer = tree / ".git"
+        if tree.is_symlink() or pointer.is_symlink() or not pointer.is_file():
+            return None
+        own = (tree / pointer.read_text(encoding="utf-8").removeprefix("gitdir:").strip()).resolve(strict=True)
+        # The repository lists it: a pointer to a folder of somebody's making is no worktree.
+        if own.parent.name != "worktrees" or tree.resolve() in own.parents or (own / (own / "gitdir").read_text(encoding="utf-8").strip()).resolve() != pointer.resolve():
+            return None
+        head = (own / "HEAD").read_text(encoding="utf-8").strip()
+        return (own.parent.parent, head.removeprefix("ref: refs/heads/")) if head.startswith("ref: refs/heads/") else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def child_tree_facts(child: Any) -> dict[str, str] | None:
+    """What makes a child's tree this very tree, or None when it is not there on its own branch: its folder, branch and
+    repository, and a mark of the folder that one made again under the same name does not have."""
+    try:
+        path = Path(child["path"])
+        found = tree_branch(path)
+        if found is None or found[1] != child["branch"] or path.resolve() != path:
+            return None
+        folder, pointer = path.stat(), (path / ".git").stat()
+        return {"path": str(path), "branch": found[1], "git": str(found[0]),
+                "mark": f"{folder.st_dev}-{folder.st_ino}-{pointer.st_ino}-{pointer.st_mtime_ns}"}
+    except (KeyError, TypeError, OSError, ValueError, RuntimeError):
+        return None
+
+
 # ── session trees (H474): /worktree new binds a conversation to its own tree ──
 
 _SESSIONS_LOCK = threading.Lock()
@@ -1045,9 +1101,13 @@ def bind_session_tree(session_id: str) -> Path | None:
 # ── the kernel and the switches: one gate for every write here ──────────────
 
 def write_refusal(*, session_id: str | None = None, authorizer: Callable[..., Any] | None = None,
-                  agent: str = "jarvis", title: str = "", payload: dict | None = None) -> str | None:
+                  agent: str = "jarvis", title: str = "", payload: dict | None = None,
+                  reversible: bool = False) -> str | None:
     """Why a worktree write may not run now, or None: the emergency stop, plan mode on
-    the session, and — when the Action Kernel is on — anything but a ``file.write`` grant."""
+    the session, and — when the Action Kernel is on — anything but a ``file.write`` grant.
+    *reversible* tells the kernel that the write only adds something of its own, which can be
+    taken away again: its policy then decides it at that tier, for the origin of the turn, so a
+    turn that read outside text and an owner's ``ask`` or ``off`` still do not get it."""
     from agents.core import estop
 
     if estop.is_engaged():
@@ -1067,8 +1127,15 @@ def write_refusal(*, session_id: str | None = None, authorizer: Callable[..., An
 
         if not kernel_enabled():
             return None
+        fields: dict[str, Any] = {}
+        if reversible:
+            from agents.core.action_origin import current_action_origin
+            from agents.core.autonomy.policy import RiskTier
+
+            payload = {**(payload or {}), "risk_tier": int(RiskTier.REVERSIBLE)}
+            fields["origin"] = current_action_origin()
         decision = authorizer(Action(kind="file.write", agent=agent, title=title or "Git worktree",
-                                     payload=dict(payload or {})))
+                                     payload=dict(payload or {}), **fields))
     except Exception:  # noqa: BLE001 - fail closed
         return "the Action Kernel could not authorize it"
     if getattr(decision, "verdict", None) is Verdict.GRANT:
@@ -1211,9 +1278,10 @@ def waits_for(tree: Path, waiting: set[Path]) -> bool:
 
 __all__ = [
     "ARCHIVE_MAX_BYTES", "ChildTree", "GENERATED_PREFIXES", "Owners", "PROTECTED_BRANCHES", "TREES_DIR", "Tree",
-    "WorktreeRefused", "apply_session_tree", "archive_scratch", "bind_session_tree", "bound_tree", "check_branch", "classify",
-    "classify_all", "commit_all", "config_refusal", "create", "create_child_tree", "finish_child_tree", "git_out",
+    "WorktreeRefused", "apply_session_tree", "archive_scratch", "bind_session_tree", "bound_child_tree", "bound_tree",
+    "check_branch", "child_tree_facts", "child_tree_scope", "classify", "classify_all", "commit_all", "config_refusal",
+    "create", "create_child_tree", "finish_child_tree", "git_out",
     "in_use_paths", "is_protected", "lease", "list_trees", "main_repo", "prune", "reclaim", "repo_root",
-    "require_plain", "run_git", "session_tree", "set_session_tree", "tree_scope", "tree_state",
+    "require_plain", "run_git", "session_tree", "set_session_tree", "tree_branch", "tree_scope", "tree_state",
     "valid_name", "waiting_paths", "waits_for", "write_refusal",
 ]

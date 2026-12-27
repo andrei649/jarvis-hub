@@ -107,12 +107,18 @@ def request_text(orch: Any, card: dict) -> tuple[str, str | None]:
            say(f"Tool: {tool}. Asked by: {asked}. Effect: ", f"Instrument: {tool}. Cerută de: {asked}. Efect: ")
            + f"{_tier(card)}."]
     from .autonomy.file_undo import kept_line
+    from .child_terminal import card_facts
 
     if kept := kept_line(card):
         out.append(f"{say('Undo', 'Anulare')}: {kept}")
     risk = card.get("command_risk")
     if risk:
         out.append(f"{say('Risk', 'Risc')}: {risk['summary']}")
+    if where := card_facts(card.get("request")):              # H402: the folder and the branch are in the list below too
+        out.append(say(f"Runs in: the sub-agent's own copy of the project, on branch {contract.one_line(where[1])}. "
+                       "It can write nothing else on this computer and has no network.",
+                       f"Rulează în: copia de proiect a sub-agentului, pe ramura {contract.one_line(where[1])}. "
+                       "Nu poate scrie altceva pe acest calculator și nu are rețea."))
     out += ([say("What it asks for:", "Ce cere:")] + [f"  {line}" for line in lines] if lines
             else [say("It has no arguments.", "Nu are argumente.")])
     if partial:

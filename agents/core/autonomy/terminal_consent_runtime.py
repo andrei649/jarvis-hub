@@ -131,6 +131,9 @@ def build_terminal_consent_resolver(orch, registry, server, spec):
                 return None
             args = task.payload.get('args')
             if (task.payload.get('tool') != 'terminal_run'
+                    # A sub-agent's command in its own tree (H402) runs elsewhere and shut in: no standing yes of
+                    # another place is about it.
+                    or 'child_tree' in task.payload
                     or task.payload.get('target') != 'terminal_run' or type(args) is not dict
                     or producer.get('request') != {'tool': 'terminal_run', 'args': args}
                     # A program that goes on in the background (H302) is asked for each time.

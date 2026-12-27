@@ -2052,10 +2052,25 @@ spawned while `llm.project_dir` is a git repository inside the file roots works 
 only inside that tree. Creating it is refused (and the spawn fails `worktree_unavailable`,
 the child never runs unisolated) under the emergency stop, in plan mode, for a repository
 whose git config could make git run a program, and — Action Kernel on — without a
-`file.write` grant. An unchanged tree is removed when the child ends; one with a changed or a
+`file.write` grant. The kernel decides it as a reversible write, because it adds a folder and a branch
+and changes nothing that exists: it grants it in the approval mode `auto`, and refuses it in `ask` and
+`off` and for a turn that read outside text. An unchanged tree is removed when the child ends; one with a changed or a
 new file, or that an edit or command still waiting for the owner's answer is for, is kept, and
 its branch and changed files are returned to the parent. Off: children share the project folder as before. The
 read-only `/review` reviewer never gets a tree.
+
+**Its terminal commands** (`terminal_run`) are tied to that tree as well (H402). The target is this computer and the
+folder is the tree or one inside it; another target (`child_tree_target`), another folder
+(`cwd_outside_child_tree`) and a background program (`background_unsupported`) are refused before a card exists. The card names
+the tree and its branch. Once approved, the command runs under bubblewrap: it can write in the tree and in a private `/tmp`, sees the
+system's programs, the folders of `PATH` and the repository's `.git` read-only, and nothing else of this computer. It has no network, so it
+cannot install packages, and it cannot commit, because the repository's history belongs to every checkout; `git status` and
+`git diff` work. A tree that was removed, made again or moved to another branch since the card runs nothing
+(`child_tree_changed`). Without a working `bwrap` (macOS, Windows, a Linux without user namespaces) such a sub-agent has no
+terminal (`child_containment_unavailable`), and `JARVIS_LSP_REQUIRE_SANDBOX=0` does not change that. No standing yes to
+commands (a rule of H482, a reusable consent) covers them; the guardian of `JARVIS_SMART_APPROVALS` can still decide them.
+Commands run only with the Action Kernel on, where `delegate_task` is refused: there, a sub-agent that
+asks for one is started from the Sub-agents panel or the API, with `llm.internal_actuation` on.
 
 **`autonomy.subagent_stall_seconds`** (default 120, whole seconds 10..3600). A running
 sub-agent with no activity (no tool event, no steer) this long is marked `stalled` on its

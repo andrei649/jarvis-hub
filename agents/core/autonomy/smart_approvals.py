@@ -45,6 +45,8 @@ _EDIT_ARGS = {
     'file_patch': frozenset({'path', 'patch', 'patches', 'old_text', 'new_text', 'replace_all', 'tree'}),
 }
 _BOARD_KEYS = frozenset({'submission_id', 'kanban_child', 'labels'})
+#: The worktree a sub-agent's command is shut into (H402, ``child_terminal.KEY``).
+CHILD_TREE = 'child_tree'
 
 
 def _digest(value) -> str:
@@ -162,6 +164,15 @@ def board_request(payload) -> bool:
             and isinstance(payload['submission_id'], str) and child.get('child_id') == payload['submission_id'])
 
 
+def own_tree(payload) -> bool:
+    """Whether a sub-agent's command is shut into a worktree (H402), and asks for no other folder: the guardian is
+    shown the folder, and the run checks the tree again."""
+    facts, args = payload.get(CHILD_TREE), payload.get('args')
+    return (isinstance(facts, dict) and set(facts) == {'path', 'branch', 'git', 'mark'}
+            and all(isinstance(value, str) and value for value in facts.values())
+            and isinstance(args, dict) and isinstance(args.get('cwd'), str))
+
+
 def edit_args(kind, payload) -> dict | None:
     """The arguments of one plain file edit. Any other key in the payload (the class of a file
     that steers later runs, a code warning, a board binding) leaves the edit to the owner."""
@@ -215,7 +226,8 @@ def terminal_args(snapshot) -> dict | None:
         payload = description.get('payload')
         if (not isinstance(payload, dict) or
                 set(payload) - {'tool', 'args', 'target', 'tainted', 'taint_source'}
-                - (_BOARD_KEYS if board_request(payload) else frozenset()) or
+                - (_BOARD_KEYS if board_request(payload) else frozenset())
+                - ({CHILD_TREE} if own_tree(payload) else frozenset()) or
                 payload.get('tool') != 'terminal_run' or payload.get('target', 'terminal_run') != 'terminal_run'):
             return None
         if ('tainted' in payload and type(payload['tainted']) is not bool or

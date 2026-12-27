@@ -86,6 +86,14 @@ def test_a_program_that_goes_on_in_the_background_is_covered_by_no_consent(rig):
         assert (resolver(rig.q.get(task_id), rig.source) is not None) == covered
 
 
+def test_a_sub_agents_command_in_its_own_tree_is_covered_by_no_consent(rig):
+    resolver = resolve(rig)
+    for extra, covered in (({}, True), ({'child_tree': {'path': '/tree', 'branch': 'sub/a'}}, False)):       # H402
+        task_id = rig.q.enqueue(agent='jarvis', kind='toolrpc.terminal_run', title='synthetic',
+                                payload={**rig.task.payload, **extra})
+        assert (resolver(rig.q.get(task_id), rig.source) is not None) == covered
+
+
 @pytest.mark.parametrize('mutation', ['registration', 'epoch', 'producer_args', 'target',
                                      'policy', 'worker', 'feature', 'kernel'])
 def test_changed_trusted_terminal_scope_refuses_old_source(rig, monkeypatch, mutation):

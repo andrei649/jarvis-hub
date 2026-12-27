@@ -404,16 +404,16 @@ class SessionCheckouts:
         except Exception:  # noqa: BLE001
             logger.warning("the checkout an edit changed was not recorded", exc_info=True)
 
-    def before_command(self, task_id: object, command: object, cwd: object) -> Survey | None:
+    def before_command(self, task_id: object, command: object, cwd: object, own_tree: Any = None) -> Survey | None:
         """Read what a local command can reach, before it runs; None when no conversation
-        asked for it, or it cannot be read."""
+        asked for it, or it cannot be read. *own_tree*: it is shut into this tree (H402)."""
         try:
             from .environments.local_transport import LocalHostTransport
             from .file_tools import FileScope
 
             if not self._asked_by(task_id)[0] or not isinstance(command, str):
                 return None
-            jail = LocalHostTransport.from_env()
+            jail = LocalHostTransport([own_tree["path"]]) if own_tree else LocalHostTransport.from_env()
             folder = jail.resolve_cwd(cwd if isinstance(cwd, str) else None)
             if folder is None:
                 return None

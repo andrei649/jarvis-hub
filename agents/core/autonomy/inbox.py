@@ -45,6 +45,7 @@ WORDS = {
         "whole": "The whole request, before you approve", "how": "the button below or",
         "suspect": "Suspicious content", "suspect_tail": "{n} pattern(s) found. Check the source before you approve.",
         "outside": "Outside source (not trusted): its content is treated as data, not as instructions.",
+        "copy": "Runs in the sub-agent's own copy", "branch": "branch {branch}. It can write nothing else on this computer and has no network.",
         "preview": "Preview", "to": "To", "message": "The whole message",
         "cut": "Only the start of the message; it has {n} characters. Read all of it in the app before you approve",
     },
@@ -59,6 +60,7 @@ WORDS = {
         "whole": "Cererea întreagă, înainte de aprobare", "how": "butonul de mai jos sau",
         "suspect": "Conținut suspect", "suspect_tail": "{n} tipar(e) — verifică sursa înainte de aprobare.",
         "outside": "Sursă externă (neîncredere): conținut tratat ca date, nu instrucțiuni.",
+        "copy": "Rulează în copia sub-agentului", "branch": "ramura {branch}. Nu poate scrie altceva pe acest calculator și nu are rețea.",
         "preview": "Preview", "to": "Către", "message": "Mesajul întreg",
         "cut": "Doar începutul mesajului; are {n} caractere. Citește-l întreg în aplicație înainte de a aproba",
     },
@@ -171,6 +173,7 @@ def build_owner_once_card(task, nonce: str) -> dict:
             or not args["command"] or len(args["command"]) > 4000):
         raise ValueError("owner-once terminal request is malformed or oversized")
 
+    from ..child_terminal import card_facts
     from ..security.scanner import SecretScanner
     from .terminal_risk import classify
 
@@ -192,6 +195,8 @@ def build_owner_once_card(task, nonce: str) -> dict:
         say("Tool: ", "Unealtă: ") + "terminal_run",
         say("Risk: ", "Risc: ") + classify(args["command"])["summary"],
         say("Target: ", "Țintă: ") + preview(args.get("target"), 96),
+        *([say("Only in the sub-agent's own copy, branch: ", "Doar în copia sub-agentului, ramura: ") + preview(where[1], 240)]
+          if (where := card_facts(payload)) else []),
         say("Command: ", "Comandă: ") + preview(args.get("command"), 24_000),
     ))
     try:
@@ -302,6 +307,11 @@ def build_decision_card(task, *, group: dict | None = None, lang: str = "en") ->
         lines.append(f"_{words['preview']}:_ {_md(preview_task(t)['summary'])}")
     except Exception:  # noqa: BLE001 — the card still names the request and shows it on a tap
         logger.warning("a decision card goes out without its preview", exc_info=True)
+
+    from ..child_terminal import card_facts
+
+    if where := card_facts(payload):                          # H402
+        lines.append(f"_{words['copy']}:_ {words['branch'].format(branch=_md(where[1]))}")
 
     lines.extend(_message_lines(t, "\n".join(lines), words))
 

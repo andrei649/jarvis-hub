@@ -2,9 +2,9 @@
 summary: The sixteen agents of Nerva, how a message finds one, and how you change one, add your own, or give one its own model.
 pages: /v2/agents, /v2/chat, /v2/console/agent-autonomy, /v2/console/sub-agents, /v2/console/prompts, /v2/console/templates
 commands: nerva agents list, nerva agents create, nerva agents rename, nerva agents retire, nerva agents restore, nerva agents config, nerva inspect
-settings: llm.agent_overrides, llm.delegate_task, llm.tool_loop_enabled, autonomy.subagent_timeout_seconds, autonomy.subagent_model
+settings: llm.agent_overrides, llm.delegate_task, llm.tool_loop_enabled, autonomy.subagent_timeout_seconds, autonomy.subagent_model, autonomy.subagent_worktrees
 variables: NERVA_PUBLIC_PROFILE, NERVA_DEEP_MODEL
-tests: tests/test_agent_roster_routes.py, tests/test_h260_agent_overrides.py, tests/test_soul_edit_route.py, tests/test_agent_chat_routing.py, tests/test_agent_opinions.py, tests/test_subagents_h20_6.py, frontend/src/test/agent-roster.test.tsx, frontend/src/test/soul-edit.test.tsx
+tests: tests/test_agent_roster_routes.py, tests/test_h260_agent_overrides.py, tests/test_soul_edit_route.py, tests/test_agent_chat_routing.py, tests/test_agent_opinions.py, tests/test_subagents_h20_6.py, tests/test_h402_child_tree_terminal.py, frontend/src/test/agent-roster.test.tsx, frontend/src/test/soul-edit.test.tsx
 ---
 # The agents
 
@@ -53,6 +53,7 @@ nerva agents restore gardener
 - A persona changes how an agent speaks, not what it may do. The shared rules, your approvals and the emergency stop stand above it. A text that reads like an attempt to get around them is refused.
 - Jarvis cannot be turned off or retired. With `NERVA_PUBLIC_PROFILE=1` Nerva starts with four agents only: Jarvis, Athena, Veronica and Vision.
 - An agent does not start helpers by itself: that needs `llm.delegate_task` as well. At most three helpers work at once, each for five minutes, and a page that starts one waits until it is done.
+- With `autonomy.subagent_worktrees` on, a helper changes a copy of the project on a branch of its own. A command that it asks for names that copy and branch on its card, and can write nothing else on this computer. It has no network. This needs Linux with `bubblewrap`; elsewhere such a helper has no terminal.
 
 ## More
 

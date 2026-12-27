@@ -145,6 +145,7 @@ class LocalHostTransport:
         spawn: Spawn | None = None,
         env_source: Callable[[], dict[str, str]] | None = None,
         network_label: str = "terminal:local-host",
+        shut_in: Callable[[Sequence[str], Path, dict[str, str]], list[str]] | None = None,
     ) -> None:
         if isinstance(roots, (str, bytes, Path)) or not roots:
             raise ValueError("roots must be a non-empty sequence of directories")
@@ -173,6 +174,8 @@ class LocalHostTransport:
         #: How the owner's network lists know what runs here (H645, security/child_network.py).
         self.network_label = network_label
         self._env_source = env_source or (lambda: dict(os.environ))
+        #: H402: the command that runs this one with less of the computer in reach (``child_terminal.shut_in``).
+        self._shut_in = shut_in
 
     @classmethod
     def from_env(cls, **kwargs: Any) -> LocalHostTransport:
@@ -251,6 +254,8 @@ class LocalHostTransport:
             return {"ok": False, "reason": "invalid_stdin"}
         if background is not None and (checkpoint_intent is not None or stdin_data is not None):
             return {"ok": False, "reason": "background_unsupported"}
+        if background is not None and self._shut_in is not None:
+            return {"ok": False, "reason": "background_unsupported"}
         process_group = process_group or background is not None
         invalid = self.validate_argv(argv)
         if invalid is not None:
@@ -275,6 +280,18 @@ class LocalHostTransport:
 
         env = prepare_python_child_env(self._env_source())
         fingerprint = argv_fingerprint(argv_list)
+        started = argv_list
+        if self._shut_in is not None:
+            from agents.core.codeintel.lsp.confine import ConfinementRefused
+
+            try:
+                started = await asyncio.to_thread(self._shut_in, argv_list, workdir, env)
+            except FileNotFoundError:
+                return {"ok": False, "reason": "executable_not_found", "argv_sha256": fingerprint}
+            except (ConfinementRefused, OSError, ValueError):
+                from agents.core.child_terminal import UNAVAILABLE, UNAVAILABLE_DETAIL
+
+                return {"ok": False, "reason": UNAVAILABLE, "detail": UNAVAILABLE_DETAIL, "argv_sha256": fingerprint}
         start = time.monotonic()
         from .consent_dispatch import physical_gate as consent_physical_gate
         from .owner_once_dispatch import physical_gate
@@ -419,7 +436,7 @@ class LocalHostTransport:
         mark = secrets.token_hex(16)
         try:
             proc, network = await child_network.start(
-                self.network_label, argv_list, spawn=self._spawn,
+                self.network_label, started, spawn=self._spawn,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE if background is None else asyncio.subprocess.STDOUT,
                 stdin=asyncio.subprocess.DEVNULL if stdin_data is None else asyncio.subprocess.PIPE,

@@ -334,8 +334,13 @@ def scope_lines(card: dict, *, value_limit: int = _MAX_VALUE, limit: int = _MAX_
     None when it is). A name is as much a part of it as a value: both are shown whole or the
     request is not. ``request.<name>`` is what the hub added; an argument with such a name
     is quoted. What looks secret is masked."""
+    from ..child_terminal import folder_inside
     from .worker_card import fields
 
+    inside = folder_inside(card.get("request"), card["args"].get("cwd"))
+    if inside is not None:        # H402: the copy itself is named below, in ``request.child_tree``
+        card = {**card, "args": {("folder_in_the_copy" if key == "cwd" else key): inside if key == "cwd" else value
+                                 for key, value in card["args"].items()}}
     named = fields(card, _masked)
     if named is None:
         named = [(key if _PLAIN_NAME.fullmatch(key) else _quoted(key), value)
