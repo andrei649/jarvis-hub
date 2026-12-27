@@ -94,6 +94,8 @@ from typing import Any
 
 from agents.core.security.store_seal import SealedConnection
 
+from .unbegun import KEEP_MAX, KEEP_S, MAX_STARTS
+
 logger = logging.getLogger("jarvis.channels.delivery")
 
 MAX_ATTEMPTS = 3
@@ -420,6 +422,11 @@ class ReliabilityStore:
                 self._conn.execute(
                     "CREATE TABLE IF NOT EXISTS cursors (name TEXT PRIMARY KEY, value TEXT NOT NULL, "
                     "updated REAL NOT NULL)")
+                # tries: how many starts have read it back (:mod:`.unbegun`).
+                self._conn.execute(
+                    "CREATE TABLE IF NOT EXISTS unbegun (name TEXT NOT NULL, update_id INTEGER NOT NULL, "
+                    "body BLOB NOT NULL, tries INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL, "
+                    "PRIMARY KEY (name, update_id))")
         except BaseException:
             with contextlib.suppress(Exception):
                 self._conn.close()
@@ -814,6 +821,38 @@ class ReliabilityStore:
         with self._lock, self._conn:
             self._conn.execute("INSERT OR REPLACE INTO cursors (name, value, updated) VALUES (?,?,?)",
                                (name, str(value)[:16_384], time.time()))
+
+    def take_update(self, name: str, position: str, update_id: int, body: bytes) -> None:
+        """Move the read position past *update_id* and keep its copy, in one write: a crash leaves
+        both or neither, so the message is neither lost nor read twice."""
+        now = time.time()
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute("INSERT OR REPLACE INTO cursors (name, value, updated) VALUES (?,?,?)",
+                               (name, position, now))
+            if int(self._conn.execute("SELECT COUNT(*) FROM unbegun").fetchone()[0]) < KEEP_MAX:
+                self._conn.execute("INSERT OR REPLACE INTO unbegun (name, update_id, body, created) VALUES (?,?,?,?)",
+                                   (name, update_id, body, now))
+
+    def begun(self, name: str, update_ids: list[int]) -> None:
+        """The turns of these updates begin, or none will: they are never read back."""
+        with self._lock, self._conn:
+            self._conn.executemany("DELETE FROM unbegun WHERE name=? AND update_id=?",
+                                   [(name, number) for number in update_ids])
+
+    def left_unbegun(self, name: str, *, but: set[int] | frozenset[int] = frozenset(),
+                     now: float | None = None) -> list[tuple[int, bytes]]:
+        """What was taken and never begun, oldest first, without the updates *but* (they still wait
+        in this process). Each reading counts: :data:`~.unbegun.MAX_STARTS` of them, and it is gone."""
+        now = time.time() if now is None else now
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute("DELETE FROM unbegun WHERE created < ? OR tries >= ?", (now - KEEP_S, MAX_STARTS))
+            rows = [row for row in self._conn.execute(
+                "SELECT update_id, body FROM unbegun WHERE name=? ORDER BY update_id", (name,)) if row[0] not in but]
+            self._conn.executemany("UPDATE unbegun SET tries=tries+1 WHERE name=? AND update_id=?",
+                                   [(name, number) for number, _body in rows])
+        return rows
 
 
 @dataclass(frozen=True)

@@ -577,12 +577,16 @@ def _sqlite_consistent_copy(src: Path, dst: Path) -> None:
     try:
         with dest:
             source.backup(dest)
-            if src.name == _CHANNEL_LEDGER and dest.execute(
-                    "SELECT 1 FROM sqlite_master WHERE name='outbox'").fetchone():
+            if src.name == _CHANNEL_LEDGER:
                 # H081: a reply that waited when this copy was made was sent since then; restored
-                # with it, it would be sent once more. Its receipt stays.
+                # with it, it would be sent once more. Its receipt stays. H116: so was a message
+                # that waited for its turn answered.
                 dest.execute("PRAGMA secure_delete=ON")
-                dest.execute("DELETE FROM outbox")
+                waiting = {row[0] for row in dest.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if "outbox" in waiting:
+                    dest.execute("DELETE FROM outbox")
+                if "unbegun" in waiting:
+                    dest.execute("DELETE FROM unbegun")
     finally:
         dest.close()
         source.close()

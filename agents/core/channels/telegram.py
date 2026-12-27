@@ -17,6 +17,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from typing import Callable, NamedTuple, Optional
 
 import httpx
@@ -32,6 +33,8 @@ from .backfill import (
     delivered_late,
     is_backlog,
     looks_like_command,
+    plausible_date,
+    stale_order,
 )
 from .base import LANE_DRAIN_BUDGET, ChannelAdapter
 from .catalog import SHIPPED
@@ -70,7 +73,7 @@ from .inbound_document import REASON_DOWNLOAD as DOCUMENT_REASON_DOWNLOAD
 from .inbound_document import REASON_TOO_LARGE as DOCUMENT_REASON_TOO_LARGE
 from .inbound_document import note as document_note
 from .inbound_document import turn_text as document_turn_text
-from . import turn_sign, voice_mode
+from . import turn_sign, unbegun, voice_mode
 from .batching import Coalescer, configured, is_command
 from .inbound_voice import (
     AUDIO_CUT_LINE,
@@ -711,6 +714,13 @@ class TelegramChannel(ChannelAdapter):
     _started_wall: Optional[float] = None
     _cutoff: Optional[float] = None
     _held: tuple = ()
+    #: Taken before this catch-up began and not handed over: judged again with it.
+    _held_before: tuple = ()
+    _look_back = False
+    #: How far Telegram's clock is ahead of this host's, in seconds, as its last answer said.
+    _clock_ahead: float = 0.0
+    #: ``(text) -> bool``: whether the owner made *text* start a new conversation; the hub sets it.
+    is_reset_text: Optional[Callable[[str], bool]] = None
     descriptor = SHIPPED["telegram"]
     #: When the bot was last asked who it is (:meth:`_identify`), on the line's clock.
     _asked_identity_at: Optional[float] = None
@@ -747,6 +757,7 @@ class TelegramChannel(ChannelAdapter):
         # question) is held for the batch window and handed over as one turn.
         self._batch = Coalescer(*configured())
         self._batch_session_meta: dict = {}
+        self._waiting: set[int] = set()     # H116: the updates taken whose turn has not begun
         #: Until when no typing sign and no reaction goes to a chat that Telegram asked to wait for.
         self._signs_rest: dict = {}
         self.token = token
@@ -1177,6 +1188,7 @@ class TelegramChannel(ChannelAdapter):
                 logger.warning("Telegram saved offset unreadable; resuming from Telegram's queue")
         if saved is not None and saved.isdigit() and int(saved) > self._offset:
             self._offset = int(saved)
+        self._waiting = set()                       # the lanes of the last run are closed
         self._started_wall = time.time()
         self._enter_catch_up()
 
@@ -1188,6 +1200,79 @@ class TelegramChannel(ChannelAdapter):
             store.set_cursor(name, str(self._offset))
         except Exception:
             logger.warning("Telegram offset not saved")
+
+    def _take(self, up) -> None:
+        """H116 — move the read position past *up* before anything of it is handled. A message
+        Nerva would answer is kept in the same write until its turn begins (:mod:`.unbegun`)."""
+        self._offset = up["update_id"] + 1
+        kept = self._copy_to_keep(up) if self._cursor_store is not None else None
+        body = unbegun.sealed(kept) if kept is not None else None
+        if body is None:
+            self._save_offset()
+            return
+        try:
+            self._cursor_store.take_update(self._cursor_name, str(self._offset), up["update_id"], body)
+        except Exception:
+            logger.warning("Telegram message not kept for a restart", exc_info=True)
+            self._save_offset()
+
+    def _copy_to_keep(self, up) -> Optional[dict]:
+        """*up* as it is kept, or None: its sender is one Nerva answers, and in a room it is meant
+        for the bot. Of a command only the name is left."""
+        try:
+            key = next(k for k in _MESSAGE_KEYS if isinstance(up.get(k), dict))
+            msg = _in_real_topic(up[key])
+            field = "text" if isinstance(msg.get("text"), str) else "caption"
+            words, uid = msg.get(field) or "", msg["from"]["id"]
+            if (key != "message" and "location" in msg or not self._answers_sender(uid)
+                    or self._gate(msg, uid, words).action != ANSWER):
+                return None
+            if looks_like_command(words):
+                msg = {**msg, field: words.split(None, 1)[0], "entities": [], "caption_entities": []}
+            return {"update_id": up["update_id"], key: msg}
+        except (KeyError, TypeError, ValueError, StopIteration):
+            return None         # no message, or one without a sender
+
+    def _still_waiting(self) -> set:
+        """The updates that wait in this process for their turn."""
+        return self.__dict__.setdefault("_waiting", set())
+
+    def _begun(self, numbers) -> None:
+        """The turns of these updates begin now, or none ever will: a restart brings none of them back."""
+        numbers = [number for number in numbers if type(number) is int]
+        self._still_waiting().difference_update(numbers)
+        if self._cursor_store is None or not numbers:
+            return
+        try:
+            self._cursor_store.begun(self._cursor_name, numbers)
+        except Exception:
+            logger.warning("Telegram message still kept for a restart", exc_info=True)
+
+    def _taken_before(self) -> list:
+        """What was taken before this catch-up and never handed over: by an earlier run of the hub,
+        or held when the line was lost again."""
+        self._look_back = False                     # once a catch-up: what it takes itself is no part of it
+        before, self._held_before = list(self._held_before), ()
+        here = {up.get("update_id") for up in before}
+        try:
+            rows = ([] if self._cursor_store is None
+                    else self._cursor_store.left_unbegun(self._cursor_name, but=here | self._still_waiting()))
+        except Exception:
+            logger.warning("Telegram messages of the last run unreadable", exc_info=True)
+            rows = []
+        return sorted([*unbegun.opened(rows), *before], key=lambda up: up["update_id"])
+
+    async def _handle_taken(self, up, page, *, fresh: bool = True) -> None:
+        """One update that was taken. Unless its turn now waits in its chat, it is done with.
+        *fresh*: it came while the channel was reading, so only its age can make it late."""
+        try:
+            if not (fresh and await self._take_late(up, page)):
+                await self._handle_update(up, page)
+        except Exception:
+            self._begun([up.get("update_id")])
+            raise
+        if up.get("update_id") not in self._still_waiting():
+            self._begun([up.get("update_id")])
 
     async def stop(self):
         async with self._poll_lifecycle_lock():
@@ -2303,24 +2388,20 @@ class TelegramChannel(ChannelAdapter):
                     # offset saved), then hand over what the bounds admit, newest kept.
                     # Updates come in order: a live one ends the backlog.
                     live = False
+                    for up in self._taken_before() if self._look_back else ():
+                        await self._hold_backlog(up, before=True)
                     for up in updates:
-                        self._offset = up["update_id"] + 1
-                        self._save_offset()
+                        self._take(up)
                         live = await self._hold_backlog(up) or live
                     if not updates or live:
                         self._catching_up = False
-                        held, self._held = list(self._held), []
-                        for up in held:
-                            await self._handle_update(up, page)
+                        await self._hand_over_backlog(page)
                 else:
                     for up in updates:
-                        self._offset = up["update_id"] + 1
                         # H116: saved before the update is handled, so a crash never handles
-                        # it twice after the restart (inbound is at most once).
-                        self._save_offset()
-                        if await self._take_late(up, page):
-                            continue
-                        await self._handle_update(up, page)
+                        # it twice after the restart (a turn runs at most once).
+                        self._take(up)
+                        await self._handle_taken(up, page)
                 cut_short = None
                 for key in self._batch.due():
                     await self._flush_turn(key)
@@ -2356,6 +2437,23 @@ class TelegramChannel(ChannelAdapter):
         await self._flush_all_turns()
         await self.close_lanes(LANE_DRAIN_BUDGET)
 
+    async def _hand_over_backlog(self, page) -> None:
+        """H116 — the messages a catch-up kept, oldest first. One that cannot be handled is counted
+        and never tried again, and the next one goes on."""
+        held, self._held = list(self._held), []
+        for number, up in enumerate(held):
+            try:
+                await self._handle_taken(up, page, fresh=False)
+            except asyncio.CancelledError:
+                self._held_before = tuple(held[number + 1:])
+                raise
+            except Exception as exc:
+                logger.warning("Telegram: a message of the backlog could not be handled (%s)", type(exc).__name__)
+                if self._backfill is not None:
+                    self._backfill.failed += 1
+        if self._backfill is not None:
+            self.health.backfill = self._backfill.counts()
+
     def _ladder(self) -> Backoff:
         backoff = self.__dict__.get("_backoff")
         if backoff is None:
@@ -2382,7 +2480,7 @@ class TelegramChannel(ChannelAdapter):
         self.health.ok()
         if self._catching_up and self._cutoff is None:
             # H116: the backlog is what was dated before the channel was reading again.
-            self._cutoff = time.time()
+            self._cutoff = self._telegram_now()
         if self._backfill is not None:
             self.health.backfill = self._backfill.counts()
 
@@ -2393,9 +2491,25 @@ class TelegramChannel(ChannelAdapter):
             return
         self._catching_up = True
         self._cutoff = None
-        self._held = []
+        # What an unfinished catch-up holds is judged again: by now it may be older than allowed.
+        self._look_back = True
+        self._held_before, self._held = (*self._held_before, *self._held), []
         self._backfill = BackfillBudget()
         self.health.backfill = self._backfill.counts()
+
+    def _telegram_now(self) -> float:
+        """The time by the clock Telegram dates messages with, as far as it has said."""
+        return time.time() + self._clock_ahead
+
+    def _note_telegram_clock(self, resp) -> None:
+        """H116 — a host whose clock is behind would take what was sent just before the start for
+        live, and run a command in it."""
+        try:
+            said = parsedate_to_datetime(resp.headers["date"]).timestamp()
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            return
+        if plausible_date(said):
+            self._clock_ahead = said - time.time()
 
     async def _poll_failed(self, exc: Exception, *, lease=None) -> None:
         """H100 — one failed getUpdates. A fatal answer (the token is wrong or revoked) is
@@ -2521,9 +2635,30 @@ class TelegramChannel(ChannelAdapter):
             chat_id = (msg.get("chat") or {}).get("id")
             if (type(chat_id) is int and self._explicitly_known(sender)
                     and self._gate(msg, sender, text).action == ANSWER):
-                await self.send(LATE_COMMAND_REFUSED, chat_id=chat_id, voice=False, plain=True)
+                await self.send(LATE_COMMAND_REFUSED, chat_id=chat_id, voice=False, plain=True,
+                                message_thread_id=topic_id(msg))
             return True
-        await self._handle_update({**up, "message": {**msg, "_backfilled": True}}, page)
+        await self._handle_update({**up, "message": {**msg, "_backfilled": True, "_late": True}}, page)
+        return True
+
+    async def _refused_as_stale(self, msg, uid, chat_id, text) -> bool:
+        """H116 — an old message whose turn would be an order (:func:`~.backfill.stale_order`) is
+        refused here, where the words are what the turn would be, and its sender is told."""
+        if msg.get("_backfilled") is not True:
+            return False
+        direct = (msg.get("chat") or {}).get("type", "private") == "private"
+        if not stale_order(text, direct=direct, resets=self.is_reset_text):
+            return False
+        # Of a voice note: no answer will speak for it.
+        topic = topic_id(msg)
+        self._voice_pending.discard((chat_id, str(uid)) if topic is None else (chat_id, str(uid), topic))
+        late = msg.get("_late") is True
+        if self._backfill is not None and not late:
+            self._backfill.refused_commands += 1
+            self._backfill.processed = max(0, self._backfill.processed - 1)
+            self.health.backfill = self._backfill.counts()
+        if self._explicitly_known(uid) if late else self._answers_sender(uid):
+            await self.send(LATE_COMMAND_REFUSED if late else COMMAND_REFUSED, chat_id=chat_id, voice=False, plain=True)
         return True
 
     def _explicitly_known(self, uid) -> bool:
@@ -2541,12 +2676,20 @@ class TelegramChannel(ChannelAdapter):
         except Exception:
             return False
 
-    async def _hold_backlog(self, up) -> bool:
+    async def _hold_backlog(self, up, *, before: bool = False) -> bool:
+        """H116 — :meth:`_hold_one`; what it did not hold is done with."""
+        offered = {up.get("update_id"), *(held.get("update_id") for held in self._held)}
+        live = await self._hold_one(up, before=before)
+        self._begun(offered - {held.get("update_id") for held in self._held})
+        return live
+
+    async def _hold_one(self, up, *, before: bool) -> bool:
         """H116 — one update read while catching up. A queued tap is answered "not
         applied"; a message dated before the cutoff is a backfill: too old is skipped, a
         command is refused (never dispatched), the rest is held and marked so it takes the
         live path but never answers a pending prompt. Later updates are held as they are.
-        At most the budget's newest backfilled messages are kept. True for a live update."""
+        At most the budget's newest backfilled messages are kept. *before*: it was taken before
+        this catch-up, so it is a backfill whatever its date. True for a live update."""
         budget = self._backfill if self._backfill is not None else BackfillBudget()
         cb = up.get("callback_query") if isinstance(up, dict) else None
         if cb is not None:
@@ -2560,10 +2703,10 @@ class TelegramChannel(ChannelAdapter):
             return False        # H682: whoever typed it has stopped looking at the list
         msg = _update_message(up)
         date = msg.get("date") if isinstance(msg, dict) else None
-        if not is_backlog(date, self._cutoff if self._cutoff is not None else time.time()):
+        if not before and not is_backlog(date, self._cutoff if self._cutoff is not None else self._telegram_now()):
             self._held.append(up)
             return True
-        if not budget.fresh(date, time.time()):
+        if not budget.fresh(date, self._telegram_now()):
             self.health.backfill = budget.counts()
             return False
         text = msg.get("text") if isinstance(msg.get("text"), str) else msg.get("caption")
@@ -2574,7 +2717,8 @@ class TelegramChannel(ChannelAdapter):
             chat_id = (msg.get("chat") or {}).get("id")
             if (type(chat_id) is int and self._answers_sender(sender)
                     and self._gate(msg, sender, text).action == ANSWER):
-                await self.send(COMMAND_REFUSED, chat_id=chat_id, voice=False, plain=True)
+                await self.send(COMMAND_REFUSED, chat_id=chat_id, voice=False, plain=True,
+                                message_thread_id=topic_id(msg))
             return False
         key = next(k for k in _MESSAGE_KEYS if up.get(k) is msg)
         self._held.append({**up, key: {**msg, "_backfilled": True}})
@@ -3053,6 +3197,8 @@ class TelegramChannel(ChannelAdapter):
             logger.debug("Ignored message (%s)", decision.reason)
             self.inbound.note("telegram", chat_id, topic, decision.reason)
             return
+        if await self._refused_as_stale(msg, uid, chat_id, decision.text):
+            return
         written_at = _written_at(msg)
         from ..command_source import TelegramCommandSeed
 
@@ -3097,6 +3243,8 @@ class TelegramChannel(ChannelAdapter):
         # Pass the sender id so the gateway's H12.19 pairing gate can
         # hold unknown senders for approval (no-op unless enabled). H117: the
         # piece is held so a burst from this sender becomes one turn.
+        if turn and turn != decision.text and await self._refused_as_stale(msg, uid, chat_id, turn):
+            return                      # a voice note says what a typed text could
         if turn:
             update_id = msg.get("_update_id")
             if inline:
@@ -3116,6 +3264,9 @@ class TelegramChannel(ChannelAdapter):
         return turn_key.turn(self.channel_id, chat_id, sender=uid, topic=topic, inbound=inbound, scope=scope)
 
     async def _queue_turn(self, chat_id, uid, turn: str, *, _alone: bool = False, **session_meta) -> None:
+        taken = session_meta.get("_update_id")
+        if type(taken) is int:
+            self._still_waiting().add(taken)        # H116: until its turn begins
         if not self._batch.enabled:
             await self._deliver_turn(chat_id, uid, turn, **session_meta)
             return
@@ -3135,6 +3286,7 @@ class TelegramChannel(ChannelAdapter):
             # Coalescing must never erase the restriction on any included piece.
             metadata["pending_input_eligible"] = False
         metadata["_message_id"] = session_meta.get("_message_id")
+        metadata["_updates"] = (*metadata.get("_updates", ()), taken)
         if self._batch.add(key, turn):
             await self._flush_turn(key)
 
@@ -3159,7 +3311,7 @@ class TelegramChannel(ChannelAdapter):
                 await self._flush_turn(key)
 
     async def _deliver_turn(self, chat_id, uid, turn: str, *, _update_id=None, _written_at=None,
-                            **session_meta) -> None:
+                            _updates=None, **session_meta) -> None:
         mark = (chat_id, str(uid))
         if session_meta.get("message_thread_id") is not None:
             mark += (session_meta["message_thread_id"],)
@@ -3167,6 +3319,7 @@ class TelegramChannel(ChannelAdapter):
         arrived = time.perf_counter()
 
         async def run(spoken):
+            self._begun(_updates or (_update_id,))
             token = MESSAGE_ARRIVED.set(arrived)
             try:
                 with (self._keyed_turn(chat_id, uid, session_meta.get("message_thread_id"), _update_id),
@@ -3875,4 +4028,5 @@ class TelegramChannel(ChannelAdapter):
             )
         resp.raise_for_status()
         self.line.answered(resp)
+        self._note_telegram_clock(resp)
         return resp.json().get("result", [])

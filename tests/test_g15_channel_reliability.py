@@ -173,7 +173,7 @@ async def test_missed_messages_are_processed_once_after_restart_through_full_gat
     assert "offline" in server.answered[0]["text"]
     counts = second.health_snapshot()["backfill"]
     assert counts == {"processed": 2, "skipped_stale": 1, "skipped_over_budget": 0,
-                      "refused_commands": 0, "refused_taps": 1}
+                      "refused_commands": 0, "refused_taps": 1, "failed": 0}
 
 
 @pytest.mark.asyncio
@@ -243,7 +243,7 @@ def test_budget_admits_in_order_within_window_and_limit():
     now = 1000.0
     assert [budget.admit(t, now) for t in (850, 950, 960, 970)] == [False, True, True, False]
     assert budget.counts() == {"processed": 2, "skipped_stale": 1, "skipped_over_budget": 1,
-                               "refused_commands": 0, "refused_taps": 0}
+                               "refused_commands": 0, "refused_taps": 0, "failed": 0}
     assert is_backlog(999, 1000.5) and not is_backlog(1000, 1000.9)    # whole seconds
 
 

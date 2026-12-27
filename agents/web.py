@@ -794,6 +794,7 @@ def _build_telegram_channel(orch, gateway, token: str) -> TelegramChannel:
     channel.media_request = lambda chat, item, **place: orch.channel_replies.request_file(
         "telegram", chat, item, **place)
     channel.is_owner_chat = lambda chat: orch._channel_principal("telegram", str(chat), chat).admin
+    channel.is_reset_text = lambda text: orch._reset_trigger(text)     # H116: an old one of these starts nothing
     channel.command_menu = lambda: _telegram_command_menus(orch)
     channel.inline_catalogue = lambda uid: _telegram_inline_catalogue(orch, uid)
     return channel

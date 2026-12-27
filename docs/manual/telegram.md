@@ -2,9 +2,9 @@
 summary: Write to Nerva from your phone through a Telegram bot of your own, and answer its requests there.
 pages: /v2/console/channels-config, /v2/console/pairing, /v2/console/decision-inbox
 commands: nerva channels setup, nerva channels status, nerva channels test, nerva channels trial, nerva pairing approve, nerva send
-settings: ambient.quiet_hours_start, ambient.quiet_hours_end, autonomy.interrupt_budget, autonomy.approval_expiry_minutes, autonomy.telegram_tool_cards, channels.unknown_dm, channels.max_inbound_media_bytes, llm.inbound_actuation
+settings: ambient.quiet_hours_start, ambient.quiet_hours_end, autonomy.interrupt_budget, autonomy.approval_expiry_minutes, autonomy.telegram_tool_cards, channels.unknown_dm, channels.max_inbound_media_bytes, llm.inbound_actuation, sessions.reset_triggers
 variables: TELEGRAM_ALLOWED_USER_IDS, TELEGRAM_ALLOWED_CHAT_IDS, TELEGRAM_GROUP_ALLOWED_USER_IDS, TELEGRAM_GROUP_REQUIRE_MENTION, NERVA_CHANNEL_PAIRING
-tests: tests/test_h017_channel_setup.py, tests/test_h111_policy_precedence.py, tests/test_h113_thread_isolation.py, tests/test_h065_chat_approvals.py, tests/test_h108_real_attachment.py, tests/test_h107_media_every_channel.py, tests/test_job_quiet_hours.py, tests/test_tool_profiles.py
+tests: tests/test_h017_channel_setup.py, tests/test_h111_policy_precedence.py, tests/test_h113_thread_isolation.py, tests/test_h065_chat_approvals.py, tests/test_h108_real_attachment.py, tests/test_h107_media_every_channel.py, tests/test_job_quiet_hours.py, tests/test_tool_profiles.py, tests/test_h116_missed_while_offline.py
 ---
 # Telegram
 
@@ -58,7 +58,7 @@ The first line lists what waits. The second shows request 4 whole, and the third
 - In Telegram the model is offered no tool that needs your yes, such as writing a file. The setting `llm.inbound_actuation` lets it ask for those too. Tasks that wait for your yes reach your phone either way. The question of a connected tool server is announced there only with `autonomy.telegram_tool_cards` on.
 - The card is written in Romanian, whatever language you chose: **Arată cererea** shows the request, **Resping** refuses it, **Amân** puts it off. At most four cards a day are sent, also at night; the others wait in **Work**, **Decisions**.
 - Photos and videos need a model that sees, on this computer, and videos need `ffmpeg` too. Voice notes need `faster-whisper`. A file over 8 MB is refused; the setting goes up to 20 MB.
-- The bot answers only while Nerva runs. When Nerva starts again, it answers the last 20 messages of the past six hours. It does not run a command from that time: the bot asks you to send it again.
+- The bot answers only while Nerva runs. When Nerva starts again, it answers the last 20 messages of the past six hours. It does not run a command from that time, nor a text of yours that starts a new conversation (`sessions.reset_triggers`): the bot asks you to send it again.
 - The tests use a stand-in for Telegram, not a real bot. `nerva channels trial telegram` sends a few messages and two files to your own chat and says what arrived.
 
 ## More
