@@ -80,7 +80,7 @@ export interface FrameProps {
   /** This tab's in-flight turns (App's textTurns with the reply stamps): the running foot's
    *  "Answering you (asked)". App always passes it; absent reads as none. */
   readonly turns?: readonly TabTurn[];
-  /** The newest turn's live outcome (the stream's outcome_progress), for the foot's readouts. */
+  /** The live outcome of the reply being written, else the last one (the stream's outcome_progress), for the foot's readouts. */
   readonly outcome?: TurnOutcome | null;
   /** shortcuts.ts useShortcutOverrides(): the masthead's Find key is
    *  displayChord(chordOf(overrides, 'session.palette')); the foot's key hint too. */

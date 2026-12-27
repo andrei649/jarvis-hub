@@ -79,7 +79,7 @@ export interface RunningFootProps {
   shortcutOverrides?: Overrides;
   /** Home's spread carries the agents and the machine at ≥ 2200px: the foot leaves them out there. */
   spread?: boolean;
-  /** The newest turn's live outcome (App's currentOutcome) and the open chat, for the readouts that follow them. */
+  /** The live outcome of the reply being written, else the last one (App's footOutcome), and the open chat, for the readouts that follow them. */
   outcome?: TurnOutcome | null;
   sessionId?: string | null;
   navigate?: (path: string) => void;

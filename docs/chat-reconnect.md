@@ -529,7 +529,7 @@ same text with the same `X-Nerva-Turn-Id` again returns the first receipt.
 | --- | --- |
 | `GET /chat/held?session_id=` | Your own waiting messages in this conversation, and whether it is `paused`. |
 | `POST /chat/held` | Keeps `text` for `agent` unsent. The same `request_id` keeps it once. |
-| `POST /chat/stream` or `/chat` with `held_id` | Sends that message. `message` and `agent` must be the ones listed, else 409 `held_message_changed`. |
+| `POST /chat/stream` or `/chat` with `held_id` | Sends that message. `message` and `agent` must be the ones listed, else 409 `held_message_changed`. If it is edited while the send waits behind a reply, it is not sent: `held.state` is `changed` and it still waits. |
 | `POST /chat/held/{id}/edit` | New words (`text`) for a message that still reads `was`. Else 409, with `held.state` `changed`, or what became of it. |
 | `POST /chat/held/{id}/drop` | Removes one. A message being answered is not touched. |
 | `POST /chat/held/resume` | New messages run again. |

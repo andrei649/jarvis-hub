@@ -316,6 +316,8 @@ function App({ floating = false }: {
     setHeldFollowups(heldNow.current);
   }, []);
   const [currentOutcome, setCurrentOutcome] = useState<TurnOutcome | null>(null);
+  // H191: the live outcome of an older reply, still being written while a newer message waits behind it.
+  const [olderOutcome, setOlderOutcome] = useState<{ turn: number; outcome: TurnOutcome | null } | null>(null);
   // The question of a turn that ended without an answer, as it was sent; null when it cannot be sent again from its text.
   // `acted`: a tool ran, or a step waits for approval, so sending it again could do the same thing twice.
   const [unanswered, setUnanswered] = useState<{ turn: number; acted: boolean; question: HeldFollowup | null } | null>(null);
@@ -1056,6 +1058,7 @@ function App({ floating = false }: {
           _status:line.kind === 'page' && line.phase === 'done' ? undefined : line.text.slice(0,300)}));
       } else if (evt.type === 'outcome_progress') {
         if (id === latestTextTurn.current) setCurrentOutcome(turnOutcome(evt.outcome));
+        else if (id === Math.min(...textTurns.current.keys())) setOlderOutcome({ turn: id, outcome: turnOutcome(evt.outcome) });
       } else if (evt.type === 'end' && evt.held && typeof evt.held === 'object') {
         if (typeof evt.session_id === 'string' && !requestedSession) selectSession(evt.session_id, undefined, false, evt.session_instance);
         notRun(evt.held, typeof evt.text === 'string' ? evt.text : '');
@@ -1904,6 +1907,10 @@ function App({ floating = false }: {
     return { turnId: turn.turnId, agent: turn.agent, askedAt: stamp(bubble?._askedAt) ?? turn.askedAt,
       startedAt: stamp(bubble?._startedAt), firstTokenAt: stamp(bubble?._firstTokenAt) };
   }), [inflight, messages]);
+  // The foot follows the reply that is being written: the oldest one, which the others wait behind.
+  const writing = turns.length ? Math.min(...turns.map(turn => turn.turnId)) : null;
+  const footOutcome = writing === null || writing === latestTextTurn.current ? currentOutcome
+    : olderOutcome?.turn === writing ? olderOutcome.outcome : null;
   const openFind = useCallback((filter?: 'panels') => { setSheetFilter(filter ?? null); setPalette(true); }, []);
   const openGlance = useCallback(() => navigateHud('/v2/glance'), []);
   const frameLang: Lang = langOf(lang);
@@ -2193,7 +2200,7 @@ function App({ floating = false }: {
       ) : (
         <Frame route={route} page={page} hub={hub} adminSettled={liveModes.adminSettled} lang={frameLang} setLang={setLang} scheme={scheme} schemePreference={schemePreference}
           setScheme={setScheme} theme={themeById(look)} navigation={FRAME_NAVIGATION} onFind={openFind} onGlance={openGlance}
-          demo={demo} onExitDemo={exitDemo} turns={turns} outcome={currentOutcome} shortcutOverrides={shortcutOverrides} voiceStatus={voice.status}
+          demo={demo} onExitDemo={exitDemo} turns={turns} outcome={footOutcome} shortcutOverrides={shortcutOverrides} voiceStatus={voice.status}
           power={power} pressure={pressure} onDismissPressure={dismissPressure} routeNotice={notice}
           routeNoticePage={routeNoticeAt?.page ?? null} onDismissRouteNotice={dismissNotice}
           appearanceNotice={appearanceNotice} firstRun={firstRunNotice} sessionId={activeSessionId}>

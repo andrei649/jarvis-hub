@@ -747,6 +747,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/chat/held/{held_id}/edit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Edit Held
+         * @description H193: change the words of a message that waits, also while a reply runs. It stays unsent,
+         *     with its number and its agent. One already sent, dropped or changed elsewhere is not touched.
+         */
+        post: operations["edit_held_chat_held__held_id__edit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/chat/steer": {
         parameters: {
             query?: never;
@@ -25267,6 +25288,21 @@ export interface components {
              */
             ttl_s: number;
         };
+        /** EditHeld */
+        EditHeld: {
+            /** Session Id */
+            session_id: string;
+            /**
+             * Was
+             * @description The words shown when the change began; the edit is refused when the message holds others by now.
+             */
+            was: string;
+            /**
+             * Text
+             * @description The new words, as long as one chat message.
+             */
+            text: string;
+        };
         /** ElicitationAnswer */
         ElicitationAnswer: {
             /** Content */
@@ -31146,6 +31182,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["HeldSession"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    edit_held_chat_held__held_id__edit_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                held_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditHeld"];
             };
         };
         responses: {

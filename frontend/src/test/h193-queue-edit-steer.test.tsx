@@ -179,6 +179,8 @@ it('offers Hold only for plain text that can wait', async () => {
     type(text);
     expect(document.querySelector('[data-composer-hold]')).toBeNull();
   }
+  type('plain words');
+  expect(document.querySelector('[data-composer-hold]')).toBeTruthy();
   end(0);
   await waitFor(() => expect(document.querySelector('[data-working]')).toBeNull());
   type('nothing runs now');

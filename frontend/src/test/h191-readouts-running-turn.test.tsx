@@ -15,10 +15,10 @@ vi.mock('../api/live', () => ({ PREVIEW_MODE_LIVE_KEYS: {}, useLiveModes: () => 
 vi.mock('../analytics', () => ({ initAnalytics: () => {}, trackPageview: () => {} }));
 vi.mock('../gap', () => ({ FirstRunGate: () => null }));
 
-let wire: ReadableStreamDefaultController<Uint8Array> | null = null;
-const frame = (payload: unknown) => act(async () => { wire!.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`)); });
-const progress = (tokens: number, prompt: number) => frame({ type: 'outcome_progress', outcome: {
-  output: { tokens, basis: 'visible_estimate' }, context_detail: { prompt_tokens: prompt, window_tokens: 10_000 } } });
+let wire: ReadableStreamDefaultController<Uint8Array> | null = null;      // the newest reply
+const frame = (payload: unknown, on = wire) => act(async () => { on!.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`)); });
+const progress = (tokens: number, prompt: number, on = wire) => frame({ type: 'outcome_progress', outcome: {
+  output: { tokens, basis: 'visible_estimate' }, context_detail: { prompt_tokens: prompt, window_tokens: 10_000 } } }, on);
 
 beforeEach(() => {
   vi.stubGlobal('crypto', webcrypto);
@@ -66,4 +66,33 @@ it('refreshes the chosen readouts while the reply is still running, and keeps th
   render(<App />);
   await waitFor(() => expect(document.querySelector('footer [data-readout="context"]')).toBeTruthy());
   expect(document.querySelector('footer [data-readout="machine"]')).toBeNull();
+}, 20_000);
+
+it('keeps following the reply that is being written when another message is sent behind it', async () => {
+  localStorage.setItem('hud.readouts', '{"reply":true,"context":true}');
+  render(<App />);
+  await waitFor(() => expect(document.querySelector('[data-composer]')).toBeTruthy());
+  const send = (text: string) => {
+    fireEvent.change(document.querySelector('[data-composer]')!, { target: { value: text } });
+    fireEvent.click(document.querySelector('[data-composer-send]')!);
+  };
+  send('A long question');
+  await waitFor(() => expect(wire).toBeTruthy());
+  const first = wire;
+  await progress(3, 1_000);
+  await waitFor(() => expect(value('context')).toBe('10%'));
+  await new Promise((done) => setTimeout(done, 1_100));
+  send('And another');                                       // it runs after the first
+  await waitFor(() => expect(wire).not.toBe(first));
+  await progress(9, 4_200, first);
+  await waitFor(() => expect(value('context')).toBe('42%'));
+  expect(value('output')).toBe('~9 tokens');
+  expect(value('elapsed')).not.toBe('0 s');
+  expect(document.querySelector('footer [data-readout="reply"]')?.textContent).toContain('+1 waiting');
+
+  const second = wire;                                        // the newer one ends first, as a command does
+  await frame({ type: 'end', text: 'Listed', agent: 'system', session_id: 'chat', session_instance: 'one', outcome: {} }, second);
+  await progress(12, 5_000, first);
+  await waitFor(() => expect(value('context')).toBe('50%'));
+  expect(value('output')).toBe('~12 tokens');
 }, 20_000);

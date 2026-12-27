@@ -495,7 +495,7 @@ line for it. The choice is kept in this browser.
 | Readout | Shown at first | What it says |
 | --- | --- | --- |
 | Agents, This machine, Channels, Active sessions | yes | who works or waits for you, memory and GPU, connected channels, recent sessions |
-| Running reply | no | how long the newest reply of this tab has been running, the words so far as an estimate of tokens, and its tool calls |
+| Running reply | no | for the reply being written in this tab: the time since you sent the message, the words so far as an estimate of tokens, and its tool calls; then how many more messages wait behind it |
 | Context used | no | how full the model's context was at its last call, as the hub measured it |
 | Time in this chat | no | since this window opened the chat |
 | Next scheduled job | no | the time and name of the next job the scheduler has |

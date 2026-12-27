@@ -35,10 +35,11 @@ function Why({ reading, lang }: { reading: Reading<unknown>; lang: Lang }) {
   return <SourceLabel reading={reading} lang={lang} showTime={false} />;
 }
 
-/** "Reply 42 s · ~310 tokens": the newest reply this tab is waiting for. */
+/** "Reply 42 s · ~310 tokens": the oldest reply this tab waits for. The hub writes a conversation's
+ *  replies one after the other, so that is the one being written. */
 function ReplyReadout({ turns, outcome, lang }: { turns: readonly TabTurn[]; outcome: TurnOutcome | null; lang: Lang }) {
   const s = pick(READOUT_STRINGS, lang);
-  const turn = turns.reduce<TabTurn | null>((newest, item) => (!newest || item.turnId > newest.turnId ? item : newest), null);
+  const turn = turns.reduce<TabTurn | null>((oldest, item) => (!oldest || item.turnId < oldest.turnId ? item : oldest), null);
   const now = useSecondClock(!!turn);
   if (!turn) return <Item id="reply" label={s.reply} state="idle"><span>{s.replyNone}</span></Item>;
   const output = outcome?.output;
@@ -48,7 +49,7 @@ function ReplyReadout({ turns, outcome, lang }: { turns: readonly TabTurn[]; out
     <b className="n-runfoot__figure" data-readout-value="elapsed">{elapsedWords(now - turn.askedAt, lang)}</b>
     {output && output.tokens !== null && <span data-readout-value="output">{fmt(output.basis === 'provider_complete' ? s.tokens : s.tokensAbout, { n: output.tokens })}</span>}
     {!!tools && <span data-readout-value="tools">{fmt(s.tools, { n: tools })}</span>}
-    {turns.length > 1 && <span>{fmt(s.replies, { n: turns.length })}</span>}
+    {turns.length > 1 && <span>{fmt(s.replies, { n: turns.length - 1 })}</span>}
   </Item>;
 }
 

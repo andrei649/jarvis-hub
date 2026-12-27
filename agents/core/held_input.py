@@ -431,9 +431,10 @@ def find(orch: Any, session: str | None, scope: str | None, *, ident: str | None
     return {"id": row[0], "number": row[1], "text": row[2], "agent": row[3], "options": json.loads(row[4]), "state": row[5]}
 
 
-def take(orch: Any, session: str | None, scope: str | None, ident: str) -> Taken | Receipt:
+def take(orch: Any, session: str | None, scope: str | None, ident: str, *, was: str | None = None) -> Taken | Receipt:
     """Claim a held message for the turn that is about to run it. The caller holds the
-    conversation's turn lease, so nothing else runs in between."""
+    conversation's turn lease, so nothing else runs in between. *was*: the words the send named
+    when it arrived; edited while it waited for the lease (H193), the message stays unsent."""
     session = str(session or "")
     cp = _store(orch)
     gone = Receipt("unknown", "There is no such waiting message in this chat. Nothing was sent.")
@@ -446,6 +447,10 @@ def take(orch: Any, session: str | None, scope: str | None, ident: str) -> Taken
         if waits_as is not None and unopened(waits_as[1]):          # H495: not the words that were written
             return Receipt("refused", f"Message #{waits_as[0]} was not sent: it holds a credential that was encrypted with "
                            f"a key this hub no longer has. Drop it (/queue drop {waits_as[0]}) and write it again.",
+                           ident, waits_as[0], _waiting(db, session, scope))
+        if waits_as is not None and was is not None and waits_as[1] != was:
+            return Receipt("changed", f"Message #{waits_as[0]} was not sent: its words were changed meanwhile. It still waits "
+                           f"with the new ones: /queue send {waits_as[0]} sends it.",
                            ident, waits_as[0], _waiting(db, session, scope))
         won = db.execute("UPDATE held_inputs SET state='sent', run=?, changed_at=? WHERE id=? AND session_id=? "
                          "AND scope=? AND state='held'", (RUN, time.time(), ident, session, scope)).rowcount == 1
@@ -603,7 +608,7 @@ class Entry:
                     and waits(self.orch, self.text)):
                 pause(self.orch, session, self.scope, surface=self.surface)
             return self._new(session)
-        taken = take(self.orch, session, self.scope, ident)
+        taken = take(self.orch, session, self.scope, ident, was=self.text if self.ident else None)
         if isinstance(taken, Receipt):
             return taken
         self.taken = taken

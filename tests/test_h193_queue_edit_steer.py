@@ -66,11 +66,28 @@ async def test_an_edit_and_a_send_at_the_same_moment_end_in_one_of_the_two(hub):
             edited(hub, ident, "old words", "new words"),
             hub.post("/chat", {"session_id": SID, "held_id": ident, "message": "old words", "agent": "athena"}))
         sent = send.status_code == 200 and "held" not in send.json()
-        assert sent != (edit.status_code == 200), (edit.text, send.text)
+        assert edit.status_code in (200, 409) and sent != (edit.status_code == 200), (edit.text, send.text)
         assert hub.asked.count("old words") == (1 if sent else 0) and "new words" not in hub.asked
         hub.asked.clear()
         if not sent:
             await hub.post(f"/chat/held/{ident}/drop", {"session_id": SID})
+
+
+async def test_a_send_that_waits_behind_the_reply_does_not_run_once_the_message_was_edited(hub):  # noqa: F811
+    running = await hub.begin()
+    ident = await queued(hub, "old words")
+    arrived, early = asyncio.Event(), held_input.Entry.early
+    hub.patch.setattr(held_input.Entry, "early", lambda entry, session: (arrived.set(), early(entry, session))[1])
+    send = asyncio.create_task(hub.say("old words", held_id=ident, agent="athena"))   # another window, before the edit
+    await asyncio.wait_for(arrived.wait(), 4)
+    assert (await edited(hub, ident, "old words", "new words")).status_code == 200
+    hub.finish.set()
+    await running
+    refused = await send
+    assert refused["held"]["state"] == "changed" and "not sent" in refused["reply"]
+    assert texts(await hub.held()) == [(1, "new words", "held")] and hub.asked == [LONG]
+    assert (await hub.say("new words", held_id=ident, agent="athena"))["reply"].endswith("answer")
+    assert hub.asked == [LONG, "new words"]
 
 
 async def test_an_edit_made_from_words_that_changed_meanwhile_is_refused_and_changes_nothing(hub):  # noqa: F811
