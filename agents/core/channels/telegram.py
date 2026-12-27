@@ -2078,9 +2078,9 @@ class TelegramChannel(ChannelAdapter):
         body = {"chat_id": chat_id, "message_id": message_id, "reply_markup": reply_markup}
         if parts:
             body.update(text=parts[0], link_preview_options={"is_disabled": True})
+        method = "editMessageText" if parts else "editMessageReplyMarkup"
         try:
-            response = await self._post(
-                f"{self.api_base}/{'editMessageText' if parts else 'editMessageReplyMarkup'}", json=body)
+            response = await self._post(f"{self.api_base}/{method}", json=body)
             if response.status_code == 400 and "message is not modified" in response.text.lower():
                 return True
             response.raise_for_status()
