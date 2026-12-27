@@ -65,7 +65,7 @@ TOOLSETS: dict[str, tuple[str, ...]] = {
     "image_gen": ("image_generate",),
     "memory": ("memory", "search_memory"),
     "todo": ("todo",),
-    "tts": ("speak",),
+    "tts": ("text_to_speech", "speak"),
     "session_search": ("session_search",),
     "skills": ("skills_list", "skill_view", "skill_propose"),
     "desktop": ("desktop_plan", "desktop_run"),

@@ -1135,6 +1135,7 @@ NOT_MEMORY = {
     "agents/core/todo_tool.py: TOOL_EVENTS",
     "agents/core/turn_outcome.py: origin",
     "agents/core/turn_stops.py: collector",
+    "agents/core/voice/clip_tool.py: catalog",
     "agents/core/voice/command_settings.py: log",
     "agents/core/voice/speak_tool.py: sink",
     "agents/core/worktrees.py: chunks",

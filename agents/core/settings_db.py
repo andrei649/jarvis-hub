@@ -412,7 +412,11 @@ DEFAULTS: list[dict[str, Any]] = [
     # voice
     dict(category="voice",   key="stt_model_size",   value="medium",              label="STT model size",     kind="select",  opts=["tiny","base","small","medium","large"]),
     dict(category="voice",   key="stt_language",     value="ro",                  label="STT language",       kind="text"),
-    dict(category="voice",   key="tts_voice",        value="en-GB-RyanNeural",    label="TTS voice",          kind="text"),
+    dict(category="voice",   key="tts_voice",        value="auto",                label="TTS voice (auto: the first voice this computer has for the language, Piper then Kokoro, else Edge, a Microsoft cloud service)", kind="text"),
+    # H524 — one server that speaks the OpenAI API (voice "openai"): agents/core/voice/openai_speech.py.
+    dict(category="voice",   key="speech_server_url", value="",                  label="Speech server with the OpenAI API, for the voice openai: http://127.0.0.1:8880/v1, one on your home network, or https://api.openai.com/v1 (the text then goes to OpenAI)", kind="text"),
+    dict(category="voice",   key="speech_server_model", value="",                label="Model the speech server is asked for (empty: tts-1; at OpenAI gpt-4o-mini-tts)", kind="text"),
+    dict(category="voice",   key="speech_server_voice", value="",                label="Voice the speech server is asked for by the voice openai (empty: at OpenAI alloy; any other server needs a name)", kind="text"),
     dict(category="voice",   key="persona_voice_consent", value=False,           label="Allow cloned, persona and unclassified voices (each also needs your consent: Admin, Support Voice)", kind="toggle"),
     # H247 — which surfaces may open a microphone (agents/core/voice/mic.py). "host" is the
     # hub's own always-on wake-word listener: off until the owner adds it here.
@@ -421,11 +425,11 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="voice",   key="dictation_cleanup", value=False,                label="Dictation cleanup (0.24) — strip fillers/stutters + spoken punctuation from STT transcripts", kind="toggle"),
     dict(category="voice",   key="stt_echo_transcripts", value=False,             label="Echo voice-note transcripts on chat channels (H071) — say back what was heard before answering it", kind="toggle"),
     # H613 — local voices. Piper models live in piper_model_dir (a directory of data files a fixed
-    # program loads; empty = <data>/voice/piper). local_only keeps speech on this machine (Piper, Kokoro
-    # or XTTS; never edge, ElevenLabs, Fish or the TTS command, whose locality the hub cannot check) (then
-    # Kokoro; never edge, ElevenLabs or Fish). The command providers make the hub run a program, so
+    # program loads; empty = <data>/voice/piper). local_only keeps speech on this machine (Piper, Kokoro,
+    # XTTS or a speech server on this computer; never edge, ElevenLabs, Fish or the TTS command, whose
+    # locality the hub cannot check). The command providers make the hub run a program, so
     # only their own route writes them (ROUTE_ONLY) and a set waits for a human's approval.
-    dict(category="voice",   key="local_only",       value=False,                 label="Keep speech on this machine: only Piper, Kokoro or XTTS speak; never a cloud voice, and never the TTS command (the hub cannot check where a command sends the text) (H613)", kind="toggle"),
+    dict(category="voice",   key="local_only",       value=False,                 label="Keep speech on this machine: only Piper, Kokoro, XTTS or a speech server on this computer speak; never a cloud voice, and never the TTS command (the hub cannot check where a command sends the text) (H613)", kind="toggle"),
     dict(category="voice",   key="piper_model_dir",  value="",                    label="Piper voice models directory (absolute path holding <name>.onnx + <name>.onnx.json; empty = <data>/voice/piper)", kind="text"),
     dict(category="voice",   key="stt_command_provider", value="", label="Named STT command provider (empty selects the legacy command)", kind="text"),
     dict(category="voice",   key="stt_engine",       value="auto",                label="Speech-to-text engine (auto: faster-whisper, else the approved STT command)", kind="select", opts=["auto", "whisper", "command"]),
@@ -2299,6 +2303,10 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
             err += ". A trigger that a plugin added is known to the running hub alone: choose it on the Settings page"
         if err is None and cat == "sessions":
             err = _session_setting_problem(key, value)
+        if err is None and cat == "voice" and str(key).startswith("speech_server_"):
+            from .voice.openai_speech import setting_problem
+
+            err = setting_problem(key, value)
         if err is None and (cat, key) == ("channels", "max_inbound_media_bytes"):
             from .channels.media_limits import configuration_problem
 

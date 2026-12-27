@@ -510,7 +510,8 @@ and waiting calls for that name; it does not terminate a program already running
 Generic settings reset/import/undo cannot install or erase named command authority.
 **Cost:** an approved program runs as the hub's user, with that user's permissions.
 **Revert:** unset + restart, or clear the command in Settings → All settings → Voice → Command providers.
-**`voice.local_only`:** keeps speech on this machine — only Piper, Kokoro or XTTS speak. It never
+**`voice.local_only`:** keeps speech on this machine — only Piper, Kokoro, XTTS or a speech server on this computer
+(`voice.speech_server_url`) speak. It never
 runs the TTS command: a command is the escape hatch for any provider (a cloud one included), and
 the hub cannot check where it sends the text, so availability reports never count it as local.
 

@@ -71,10 +71,12 @@ _TRUSTED_TOOL_RPC_KINDS = frozenset({
     # H313 — speaking into a room presents through the kernel-mediated
     # media.present facade, only from the owner-accepted durable row.
     "toolrpc.speak",
+    # H524 — a sound clip whose text leaves this computer, only from the row the owner accepted.
+    "toolrpc.text_to_speech",
     "toolrpc.browser_run",
 })
-#: Seen on the owner's screen or heard in the house: only a person's accept runs these.
-_PERSON_ACCEPTED_KINDS = frozenset({"toolrpc.desktop_run", "toolrpc.speak"})
+#: Seen on the owner's screen, heard in the house or sent to a speech service: only a person's accept runs these.
+_PERSON_ACCEPTED_KINDS = frozenset({"toolrpc.desktop_run", "toolrpc.speak", "toolrpc.text_to_speech"})
 
 logger = logging.getLogger("jarvis.orchestrator")
 # Hermes absorption 5a — rows one research task hands back from the web search plugin.
@@ -1223,6 +1225,16 @@ class AutonomyCoordinator:
             interrupt_budget=lambda: getattr(
                 getattr(self._orch, "autonomy", None), "budget", None),
             audit=lambda: getattr(self._orch, "intent_log", None),
+        )
+        # H524 — a sound clip as a file: at once with a voice of this computer, on a card with any other.
+        from .paths import data_path
+        from .voice.clip_tool import Clips, register_clip_tool
+
+        clips = server.sound_clips = Clips(data_path("media") / "clips_asked.json")     # read by session_background
+        register_clip_tool(
+            server, approved_task=_APPROVED_TASK.get,
+            execution_check=lambda task: _approved_execution_context(execution_token, task),
+            authorizer=action_kernel, enqueue=self._governed_enqueue, clips=clips,
         )
 
         from .tool_recovery import reviewed_read
@@ -2402,6 +2414,13 @@ class AutonomyCoordinator:
 
         self._approved_desktop_tool_rpc_execute = _approved_desktop_tool_rpc_execute
 
+        async def _approved_clip_execute(task):
+            from .voice.clip_tool import outcome
+
+            return outcome(await _approved_desktop_tool_rpc_execute(task), server.sound_clips, task.id)
+
+        self._approved_clip_execute = _approved_clip_execute
+
         async def _approved_image_tool_rpc_execute(task):
             # Canonical tool.rpc admits only these server-owned media tuples.
             if not (is_image_task(task) or is_video_task(task)):
@@ -2955,6 +2974,7 @@ class AutonomyCoordinator:
             "toolrpc.speak",
             self._approved_desktop_tool_rpc_execute,
         )
+        executor.register("toolrpc.text_to_speech", self._approved_clip_execute)      # H524
         executor.register('toolrpc.browser_run', self._approved_desktop_tool_rpc_execute)
         executor.register(
             "tool.rpc",

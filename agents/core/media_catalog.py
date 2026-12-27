@@ -13,8 +13,8 @@ Item shape (JSON-safe)::
 
     {id, kind, prompt, path, backend, cloud, created_at, tags, meta, sha256?}
 
-``kind`` is validated against ``media_gen.KINDS`` so the catalog can't drift from
-what the generator actually produces.
+``kind`` is one of :data:`CATALOG_KINDS`: what ``media_gen`` generates, and ``audio``, the
+clips of ``voice/clip_tool.py`` (H524).
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from agents.core.media_gen import KINDS
 from agents.core.paths import data_path
 from agents.core.security.store_seal import open_text, seal_text
 
+CATALOG_KINDS = (*KINDS, "audio")
 _DEFAULT_FILE = data_path("media") / "catalog.json"
 _DEFAULT_MAX_KEEP = 10_000
 _MAX_SEARCH_LIMIT = 100
@@ -232,8 +233,8 @@ class MediaCatalog:
     ) -> dict:
         """Catalog one generated media item. ``now`` is the caller's clock (kept
         injectable for tests). Raises ``ValueError`` for an unknown ``kind``."""
-        if kind not in KINDS:
-            raise ValueError(f"unknown media kind: {kind!r} (expected one of {KINDS})")
+        if kind not in CATALOG_KINDS:
+            raise ValueError(f"unknown media kind: {kind!r} (expected one of {CATALOG_KINDS})")
         bounded_prompt, bounded_path, bounded_backend, bounded_tags, bounded_meta = (
             self._bounded_add_fields(
                 prompt=prompt,

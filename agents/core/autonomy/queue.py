@@ -217,6 +217,7 @@ def _canonical_mediation_classification(kind: str) -> bool | None:
             "toolrpc.browser_run": "browser.step",
             "toolrpc.desktop_run": "desktop.step",
             "toolrpc.speak": "media.present",
+            "toolrpc.text_to_speech": "plugin.egress",      # H524: the text goes to a speech service
             "toolrpc.skill_run": "tool.rpc",
             "toolrpc.outside_agent": "tool.rpc",
             "toolrpc.channel_send": "channel_send",

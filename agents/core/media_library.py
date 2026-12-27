@@ -7,7 +7,7 @@ import stat
 from pathlib import Path
 
 from .artifact_store import MAX_UPLOAD, BinaryArtifactStore, sniff
-from .media_catalog import MediaCatalog, _valid_sha256
+from .media_catalog import CATALOG_KINDS, MediaCatalog, _valid_sha256
 from .paths import data_root
 
 CATALOG_ID = re.compile(r'md-[a-f0-9]{12}')
@@ -31,7 +31,7 @@ def catalog_snapshot(root):
         try:
             row = catalog._validated_record(value)
             if (not CATALOG_ID.fullmatch(row.get('id', ''))
-                    or row.get('kind') not in {'image', 'thumbnail', 'video'}
+                    or row.get('kind') not in CATALOG_KINDS
                     or not row.get('path') or row['id'] in rows):
                 raise ValueError('invalid_catalog_row')
             rows[row['id']] = row
@@ -80,7 +80,8 @@ def _mime_hint(data):
     """Bounded listing hint only. Full MIME/content validation stays in delivery."""
     for prefix, mime in ((b'\x89PNG\r\n\x1a\n', 'image/png'), (b'\xff\xd8\xff', 'image/jpeg'),
                          (b'GIF87a', 'image/gif'), (b'GIF89a', 'image/gif'),
-                         (b'%PDF-', 'application/pdf'), (b'OggS\x00', 'audio/ogg'), (b'ID3', 'audio/mpeg')):
+                         (b'%PDF-', 'application/pdf'), (b'OggS\x00', 'audio/ogg'), (b'ID3', 'audio/mpeg'),
+                         (b'fLaC', 'audio/flac')):
         if data.startswith(prefix):
             return mime
     if data[:4] == b'RIFF' and data[8:12] in {b'WEBP', b'WAVE'}:
@@ -169,6 +170,8 @@ def read_catalog_blob(item_id, root=None, *, records=None, max_bytes=MAX_UPLOAD)
         if (path.parent == root / 'media' / 'generated' and re.fullmatch('[a-f0-9]{32}', path.stem)
                 and path.suffix == '.png' and (proof.exists() or proof.is_symlink())):
             mime = _enhance_catalog_png(root, row, path, data)
+        elif row.get('kind') == 'audio' and data.startswith(b'fLaC'):
+            mime = 'audio/flac'         # a clip of a speech command; an upload of that type is still refused
         else:
             mime = sniff(data)
     except (OSError, ValueError, KeyError, TypeError):

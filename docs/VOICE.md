@@ -67,7 +67,7 @@ What a press does during a reply:
 |----------|---------|--------------------|
 | `POST /api/voice/stt?lang=ro` | Raw audio body (browser `MediaRecorder` blob) → local Whisper transcript `{text, lang}`. Engine cached via `_stt_engine()`. | `503 {stt:false, error:"…pip install faster-whisper"}` when Whisper absent, `503 {stt:false, stt_error:"… did not load (<the error's name>)…"}` when it is installed and its model did not load — **never a fabricated transcript**. |
 | `GET /api/voice/capabilities` | What this host can actually do: `{stt, stt_error, tts, tts_local, providers}`; `providers.kokoro_status` says why an installed Kokoro cannot speak. Drives the HUD's honest state. | Always returns real booleans; browser knows it always has a local `speechSynthesis` fallback. |
-| `POST /tts` | Text → audio (cloned voice). `TTSEngine.speak` fallback chain. | `503` when `edge-tts` absent (and no other provider), and when the only engine here does not speak the reply's language (`reason: "language_not_supported"`). |
+| `POST /tts` | Text → audio (cloned voice). `TTSEngine.speak` fallback chain. | `503` when no engine is installed or set up, and when the only engine here does not speak the reply's language (`reason: "language_not_supported"`). |
 | `POST /tts/stream` | **Sentence-level streaming (H5.16, opt-in).** Splits the reply into sentences (`core/voice/sentence_stream.py:split_sentences`) and streams each sentence's audio as soon as it's synthesized, so playback can start after sentence #1 instead of the whole reply. | `409 {enabled:false}` when the `voice.sentence_streaming` setting is off (**default**); `503` when `edge-tts` absent. |
 
 > **Sentence-level streaming wire framing.** `/tts/stream` returns a single
@@ -158,7 +158,9 @@ so a headless deploy is unaffected.
 | `agents/core/voice/wake_word.py` (`WakeWordDetector`) | always-on "jarvis"/"hub" detection | `openwakeword`, `pyaudio` |
 | `agents/core/voice/stt.py` (`STTEngine`) | faster-whisper (CUDA/CPU), RO default | `faster-whisper` (`torch` only to use an NVIDIA card) |
 | `agents/core/voice/voice_capability.py`, `voice_consent.py` | what each voice is, and the owner's consent to the ones that can sound like a person | — |
-| `agents/core/voice/tts.py` (`TTSEngine.speak`) | fallback chain **XTTS → ElevenLabs → Fish Audio → edge-tts → Kokoro → Piper**; an engine that fails leaves the reply to the next one | `edge-tts`, `kokoro-onnx`, `piper-tts` (+ XTTS server / `ELEVENLABS_API_KEY` / `FISH_AUDIO_API_KEY` for cloning) |
+| `agents/core/voice/tts.py` (`TTSEngine.speak`) | the voice `auto` (a new install): **Piper → Kokoro → edge-tts**. A voice of XTTS, ElevenLabs, Fish Audio or a speech server first asks that service. An engine that fails leaves the reply to the next one | `edge-tts`, `kokoro-onnx`, `piper-tts` (+ XTTS server / `ELEVENLABS_API_KEY` / `FISH_AUDIO_API_KEY` for cloning) |
+| `agents/core/voice/openai_speech.py` | one speech server that speaks the OpenAI API (the voice `openai`), and the size limit on what any speech service answers | — |
+| `agents/core/voice/clip_tool.py` | the model's tool `text_to_speech`: a sound clip as a file | — |
 | `agents/core/channels/voice.py` (`VoiceChannel`) | wraps the pipeline as an orchestrator channel | — |
 | `agents/core/voice/wyoming.py` (`WyomingServer`) | Wyoming protocol (Home Assistant satellites); **not auto-started**, gated by setting `voice.wyoming_enabled` (port 10700) | — |
 
@@ -172,6 +174,54 @@ TTS env: `XTTS_SERVER_URL` (default `http://localhost:8020/api/tts`), `XTTS_SPEA
 every other backend gets the text through `strip_emotion_tags()` so tags are never read aloud.
 Fish voices count as cloned voices and need the consent below, as XTTS and ElevenLabs do.
 
+### Which voice speaks (H524)
+
+`voice.tts_voice` in **Settings → All settings → Voice** is one of these:
+
+| Voice | Who speaks | Where the text goes |
+|-------|------------|---------------------|
+| `auto` (a new install) | the first voice this computer has for the language: a Piper model, then Kokoro (English); only without either, Edge | stays here; with Edge, to Microsoft |
+| `piper:<model>`, `kokoro:<voice>` | that voice of this computer | stays here |
+| `openai`, `openai:<voice>` | your speech server, see below | to that server |
+| an Edge voice such as `ro-RO-EmilNeural` | Edge | to Microsoft |
+| `xtts`, `elevenlabs:<id>`, `fish:<id>`, `command`, `provider:<name>` | that service or program | to that service; of a command the hub cannot tell |
+
+An installation that had a voice before this version keeps it. Choose `auto` to change over.
+
+**A speech server.** Many speech programs answer `POST /v1/audio/speech` as OpenAI does, for example Kokoro-FastAPI,
+LocalAI and openedai-speech. Start one, then set in **Settings → All settings → Voice**:
+
+- `voice.speech_server_url`: its address, such as `http://127.0.0.1:8880/v1`. It has to be this computer, your home
+  network or `https://api.openai.com/v1`; any other address is refused.
+- `voice.speech_server_voice`: the voice it is asked for, such as `af_heart`.
+- `voice.speech_server_model`: only when it wants a name other than `tts-1`.
+- `voice.tts_voice`: `openai`.
+
+OpenAI's own service gets the text and your `OPENAI_API_KEY`; no other server gets a key. A voice that OpenAI
+publishes, or a Kokoro voice of a server of yours, is a stock voice; any other name needs the consent below. With
+`voice.local_only` on, only a server on this computer speaks.
+
+A speech service's answer over 8 MiB, or one that is not a sound file, is not used, and another voice speaks.
+
+### A sound clip on request: `text_to_speech` (H524)
+
+Ask in the chat or on Telegram for a voice note or a sound file. The model calls `text_to_speech` with the text and,
+if you named one, the voice. The clip stands in the answer: a player in the desktop chat, a sound message on Telegram.
+
+- **A voice of this computer** makes it at once. Nothing leaves.
+- **Any other voice waits for your approval.** The card shows the whole text, the voice and who gets the text. The clip
+  comes to the same conversation after you approve it, also when Nerva was restarted in between. Nothing is sent before,
+  and nothing is sent when the address has changed since. If the approved voice does not answer, a voice of this
+  computer speaks instead, or none; no other service gets the text.
+- **Refused:** a text over 1,500 characters (it is never cut), one with something that looks like a key, one with
+  nothing to read out, and a voice no engine has.
+- **Never asked, always local:** what an agent that stays on this computer says, and everything while
+  `voice.local_only` or the strict-local switch is on. A scheduled job gets a clip only from a voice of this computer.
+- A guest and a group are not offered it.
+
+Clips are kept with the other generated media (`<data>/media/generated`), the newest 500 and at most
+512 MiB; the media gallery lists them when `JARVIS_MEDIA_CATALOG` is on.
+
 ### Which voices need your consent (H525)
 
 `agents/core/voice/voice_capability.py` gives every voice one of three classes, by the engine that speaks it and
@@ -179,9 +229,9 @@ not by what it is called:
 
 | Class | Which voices | Spoken |
 |-------|--------------|--------|
-| stock | an Edge voice, a Kokoro or Piper voice by its published name (`voice_catalogue.py`), a command you declared to speak in a stock voice | always |
+| stock | an Edge voice, a Kokoro or Piper voice by its published name (`voice_catalogue.py`), a voice OpenAI publishes at OpenAI, a Kokoro voice of your speech server, a command you declared to speak in a stock voice | always |
 | cloning | XTTS, ElevenLabs and Fish Audio, a command you declared to clone, a command that names such an engine | with your consent |
-| unclassified | a Piper or Kokoro voice under any other name, a command without a declaration, a name no engine here has | with your consent; a name no engine has, never |
+| unclassified | a Piper or Kokoro voice or a voice of the speech server under any other name, a command without a declaration, a name no engine here has | with your consent; a name no engine has, never |
 
 Two things have to hold for the last two classes: the switch `voice.persona_voice_consent` is on, and the consent
 ledger has your consent for exactly that voice. Without one of them a stock voice speaks, and
@@ -270,7 +320,8 @@ from Hugging Face, so that one needs the network and is slow; later ones run on 
      smallest). With more than one, the first in this order is used.
 3. Restart the hub after installing the package. The files alone need no restart.
 
-Kokoro then speaks when `edge-tts` is not installed or fails, for example offline. To hear it first, choose
+With the voice `auto`, Kokoro speaks English when no Piper model answers first. With an edge voice it speaks when
+`edge-tts` is not installed or fails, for example offline. To hear it first, choose
 a voice such as `kokoro:bm_george` in the settings (`voice.tts_voice`). With `voice.local_only` on and no such
 choice, Piper is tried first. A voice name Kokoro does not have,
 such as an edge voice, becomes `bm_george`, or `am_michael` for an `en-US` voice.
@@ -327,7 +378,8 @@ A third front-end for the same engines: the chat platform. Both halves are in
 | **Out** — the reply is spoken | `voice_mode.py` + `spoken_reply.py` | `/voice off\|voice\|always` sets a **per-chat** mode (`voice` = a voice note back when you sent one; `always` = every reply). The text goes out first, on the ordinary path; the clip follows only from a delivery that succeeded (`TelegramChannel.send()` / the streaming draft's `finish()`), so a mode can never hand a chat as audio what the router withheld as text. Prose only — fenced code dropped, links become "link", markers stripped — cut at a sentence boundary inside 1,500 chars; the clip is read once and unlinked. Telegram's 400 on `sendVoice` is retried once as `sendAudio`. |
 
 **Off by default, and the backend is named.** Speaking a reply hands its text to the
-host's TTS backend, and the default one (`edge-tts`) is a Microsoft cloud service. Nothing
+host's TTS backend. With the voice `auto` that is a voice of this computer when one is installed, else `edge-tts`, a
+Microsoft cloud service. Nothing
 turns that on for anyone; `/voice` shows the current mode and says which engine would
 speak, calling cloud "cloud". A host with no engine records the wish and keeps
 answering in text until one is installed.

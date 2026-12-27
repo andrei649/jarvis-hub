@@ -70,6 +70,7 @@ from agents.core.channels.spoken_reply import (
     MAX_SPOKEN_CHARS,
     REASON_NO_TTS,
     SpokenReply,
+    _speech_server_ready,
     speakable,
 )
 from agents.core.media_director import MediaError, NullMediaDriver, media_director_enabled
@@ -199,7 +200,7 @@ def tts_installed() -> bool:
     local_only = _local_only()
     if not local_only and _edge_installed():                # voice.local_only never calls edge
         return True
-    return _kokoro_ready() or _local_tts_ready(local_only)
+    return _kokoro_ready() or _local_tts_ready(local_only) or _speech_server_ready(local_only)
 
 
 def _edge_installed() -> bool:
@@ -231,8 +232,8 @@ def _no_voice_for(text: str, lang: Any) -> bool:
     local_only = _local_only()
     if not _kokoro_ready() or (not local_only and _edge_installed()) or _local_tts_ready(local_only):
         return False
-    if env_str("XTTS_SERVER_URL") or (not local_only and (env_str("ELEVENLABS_API_KEY")
-                                                          or env_str("FISH_AUDIO_API_KEY"))):
+    if env_str("XTTS_SERVER_URL") or _speech_server_ready(local_only) or (
+            not local_only and (env_str("ELEVENLABS_API_KEY") or env_str("FISH_AUDIO_API_KEY"))):
         return False
     from agents.core.settings_db import get_value
     from agents.core.voice import kokoro_local

@@ -43,7 +43,8 @@ router = APIRouter(tags=["voice"])
 class TTSRequest(BaseModel):
     text: str = Field(..., max_length=4096)
     lang: str = "ro"
-    # "xtts" (cloned), "elevenlabs", "piper:<model>", "command", or an edge voice; None = default chain
+    # "auto", "xtts" (cloned), "elevenlabs", "piper:<model>", "openai:<voice>", "command", or an edge voice;
+    # None = the voice in Settings
     voice: Optional[str] = None
 
 
@@ -53,7 +54,8 @@ NOTHING_TO_SAY = "nothing_to_say"
 NO_TTS = ("no TTS engine: edge-tts not installed. Run: pip install edge-tts — or, for Piper, pip install "
           "piper-tts and put a voice's <name>.onnx with its <name>.onnx.json in <data>/voice/piper (or the "
           "directory voice.piper_model_dir names); or, for Kokoro (English), pip install kokoro-onnx and put "
-          "kokoro-v1.0.onnx with voices-v1.0.bin in <data>/voice/kokoro. With voice.local_only on, only Piper, Kokoro or XTTS speak.")
+          "kokoro-v1.0.onnx with voices-v1.0.bin in <data>/voice/kokoro. With voice.local_only on, only Piper, Kokoro, "
+          "XTTS or a speech server on this computer speak.")
 _MEDIA_TYPES = {".wav": "audio/wav", ".ogg": "audio/ogg", ".flac": "audio/flac", ".mp3": "audio/mpeg"}
 
 
@@ -73,7 +75,7 @@ async def tts_endpoint(req: TTSRequest):
         if not await asyncio.to_thread(tts_available):
             return JSONResponse({"error": NO_TTS}, status_code=503)
         from agents.core.settings_db import get_value
-        engine = TTSEngine(default_voice=get_value("voice", "tts_voice", "en-GB-RyanNeural"))
+        engine = TTSEngine(default_voice=get_value("voice", "tts_voice", "auto"))
         # H526: a reply with nothing worth saying (all code, emoji or reasoning) is an
         # answer — 204 with the reason — not a synthesis failure for the client to retry.
         if not engine.speech_for(req.text, voice=req.voice, lang=req.lang):
@@ -152,7 +154,7 @@ async def tts_stream_endpoint(req: TTSRequest):
     if not await asyncio.to_thread(tts_available):
         return JSONResponse({"error": NO_TTS}, status_code=503)
     from agents.core.settings_db import get_value
-    engine = TTSEngine(default_voice=get_value("voice", "tts_voice", "en-GB-RyanNeural"))
+    engine = TTSEngine(default_voice=get_value("voice", "tts_voice", "auto"))
 
     async def _gen():
         try:
@@ -394,17 +396,18 @@ async def voice_capabilities():
     named_tts = [row['selector'] for row in local['named']['tts'] if row['ready']]
     stt_selector = local['selected_stt_provider'] or 'command'
     local_only = local["local_only"]
-    # voice.local_only: only Piper, Kokoro or XTTS speak (never edge, ElevenLabs, Fish or the
-    # TTS command, whose locality the hub cannot check).
-    tts = (bool(xtts or has_kokoro or piper["available"]) if local_only
-           else bool(has_edge or has_kokoro or xtts or eleven or fish or piper["available"] or tts_command or named_tts))
+    server = local["speech_server"]                     # H524: the voice "openai"
+    # voice.local_only: only Piper, Kokoro, XTTS or a speech server on this computer speak (never edge,
+    # ElevenLabs, Fish or the TTS command, whose locality the hub cannot check).
+    tts = (bool(xtts or has_kokoro or piper["available"] or server["speaks"]) if local_only
+           else bool(server["speaks"] or has_edge or has_kokoro or xtts or eleven or fish or piper["available"] or tts_command or named_tts))
     return nocache_json({
         "stt": local["stt"],                           # as voice.stt_engine allows: Whisper and/or the command
         # why Whisper is not used although it is installed: its model did not load (known after the first try)
         "stt_error": stt_error if local["stt_mode"] != "command" else None,
         "tts": tts,
         # an on-device TTS path exists (the command is not counted: its locality is not checked)
-        "tts_local": bool(xtts or has_kokoro or piper["available"]),
+        "tts_local": bool(xtts or has_kokoro or piper["available"] or (server["speaks"] and server["here"])),
         "local_only": local_only,
         "persona_voice": (
             consent_fn()
@@ -418,13 +421,14 @@ async def voice_capabilities():
             "stt": ("faster-whisper" if has_whisper and local["stt_mode"] != "command"
                     else (stt_selector if stt_command and local["stt_mode"] != "whisper" else None)),
             "xtts": xtts, "elevenlabs": eleven, "fish_audio": fish,
-            "edge_tts": has_edge, "kokoro": has_kokoro,
+            "edge_tts": has_edge, "kokoro": has_kokoro, "speech_server": server,
             "kokoro_status": {key: kokoro[key] for key in ("available", "reason", "message")},
             "piper": piper, "command": command, "named": local["named"],
             "named_error": local["provider_store_error"],
         },
-        # the voice picker: the Piper models, Kokoro's English voices, and the command provider when it is ready
-        "voices": piper["voices"] + kokoro["voices"] + (["command"] if tts_command else []) + named_tts,
+        # the voice picker: the first local voice, the Piper models, Kokoro's English voices, the owner's speech
+        # server, and the command provider when it is ready
+        "voices": ["auto"] + (["openai"] if server["set"] else []) + piper["voices"] + kokoro["voices"] + (["command"] if tts_command else []) + named_tts,
     })
 
 
@@ -462,7 +466,17 @@ def _local_providers_state(has_whisper: bool = False) -> dict:
             "piper": local_providers.piper_status(),
             "command": {side: local_providers.command_status(side) for side in local_providers.SIDES},
             "configured_voice": _configured_voice(),
+            "speech_server": _speech_server(),
             "local_only": local_providers.local_only(), "stt_mode": mode, "stt": stt}
+
+
+def _speech_server() -> dict:
+    """The owner's speech server (H524). This read is open, so it names no address."""
+    from agents.core.voice import local_providers, openai_speech
+
+    found = openai_speech.server()
+    return {"set": openai_speech.available(), "here": bool(found and found.here), "official": bool(found and found.official),
+            "speaks": openai_speech.speaks_for_the_owner(local_providers.local_only())}
 
 
 def _configured_voice() -> dict:

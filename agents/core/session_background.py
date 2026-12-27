@@ -16,7 +16,7 @@ from . import session_heartbeat as turns
 from .commands import BACKGROUND_CONTROLS, MESSAGE_ARRIVED
 from .session_continuation import current_instance, prepare_session
 from .session_heartbeat_route import HeartbeatRefused, live_owner, owner_route
-from .session_loops import TICK_KIND, _deliver, _route_base, _tick_principal
+from .session_loops import TICK_KIND, _address, _deliver, _route_base, _tick_principal
 
 logger = logging.getLogger(__name__)
 JOB = "chat-background"
@@ -472,8 +472,71 @@ async def _tell_peer_answers(orch):
             reset_action_origin(token)
 
 
+async def _tell_clips(orch):
+    """H524: a sound clip the owner approved goes to the conversation that asked for it, once."""
+    held = getattr(getattr(orch, "tool_rpc", None), "sound_clips", None)
+    if held is None:
+        return
+    for clip in held.untold():
+        if time.time() - clip["at"] > NOTICE_MAX_AGE:
+            held.told(clip["card"])
+            continue
+        try:
+            await _tell_clip(orch, held, clip)
+        except Exception:
+            logger.warning("A sound clip could not be delivered", exc_info=True)
+
+
+async def _tell_clip(orch, held, clip):
+    from . import reply_attachments
+    from .channels import media_delivery
+
+    sid, card = clip["origin"]["session"], clip["card"]
+    route = {key: value for key, value in clip["origin"].items() if key != "session"}
+    words = f"Here is the sound clip you approved, spoken by {clip['backend']}.{' ' + clip['notice'] if clip['notice'] else ''}"
+    if not clip["path"]:
+        failed = f"The sound clip you approved was not made: {clip['notice']}."
+        await _tell_origin(orch, sid, route, lambda: (failed, "review") if held.told(card) else None)
+        return
+    if route["channel"] == "telegram":
+        told = []
+        await _tell_origin(orch, sid, route, lambda: (told.append(card), (words, "reply"))[1] if held.told(card) else None)
+        if told and (problem := await _send_clip(orch, route, clip["path"])):
+            await _deliver(orch, route, f"The clip did not go: {problem}. It is kept in Nerva's data folder as {clip['path']}.", session=sid)
+        return
+    file = await asyncio.to_thread(lambda: media_delivery.resolve(media_delivery.located(clip["path"])))
+
+    def take():
+        if not held.told(card):
+            return None
+        if isinstance(file, media_delivery.Refusal):
+            return f"The sound clip you approved cannot be handed over: {file.text}.", "review"
+        said = f"{words}\nMEDIA: {clip['path']}"         # the console shows the kept copy in place of the line
+        # The page looks for a copy kept after the message was stored, and the message is stored next.
+        reply_attachments.Store().keep(reply_attachments.session_source(sid), said, [(clip["path"], file)], [],
+                                       now=time.time() + 60)
+        return said, "reply"
+
+    await _tell_origin(orch, sid, route, take)
+
+
+async def _send_clip(orch, route, path):
+    """The file to the owner's Telegram chat, through the gates of every file sent there; why it did not go, or ""."""
+    from .channels import outbound_files
+
+    manager, place = orch.channel_manager, _address(route)
+    place["chat_id"] = int(place["chat_id"])
+    files, problem = await outbound_files.prepare(manager.channels["telegram"], [path], place["chat_id"])
+    if files is None:
+        return problem
+    if problem := outbound_files.ask(manager.channels["telegram"], files, place):
+        return problem
+    _sent, problems = await outbound_files.deliver(manager, "telegram", files, place)
+    return "; ".join(problems)
+
+
 async def _notices(orch):
-    for step in (_report_lost, _tell_ended, _tell_delegations, _tell_programs, _tell_peer_answers):
+    for step in (_report_lost, _tell_ended, _tell_delegations, _tell_programs, _tell_peer_answers, _tell_clips):
         try:
             await step(orch)
         except Exception:

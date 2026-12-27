@@ -60,13 +60,15 @@ def _service(entry) -> Credential:
     elif entry.kind == integrations.KIND_IMAGE:
         affects, tools = f"images made by {name}", ("image_generate",)
     elif entry.kind == integrations.KIND_VOICE:
-        affects, tools = f"speech in a voice set to {name}", ("speak",)
+        affects, tools = f"speech in a voice set to {name}", ("speak", "text_to_speech")
     else:
         affects, tools = f"replies from {name} models, in chats, agents and jobs that use them", ()
         if entry.name in _MAKES_IMAGES:
             affects, tools = f"{affects}; images made by {name}", ("image_generate",)
         if entry.name == "openai-responses":
-            affects += "; replies from the server in OPENAI_BASE_URL, when it asks for this key"
+            affects += ("; replies from the server in OPENAI_BASE_URL, when it asks for this key"
+                        "; speech in the voice openai, when voice.speech_server_url is OpenAI's own service")
+            tools = (*tools, "text_to_speech")
     pooled = entry.kind == integrations.KIND_MODEL or (
         entry.kind == integrations.KIND_VIDEO and entry.name in _POOLED_VIDEO)
     return Credential(entry.id, entry.kind, name, tuple(entry.keys), (affects,), tools,

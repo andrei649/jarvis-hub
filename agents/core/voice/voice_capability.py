@@ -55,6 +55,8 @@ _EDGE = re.compile(r"[a-z]{2,3}(-[A-Za-z]{2,10}){1,3}-[A-Za-z0-9]+Neural"
 #: The default ids of the two hosted engines, when the voice does not name one.
 ELEVENLABS_DEFAULT = "pNInz6obpgq5ok2wIBG1"
 XTTS_DEFAULT_SPEAKER = "data/voice_clone/andrei.wav"
+#: The voice of a new install: the first one this machine has for the language, else Edge (H524).
+AUTO = "auto"
 
 
 @dataclass(frozen=True)
@@ -168,6 +170,12 @@ def _xtts(_voice: str) -> Capability:
                       f"the recording {speaker}", lambda: _digest(speaker, _file_digest(Path(speaker))))
 
 
+def xtts_url() -> str:
+    from agents.core.env_config import env_str
+
+    return env_str("XTTS_SERVER_URL") or "http://localhost:8020/api/tts"
+
+
 def _named_id(voice: str) -> str:
     """The id after the first colon (``elevenlabs:<id>``, ``fish:<id>``), or ""."""
     return voice.split(":", 1)[1].strip() if ":" in voice else ""
@@ -195,6 +203,25 @@ def _fish(voice: str) -> Capability:
                       "Fish Audio speaks in the voice of a reference recording",
                       f"the Fish Audio reference {ident}" if ident else "Fish Audio without a reference",
                       lambda: _digest(ident))
+
+
+def _openai(voice: str) -> Capability:
+    """A voice of the owner's speech server (H524). OpenAI publishes the names of its own; Kokoro's names mean
+    Kokoro's voices on any server. What another name stands for is up to the server."""
+    from . import openai_speech
+
+    found = openai_speech.server()
+    name = openai_speech.voice_name(voice, found)
+    if found is None or not name:
+        why = "no speech server is set" if found is None else "it names no voice of the speech server"
+        return Capability(voice, "openai", UNCLASSIFIED, why)
+    if found.official and name in openai_speech.OPENAI_VOICES:
+        return Capability(f"openai:{name}", "openai", STOCK, "a voice OpenAI publishes")
+    if not found.official and name in KOKORO:
+        return Capability(f"openai:{name}", "openai", STOCK, "a voice Kokoro publishes")
+    return Capability(f"openai:{name}", "openai", UNCLASSIFIED, "the hub cannot tell what that server says it with",
+                      f"the voice {name} of the speech server {found.host} (model {found.model})",
+                      lambda: _digest(found.endpoint, found.model, name))
 
 
 def names_a_cloning_engine(argv: Any) -> str | None:
@@ -262,8 +289,24 @@ def _provider(voice: str) -> Capability:
 #: Every engine that can speak, and how a voice of it is classified. ``TTSEngine._speak_<name>`` runs it.
 BACKENDS: dict[str, Callable[[str], Capability]] = {
     "piper": _piper, "command": _command, "provider": _provider, "kokoro": _kokoro,
-    "fish": _fish, "xtts": _xtts, "elevenlabs": _elevenlabs, "edge": _edge,
+    "fish": _fish, "xtts": _xtts, "elevenlabs": _elevenlabs, "edge": _edge, "openai": _openai,
 }
+
+
+def on_this_machine(backend: str | None) -> bool:
+    """Whether what *backend* speaks stays on this computer, as far as the hub can tell. Of a command it cannot."""
+    if backend in ("piper", "kokoro"):
+        return True
+    if backend == "xtts":
+        from agents.core.llm.model_setup import is_loopback_url
+
+        return is_loopback_url(xtts_url())
+    if backend == "openai":
+        from . import openai_speech
+
+        found = openai_speech.server()
+        return found is not None and found.here
+    return False
 
 
 def backend_of(voice: Any) -> str | None:
@@ -288,6 +331,8 @@ def classify(voice: Any) -> Capability:
     """What *voice* is. Reads the approved command of a command voice, so call it off the event loop."""
     backend = backend_of(voice)
     text = voice.strip() if isinstance(voice, str) else ""
+    if text.lower() == AUTO:
+        return Capability(AUTO, None, STOCK, "the first voice this computer has for the language", asked=text)
     if backend is None:
         return Capability(text, None, UNCLASSIFIED, "no engine here has a voice by that name", asked=text)
     return replace(BACKENDS[backend](text), asked=text)
@@ -303,6 +348,6 @@ def terms(found: Capability) -> dict[str, str] | None:
             "source": found.source, "mark": mark}
 
 
-__all__ = ["BACKENDS", "CLONING", "CLONING_ENGINES", "Capability", "DECLARABLE", "STOCK", "UNCLASSIFIED",
+__all__ = ["AUTO", "BACKENDS", "CLONING", "CLONING_ENGINES", "Capability", "DECLARABLE", "STOCK", "UNCLASSIFIED",
            "backend_of", "classify", "command_capability", "elevenlabs_id", "fish_reference", "is_stock_piper",
-           "names_a_cloning_engine", "terms", "xtts_speaker"]
+           "names_a_cloning_engine", "on_this_machine", "terms", "xtts_speaker", "xtts_url"]

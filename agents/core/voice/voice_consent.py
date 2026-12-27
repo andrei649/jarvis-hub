@@ -131,7 +131,7 @@ def configured() -> tuple[str, Capability, Answer]:
     """The voice in Settings, what it is, and whether it may be spoken now. Blocking."""
     from agents.core.settings_db import get_value
 
-    voice = str(get_value("voice", "tts_voice", "en-GB-RyanNeural") or "")
+    voice = str(get_value("voice", "tts_voice", "auto") or "")
     found = voice_capability.classify(voice)
     return voice, found, check(found)
 
@@ -209,7 +209,7 @@ def _known_voices() -> list[str]:
     from agents.core.env_config import env_str
     from agents.core.settings_db import get_value
 
-    from . import kokoro_local, local_providers
+    from . import kokoro_local, local_providers, openai_speech
 
     names = [str(get_value("voice", "tts_voice", "") or "")]
     if local_providers.stored_command("tts").get("argv"):
@@ -222,6 +222,8 @@ def _known_voices() -> list[str]:
     names += kokoro_local.status(kokoro_local.installed())["voices"]
     names += [voice for name, voice in (("XTTS_SERVER_URL", "xtts"), ("ELEVENLABS_API_KEY", "elevenlabs"),
                                         ("FISH_AUDIO_API_KEY", "fish")) if env_str(name)]
+    if openai_speech.server() is not None:
+        names.append("openai")
     return list(dict.fromkeys(name for name in names if name.strip()))
 
 

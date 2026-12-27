@@ -66,8 +66,10 @@ _ABOUT: dict[str, _About] = {
                     env=("JARVIS_LOCAL_IMAGE_GENERATION", "JARVIS_LOCAL_IMAGE_PROVIDERS",
                          "JARVIS_LOCAL_IMAGE_DEFAULT_BACKEND", "JARVIS_COMFYUI_URL", "JARVIS_COMFYUI_CHECKPOINT"),
                     pages=("images",)),
-    "voice": _About("Voice", "Say one thing aloud on a room's speaker, with your approval.",
-                    settings=("voice.tts_voice", "voice.stt_engine", "voice.stt_model_size", "voice.local_only"),
+    "voice": _About("Voice", "Make a sound clip for you, or say one thing aloud on a room's speaker. A cloud voice "
+                             "and a speaker wait for your approval.",
+                    settings=("voice.tts_voice", "voice.speech_server_url", "voice.speech_server_model",
+                              "voice.speech_server_voice", "voice.stt_engine", "voice.stt_model_size", "voice.local_only"),
                     env=("JARVIS_MEDIA_DIRECTOR",), pages=("media-director",)),
     "notes": _About("Memory notes", "Keep and change the short notes an agent works with.",
                     settings=("memory.core_enabled", "memory.write_approval"), pages=("long-term-memory",)),

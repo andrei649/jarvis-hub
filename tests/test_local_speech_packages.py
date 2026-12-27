@@ -407,7 +407,7 @@ def test_kokoro_onnx_with_its_files_speaks_an_english_reply_as_a_playable_wav(ho
     host.start()
     caps = host.caps()
     assert caps["providers"]["kokoro"] is True and caps["tts"] is True and caps["tts_local"] is True
-    assert caps["voices"] == ["kokoro:af_heart", "kokoro:bm_george"]        # English ones only
+    assert caps["voices"] == ["auto", "kokoro:af_heart", "kokoro:bm_george"]        # English ones only
     answer = host.say("Your meeting starts at three.", lang="en")
     assert answer.status_code == 200 and answer.headers["content-type"] == "audio/wav"
     channels, width, rate, frames = _wav(answer.content)

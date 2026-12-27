@@ -480,7 +480,8 @@ without a recorded price is counted after the turn, not before it.
   build, a server). `/processes` or **Background programs** reads and stops them, and `/verify start`
   starts a project's own server; see
   [/processes](SESSION_COMMANDS.md#processes--programs-that-run-in-the-background-h302).
-- **Voice** (optional): push-to-talk dictation + spoken replies.
+- **Voice** (optional): push-to-talk dictation + spoken replies. Ask for a voice note or a sound file and it stands in
+  the answer, also on Telegram; a voice that is not on this computer waits for your approval first. See [VOICE.md](VOICE.md).
 - **Autonomy:** Nerva can work proactively (watchers → proposals → an **approval queue**
   for anything reversible/irreversible). Proactive pushes are capped (**≤4/day** interrupt
   budget), and a runaway is halted by the kernel's budget/loop breaker.

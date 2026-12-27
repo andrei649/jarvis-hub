@@ -1,10 +1,11 @@
 """Tests for the /tts endpoint."""
 import asyncio
+import contextlib
 import json
 import pytest
 import os
 import tempfile
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 from fastapi.testclient import TestClient
 from agents import web
 from agents.core.routers.voice import TTSRequest  # voice routes extracted from web.py (CLN-3)
@@ -339,7 +340,11 @@ def test_cloned_voice_clips_have_their_own_names_too(engine, clip_dir, monkeypat
     folder, _ = clip_dir
     monkeypatch.setenv("ELEVENLABS_API_KEY", "x")
     monkeypatch.setenv("FISH_AUDIO_API_KEY", "x")
-    monkeypatch.setattr(httpx.AsyncClient, "post", AsyncMock(return_value=httpx.Response(200, content=b"clip")))
+    @contextlib.asynccontextmanager
+    async def answered(self, method, url, **sent):
+        yield httpx.Response(200, content=b"ID3clip")
+
+    monkeypatch.setattr(httpx.AsyncClient, "stream", answered)
     speak = getattr(TTSEngine(), f"_speak_{engine}")
     first, second = asyncio.run(speak("Same words.", engine)), asyncio.run(speak("Same words.", engine))
     assert first != second and len(_left(folder)) == 2

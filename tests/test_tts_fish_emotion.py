@@ -11,9 +11,11 @@ Covers:
 - Fish counts as a persona/cloned voice → owner consent gate applies.
 """
 
+import contextlib
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -139,9 +141,17 @@ class _FakeAsyncClient:
     async def __aexit__(self, *exc):
         return False
 
-    async def post(self, url, json=None, headers=None):
+    @contextlib.asynccontextmanager
+    async def stream(self, method, url, json=None, headers=None):
         _FakeAsyncClient.calls.append({"url": url, "json": json, "headers": headers})
-        return _FakeAsyncClient.response
+        yield _FakeAsyncClient.response
+
+
+def _answer(status, content=b""):
+    async def pieces():
+        yield content
+
+    return SimpleNamespace(status_code=status, aiter_bytes=pieces)
 
 
 @pytest.fixture(autouse=True)
@@ -163,16 +173,13 @@ async def test_speak_fish_success_writes_file(monkeypatch, tmp_path):
     monkeypatch.setenv("FISH_AUDIO_MODEL", "s1")
     monkeypatch.setattr(tts_mod, "TEMP_DIR", tmp_path)
 
-    resp = MagicMock()
-    resp.status_code = 200
-    resp.content = b"MP3DATA"
-    _FakeAsyncClient.response = resp
+    _FakeAsyncClient.response = _answer(200, b"ID3MP3DATA")
     import httpx
     monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
 
     engine = TTSEngine()
     out = await engine._speak_fish("[calm] Good evening.", "fish")
-    assert out is not None and Path(out).read_bytes() == b"MP3DATA"
+    assert out is not None and Path(out).read_bytes() == b"ID3MP3DATA"
 
     call = _FakeAsyncClient.calls[0]
     assert call["json"]["text"] == "[calm] Good evening."     # raw tags on the wire
@@ -186,10 +193,7 @@ async def test_speak_fish_voice_reference_overrides_env(monkeypatch, tmp_path):
     monkeypatch.setenv("FISH_AUDIO_VOICE_ID", "env-ref-id")
     monkeypatch.setattr(tts_mod, "TEMP_DIR", tmp_path)
 
-    resp = MagicMock()
-    resp.status_code = 200
-    resp.content = b"X"
-    _FakeAsyncClient.response = resp
+    _FakeAsyncClient.response = _answer(200, b"ID3X")
     import httpx
     monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
 
@@ -200,9 +204,7 @@ async def test_speak_fish_voice_reference_overrides_env(monkeypatch, tmp_path):
 
 async def test_speak_fish_http_error_returns_none(monkeypatch):
     monkeypatch.setenv("FISH_AUDIO_API_KEY", "fa-test-key")
-    resp = MagicMock()
-    resp.status_code = 402
-    _FakeAsyncClient.response = resp
+    _FakeAsyncClient.response = _answer(402)
     import httpx
     monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
 

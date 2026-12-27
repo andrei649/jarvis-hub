@@ -22,7 +22,7 @@ class VoicePipeline:
         self.detector = WakeWordDetector(callback=self._on_wake_word)
         from ..settings_db import get_value
         self.stt = STTEngine(model_size=get_value("voice", "stt_model_size", "medium"), device="auto")
-        self.tts = TTSEngine(default_voice=get_value("voice", "tts_voice", "en-GB-RyanNeural"))
+        self.tts = TTSEngine(default_voice=get_value("voice", "tts_voice", "auto"))
         self.on_transcription = on_transcription
         self._running = False
         self._last_audio: Optional[str] = None

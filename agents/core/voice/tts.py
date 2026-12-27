@@ -22,9 +22,12 @@ language. A changed approval for the selected named provider stops the send.
 A Kokoro voice (``kokoro``, ``kokoro:<name>`` or a name such as ``bm_george``) is a local voice too:
 it speaks before edge. Kokoro never gets Romanian text; a reply it refuses or fails goes to Piper.
 
-``voice.local_only`` keeps speech on this machine: Piper, Kokoro or XTTS. Edge,
-ElevenLabs, Fish and the TTS command are never called then (the hub cannot check where
+``voice.local_only`` keeps speech on this machine: Piper, Kokoro, XTTS or a speech server on this
+computer. Edge, ElevenLabs, Fish and the TTS command are never called then (the hub cannot check where
 a command sends the text), and availability reports say so.
+
+H524 — ``auto``, the voice of a new install, is the first voice this machine has for the language: Piper, then
+Kokoro, then Edge. ``openai`` and ``openai:<voice>`` are the owner's speech server (``openai_speech``).
 """
 
 import asyncio
@@ -35,11 +38,10 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path
-from typing import AsyncIterator, Callable, Iterator, Optional
+from typing import AsyncIterator, Callable, Collection, Iterator, Optional
 
-from agents.core.outbound import client_options
 from agents.core.voice import kokoro_local          # one name: it holds the loaded model
-from agents.core.voice import voice_capability, voice_consent
+from agents.core.voice import openai_speech, voice_capability, voice_consent
 
 from . import local_providers
 from .sentence_stream import split_sentences
@@ -118,6 +120,11 @@ def local_voice_kind(voice: object) -> str | None:
     return "kokoro" if kokoro_local.names_a_voice(voice) else None
 
 
+def is_auto(voice: object) -> bool:
+    """Whether *voice* is ``auto``: the first voice this machine has for the language."""
+    return isinstance(voice, str) and voice.strip().lower() == voice_capability.AUTO
+
+
 def kokoro_ready() -> bool:
     """Whether Kokoro can speak now: the package and its model files are here."""
     return kokoro_local.ready(HAS_KOKORO)
@@ -126,12 +133,13 @@ def kokoro_ready() -> bool:
 def tts_available() -> bool:
     """Whether a server-side TTS path exists for the owner's settings (H613): edge, Kokoro,
     Piper with a model, a ready command provider, or a configured XTTS / ElevenLabs / Fish.
-    With ``voice.local_only`` only Piper, Kokoro or XTTS count."""
+    With ``voice.local_only`` only Piper, Kokoro, XTTS or a speech server on this computer count."""
     from agents.core.env_config import env_str
 
     if local_providers.local_only():
-        return bool(kokoro_ready() or env_str("XTTS_SERVER_URL") or local_providers.piper_status()["available"])
-    if HAS_EDGE or kokoro_ready():
+        return bool(kokoro_ready() or env_str("XTTS_SERVER_URL") or local_providers.piper_status()["available"]
+                    or openai_speech.speaks_for_the_owner(True))
+    if HAS_EDGE or kokoro_ready() or openai_speech.speaks_for_the_owner():
         return True
     if any(env_str(name) for name in ("XTTS_SERVER_URL", "ELEVENLABS_API_KEY", "FISH_AUDIO_API_KEY")):
         return True
@@ -286,12 +294,13 @@ class TTSEngine:
         return fallback or "en-GB-RyanNeural"
 
     def _voice_for(self, voice: str = None, lang: str = None) -> str:
-        """The voice a request speaks with: the one it names, else the owner's Piper or
-        command voice (``voice.tts_voice``) whatever the language, else the edge voice for
-        the language, else the default (H613)."""
+        """The voice a request speaks with: the one it names, else the owner's Piper,
+        command, speech server or ``auto`` voice (``voice.tts_voice``) whatever the language,
+        else the edge voice for the language, else the default (H613, H524)."""
         if voice:
             return voice
-        if local_voice_kind(self.default_voice):
+        if (local_voice_kind(self.default_voice) or is_auto(self.default_voice)
+                or voice_capability.backend_of(self.default_voice) == "openai"):
             return self.default_voice
         return self.VOICE_MAP.get(lang, self.default_voice)
 
@@ -337,9 +346,13 @@ class TTSEngine:
         v = self._voice_for(voice, lang)
         return for_speech(text, lang=speech_lang(lang, v, default=self.default_lang))
 
-    async def speak(self, text: str, voice: str = None, lang: str = None) -> Optional[str]:
+    async def speak(self, text: str, voice: str = None, lang: str = None, *,
+                    away: Optional[Collection[str]] = None) -> Optional[str]:
         """Synthesize speech, return path to audio file, or None. The file is the caller's
         to delete (:func:`take_clip`, :func:`discard_clip`).
+
+        *away* names the only engines that may get the text off this computer, for a caller whose
+        owner said which (H524); None leaves it to the settings.
 
         Every caller's text is normalised first (H526, :func:`speech_text.for_speech`:
         no reasoning, code, markup, emoji or unread symbols); nothing left to say is no
@@ -361,19 +374,32 @@ class TTSEngine:
             return None
         found, consent = await self._checked(v, lang)
         backend, unheard = found.backend, None
-        if not consent.allowed:
+        # H613 — read now: the owner can flip it at any time.
+        local_only = local_providers.local_only()
+
+        def may(engine: str) -> bool:
+            """Whether *engine* may have the text."""
+            if voice_capability.on_this_machine(engine):
+                return True
+            if away is not None and engine not in away:
+                return False
+            return not local_only or engine == "xtts"
+
+        # H524 — a voice of this machine is answered for by another one of it before edge.
+        local_first = is_auto(v) or (backend == "openai" and voice_capability.on_this_machine("openai"))
+        if is_auto(v):
+            backend, v = "edge", self._safe_default_voice(lang)
+        elif not consent.allowed:
             # "unusable" is no such voice at all, which is a failed voice as before.
             unheard = found.backend if consent.reason != "unusable" else None
             backend, v = "edge", self._safe_default_voice(lang)
 
-        # H613 — read now: the owner can flip it at any time.
-        local_only = local_providers.local_only()
         tried_piper = None
         tried_kokoro = False
         # H613 — Piper, Kokoro and command voices, before Fish.
-        if backend in {"command", "provider"} and local_only:
+        if backend in {"command", "provider"} and not may(backend):
             # The hub cannot check where a command sends the text: local_only never runs it.
-            logger.info("voice.local_only: the TTS command is not used; speaking with a local engine")
+            logger.info("voice: the TTS command is not used, because the text is to stay on this computer")
             backend, v = "edge", self._safe_default_voice(lang)
         if backend in {"piper", "command", "provider", "kokoro"}:
             spoken = strip_emotion_tags(text)
@@ -399,7 +425,7 @@ class TTSEngine:
         # Fish Audio (cloned voice + inline [emotion] tags) runs first so the
         # tags survive; every backend below gets tag-stripped text.
         if backend == "fish":
-            res = None if local_only else await self._speak_fish(text, v)
+            res = await self._speak_fish(text, v) if may("fish") else None
             if res:
                 return res
             backend, v = "edge", self._safe_default_voice(lang)
@@ -410,13 +436,19 @@ class TTSEngine:
 
         # H5.1 Local XTTS / ElevenLabs voice cloning integrations
         if backend == "xtts":
-            res = await self._speak_xtts(text, v)
+            res = await self._speak_xtts(text, v) if may("xtts") else None
             if res:
                 return res
             backend, v = "edge", self._safe_default_voice(lang)
 
         if backend == "elevenlabs":
-            res = None if local_only else await self._speak_elevenlabs(text, v)
+            res = await self._speak_elevenlabs(text, v) if may("elevenlabs") else None
+            if res:
+                return res
+            v = self._safe_default_voice(lang)
+
+        if backend == "openai":
+            res = await self._speak_openai(text, v) if may("openai") else None
             if res:
                 return res
             v = self._safe_default_voice(lang)
@@ -430,14 +462,14 @@ class TTSEngine:
             return None if tried_kokoro else await self._try_kokoro(text, v, lang)
 
         async def edge() -> Optional[str]:
-            return await self._speak_edge(text, v) if HAS_EDGE else None
+            return await self._speak_edge(text, v) if HAS_EDGE and may("edge") else None
 
         # Each engine that fails leaves the reply to the next one. local_only (H613): never a cloud voice.
         # An owner who chose Kokoro chose a voice on this machine: Piper answers for it before edge.
         # The same when a voice of this machine, or a command, was not spoken for want of consent (H525).
         order = ((piper, kokoro) if local_only else (piper, edge) if tried_kokoro
                  else (kokoro, piper, edge) if unheard == "kokoro"
-                 else (piper, kokoro, edge) if unheard in {"piper", "command", "provider", "xtts"}
+                 else (piper, kokoro, edge) if local_first or unheard in {"piper", "command", "provider", "xtts"}
                  else (edge, kokoro, piper))
         for engine in order:
             res = await engine()
@@ -445,7 +477,8 @@ class TTSEngine:
                 self.last_refusal = None
                 return res
         logger.warning("No TTS engine spoke the reply%s. Install one: docs/VOICE.md",
-                       " (voice.local_only: only Piper, Kokoro or XTTS may)" if local_only else "")
+                       " (voice.local_only: only Piper, Kokoro, XTTS or a speech server on this computer may)"
+                       if local_only else "")
         return None
 
     async def speak_stream(
@@ -498,61 +531,54 @@ class TTSEngine:
         return await local_providers.speak_command(text, lang, temp_dir=TEMP_DIR, default_lang=self.default_lang,
                                                    still_allowed=lambda: self._may_speak("command"))
 
-    async def _speak_xtts(self, text: str, voice: str) -> Optional[str]:
-        import httpx
-        import os
-        url = os.environ.get("XTTS_SERVER_URL", "http://localhost:8020/api/tts")
-        speaker_wav = voice_capability.xtts_speaker()       # the recording the consent names
-
+    async def _hosted(self, engine: str, title: str, url: str, body: dict, headers: Optional[dict] = None) -> Optional[str]:
+        """A clip of a speech service called over HTTP; None when it does not answer with one."""
         try:
-            async with httpx.AsyncClient(timeout=30.0, **client_options(base_url=url)) as client:
-                resp = await client.post(url, json={
-                    "text": text,
-                    "speaker_wav": speaker_wav,
-                    "language": "ro" if "ro" in voice.lower() else "en"
-                })
-                if resp.status_code == 200:
-                    with _new_clip("xtts", ".wav") as out_path:
-                        out_path.write_bytes(resp.content)
-                    logger.info(f"XTTS Cloned Voice TTS saved: {out_path}")
-                    return str(out_path)
-                logger.warning(f"XTTS server returned status code {resp.status_code}")
+            answer = await openai_speech.post_audio(url, body=body, headers=headers, name=title)
         except Exception as e:
-            logger.warning(f"Local XTTS server not available ({e}). Falling back to edge-tts.")
-        return None
+            logger.warning("%s did not answer (%s); another voice speaks", title, type(e).__name__)
+            return None
+        return self._written(engine, answer)
+
+    def _written(self, engine: str, answer: Optional[tuple[bytes, str]]) -> Optional[str]:
+        if answer is None:
+            return None
+        data, suffix = answer
+        with _new_clip(engine, suffix) as out_path:
+            out_path.write_bytes(data)
+        return str(out_path)
+
+    async def _speak_openai(self, text: str, voice: str) -> Optional[str]:
+        """The owner's speech server that speaks the OpenAI API (H524); only OpenAI's own gets a key."""
+        found = openai_speech.server()
+        key = ""
+        if found is not None and found.official:
+            key = _cloud_voice_key(openai_speech.KEY_PROVIDER, openai_speech.KEY_ENV)
+            if not key:
+                return None
+        try:
+            return self._written("openai", await openai_speech.synthesize(text, voice, key))
+        except Exception as e:
+            logger.warning("the speech server did not answer (%s); another voice speaks", type(e).__name__)
+            return None
+
+    async def _speak_xtts(self, text: str, voice: str) -> Optional[str]:
+        return await self._hosted("xtts", "The XTTS server", voice_capability.xtts_url(), {
+            "text": text,
+            "speaker_wav": voice_capability.xtts_speaker(),       # the recording the consent names
+            "language": "ro" if "ro" in voice.lower() else "en",
+        })
 
     async def _speak_elevenlabs(self, text: str, voice: str) -> Optional[str]:
-        import httpx
-
         api_key = _cloud_voice_key("elevenlabs", "ELEVENLABS_API_KEY")
         if not api_key:
             return None
-
         voice_id = voice_capability.elevenlabs_id(voice)
-        url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
-        
-        try:
-            async with httpx.AsyncClient(timeout=30.0, **client_options(base_url=url)) as client:
-                resp = await client.post(url, json={
-                    "text": text,
-                    "model_id": "eleven_monolingual_v1",
-                    "voice_settings": {
-                        "stability": 0.75,
-                        "similarity_boost": 0.75
-                    }
-                }, headers={
-                    "xi-api-key": api_key,
-                    "Content-Type": "application/json"
-                })
-                if resp.status_code == 200:
-                    with _new_clip("eleven", ".mp3") as out_path:
-                        out_path.write_bytes(resp.content)
-                    logger.info(f"ElevenLabs TTS saved: {out_path}")
-                    return str(out_path)
-                logger.warning(f"ElevenLabs API returned status code {resp.status_code}: {resp.text}")
-        except Exception as e:
-            logger.warning(f"ElevenLabs TTS failed ({e}). Falling back to edge-tts.")
-        return None
+        return await self._hosted("eleven", "ElevenLabs", f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}", {
+            "text": text,
+            "model_id": "eleven_monolingual_v1",
+            "voice_settings": {"stability": 0.75, "similarity_boost": 0.75},
+        }, {"xi-api-key": api_key})
 
     async def _speak_fish(self, text: str, voice: str) -> Optional[str]:
         """Fish Audio TTS (https://fish.audio) — cloned voices + inline [emotion] tags.
@@ -564,35 +590,17 @@ class TTSEngine:
         """
         import os
 
-        import httpx
-
         api_key = _cloud_voice_key("fish_audio", "FISH_AUDIO_API_KEY")
         if not api_key:
             return None
 
         reference_id = voice_capability.fish_reference(voice)
-        model = os.environ.get("FISH_AUDIO_MODEL", "s1")
-        url = os.environ.get("FISH_AUDIO_URL", "https://api.fish.audio/v1/tts")
         payload: dict = {"text": text, "format": "mp3"}
         if reference_id:
             payload["reference_id"] = reference_id
-
-        try:
-            async with httpx.AsyncClient(timeout=30.0, **client_options(base_url=url)) as client:
-                resp = await client.post(url, json=payload, headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                    "model": model,
-                })
-                if resp.status_code == 200:
-                    with _new_clip("fish", ".mp3") as out_path:
-                        out_path.write_bytes(resp.content)
-                    logger.info(f"Fish Audio TTS saved: {out_path}")
-                    return str(out_path)
-                logger.warning(f"Fish Audio API returned status code {resp.status_code}")
-        except Exception as e:
-            logger.warning(f"Fish Audio TTS failed ({e}). Falling back to edge-tts.")
-        return None
+        return await self._hosted(
+            "fish", "Fish Audio", os.environ.get("FISH_AUDIO_URL", "https://api.fish.audio/v1/tts"), payload,
+            {"Authorization": f"Bearer {api_key}", "model": os.environ.get("FISH_AUDIO_MODEL", "s1")})
 
     async def _speak_edge(self, text: str, voice: str) -> str:
         try:

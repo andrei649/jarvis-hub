@@ -440,7 +440,7 @@ Stop the hub first.
 
 It worked if your words appear as text and the engine you chose speaks the reply. If the speech model did not load, the HUD and the doctor's `voice` row name the error after the first try; the hub log has the details under `Whisper init failed`.
 
-To undo: `python scripts/nerva.py config set voice.local_only off`, `python scripts/nerva.py config set voice.tts_voice en-GB-RyanNeural`, then `python -m pip uninstall` with the names you installed. Set **LANG** back to **AUTO**.
+To undo: `python scripts/nerva.py config set voice.local_only off`, `python scripts/nerva.py config set voice.tts_voice auto`, then `python -m pip uninstall` with the names you installed. Set **LANG** back to **AUTO**.
 
 Record: date, revision, engine names, processor or graphics card, and whether the Romanian text was right.
 

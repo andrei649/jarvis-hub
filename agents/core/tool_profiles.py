@@ -79,7 +79,8 @@ API route, a quick command, a capability action) do not read the table.
 (``agents.core.principal``: :attr:`ToolPosture.audience`). Such a turn keeps the row of its
 posture, less every tool that is not on :data:`ROOM_TOOLS` (none of those reads anything the
 owner keeps) or in ``llm.guest_tools`` (what the owner lets the others there use themselves).
-``session_search`` is never offered in a room.
+``session_search`` and ``text_to_speech`` (its file is only ever sent to a direct chat) are never
+offered in a room.
 
 Fails closed: an unreadable setting, an unknown surface or a resolver error offers nothing;
 an unreadable or malformed channel table offers nothing on any channel.
@@ -153,6 +154,10 @@ ROOM_TOOLS: frozenset[str] = frozenset({
     "echo", "time", "todo", "clarify", "web_search", "web_extract", "execute_code", "canvas_point",
     "desktop_plan", "operator_plan", "skill_propose", "image_generate", "video_generate", "speak", "channel_send",
 })
+#: Tools that read or write the owner's own files, on any surface (H524: ``text_to_speech`` keeps
+#: clips with the owner's generated media, and they are sent to a direct chat only). Never offered to a
+#: guest or in a room, whatever ``llm.guest_tools`` says.
+OWNER_FILES_TOOLS: frozenset[str] = frozenset({"session_search", "text_to_speech"})
 MAX_AGENT_PATTERNS = 64
 MAX_PATTERN_CHARS = 64
 
@@ -388,7 +393,7 @@ def _posture_refusal(
     refused = _speaker_refusal(posture, tool, settings, guest_names)
     name = str(tool.get("name") or "")
     if refused is None and posture.audience != PRIVATE and (
-            name == "session_search" or (name not in ROOM_TOOLS and name not in guest_names)):
+            name in OWNER_FILES_TOOLS or (name not in ROOM_TOOLS and name not in guest_names)):
         return "read_by_a_room"          # H278: whoever speaks, others read what it finds
     return refused
 
@@ -401,7 +406,7 @@ def _speaker_refusal(
     gated = bool(tool.get("gated"))
     name = str(tool.get("name") or "")
     third_party = name.startswith(MCP_TOOL_PREFIX)
-    if name == "session_search" and posture.principal == PRINCIPAL_GUEST:
+    if name in OWNER_FILES_TOOLS and posture.principal == PRINCIPAL_GUEST:
         return "not_for_guests"
     if posture.surface == SURFACE_OPERATOR:
         if posture.principal == PRINCIPAL_OWNER:
@@ -734,7 +739,7 @@ WITHHELD_REASONS: dict[str, str] = {
     "not_for_guests": "never offered to a guest",
     "read_by_a_room": ("everyone in the group reads the answer, so only what shows nothing of the "
                        "owner's is offered there: ask in a direct chat, or name the tool in "
-                       "llm.guest_tools (session_search stays out of a group either way)"),
+                       "llm.guest_tools (session_search and text_to_speech stay out of a group either way)"),
     "gated": "approval-bound, so never offered to a guest",
     "guest_list": "a guest is offered only what llm.guest_tools names",
     "needs_inbound_actuation": ("approval-bound: on an external channel the owner is offered it "

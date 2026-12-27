@@ -21,7 +21,7 @@ CATALOG = MappingProxyType({
     'planning': ('desktop_plan', 'operator_plan'),
     'desktop': ('desktop_run',),
     'image': ('image_generate',),
-    'voice': ('speak',),
+    'voice': ('speak', 'text_to_speech'),
     'notes': ('memory',),
     'checklist': ('todo',),
     'canvas': ('canvas_point',),

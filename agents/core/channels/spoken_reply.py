@@ -85,8 +85,30 @@ _CLIP_BACKENDS = {"kokoro": "kokoro (local)", "piper": "piper (local)", "edge": 
 def _clip_backend(file: Path) -> str | None:
     """The engine that wrote the clip, when its name says so. The prediction
     (:meth:`SpokenReply.backend_label`) is wrong when the first engine failed and a later one spoke."""
+    engine = clip_engine(file)
+    return _speech_server() if engine == "openai" else _CLIP_BACKENDS.get(engine)
+
+
+def clip_engine(file: Path) -> str:
+    """The name the engine gave its clip (``response_<engine>_…``), or ""."""
     parts = file.name.split("_", 2)
-    return _CLIP_BACKENDS.get(parts[1]) if len(parts) == 3 and parts[0] == "response" else None
+    return parts[1] if len(parts) == 3 and parts[0] == "response" else ""
+
+
+def _speech_server() -> str:
+    from agents.core.voice import openai_speech
+
+    return openai_speech.label(openai_speech.server())
+
+
+def _speech_server_ready(local_only: bool) -> bool:
+    """Whether the owner's voice is the speech server's and it may be called now (H524)."""
+    try:
+        from agents.core.voice import openai_speech
+
+        return openai_speech.speaks_for_the_owner(local_only)
+    except Exception:  # noqa: BLE001 — a probe that fails reports no engine
+        return False
 
 
 def speakable(text: object, *, max_chars: int = MAX_SPOKEN_CHARS, lang: object = None) -> str:
@@ -204,8 +226,8 @@ class SpokenReply:
         has_edge, has_kokoro = self._engines()
         local, local_only = self._local_engine()
         if local_only:                      # edge is never called then
-            return bool(local or has_kokoro)
-        return has_edge or has_kokoro or local is not None
+            return bool(local or has_kokoro or _speech_server_ready(True))
+        return has_edge or has_kokoro or local is not None or _speech_server_ready(False)
 
     def backend_label(self) -> str:
         """Which engine would speak, named honestly — cloud is called cloud."""
@@ -218,8 +240,12 @@ class SpokenReply:
         if has_kokoro and _owner_chose_kokoro():
             return kokoro
         chosen, _name = _owner_voice()
-        if chosen == "piper" and local == "piper":
+        if chosen in ("piper", "auto") and local == "piper":
             return "piper (local)"
+        if chosen == "openai" and _speech_server_ready(local_only):
+            return _speech_server()
+        if chosen == "auto" and has_kokoro:
+            return kokoro
         if chosen in ("command", "provider") and local == "command":
             return "your TTS command (locality not checked)"
         if has_edge and not local_only:
@@ -301,9 +327,11 @@ def _owner_voice() -> tuple[str | None, str]:
     """The engine ``voice.tts_voice`` names, and what follows its colon (a named command)."""
     try:
         from agents.core.settings_db import get_value
-        from agents.core.voice.voice_capability import backend_of
+        from agents.core.voice.voice_capability import AUTO, backend_of
 
         voice = get_value("voice", "tts_voice", "")
+        if str(voice).strip().lower() == AUTO:
+            return AUTO, ""
         return backend_of(voice), str(voice).partition(":")[2].strip()
     except Exception:  # noqa: BLE001 — no settings: the default voice
         return None, ""
@@ -325,7 +353,7 @@ def _load_engine():
     from agents.core.settings_db import get_value
     from agents.core.voice.tts import TTSEngine
 
-    return TTSEngine(default_voice=get_value("voice", "tts_voice", "en-GB-RyanNeural"))
+    return TTSEngine(default_voice=get_value("voice", "tts_voice", "auto"))
 
 
 __all__ = [
@@ -340,5 +368,6 @@ __all__ = [
     "Audio",
     "SpeechRefused",
     "SpokenReply",
+    "clip_engine",
     "speakable",
 ]

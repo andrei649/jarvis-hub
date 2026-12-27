@@ -357,10 +357,15 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         frozenset({"Neo4jGraph._check_connection", "Neo4jGraph._call_neo4j", "Neo4jGraph.clear"})),
     "agents/core/memory/qdrant_store.py": (
         "Qdrant vector database REST API", frozenset({"QdrantVectorStore.__init__"})),
-    "agents/core/voice/tts.py": (
-        "speech synthesis of reply text, not a model prompt; its cloud vendors are a "
+    "agents/core/voice/openai_speech.py": (
+        "the one POST of every speech service (TTSEngine: XTTS, ElevenLabs, Fish Audio, the owner's speech "
+        "server): speech synthesis of reply text, not a model prompt; its cloud vendors are a "
         "recorded, separate ledger gap (GET /api/admin/network/calls docstring)",
-        frozenset({"TTSEngine._speak_xtts", "TTSEngine._speak_elevenlabs", "TTSEngine._speak_fish"})),
+        frozenset({"post_audio", "synthesize"})),
+    "agents/core/voice/tts.py": (
+        "names the address of each speech service for post_audio: the owner's XTTS and Fish Audio addresses "
+        "and api.elevenlabs.io; speech synthesis of reply text, not a model prompt",
+        frozenset({"TTSEngine._hosted", "TTSEngine._speak_xtts", "TTSEngine._speak_elevenlabs", "TTSEngine._speak_fish"})),
     "agents/core/routers/admin.py": (
         "POST /api/admin/llm/test: GET of /v1/models and /api/tags on the hub's own LM Studio "
         "and Ollama addresses, with its own key at most (no prompt)",

@@ -1140,7 +1140,7 @@ _WRITES_NO_TEXT = {
         acquisition/store.py plugins/oauth.py secrets.py vault.py""",
     "pictures, sound, video, programs and packages": """agent_card.py artifact_store.py browser_recording.py creative/export_render.py
         creative/video_generation.py mcp/resources.py reply_attachments.py security/secret_sources/install.py skills/loader.py
-        skills/marketplace.py skills/mutation_ledger.py voice/kokoro_local.py voice/local_providers.py
+        skills/marketplace.py skills/mutation_ledger.py voice/clip_tool.py voice/kokoro_local.py voice/local_providers.py
         voice/pipeline.py""",
     "what comes here is masked already": """day_report.py diagnostic_commands.py session_copy.py""",
     "copies, moves or empties files of the hub as they are": """backup.py data_purge.py memory/vault_sync.py paused_clone.py
