@@ -102,6 +102,14 @@
   color: var(--n-text-2);
 }
 
+.n-cmd-note {
+  flex: none;
+  margin: 0;
+  padding: var(--n-s-2) var(--n-s-4);
+  font-size: var(--n-fs-label);
+  color: var(--n-text-2);
+}
+
 .n-cmd-foot {
   display: flex;
   align-items: center;

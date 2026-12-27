@@ -3,7 +3,8 @@
    What the sheet finds: the nine areas, every page (the modes, the views, all Console panels and
    All pages), one "Open" and one "Write to" per agent, and a short list of read-only actions
    plus the appearance rows of the old palette, word for word ("Look · Ledger ✓", "Scheme · Dark",
-   "Density · Compact" …).
+   "Density · Compact" …). The owner's sessions, projects and skills come from entities.ts and are
+   ranked in the same list.
 
    What it never holds: a verdict. defineCommands() refuses an *action* whose id or label names an
    approval, a decision, a rejection, a deferral, a signature, the stop or a mode change (the same
@@ -31,6 +32,8 @@ export const COMMAND_STRINGS = defineStrings({
     groupRecent: 'Recent', groupAreas: 'Areas', groupPages: 'Pages', groupPanels: 'Panels',
     groupAgents: 'Agents', groupActions: 'Actions', groupAppearance: 'Display',
     kindArea: 'Area', kindPage: 'Page', kindPanel: 'Panel', kindAgent: 'Agent', kindAction: 'Action',
+    groupSessions: 'Sessions', groupProjects: 'Projects', groupSkills: 'Skills',
+    kindSession: 'Session', kindProject: 'Project', kindSkill: 'Skill',
     openAgent: 'Open {name}', agentOpenHint: 'Opens the dossier, not the conversation',
     agentWriteHint: 'Changes who you write to',
     glance: 'Glance', cinema: 'Cinema', galaxy: 'Open Nerva Galaxy', shortcuts: 'Keyboard shortcuts', verifyRecord: 'Verify the record again',
@@ -42,6 +45,8 @@ export const COMMAND_STRINGS = defineStrings({
     groupRecent: 'Recente', groupAreas: 'Zone', groupPages: 'Pagini', groupPanels: 'Panouri',
     groupAgents: 'Agenți', groupActions: 'Acțiuni', groupAppearance: 'Afișare',
     kindArea: 'Zonă', kindPage: 'Pagină', kindPanel: 'Panou', kindAgent: 'Agent', kindAction: 'Acțiune',
+    groupSessions: 'Sesiuni', groupProjects: 'Proiecte', groupSkills: 'Abilități',
+    kindSession: 'Sesiune', kindProject: 'Proiect', kindSkill: 'Abilitate',
     openAgent: 'Deschide {name}', agentOpenHint: 'Deschide dosarul, nu conversația',
     agentWriteHint: 'Schimbă destinatarul mesajelor tale',
     glance: 'Dintr-o privire', cinema: 'Cinema', galaxy: 'Deschide Nerva Galaxy', shortcuts: 'Scurtături de tastatură', verifyRecord: 'Verifică din nou registrul',
@@ -53,9 +58,9 @@ export const COMMAND_STRINGS = defineStrings({
 
 // ---- types --------------------------------------------------------------------------------------
 
-export type CommandKind = 'area' | 'page' | 'agent' | 'action';
+export type CommandKind = 'area' | 'page' | 'agent' | 'action' | 'session' | 'project' | 'skill';
 /** The section a command is listed under when the query is empty. */
-export type CommandGroup = 'areas' | 'pages' | 'panels' | 'agents' | 'actions' | 'appearance';
+export type CommandGroup = 'areas' | 'pages' | 'panels' | 'agents' | 'actions' | 'appearance' | 'sessions' | 'projects' | 'skills';
 
 export interface Command {
   /** Unique and stable: 'area:work', 'page:panel:logs', 'agent:open:frigga', 'action:glance',
@@ -69,6 +74,8 @@ export interface Command {
   readonly ids: readonly string[];
   /** Quiet context in both languages: "Trust › The record". */
   readonly hint: Text | null;
+  /** What search reads instead of the hint, where the hint says more than a search should match (a date). */
+  readonly searchHint?: string;
   /** The key that already does this, as written for the owner ("Ctrl+K", "G"), when it has one. */
   readonly chord?: string;
   /** The page this opens, when it opens one: lets the contents and the sheet agree. */
@@ -321,7 +328,7 @@ export function searchableOf(command: Command, lang: Lang): Searchable {
     otherLabels: [command.label[other]],
     aliases: command.aliases,
     ids: command.ids.flatMap((id) => [id, id.replace(/[-_]/g, ' ')]),
-    ...(command.hint ? { hint: `${command.hint.en} ${command.hint.ro}` } : {}),
+    ...(command.searchHint !== undefined ? { hint: command.searchHint } : command.hint ? { hint: `${command.hint.en} ${command.hint.ro}` } : {}),
   };
 }
 
@@ -331,10 +338,13 @@ export function kindWord(command: Command, lang: Lang): string {
   if (command.kind === 'area') return s.kindArea;
   if (command.kind === 'agent') return s.kindAgent;
   if (command.kind === 'action') return s.kindAction;
+  if (command.kind === 'session') return s.kindSession;
+  if (command.kind === 'project') return s.kindProject;
+  if (command.kind === 'skill') return s.kindSkill;
   return command.group === 'panels' ? s.kindPanel : s.kindPage;
 }
 
-export const GROUP_ORDER: readonly CommandGroup[] = ['areas', 'pages', 'panels', 'agents', 'actions', 'appearance'];
+export const GROUP_ORDER: readonly CommandGroup[] = ['areas', 'pages', 'panels', 'agents', 'actions', 'appearance', 'sessions', 'projects', 'skills'];
 
 /** A group's heading. */
 export function groupWord(group: CommandGroup, lang: Lang): string {
@@ -345,6 +355,9 @@ export function groupWord(group: CommandGroup, lang: Lang): string {
     case 'panels': return s.groupPanels;
     case 'agents': return s.groupAgents;
     case 'actions': return s.groupActions;
+    case 'sessions': return s.groupSessions;
+    case 'projects': return s.groupProjects;
+    case 'skills': return s.groupSkills;
     default: return s.groupAppearance;
   }
 }

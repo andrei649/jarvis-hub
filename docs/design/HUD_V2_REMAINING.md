@@ -147,8 +147,8 @@ CONSOLE and WORLD buttons. Every theme now draws one structure, the **Ledger fra
   **the docket** (the blocked requests, signed with friction by risk tier: one click, two steps or
   a typed phrase; no key ever signs). At 2200px and wider a fourth register shows the agents by
   exception and the record's newest entries.
-- **Ctrl K** finds every area, page and Console panel, every agent ("Open …" and "Write to …") and
-  the read-only actions; the HUD v2 palette's appearance rows keep their words. It never signs,
+- **Ctrl K** finds every area, page and Console panel, the owner's sessions, projects (Workshop boards)
+  and skills (H189), every agent ("Open …" and "Write to …") and the read-only actions; the HUD v2 palette's appearance rows keep their words. It never signs,
   rejects, defers, stops or changes a mode.
 - **Routes** are unchanged and four are added (`/v2/work`, `/v2/timeline`, `/v2/artifacts`,
   `/v2/glance`). `/v2/console` is **All pages**, a site map; `/v2/console/<id>` is that panel as a

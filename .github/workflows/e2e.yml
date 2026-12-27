@@ -208,7 +208,7 @@ jobs:
           E2E_PYTHON: python
 
       # Every page of the HUD and one conversation, opened from their own address and refreshed (H129),
-      # and the press on a notification that comes back to its conversation once (H181), on the smoke
+      # and the press on a notification that comes back to its conversation once (H181), and Ctrl K (H189), on the smoke
       # lane's hub (playwright.deep-links.config.ts). Chromium only, once per run.
       - name: Every page from its own address, and back from a notification (real hub, loopback model)
         if: ${{ !cancelled() && matrix.project == 'chromium' }}

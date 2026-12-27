@@ -1,6 +1,6 @@
 import { appUrl, logicalPath } from './base-path';
 import { CHAT_PATH, withoutChatAddress } from './chat-address';
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { CONSOLE_PANELS, CONSOLE_PANEL_MAP } from './console-routes';
 
 import { HUD_MODES, HUD_MODES_SET } from './hud-modes';
@@ -30,10 +30,11 @@ export function parseHudRoute(pathname: string, search = '', hash = '', floating
   return { mode, panel: panel?.id || null, path, valid: true, title: pageTitle({ mode, panel: panel?.id || null }) };
 }
 
+const NAMED = /^#(?:skill|workshop-board)=/;
 export function routeHref(path: string, href = window.location.href): string {
   const url = new URL(href, window.location.origin);
-  if (logicalPath(url.pathname) === '/v2/console/pending-skills' && path !== '/v2/console/pending-skills'
-      && url.hash.startsWith('#skill=')) url.hash = '';
+  // What a page was opened on (a skill, a board) stays with that page.
+  if (path !== logicalPath(url.pathname)?.replace(/\/$/, '') && NAMED.test(url.hash)) url.hash = '';
   // The conversation belongs to the Chat page and Cinema to the page under it (H129).
   if (path !== CHAT_PATH) withoutChatAddress(url);
   if (url.searchParams.has(VIEW) && path !== parseHudRoute(logicalPath(url.pathname) ?? '').path) url.searchParams.delete(VIEW);
@@ -128,6 +129,29 @@ export function useCinemaAddress(floating: boolean): [boolean, (open: boolean) =
     notifyHudRouteChange();
   }, []);
   return [open && !floating, change];
+}
+/** The thing on a page that its address names in the hash (#skill=tidy-notes, #workshop-board=board-1); null when none. */
+export function namedOnPage(name: string): string | null {
+  return new URLSearchParams(window.location.hash.slice(1)).get(name) || null;
+}
+/** Takes it out of the address, once the page shows something else: the same link can then open it again. */
+export function dropNamedOnPage(name: string): void {
+  if (namedOnPage(name) !== null) replaceHudHref(window.location.pathname + window.location.search);
+}
+/** Calls `open` when the address names another thing while the page is open. The one it opens with
+ *  (namedOnPage) is the page's own to read. */
+export function useNamedOnPage(name: string, open: (value: string) => void): void {
+  const latest = useRef(open);
+  latest.current = open;
+  useEffect(() => {
+    let last = namedOnPage(name);
+    return subscribe(() => {
+      const now = namedOnPage(name);
+      if (now === last) return;
+      last = now;
+      if (now !== null) latest.current(now);
+    });
+  }, [name]);
 }
 export function notifyHudRouteChange() { window.dispatchEvent(new Event(CHANGE)); }
 function snapshot() { return window.location.pathname + window.location.search + window.location.hash; }

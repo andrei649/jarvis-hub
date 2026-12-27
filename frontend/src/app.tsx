@@ -90,6 +90,7 @@ import { recipientChoosable, rosterServed, switchStanding } from './home/talk/Re
 import { DOCKET_FEED_PATH } from './docket/types';
 import { AllPages } from './nav/AllPages';
 import { CommandSheet } from './nav/CommandSheet';
+import type { EntityTarget } from './nav/entities';
 import type { SheetActions } from './nav/commands';
 import { pageForRoute, type RoutePage } from './nav/routes';
 import { refreshPolled } from './signals/poll';
@@ -1980,6 +1981,12 @@ function App({ floating = false }: {
   const writing = turns.length ? Math.min(...turns.map(turn => turn.turnId)) : null;
   const footOutcome = writing === null || writing === latestTextTurn.current ? currentOutcome
     : olderOutcome?.turn === writing ? olderOutcome.outcome : null;
+  // A session, project or skill found in the sheet: each opens at its own address. A chat is opened as
+  // Back to it is, so one with unsent text or a running reply stays, and says why (openAddress).
+  const openFound = useCallback((target: EntityTarget) => openHudHref(
+    target.kind === 'session' ? chatHref({ session: target.id, instance: target.instance }, window.location.origin + pageHref('/v2/chat'))
+      : target.kind === 'project' ? `${pageHref('/v2/workshop')}#workshop-board=${encodeURIComponent(target.id)}`
+        : `${pageHref('/v2/console/skills')}#skill=${encodeURIComponent(target.name)}`), []);
   const openFind = useCallback((filter?: 'panels') => { setSheetFilter(filter ?? null); setPalette(true); }, []);
   const openGlance = useCallback(() => navigateHud('/v2/glance'), []);
   const frameLang: Lang = langOf(lang);
@@ -2369,7 +2376,8 @@ function App({ floating = false }: {
       <CommandSheet open={palette} filter={sheetFilter} onClose={() => setPalette(false)} lang={frameLang} navigate={navigateHud}
         agents={agents} onOpenAgent={(id) => setDossier(id)} onWriteTo={writeTo} actions={sheetActions}
         ui={{ font: appearance.preferences.font, setFont, look, setLook, scheme: schemePreference, setScheme, density, setDensity, motion: appearance.preferences.motion, setMotion, scanline, setScanline, dotgrid, setDotgrid }}
-        accent={accent} setAccent={setAccent} setLang={setLang} shortcutOverrides={shortcutOverrides} />
+        accent={accent} setAccent={setAccent} setLang={setLang} shortcutOverrides={shortcutOverrides}
+        entities={{ open: openFound, demo }} />
       {shortcutsOpen && <ShortcutsPanel overrides={shortcutOverrides} onChange={changeShortcuts} onClose={() => setShortcutsOpen(false)} />}
       {cinema && <CinemaWithClock agents={agents} tasks={tasks} llm={llm} trust={trust} sources={sources} demo={demo} localPct={localPct} voice={voice} decisions={decisions} calendar={calendar} heartbeat={heartbeat} serverUp={serverUp} motion={motion} localPctSource={localPctSource} shortcutOverrides={shortcutOverrides} onExit={() => setCinema(false)} t={t} />}
       <ScreenAskBox screen={screenAsk} lang={frameLang} onPanel={(path) => { setCinema(false); navigatePage(path); }} />

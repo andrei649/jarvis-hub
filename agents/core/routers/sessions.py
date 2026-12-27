@@ -109,20 +109,26 @@ class ResolveSessionRequest(BaseModel):
     selector: str
     latest_mode: bool = False
     view: bool = False
+    suggest: bool = Field(default=False, description=(
+        "Answer {sessions, total}: every session the text could mean, best first, instead of one. "
+        "Over the whole store, archived ones included."))
 
 
 @router.post("/sessions/resolve", dependencies=[Depends(admin_guard)])
 async def resolve_session(body: ResolveSessionRequest, req: Request):
-    """Return a recap or the selected chat view without changing the shared default."""
+    """Return a recap or the selected chat view without changing the shared default.
+    With ``suggest``, the sessions the text could mean (H189). A POST: a title is the owner's words."""
     from agents.core.memory.recap import render_recap
     from agents.core.session_continuation import ContinuationRefused, prepare_session
-    from agents.core.session_selectors import SessionSelectionError, resolve_with_instance
+    from agents.core.session_selectors import SessionSelectionError, resolve_with_instance, suggest
 
     orch = get_orch()
     if orch is None:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     try:
         import asyncio
+        if body.suggest:
+            return JSONResponse(await asyncio.to_thread(suggest, orch.checkpoints, body.selector), headers=_NO_STORE)
         sid, instance = await asyncio.to_thread(resolve_with_instance, orch.checkpoints, body.selector,
                                                latest_mode=body.latest_mode)
         if body.view:

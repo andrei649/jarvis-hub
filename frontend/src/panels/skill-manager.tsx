@@ -8,7 +8,7 @@
 import React, { useRef, useState } from 'react';
 import { Card, Row, State, Tag, actA, arr, asLive, inpS, mono, note as noteS, refusalReason, useApi } from '../panel-kit';
 import { readDemoMode } from '../demo-mode';
-import { navigateHud } from '../hud-routing';
+import { dropNamedOnPage, namedOnPage, navigateHud, useNamedOnPage } from '../hud-routing';
 import { TeachProcedureDialog } from '../teach-procedure-dialog';
 import { LABEL } from '../theme/type';
 import { NewSkill, SkillDetail } from './skill-editor';
@@ -57,9 +57,11 @@ export function SkillManagerPanel() {
   const updates = useApi(UPDATES_PATH, true, true);
   const lock = useApi(LOCK_PATH, true, true);
   const demo = readDemoMode(window.location.search);
-  const [query, setQuery] = useState('');
+  // The address may name one skill (#skill=<name>, from the Ctrl K search, H189): it is listed and opened.
+  const [query, setQuery] = useState(() => namedOnPage('skill') || '');
   const [category, setCategory] = useState('');
-  const [open, setOpen] = useState('');
+  const [open, setOpen] = useState(query);
+  useNamedOnPage('skill', (name) => { setQuery(name); setCategory(''); setOpen(name); });
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState('');
@@ -91,8 +93,8 @@ export function SkillManagerPanel() {
       {demo && <div role="note" style={META}>The demo sample is on: nothing can be changed here. Exit the demo to manage your skills.</div>}
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
         <input type="search" aria-label="search installed skills" placeholder="search installed skills" value={query}
-          onChange={(ev) => setQuery(ev.target.value)} style={{ ...inpS, flex: 1, minWidth: 140 }} />
-        <select aria-label="category" value={category} onChange={(ev) => setCategory(ev.target.value)} style={inpS}>
+          onChange={(ev) => { dropNamedOnPage('skill'); setQuery(ev.target.value); }} style={{ ...inpS, flex: 1, minWidth: 140 }} />
+        <select aria-label="category" value={category} onChange={(ev) => { dropNamedOnPage('skill'); setCategory(ev.target.value); }} style={inpS}>
           <option value="">every category</option>
           {categories.map((c) => <option key={c} value={c}>{c}</option>)}
           {names.some((n) => !map[n]?.category) && categories.length > 0 && <option value={NO_CATEGORY}>no category</option>}
@@ -117,7 +119,7 @@ export function SkillManagerPanel() {
           <div key={n} data-testid="skill-row">
             <Row>
               <button type="button" className="tool-btn" aria-expanded={expanded} aria-label={`${expanded ? 'close' : 'open'} ${n}`}
-                onClick={() => setOpen(expanded ? '' : n)}><span style={mono}>{n}</span></button>
+                onClick={() => { dropNamedOnPage('skill'); setOpen(expanded ? '' : n); }}><span style={mono}>{n}</span></button>
               {s.category && <Tag>{s.category}</Tag>}
               {from && <Tag>{from}</Tag>}
               {pinned && <Tag c="var(--accent-light)">pinned</Tag>}

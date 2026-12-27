@@ -1,5 +1,7 @@
 # Mobile ⇄ Browser parity ledger
 
+**Ctrl K finds sessions, projects and skills in one ranked list (`H189`, mobile: frozen, 2026-11-25).**
+Desktop search and command sheet (`frontend/src/nav/entities.ts`, `suggest` on `POST /sessions/resolve`). Mobile: frozen, 2026-11-25.
 **Your private things stay out of groups (`H278`, mobile: frozen, 2026-11-25).**
 Telegram groups, `nerva inspect --as group-owner` and the Desktop Inspector (`frontend/src/panels/inspector.tsx`). Mobile: frozen, 2026-11-25.
 **A model provider that arrives as a package is reviewed, keyed and chosen by the owner (`H361`, mobile: frozen, 2026-11-25).**

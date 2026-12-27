@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 from datetime import datetime
 
 from .persistence.shared_file import reading
@@ -213,3 +215,62 @@ def _select(rows, checkpoints, selector, latest_mode):
     if not matches:
         matches = _by_title(checkpoints, rows, selector)
     return _one(matches)
+
+
+SUGGESTED = 50
+_NOT_WORD = re.compile(r"[\W_]+")
+
+
+def _plain(text: str) -> str:
+    """No case and no accents: the spelling ``fold()`` of frontend/src/nav/search.ts compares."""
+    bare = "".join(ch for ch in unicodedata.normalize("NFD", text) if not "\u0300" <= ch <= "\u036f")
+    return bare.replace("\u00df", "ss").replace("\u0131", "i").lower()
+
+
+def suggest(checkpoints, text: str, *, limit: int = SUGGESTED) -> dict:
+    """H189 - the sessions *text* could mean, over the whole store, for a list to pick from.
+
+    ``resolve`` answers with one session or refuses; this refuses nothing that is only unclear.
+    A session is meant by its id (whole, or eight characters of its start) or by a title that
+    holds every word of *text*, in any order, whatever case and accents: a word of three
+    letters anywhere in it, a shorter one where a word starts. A title that belongs to an
+    earlier part leads to where its conversation now is (H440), and ``names`` says so. Best
+    first: the id, the whole title, its start, the rest; then the one used last. ``total``
+    counts what *limit* leaves out. Archived ones are included and marked. Conversations of
+    visitors and guests are found by their whole id only (H435).
+    """
+    if not isinstance(text, str) or not 0 < len(text) <= 128 or not text.strip():
+        raise SessionSelectionError("invalid_selector", 400)
+    wanted = text.strip()
+    whole = " ".join(_plain(wanted).split())
+    words = [word for word in _NOT_WORD.split(whole) if word]
+    rows = _rows(checkpoints)
+    found: dict[str, tuple[int, dict, list[str]]] = {}
+
+    def add(row: dict, rank: int, name: str = "") -> None:
+        best, _row, names = found.get(row["id"], (rank, row, []))
+        if name and name != row["title"] and name not in names:
+            names.append(name)
+        found[row["id"]] = (min(best, rank), row, names)
+
+    for row in rows:
+        if row["id"] == wanted:
+            add(row, 0)
+            continue
+        if row["strangers"]:
+            continue
+        if len(wanted) >= 8 and row["id"].startswith(wanted):
+            add(row, 3)
+        title = " ".join(_plain(row["title"]).split())
+        starts = [word for word in _NOT_WORD.split(title) if word]
+        if words and all(any(start.startswith(word) for start in starts) or (len(word) >= 3 and word in title)
+                         for word in words):
+            pick = row if row["listed"] else _where_it_is(rows, row["id"])
+            if not pick["strangers"]:
+                add(pick, 1 if title == whole else 2 if title.startswith(whole) else 3, row["title"])
+    ranked = sorted(found.values(), key=lambda hit: (hit[1]["activity"], hit[1]["started"], hit[1]["id"]), reverse=True)
+    ranked.sort(key=lambda hit: hit[0])
+    return {"total": len(ranked), "sessions": [
+        {"session_id": row["id"], "session_instance": row["instance"], "title": row["title"], "names": names,
+         "archived": row["archived"], "last_activity": row["activity"].isoformat()}
+        for _rank, row, names in ranked[:limit]]}

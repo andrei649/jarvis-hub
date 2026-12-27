@@ -159,6 +159,22 @@ one of [another hub](GATEWAYS.md), shows the current chat with a line that says 
 Whoever reads the address learns only the conversation's identifier. The messages still need your
 sign-in. The hub's own page count leaves the identifier out.
 
+### Find a session, a project or a skill
+
+Press **Ctrl K** (**Cmd K** on a Mac) and type a few words. One list, best match first, holds the pages of
+Nerva, your sessions, your projects (the boards in Workshop) and your installed skills. Each row says
+which of these it is. **Enter** opens the row: a session at its own address, a project on its board, a skill
+on the Skills page.
+
+Words may be in any order, without accents. All saved sessions are searched by title, archived ones too, and
+an earlier title of a continued session leads to where it continues. To search what was said, use the search in
+**Sessions**. You can also paste a whole session ID, or at least its first eight characters.
+
+Opening a session changes nothing else: the conversation that the rest of Nerva uses stays. If you have
+unsent text or a reply is still being written, the page stays on the current conversation and says so.
+If something could not be searched, for example because you are not signed in as the owner, a line under
+the list names it.
+
 ### Be told when a reply is ready
 
 A browser that has Nerva open can tell you when you look at another page or application: a reply is
