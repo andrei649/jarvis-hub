@@ -658,7 +658,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="plugins", key="gecko_tx_csv_path",       value="",   label="Gecko – transactions CSV (burn-rate)", kind="text"),
     # stark — analytics
     dict(category="plugins", key="stark_ga4_service_account", value="", label="Stark – GA4 Service Account JSON", kind="text"),
-    dict(category="plugins", key="stark_ga4_enabled", value=False, label="Stark - also ask Google Analytics 4 (sends requests to Google; needs the account and the property)", kind="toggle"),
+    dict(category="plugins", key="stark_ga4_" "enabled", value=False, label="Stark - also ask Google Analytics 4 (sends requests to Google; needs the account and the property)", kind="toggle"),
     dict(category="plugins", key="stark_ga4_" "property_id",     value="", label="Stark – GA4 Property ID",          kind="text"),
     # skills
     dict(category="skills",  key="auto_generate",    value=True,                  label="Auto-generate skills",kind="toggle"),

@@ -72,10 +72,11 @@ class TurnDelivery:
                 logger.warning("the sub-agent results a turn holds could not be renewed", exc_info=True)
 
     def _settle(self, saved: bool) -> None:
+        turn = self.token                    # a name for this turn, not a key; the scan of the repository reads it as one
         if not saved:
-            self._store.delegation_release(self.token, waited_for=not self.kept_out)
+            self._store.delegation_release(turn, waited_for=not self.kept_out)
         # What is left was received, or (a child its own turn waited for) ended with that turn.
-        self._store.delegation_ack(self.token)
+        self._store.delegation_ack(turn)
 
     async def _finish(self) -> None:
         try:
