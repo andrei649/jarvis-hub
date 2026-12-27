@@ -65,7 +65,8 @@ import { selectableChatAgents } from './chat-routing-policy';
 import { isLocalOnlyAgent } from './signals/agents-policy';
 
 import { shouldShowFirstRun, FIRST_RUN_DISMISS_KEY } from './onboarding-state';
-import { useHudRoute, navigateHud, navigatePage, closeHudOverlay, type HudRoute } from './hud-routing';
+import { chatHref, readChatAddress, type ChatAddressProblem } from './chat-address';
+import { useCinemaAddress, replaceHudHref, useHudRoute, navigateHud, navigatePage, closeHudOverlay, type HudRoute } from './hud-routing';
 import type { HudMode } from './hud-modes';
 import { RouteBoundary } from './route-boundary';
 import { keepUnsent, type Unsent } from './crash-recovery';
@@ -156,6 +157,11 @@ function noteRosterNames(names: Map<string, string>, agents: readonly any[] | un
 }
 function savedChatSession(): string | null {
   try { return sessionStorage.getItem(CHAT_SESSION_KEY); } catch { return null; }
+}
+/** The conversation this window opens on: the one its address names (H129), else the one it last had. */
+function firstChatSession(floating: boolean): string | null {
+  const address = floating ? null : readChatAddress();
+  return address?.session || savedChatSession();
 }
 export function visibleTurns(turns: any[]): any[] {
   return turns.map((tn: any) => {
@@ -323,7 +329,7 @@ function App({ floating = false }: {
   // The question of a turn that ended without an answer, as it was sent; null when it cannot be sent again from its text.
   // `acted`: a tool ran, or a step waits for approval, so sending it again could do the same thing twice.
   const [unanswered, setUnanswered] = useState<{ turn: number; acted: boolean; question: HeldFollowup | null } | null>(null);
-  const sessionId = useRef<string | null>(savedChatSession());
+  const sessionId = useRef<string | null>(firstChatSession(floating));
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() => sessionId.current);
   const sessionGeneration = useRef(0);
   const sessionInstance = useRef<string | null>(null);
@@ -334,7 +340,7 @@ function App({ floating = false }: {
   hubHeldNow.current = hubHeld;
   const [unconfirmed,setUnconfirmed] = useHistoryRecovery();
   const [chatCommand,setChatCommand] = useState<ChatCommand|null>(null);
-  const [windowNotice, setWindowNotice] = useState<PopoutProblem|'retry'|'updated'|'opened'|'held'|'away'|null>(null);
+  const [windowNotice, setWindowNotice] = useState<PopoutProblem|'retry'|'updated'|'opened'|'held'|'away'|'address'|'addressBusy'|ChatAddressProblem|null>(null);
   const [missingChat, setMissingChat] = useState<{
     session: string; samePrincipal: () => boolean; drafts: string[]; recovered?: boolean; failed?: boolean; early?: boolean; replaced?: boolean;
   } | null>(null);
@@ -505,7 +511,9 @@ function App({ floating = false }: {
     return true;
   }, [warnReplacement, selectSession]);
   const readSelected = useCallback(async (id:string) => {
-    const pinned = windowInstance(id);
+    const address = floating ? null : readChatAddress();
+    const addressed = address?.session === id && !sessionInstance.current;
+    const pinned = addressed ? address.instance || windowInstance(id) : windowInstance(id);
     const generation = sessionActivityGeneration(), principal = recipientPrincipal();
     const samePrincipal = () => recipientPrincipal() === principal;
     const current = () => sessionId.current === id && generation === sessionActivityGeneration() && samePrincipal();
@@ -518,14 +526,15 @@ function App({ floating = false }: {
         warnReplacement();
         return null;
       }
-      if (pinned && error.status === 404 && error.body?.error === 'session_not_found') {
-        setMissingChat(previous => previous?.session === id ? previous : {session:id, samePrincipal, drafts:[]});
+      // A bookmark of a deleted chat says so. It never opens another chat in its place (H129).
+      if ((pinned || addressed) && error.status === 404 && error.body?.error === 'session_not_found') {
+        setMissingChat(previous => previous?.session === id ? previous : {session:id, samePrincipal, drafts:[], early: addressed});
         return null;
       }
       setWindowNotice('retry');
       throw error;
     }
-  }, [sessionActivityGeneration, warnReplacement]);
+  }, [floating, sessionActivityGeneration, warnReplacement]);
   useEffect(() => {
     if (demo || !activeSessionId) return;
     const principal = recipientPrincipal();
@@ -593,7 +602,7 @@ function App({ floating = false }: {
   // panels (the backtick, the contents column's "Find a panel…").
   const [palette, setPalette] = useState(false);
   const [sheetFilter, setSheetFilter] = useState<'panels' | null>(null);
-  const [cinema, setCinema] = useState(false);
+  const [cinema, setCinema] = useCinemaAddress(floating);
   const [provModal, setProvModal] = useState(null);
   const [dossier, setDossier] = useState(null);
   // Owner B0 finding: onboarding must find the user, not vice-versa. On boot
@@ -701,7 +710,7 @@ function App({ floating = false }: {
     if (demo || _rehydrated.current) return;
     _rehydrated.current = true;
     let active = true;
-    const savedId = savedChatSession();
+    const savedId = sessionId.current;
     const expectedSessionGeneration = sessionGeneration.current;
     const expectedTurnEpoch = turnEpoch.current;
     const expectedNextTextTurn = nextTextTurn.current;
@@ -1988,6 +1997,51 @@ function App({ floating = false }: {
       setWindowNotice('updated');
     } catch { setWindowNotice('retry'); }
   };
+  /** Whether another chat can be shown here without losing something that only this window holds. */
+  const canLeaveChat = () => !abortRef.current && !heldNow.current.length && composerDraft.current?.idle() !== false && !waitingDraft.current &&
+    Array.from(textTurns.current.values()).every(turn => turn.isKept());
+  // H129: on the Chat page the address names the conversation shown. A new selection renames the entry
+  // it is made on; an entry that names another conversation (Back, Forward) opens that one.
+  const shownAddress = useRef<string | null>(null);
+  const addressProblem = useRef<ChatAddressProblem | null>(null);
+  const addressRead = useRef(0);
+  const openAddress = useRef<(address: { session: string; instance: string | null }) => Promise<void>>(async () => {});
+  openAddress.current = async address => {
+    const attempt = ++addressRead.current, from = sessionId.current, principal = recipientPrincipal();
+    const view = canLeaveChat() ? await readChatView(address.session, address.instance).catch(() => null) : null;
+    if (attempt !== addressRead.current || sessionId.current !== from || recipientPrincipal() !== principal) return;
+    const free = canLeaveChat();
+    if (view && free) {
+      window.dispatchEvent(new CustomEvent('nerva:session-selected', { detail: {
+        sessionId: address.session, turns: view.turns, sessionInstance: view.session_instance } }));
+      return;
+    }
+    if (from) replaceHudHref(chatHref({ session: from, instance: sessionInstance.current }));
+    setWindowNotice(free ? 'address' : 'addressBusy');
+  };
+  const search = window.location.search;   // a new history entry renders this component (useHudRoute)
+  useEffect(() => {
+    if (demo || floating) return;
+    if (route.mode !== 'chat') { shownAddress.current = null; addressRead.current++; return; }
+    const address = readChatAddress();
+    if (address?.problem) addressProblem.current = address.problem;
+    else if (address) {
+      const named = JSON.stringify([address.session, address.instance]);
+      const here = address.session === sessionId.current &&
+        (!address.instance || !sessionInstance.current || address.instance === sessionInstance.current);
+      if (!here && named !== shownAddress.current) {
+        shownAddress.current = named;
+        void openAddress.current(address);
+        return;
+      }
+      shownAddress.current = named;
+    }
+    if (!activeSessionId || !activeInstance) return;
+    addressRead.current++;
+    shownAddress.current = JSON.stringify([activeSessionId, activeInstance]);
+    replaceHudHref(chatHref({ session: activeSessionId, instance: activeInstance }));
+    if (addressProblem.current) { setWindowNotice(addressProblem.current); addressProblem.current = null; }
+  }, [demo, floating, route.mode, search, activeSessionId, activeInstance]);
   refreshPeer.current = async () => {
     const id = sessionId.current;
     if (!id || ownershipNow.current !== 'peer' || textTurns.current.size) return;
@@ -2004,10 +2058,8 @@ function App({ floating = false }: {
   const openFloatingChat = async () => {
     const held = await floatingChat();
     if (!held || (held.session === sessionId.current && held.instance === sessionInstance.current)) return;
-    const free = () => !abortRef.current && !heldNow.current.length && composerDraft.current?.idle() !== false && !waitingDraft.current &&
-      Array.from(textTurns.current.values()).every(turn => turn.isKept());
-    const view = free() ? await readChatView(held.session, held.instance).catch(() => null) : null;
-    if (!view || !free()) {
+    const view = canLeaveChat() ? await readChatView(held.session, held.instance).catch(() => null) : null;
+    if (!view || !canLeaveChat()) {
       setWindowNotice('away');
       void showFloatingChat().catch(() => {});   // the shell hid it with the chat still in it
       return;
@@ -2061,6 +2113,14 @@ function App({ floating = false }: {
         opened: lang === 'ro' ? 'Ciorna rămâne aici. Pentru răspunsurile din cealaltă fereastră, actualizează mesajele din Opțiuni.' : 'Your draft stays here. Use Options to refresh replies from the other window.',
         away: lang === 'ro' ? 'Conversația din fereastra plutitoare rămâne acolo. Fie nu a putut fi citită, fie aici există text netrimis, un atașament sau ceva ce nu poate fi mutat. Termină aici, apoi alege din nou Deschide în aplicație.'
           : 'The chat from the floating window stays there. It could not be read, or this window has unsent text, an attachment or work that cannot be moved. Finish here, then choose Open in app again.',
+        address: lang === 'ro' ? 'Conversația de la acea adresă nu a putut fi deschisă: a fost ștearsă, înlocuită sau nu a putut fi citită. Ai în față conversația de dinainte.'
+          : 'The chat at that address could not be opened: it was deleted, replaced or could not be read. This is the chat you had before.',
+        addressBusy: lang === 'ro' ? 'Conversația de la acea adresă nu a fost deschisă, fiindcă aici există text netrimis, un atașament sau ceva ce nu poate fi mutat. Termină aici, apoi deschide-o din nou.'
+          : 'The chat at that address was not opened, because this window has unsent text, an attachment or work that cannot be moved. Finish here, then open it again.',
+        malformed: lang === 'ro' ? 'Adresa deschisă nu numește o conversație. Ai în față conversația curentă.'
+          : 'The address you opened does not name a chat. This is the current chat.',
+        otherHub: lang === 'ro' ? 'Adresa deschisă este a unei conversații de pe alt hub. Alege acel hub la Gateway-uri, apoi deschide adresa din nou. Ai în față o conversație de pe acest hub.'
+          : 'The address you opened is a chat on another hub. Choose that hub under Gateways, then open the address again. This is a chat on this hub.',
         held: lang === 'ro' ? 'Cealaltă fereastră lucrează la ceva ce nu poate fi mutat. Încearcă din nou după ce termină.' : 'The other window is working on something that cannot be moved. Try again when it finishes.',
       }[windowNotice] : undefined,
     } : undefined,

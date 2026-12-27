@@ -1,4 +1,5 @@
 import { appUrl } from './base-path';
+import { withoutChatAddress } from './chat-address';
 /* HUD v2 · first-party page-view beacon (H22).
  *
  * Privacy-first, in the lineage of the local analytics store (agents/core/
@@ -79,8 +80,9 @@ function send(body: Record<string, unknown>): boolean {
 export function trackPageview(path?: string): boolean {
   if (!hasBrowser()) return false;
   try {
-    const loc = window.location || ({} as Location);
-    const p = path != null ? path : ((loc.pathname || '') + (loc.search || ''));
+    // The page is counted, never which conversation its address names.
+    const here = withoutChatAddress(new URL(window.location.href));
+    const p = path != null ? path : here.pathname + here.search;
     const body: Record<string, unknown> = {
       name: 'pageview',
       path: p,

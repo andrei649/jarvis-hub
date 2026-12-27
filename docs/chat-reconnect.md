@@ -143,6 +143,22 @@ Use these commands in a signed-in owner chat. Finish the current reply and send 
 
 Opening a chat reads up to 20 recent messages without changing the shared default or archive state. Check the recipient before sending the next question. The desktop handles `/open` and `/branch` locally. Neither needs a model call. The branch review uses the same limits and retry receipt as [Sessions](hermes-preview.md#branch-a-chat-or-move-it-to-a-project).
 
+### Bookmark a conversation
+
+On the Chat page the address in the browser names the conversation you see. Bookmark it, or
+copy it, and it opens that conversation again after a refresh, in another tab or in another browser
+where you are signed in. Opening it only reads: the conversation that the rest of Nerva uses does not
+change. When you choose another conversation or start a new one, the address follows. **Back** to an
+entry of the Chat page opens the conversation of that entry. If you have unsent text or an attachment there,
+the page stays on the current conversation and says so.
+
+If the conversation was deleted, or another one later took its place, the page says so and shows no
+other conversation until you choose **Open current chat**. An address that names no conversation, or
+one of [another hub](GATEWAYS.md), shows the current chat with a line that says why.
+
+Whoever reads the address learns only the conversation's identifier. The messages still need your
+sign-in. The hub's own page count leaves the identifier out.
+
 ### Open the same chat in another window
 
 In a saved conversation, choose **Options → Open chat in a new window**.

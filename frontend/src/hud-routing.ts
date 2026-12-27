@@ -1,5 +1,6 @@
 import { appUrl, logicalPath } from './base-path';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { CHAT_PATH, withoutChatAddress } from './chat-address';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { CONSOLE_PANELS, CONSOLE_PANEL_MAP } from './console-routes';
 
 import { HUD_MODES, HUD_MODES_SET } from './hud-modes';
@@ -7,6 +8,7 @@ import { pageTitle } from './nav/routes';
 export { HUD_MODES, HUD_MODES_SET } from './hud-modes';
 export type HudRoute = { mode: string; panel: string | null; path: string; title: string; valid: boolean };
 const CHANGE = 'nerva-route-change';
+const VIEW = 'view';
 
 export function parseHudRoute(pathname: string, search = '', hash = '', floating = false): HudRoute {
   const fallback = floating ? 'chat' : 'cockpit';
@@ -32,6 +34,9 @@ export function routeHref(path: string, href = window.location.href): string {
   const url = new URL(href, window.location.origin);
   if (logicalPath(url.pathname) === '/v2/console/pending-skills' && path !== '/v2/console/pending-skills'
       && url.hash.startsWith('#skill=')) url.hash = '';
+  // The conversation belongs to the Chat page and Cinema to the page under it (H129).
+  if (path !== CHAT_PATH) withoutChatAddress(url);
+  if (url.searchParams.has(VIEW) && path !== parseHudRoute(logicalPath(url.pathname) ?? '').path) url.searchParams.delete(VIEW);
   url.pathname = appUrl(path);
   return `${url.pathname}${url.search}${url.hash}`;
 }
@@ -42,6 +47,7 @@ export function routeHref(path: string, href = window.location.href): string {
 export function pageHref(path: string, href = window.location.href): string {
   const url = new URL(href, window.location.origin);
   url.searchParams.delete('card');
+  url.searchParams.delete(VIEW);
   url.hash = '';
   return routeHref(path, url.toString());
 }
@@ -97,6 +103,26 @@ export function closeHudOverlay(): void {
   const state = { ...historyRecord(), [HISTORY_ROUTE]: validReturn ? origin.parent : null };
   writeNavigation(validReturn ? target.path : '/v2/cockpit', false, state);
 }
+/** Renames the current history entry: same page, same state. */
+export function replaceHudHref(href: string): void {
+  if (href === snapshot()) return;
+  window.history.replaceState(window.history.state, '', href);
+  notifyHudRouteChange();
+}
+/** H129: Cinema, the full-screen wall, has an address over any page (?view=cinema), so a screen that
+ *  reloads comes back to it. Back leaves it. */
+export function useCinemaAddress(floating: boolean): [boolean, (open: boolean) => void] {
+  const open = useSyncExternalStore(subscribe, () => new URLSearchParams(window.location.search).get(VIEW) === 'cinema', () => false);
+  const change = useCallback((next: boolean) => {
+    const url = new URL(window.location.href);
+    if ((url.searchParams.get(VIEW) === 'cinema') === next) return;
+    if (!next) { url.searchParams.delete(VIEW); replaceHudHref(`${url.pathname}${url.search}${url.hash}`); return; }
+    url.searchParams.set(VIEW, 'cinema');
+    window.history.pushState(window.history.state, '', url);
+    notifyHudRouteChange();
+  }, []);
+  return [open && !floating, change];
+}
 export function notifyHudRouteChange() { window.dispatchEvent(new Event(CHANGE)); }
 function snapshot() { return window.location.pathname + window.location.search + window.location.hash; }
 function subscribe(update: () => void) {
@@ -104,15 +130,24 @@ function subscribe(update: () => void) {
   window.addEventListener(CHANGE, update);
   return () => { window.removeEventListener('popstate', update); window.removeEventListener(CHANGE, update); };
 }
+/** The profile this hub runs, named in the document's title (and so in a bookmark of it) where an
+ *  installation has several: the same page of two profiles must not be saved under one name. */
+let titledProfile = '';
+export function titleProfile(name: string): void {
+  if (name === titledProfile) return;
+  titledProfile = name;
+  notifyHudRouteChange();
+}
 /** `lang` titles the document (the registry's labels are in both languages). */
 export function useHudRoute(floating = false, lang: string = 'en') {
   const href = useSyncExternalStore(subscribe, snapshot, () => '/v2/');
   const url = new URL(href, window.location.origin);
   const route = parseHudRoute(logicalPath(url.pathname) ?? '', url.search, url.hash, floating);
+  const profile = useSyncExternalStore(subscribe, () => titledProfile, () => '');
   const [notice, setNotice] = useState('');
+  useEffect(() => { document.title = pageTitle(route, lang) + (profile ? ` · ${profile}` : ''); }, [href, floating, lang, profile]);
   useEffect(() => {
     if (!route.valid) setNotice('Page not found. Returned to ' + route.mode + '.');
-    document.title = pageTitle(route, lang);
     if (url.pathname !== appUrl(route.path)) navigateHud(route.path, true);
   }, [href, floating, lang]);
   return { route, navigate: navigateHud, notice, dismissNotice: () => setNotice('') };

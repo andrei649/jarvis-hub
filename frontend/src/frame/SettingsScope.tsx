@@ -9,6 +9,7 @@
    crosses from one hub to another. What it shows is also what every write names to the hub. */
 import React, { useEffect, useState } from 'react';
 import { TOKEN_CHANGED, apiFetchOnce, readingEditedProfile, setEditedProfile } from '../api/client';
+import { titleProfile } from '../hud-routing';
 import type { FrameProps } from './types';
 import { PROFILE_NAME, profileOrigin } from './ProfilePicker';
 import { defineStrings, pick, type Lang } from './strings';
@@ -40,7 +41,7 @@ type Known = Scope | 'unknown' | 'signed out';
 
 let cached: { at: number; value: Promise<Known> } | null = null;
 /** For tests: the next page asks again. */
-export function forgetScope(): void { cached = null; setEditedProfile(''); }
+export function forgetScope(): void { cached = null; setEditedProfile(''); titleProfile(''); }
 
 async function readJson(path: string): Promise<any> {
   const response = await apiFetchOnce(path, { admin: true, signal: AbortSignal.timeout(10_000) });
@@ -60,6 +61,7 @@ async function readScope(): Promise<Known> {
     ? body.profiles.filter((n: unknown) => typeof n === 'string' && PROFILE_NAME.test(n)) : [];
   setEditedProfile(profile);
   keepAlone(several === false);
+  titleProfile(several === false ? '' : profile);
   return { profile, several, others: names.filter((n) => n !== profile), origins: {} };
 }
 

@@ -1623,6 +1623,8 @@ adapters, other media registries, live service proof and native controls remain 
 
 H129 (2026-09-15): all 18 existing HUD modes and 113 console panels have explicit URLs, history, titles and lazy loading, with selected-panel focus and mobile navigation. Profile/plugin routing remains outside the implemented single-owner route registry. Browser smoke is local and backend-stubbed.
 
+H129 (2026-12-27): every mode and Console panel is opened from its address and refreshed on a real hub (`frontend/e2e/deep-links.spec.ts`, live and demo). A conversation has an address (`/v2/chat?session=…&instance=…`), Cinema has one (`?view=cinema`), and the page title names the profile where there are several. Nerva has no plugin pages, so there is nothing of that kind to address.
+
 ### 2026-09-27 — H487/H513 integration
 
 Decision Inbox supports bounded human reasons, verified owner-submission group cards,

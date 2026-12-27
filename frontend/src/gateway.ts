@@ -94,7 +94,14 @@ export async function chooseGateway(): Promise<boolean> {
 
 /** Open this window on *choice* (LOCAL: back to this hub). Loads the page again. */
 export function openGateway(choice: GatewayChoice): void {
-  if (saveChoice(choice)) window.location.reload();
+  if (!saveChoice(choice)) return;
+  // The chat in the address is one of the hub left behind, unless it names the chosen one (H129).
+  const url = new URL(window.location.href);
+  if (url.searchParams.has('session') && (url.searchParams.get('hub') ?? LOCAL) !== choice.id) {
+    for (const name of ['session', 'instance', 'hub']) url.searchParams.delete(name);
+    window.history.replaceState(window.history.state, '', url);
+  }
+  window.location.reload();
 }
 
 /** A removed gateway's drafts and selections go with it. */

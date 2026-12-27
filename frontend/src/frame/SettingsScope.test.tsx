@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { apiFetchOnce, apiPost, apiPut, apiPutBytes, clearActionFailures, postReconnectStream, postStream, setToken } from '../api/client';
 import { ALL_PAGES, PAGES } from '../nav/areas';
-import { parseHudRoute } from '../hud-routing';
+import { parseHudRoute, useHudRoute } from '../hud-routing';
 import { pageForRoute, pathOf } from '../nav/routes';
 import { resetPolling } from '../signals/poll';
 import { Frame } from './Frame';
@@ -47,6 +47,20 @@ beforeEach(() => { resetPolling(); localStorage.clear(); forgetScope(); });
 afterEach(() => { resetPolling(); forgetScope(); clearActionFailures(); vi.unstubAllGlobals(); localStorage.clear(); });
 
 describe('Applies to', () => {
+  it('names the profile in the page title, and so in a bookmark of it, only where there are several', async () => {
+    function Titled() { useHudRoute(); return null; }
+    hub({ ...DEMO, others: false });
+    let page = open('/v2/memory');
+    render(<Titled />);
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    await waitFor(() => expect(document.title).toBe('Memory · Nerva'));
+    page.unmount(); forgetScope();
+    hub(DEMO);
+    page = open('/v2/memory');
+    await waitFor(() => expect(document.title).toBe('Memory · Nerva · demo'));
+    page.unmount();
+  });
+
   it('names the profile above the running head and the controls of every page', async () => {
     hub(DEMO);
     for (const entry of [...PAGES, ALL_PAGES]) {
