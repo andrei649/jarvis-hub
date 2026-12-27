@@ -202,3 +202,12 @@ def test_a_plain_request_finds_its_tool_among_six_hundred_others(offer, request_
     answer = lookup(ToolCall(id="1", name=TOOL_SEARCH_NAME, arguments={"query": request_}), offer)
     found = [row["name"] for row in answer["result"]["matches"]]
     assert f"mcp__{tool}" in (found[:1] if first else found), found
+
+
+def test_a_tool_that_sends_email_does_not_hide_the_one_that_writes_a_file():
+    """Among a few tools "email" is the rare word, and only a tool that has it would be shown."""
+    rows = [_mcp_row(server, tool, text) for server, tools in _MORE.items() for tool, text in tools.items()]
+    few = plan_disclosure(rows, ToolSearchConfig.from_raw({"mode": "on"}), window_tokens=32_768)
+    for request_, first in (("write the email to a file", "files__write_file"), ("write an email to Ana", "gmail__send_message")):
+        answer = lookup(ToolCall(id="1", name=TOOL_SEARCH_NAME, arguments={"query": request_}), few)
+        assert answer["result"]["matches"][0]["name"] == f"mcp__{first}", (request_, answer["result"]["matches"])

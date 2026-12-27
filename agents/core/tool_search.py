@@ -550,25 +550,30 @@ class ToolCatalog:
         spread = {term: self._doc_freq.get(term, 0) or sum(self._doc_freq.get(other, 0) for other in spelled)
                   for term, spelled in spellings.items()}
         known = [term for term in content if spread[term] > 0]
+        # The gate below asks what a tool covers without the words of ``_ALSO_FINDS``: a tool that sends
+        # an email does not hide the one that writes a file from "write the email to a file".
+        plain = {term: spelled - (_ALSO_FINDS.get(term, frozenset()) - {term}) for term, spelled in spellings.items()}
         found: list[CatalogEntry] = []
         if known:
             gate = min(known, key=lambda term: (spread[term], term))
             required = (1 if len(known) < MIN_ANSWERABLE_TERMS_FOR_COVERAGE
                         else math.ceil(len(known) * MIN_QUERY_TERM_COVERAGE))
-            matched = []
+            matched, by_itself = [], {}
             for entry in self.entries:
                 if entry is exact:
                     continue
                 tokens = set(entry.tokens)
                 covered = sum(not tokens.isdisjoint(spellings[term]) for term in known)
                 if covered >= required:
+                    borrowed = covered - sum(not tokens.isdisjoint(plain[term]) for term in known)
                     if not entry.name_tokens.isdisjoint(known):
                         covered += sum(word in entry.name_tokens for word in small)
+                    by_itself[entry.name] = covered - borrowed
                     matched.append((covered, not tokens.isdisjoint(spellings[gate]), entry))
             own = max((covered for covered, _gated, entry in matched if entry.source == BUILT_IN), default=0)
             matched = [item for item in matched if item[2].source == BUILT_IN or item[0] >= own]
             best = max((covered for covered, _gated, _entry in matched), default=0)
-            if any(gated and covered == best for covered, gated, _entry in matched):
+            if any(gated and by_itself[entry.name] == best for _covered, gated, entry in matched):
                 matched = [(0, True, entry) for _covered, gated, entry in matched if gated]
             named = {word for word in small if any(
                 word in entry.name_tokens and not entry.name_tokens.isdisjoint(known) for entry in self.entries)}
