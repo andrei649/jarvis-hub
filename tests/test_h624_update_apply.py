@@ -554,7 +554,7 @@ def test_the_irreversible_tier_knows_the_update_kinds():
 def test_the_cli_has_the_update_verbs():
     from agents.cli.nerva import build_parser, command_tree
 
-    assert command_tree(build_parser())["update"] == ["apply", "plan", "repair", "rollback", "status",
+    assert command_tree(build_parser())["update"] == ["apply", "channel", "plan", "repair", "rollback", "status",
                                                        "trust"]
 
 

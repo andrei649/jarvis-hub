@@ -158,6 +158,29 @@ describe('Restart / Update panel', () => {
     expect(await screen.findByText(/no new process has answered yet/)).toBeTruthy();
   });
 
+  it('shows where updates come from and asks for another branch with a card (H173)', async () => {
+    const own = { source: 'owner', label: 'origin/beta', set_at: 1700000000 };
+    let body = { ...CHECK, behind: null, ahead: 0, newer: true, shallow: true, follows: { source: 'checkout', label: 'origin/main' } };
+    const calls = hub((url) => (url.includes(STREAM) ? { frames: [{ action: null, from: 0, lines: [] }, forever] }
+      : url.endsWith('/update/channel') ? { status: 202, body: { task_id: 9 } } : { status: 200, body }));
+    render(<SystemUpdatePanel />);
+    expect(await screen.findByText(/the branch this checkout follows/)).toBeTruthy();
+    expect(screen.getByText(/behind by an unknown number \(this clone does not hold the whole history\)/)).toBeTruthy();
+    expect(screen.queryByText('follow the checkout again')).toBeNull();
+    const field = screen.getByLabelText('update channel');
+    fireEvent.change(field, { target: { value: 'beta' } });
+    fireEvent.click(screen.getByText('request channel'));
+    expect(await screen.findByText(/write it as remote\/branch/)).toBeTruthy();
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+    body = { ...body, follows: own };
+    fireEvent.change(field, { target: { value: 'origin/feature/beta' } });
+    fireEvent.click(screen.getByText('request channel'));
+    expect(await screen.findByText(/approval card #9 queued: take updates from origin\/feature\/beta/)).toBeTruthy();
+    expect(calls.find((c) => c.method === 'POST').body).toEqual({ remote: 'origin', branch: 'feature/beta' });
+    fireEvent.click(await screen.findByText('follow the checkout again'));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST')[1]?.body).toEqual({ branch: null }));
+  });
+
   it('says when the hub cannot restart itself', async () => {
     hub((url) => (url.includes('/api/admin/ops/update') ? { status: 200, body: { ...CHECK, restart: 'manual' } } : { status: 404, body: {} }));
     render(<SystemUpdatePanel />);

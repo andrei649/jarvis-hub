@@ -233,6 +233,7 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     "files.delete": Mediation.KERNEL,
     "files.rename": Mediation.KERNEL,
     "hooks.define": Mediation.KERNEL,
+    "hub.update_channel": Mediation.KERNEL,
     "hub.update_rollback": Mediation.KERNEL,
     "hub.update_trust": Mediation.KERNEL,
     "lsp.install": Mediation.KERNEL,

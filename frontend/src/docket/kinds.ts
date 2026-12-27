@@ -76,6 +76,7 @@ const SENTENCES = {
   'hub.restart': ['Restarts the hub.', 'Repornește hubul.'],
   'host.control': ['Controls this machine’s services: restarts the hub.', 'Controlează serviciile acestui calculator: repornește hubul.'],
   'hub.update_rollback': ['Rolls the hub back to the version before the last update.', 'Readuce hubul la versiunea dinaintea ultimei actualizări.'],
+  'hub.update_channel': ['Changes which branch hub updates come from.', 'Schimbă ramura din care vin actualizările hubului.'],
   'hub.update_trust': ['Changes which code the hub may update to.', 'Schimbă codul la care hubul se poate actualiza.'],
   'backup.restore': ['Restores a backup over the current data.', 'Restaurează o copie de siguranță peste datele curente.'],
   'files.delete': ['Deletes a file, a link or an empty folder.', 'Șterge un fișier, un link sau un dosar gol.'],

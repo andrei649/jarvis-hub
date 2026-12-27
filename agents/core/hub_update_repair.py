@@ -9,7 +9,8 @@ backup, the rollback and every rule; this module adds what a person needs when t
 * :func:`repair` puts them right in that order. It installs only what the lock pins, moves files
   back only where nothing of the owner is in them, and never writes the data. The backup from
   before an update is staged for the next start only when the new version had run on the data;
-* :func:`apply_offline` updates to the newest commit of the branch the checkout follows, through the
+* :func:`apply_offline` updates to the newest commit of the branch updates come from (the one the
+  checkout follows, or the channel the owner chose), through the
   same steps as an approved card, checks the new version on a temporary data folder, and leaves the
   last word to the next start: it verifies itself or goes back.
 
@@ -174,13 +175,12 @@ def _packages_are_back(receipt: dict | None) -> dict | None:
 # ── the update ─────────────────────────────────────────────────────────────────
 
 def _fetch(say: Say) -> None:
-    code, upstream, _ = hub_update._git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
-    remote = hub_update._remote_of(upstream) if code == 0 else None
-    if remote is None:
+    where = hub_update_apply.tracked()
+    if where["remote"] is None:
         raise UpdateRefused("no_upstream", "the branch of this checkout follows no other one")
-    say(f"asking {remote} for new commits")
-    code, _, err = hub_update._git("fetch", "--prune", "--no-recurse-submodules", remote,
-                                   timeout=hub_update.FETCH_TIMEOUT_S)
+    say(f"asking {where['remote']} for new commits"
+        + (f" of {where['branch']}, the update channel you chose" if where["source"] == "owner" else ""))
+    code, _, err = hub_update._git(*hub_update_apply.fetch_args(where), timeout=hub_update.FETCH_TIMEOUT_S)
     if code != 0:
         raise UpdateRefused("fetch_failed", hub_update.clean_line(err.splitlines()[-1] if err else "no answer"))
 
@@ -224,7 +224,7 @@ def apply_offline(say: Say, *, stash: bool = False, check: Callable[[Path], str 
         if refused:
             raise UpdateRefused(refused[0], _why(refused, plan))
         say(f"{str(plan['from'])[:12]} ({plan['from_version']}) -> {str(plan['to'])[:12]} ({plan['to_version']}): "
-            f"{plan['commit_count']} commit(s), {plan['file_count']} file(s)")
+            f"{'' if plan['commit_count_exact'] else 'about '}{plan['commit_count']} commit(s), {plan['file_count']} file(s)")
         if not plan["trust"]["configured"]:
             say("no signing key is pinned (`nerva update trust`), so the signature of this version is not checked")
         say(f"data: {hub_update_apply._migration_line(plan)}")

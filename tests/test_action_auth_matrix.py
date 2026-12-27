@@ -1364,6 +1364,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         "files.delete",
         "files.rename",
         "hooks.define",
+        "hub.update_channel",
         "hub.update_rollback",
         "hub.update_trust",
         "lsp.install",

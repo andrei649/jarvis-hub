@@ -24,6 +24,13 @@ programs fixed (``ssh-keygen`` / ``gpg``; the other formats point at a program t
 exist), so a repository can never choose what runs during verification. Nothing from the
 working tree is executed to verify it.
 
+**Channel** (:func:`tracked`, :func:`request_channel`, H173). Updates come from the branch the
+checkout follows (``@{u}``) until the owner names another one of a remote the checkout knows,
+through a card of its own (``hub.update_channel``). The choice is ``<data root>/update/channel.json``:
+outside the code, so an update, a rollback and a restore of older data keep it. It says where to
+look, never what is trusted, and nothing switches or resets the checkout: a branch that does not
+contain the running commit offers no update.
+
 **Apply** (:func:`plan`, :func:`request_apply`, :func:`apply_approved`). ``plan`` says what
 would change: the commits, the files, whether the pinned dependency lock changed (and whether
 :func:`lock_problem` refuses it), files that may carry a schema migration
@@ -116,7 +123,12 @@ logger = logging.getLogger("jarvis.hub_update_apply")
 APPROVAL_KIND = "hub.update"
 ROLLBACK_KIND = "hub.update_rollback"
 TRUST_KIND = "hub.update_trust"
-KINDS = (APPROVAL_KIND, ROLLBACK_KIND, TRUST_KIND)
+CHANNEL_KIND = "hub.update_channel"
+KINDS = (APPROVAL_KIND, ROLLBACK_KIND, TRUST_KIND, CHANNEL_KIND)
+#: The HUD as it is served. It travels with the code; its source is in ``frontend/``.
+HUD_BUNDLES = ("agents/web/v2/", "agents/web/workspace/")
+#: How long a request for another channel looks for a branch the checkout has not seen.
+CHANNEL_FETCH_S = 25
 TRUST_MODES = ("ssh", "gpg", "pinned")
 DIRTY_POLICIES = ("refuse", "stash")
 #: The lock the installer uses (scripts/bootstrap.py LOCK_FILE); the only one an update installs.
@@ -1007,7 +1019,7 @@ def _trusted_here(payload: dict) -> dict:
     verdict = verify_target(payload["to"], payload.get("tag"))
     if verdict.get("reason") == "no_trust_configured" and trust_unreadable():
         return {"trusted": False, "reason": "trust_unreadable"}
-    if verdict.get("reason") == "no_trust_configured" and payload["to"] == _rev("@{u}"):
+    if verdict.get("reason") == "no_trust_configured" and payload["to"] == _tracked_head():
         return {"trusted": True, "how": "newest commit of the tracked branch, no signing key pinned", "signer": None}
     return verdict
 
@@ -1033,17 +1045,137 @@ def default_target_status() -> dict:
     return view
 
 
+# ── the channel: which branch updates come from ────────────────────────────────
+
+def _channel_path() -> Path:
+    return state_dir() / "channel.json"
+
+
+def _is_branch(name: Any) -> bool:
+    return (isinstance(name, str) and name != "HEAD" and _REF.fullmatch(name) is not None
+            and _git("check-ref-format", f"refs/heads/{name}")[0] == 0)
+
+
+def channel() -> dict | None:
+    """The branch the owner chose, or None: the one the checkout follows. A record that is there
+    and cannot be used is refused, never read as no choice."""
+    path = _channel_path()
+    record = _read_json(path)
+    if record is None and not os.path.lexists(path):
+        return None
+    if record is None or not hub_update._REMOTE.fullmatch(str(record.get("remote") or "")) \
+            or not _is_branch(record.get("branch")):
+        raise UpdateRefused("channel_unreadable", "the update channel you chose cannot be read: choose it again "
+                                                  "(`nerva update channel set <remote>/<branch>`, or `clear`)")
+    return record
+
+
+def tracked() -> dict:
+    """Where updates come from: ``{"source": "owner"|"checkout", "remote", "branch", "label",
+    "ref"}``; ``ref`` is None when there is none."""
+    if chosen := channel():
+        remote, branch = chosen["remote"], chosen["branch"]
+        return {"source": "owner", "remote": remote, "branch": branch, "label": f"{remote}/{branch}",
+                "ref": f"refs/remotes/{remote}/{branch}", "set_at": chosen.get("set_at"), "set_by": chosen.get("set_by")}
+    code, out, _ = hub_update._git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+    label = out if code == 0 and out else None
+    remote = hub_update._remote_of(label)
+    return {"source": "checkout", "remote": remote, "branch": label.split("/", 1)[1] if remote and label else None,
+            "label": label, "ref": "@{u}" if label else None}
+
+
+def fetch_args(where: dict) -> list[str]:
+    """The ``git fetch`` that brings the news of :func:`tracked`. A chosen branch is named: a clone of
+    a single branch would not ask for another one."""
+    args = ["fetch", "--prune", "--no-recurse-submodules", where["remote"]]
+    if where["source"] == "owner":
+        args.append(f"+refs/heads/{where['branch']}:{where['ref']}")
+    return args
+
+
+def _tracked_head() -> str | None:
+    try:
+        ref = tracked()["ref"]
+    except UpdateRefused:
+        return None
+    return _rev(ref) if ref else None
+
+
+def request_channel(orch: Any, branch: str | None, remote: str = "origin", *, requested_by: str = "owner") -> dict:
+    """Queue a ``hub.update_channel`` card: take updates from *branch* of *remote*, or, for None,
+    from the branch the checkout follows again."""
+    from agents.core.autonomy import irreversible
+
+    if hub_update._install_kind() != "git":
+        raise UpdateRefused("not_a_git_checkout", "this install is updated the way it was installed")
+    try:
+        before = tracked()
+    except UpdateRefused:                    # unreadable: this request is what puts it right
+        before = {"source": "owner", "label": "a choice that cannot be read"}
+    if branch is None:
+        if not os.path.lexists(_channel_path()):
+            raise UpdateRefused("channel_unchanged", "updates already come from the branch the checkout follows")
+        payload, label, tip = {"remote": None, "branch": None}, "the branch the checkout follows", None
+    else:
+        if not hub_update._REMOTE.fullmatch(remote) or remote not in _git("remote")[1].splitlines():
+            raise UpdateRefused("unknown_remote", f"this checkout knows no remote {remote[:64]!r}")
+        if not _is_branch(branch):
+            raise UpdateRefused("invalid_branch", "the name of a branch, such as main")
+        payload, label = {"remote": remote, "branch": branch}, f"{remote}/{branch}"
+        if before["source"] == "owner" and before["label"] == label:
+            raise UpdateRefused("channel_unchanged", f"updates already come from {label}")
+        where = {"source": "owner", **payload, "ref": f"refs/remotes/{label}"}
+        tip = _rev(where["ref"])
+        if tip is None:
+            code, _, err = hub_update._git(*fetch_args(where), timeout=CHANNEL_FETCH_S)
+            tip = _rev(where["ref"]) if code == 0 else None
+            if tip is None:
+                said = hub_update.clean_line(err.splitlines()[-1]) if err else "no answer"
+                raise UpdateRefused("unknown_branch", f"{label} was not found: {said}")
+    payload = {"operation": CHANNEL_KIND, **payload}
+    signed = trust()
+    preview = {"action": "Change which branch Nerva takes its updates from",
+               "from": before["label"] or "none", "to": label,
+               **({"newest_commit": tip, "its_version": _version_at(tip) or "unknown"} if tip else {}),
+               "trust": ("unchanged: only the one commit you pinned can be applied" if signed and signed["mode"] == "pinned"
+                         else "unchanged: an update still needs a signature by a key you pinned" if signed
+                         else "no signing key is pinned: an update made at this computer (UPDATE.bat) takes the newest "
+                              "commit of this branch without checking a signature"),
+               "effect": "from now on the update check, the plan and every update look at this branch. Nothing is "
+                         "updated by this card, and the checkout is not switched or reset: while the running "
+                         "version has commits this branch does not contain, no update is offered"}
+    queued = irreversible.enqueue(orch, CHANNEL_KIND, title=f"Take updates from {label}"[:120], payload=payload,
+                                  preview=preview)
+    if "pending" not in queued:
+        raise UpdateRefused(str(queued.get("refused") or "approval_queue_unavailable"), queued.get("detail") or "")
+    _remember_card(CHANNEL_KIND, queued["pending"], payload)
+    _audit(orch, requested_by, "hub.update.channel_requested", f"updates from {label} requested",
+           {"from": before["label"], "to": label, "task_id": queued["pending"]})
+    return {"pending": queued["pending"], "channel": label}
+
+
+def _write_channel(payload: dict, approved_by: str, task_id: Any) -> str:
+    if payload["branch"] is None:
+        _channel_path().unlink(missing_ok=True)
+        return "the branch the checkout follows"
+    _write_json(_channel_path(), {"remote": payload["remote"], "branch": payload["branch"], "set_at": time.time(),
+                                  "set_by": approved_by, "task_id": task_id})
+    return f"{payload['remote']}/{payload['branch']}"
+
+
 # ── the plan ───────────────────────────────────────────────────────────────────
 
 def _target(ref: str | None) -> tuple[str | None, str | None, str | None]:
     """``(commit, tag-or-None, label)`` for the requested ref (default: the pinned commit, else
-    the tracked upstream)."""
+    the branch updates come from, :func:`tracked`)."""
     record = trust()
     if ref is None:
         if record and record["mode"] == "pinned":
             commit = record["commit"]
             return (_rev(commit), None, commit)
-        return (_rev("@{u}"), None, "@{u}")
+        where = tracked()
+        return (_rev(where["ref"]) if where["ref"] else None, None,
+                where["label"] if where["source"] == "owner" else "@{u}")
     if _HEX_SHA.match(ref):
         return (_rev(ref), None, ref)
     if not _REF.match(ref):
@@ -1107,7 +1239,8 @@ def plan(ref: str | None = None, dirty_policy: str = "refuse") -> dict:
                             "tag": None, "commits": [], "commit_count": 0, "files": [], "file_count": 0,
                             "dependencies": {"lock": DEPENDENCY_LOCK, "changed": False, "loose_changed": [],
                                              "command": None, "refused": None, "added": []},
-                            "migrations": [], "migrations_uncertain": False, "frontend_changed": False, "from_version": None, "to_version": None,
+                            "migrations": [], "migrations_uncertain": False, "frontend_changed": False,
+                            "hud_bundle_changed": False, "commit_count_exact": True, "from_version": None, "to_version": None,
                             "trust": trust_status(), "verdict": None, "dirty": None, "dirty_policy": dirty_policy,
                             "restart": hub_update.restart_mode()}
     refused: list[str] = body["refused"]
@@ -1141,13 +1274,16 @@ def plan(ref: str | None = None, dirty_policy: str = "refuse") -> dict:
         return body
     code, _, _ = _git("merge-base", "--is-ancestor", src, dst)
     if code != 0:
-        refused.append("not_fast_forward")
+        # HEAD ahead of the target has nothing to take from it, and nothing to give up for it
+        ahead = _git("merge-base", "--is-ancestor", dst, src)[0] == 0
+        refused.append("up_to_date" if ahead else "not_fast_forward")
         return body
     code, out, _ = _git("log", "--no-merges", f"--max-count={MAX_COMMITS}", "--format=%H%x1f%s", f"{src}..{dst}", "--")
     body["commits"] = [dict(zip(("sha", "subject"), line.split("\x1f", 1), strict=False))
                        for line in out.splitlines() if code == 0 and line]
     code, count, _ = _git("rev-list", "--count", f"{src}..{dst}")
     body["commit_count"] = int(count) if code == 0 and count.isdigit() else len(body["commits"])
+    body["commit_count_exact"] = _git("rev-parse", "--is-shallow-repository")[1] == "false"
     files = _changed(src, dst)
     body["file_count"] = len(files)
     body["files"] = files[:MAX_FILES]
@@ -1167,6 +1303,7 @@ def plan(ref: str | None = None, dirty_policy: str = "refuse") -> dict:
     body["migrations"], certain = _possible_migrations(src, dst, files)
     body["migrations_uncertain"] = not certain
     body["frontend_changed"] = any(p.startswith(("frontend/", "package-lock.json")) for p in paths)
+    body["hud_bundle_changed"] = any(p.startswith(HUD_BUNDLES) for p in paths)
     body["from_version"], body["to_version"] = _version_at(src), _version_at(dst)
     verdict = verify_target(dst, tag)
     body["verdict"] = verdict
@@ -1200,6 +1337,13 @@ def _migration_line(p: dict) -> str:
     return "none expected: the update changes no store code"
 
 
+def _frontend_line(p: dict) -> str:
+    if p.get("hud_bundle_changed"):
+        return "the pages of Nerva change with it, and go back with a rollback: reload open pages afterwards"
+    return ("source changed, but the built pages did not: rebuild the HUD (npm ci && npm run build in frontend/) "
+            "after the update") if p["frontend_changed"] else "unchanged"
+
+
 def request_apply(orch: Any, ref: str | None = None, dirty_policy: str = "refuse", *,
                   requested_by: str = "owner") -> dict:
     """Queue a ``hub.update`` card for the plan of ``ref``; raises :class:`UpdateRefused`."""
@@ -1214,13 +1358,13 @@ def request_apply(orch: Any, ref: str | None = None, dirty_policy: str = "refuse
         "action": f"Update Nerva {p['from_version'] or '?'} → {p['to_version'] or '?'}",
         "from": p["from"], "to": p["to"], "target": p["target_ref"],
         "trust": f"{(p['verdict'] or {}).get('how')} · {(p['verdict'] or {}).get('signer') or ''}".strip(" ·"),
-        "commits": p["commit_count"],
+        "commits": p["commit_count"] if p.get("commit_count_exact", True)
+        else f"about {p['commit_count']} (this clone does not hold the whole history)",
         "first_commits": [f"{c['sha'][:12]} {c.get('subject', '')}" for c in p["commits"][:10]],
         "files": p["file_count"],
         "dependencies": p["dependencies"]["command"] or "unchanged",
         "migrations": _migration_line(p),
-        "frontend": "changed: rebuild the HUD (npm ci && npm run build in frontend/) after the update"
-        if p["frontend_changed"] else "unchanged",
+        "frontend": _frontend_line(p),
         "dirty_tree": "stash the uncommitted changes first" if p["dirty"] else "clean",
         "effect": ("takes and verifies a full backup, fast-forwards the checkout to the target commit, "
                    "installs the hash-pinned lock if it changed, restarts Nerva and checks that it serves "
@@ -2171,6 +2315,18 @@ async def apply_approved(task: Any, orch: Any) -> dict:
         _audit(orch, approved_by, "hub.update.trust_set", f"trust for updates pinned ({payload['trust']['mode']})",
                {"mode": payload["trust"]["mode"], "task_id": task_id})
         return {"status": "ok", "kind": TRUST_KIND, "mode": payload["trust"]["mode"]}
+    if kind == CHANNEL_KIND:
+        payload, why = _take_card(CHANNEL_KIND, task, ("operation", "remote", "branch"))
+        if payload is None:
+            return {"status": "refused", "reason": why}
+        try:
+            label = await asyncio.to_thread(_write_channel, payload, approved_by, task_id)
+        except OSError as exc:
+            logger.error("the update channel could not be written: %s", exc)
+            return {"status": "failed", "reason": "channel_not_written"}
+        _audit(orch, approved_by, "hub.update.channel_set", f"updates come from {label}",
+               {"channel": label, "task_id": task_id})
+        return {"status": "ok", "kind": CHANNEL_KIND, "channel": label}
     if held_here(task):
         return {"status": "refused", "reason": "hub_applies_update"}
     if kind == APPROVAL_KIND:
@@ -2193,7 +2349,8 @@ async def apply_approved(task: Any, orch: Any) -> dict:
             record["crossing"] = True   # the receipt carries it into the hub that starts next
         hub_update._finish(record, "ok" if result is None else "failed", {"receipt": receipt["id"], "result": result})
         _audit(orch, approved_by, "hub.update.apply", f"update {payload['from'][:12]} → {payload['to'][:12]}: "
-               f"{result or 'restarting'}", {"receipt": receipt["id"], "result": result, "task_id": task_id})
+               f"{result or 'restarting'}", {"receipt": receipt["id"], "result": result, "task_id": task_id,
+                                            "from": payload["from"], "to": payload["to"]})
         if result is None:
             return {"status": "ok", "kind": APPROVAL_KIND, "receipt": receipt["id"], "restart": "requested"}
         return {"status": "refused" if result == "refused" else "failed", "reason": receipt.get("reason"),
@@ -2213,7 +2370,8 @@ async def apply_approved(task: Any, orch: Any) -> dict:
             record["crossing"] = True
         hub_update._finish(record, "ok" if result is None else "failed", {"receipt": receipt["id"], "result": result})
         _audit(orch, approved_by, "hub.update.rollback", f"rollback to {payload['to'][:12]}: {result or 'restarting'}",
-               {"receipt": receipt["id"], "result": result, "task_id": task_id})
+               {"receipt": receipt["id"], "result": result, "task_id": task_id,
+                "from": payload["from"], "to": payload["to"]})
         if result is None:
             return {"status": "ok", "kind": ROLLBACK_KIND, "receipt": receipt["id"],
                     "restart": receipt.get("restart") or "manual"}
@@ -2303,7 +2461,7 @@ def verify_after_restart(probe=None, *, deadline: float | None = None, poll: flo
                     "which are set aside in git since before this version")
             if isinstance(receipt.get("restart_evidence"), dict):
                 receipt["restart_evidence"]["ready_at"] = time.time()
-            return _close_current(receipt, "verified", verified_at=time.time())
+            return _audit_end(_close_current(receipt, "verified", verified_at=time.time()))
         reason = "; ".join(problems)
         if time.monotonic() >= end:
             held = _automatic_halt()
@@ -2315,6 +2473,7 @@ def verify_after_restart(probe=None, *, deadline: float | None = None, poll: flo
                     if busy is None:
                         logger.error("update %s failed its post-restart check: %s — rolling back", receipt["id"], reason)
                         _logger_for(receipt)(f"post-restart check failed: {reason}")
+                        _audit_end(receipt, f"failed its check ({reason}): going back")
                         return _auto_rollback(receipt, reason, restart=restart)
                 if busy.detail != waiting:         # another process moves these files: after it
                     waiting = busy.detail
@@ -2536,12 +2695,12 @@ def on_boot() -> dict | None:
                              receipt.get("action_needed") or "see the receipt")
             else:
                 logger.warning("update %s: rolled back", receipt["id"])
-            return _close_current(receipt, result, **extra)
+            return _audit_end(_close_current(receipt, result, **extra))
         if receipt.get("kind") == "update" and receipt.get("phase") in ("restarting", "verifying"):
             threading.Thread(target=verify_after_restart, name="hub-update-verify", daemon=True).start()
             return receipt
         if cut_off(receipt) and receipt.get("recovered") in ("unchanged", "left_alone"):
-            return _close_current(receipt, "failed", reason="interrupted")   # boot_guard put it right
+            return _audit_end(_close_current(receipt, "failed", reason="interrupted"))   # boot_guard put it right
         if followed is not None:   # the last hub ended in the middle of it, and nothing goes on with it
             hub_update._log(followed, f"the {followed['kind']} was cut off at: {str(receipt.get('phase')).replace('_', ' ')}. "
                                       "Nothing is running now. With Nerva stopped, `nerva update repair` puts it right")
@@ -2833,6 +2992,19 @@ def _audit(orch: Any, actor: str, action: str, why: str, metadata: dict) -> None
             logger.warning("update audit failed", exc_info=True)
 
 
+def _audit_end(receipt: dict, how: str = "") -> dict:
+    """How an update or a rollback went once the hub had started again: nobody asked for this step,
+    so the audit log names Nerva, and the person who approved it beside it."""
+    from agents.core.app_state import get_orch
+
+    how = how or str(receipt.get("result")).replace("_", " ")
+    _audit(get_orch(), "nerva", f"hub.{'rollback' if receipt.get('kind') == 'rollback' else 'update'}.outcome",
+           f"{receipt.get('kind')} {str(receipt.get('from'))[:12]} → {str(receipt.get('to'))[:12]}: {how}"[:400],
+           {"receipt": receipt.get("id"), "from": receipt.get("from"), "to": receipt.get("to"),
+            "result": receipt.get("result"), "approved_by": receipt.get("approved_by"), "task_id": receipt.get("task_id")})
+    return receipt
+
+
 # ── offline CLI (a hub that is not running) ───────────────────────────────────
 
 def _main(argv: list[str] | None = None) -> int:
@@ -2863,7 +3035,7 @@ if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(_main())
 
 
-__all__ = ["APPROVAL_KIND", "KINDS", "ROLLBACK_KIND", "TRUST_KIND", "UpdateRefused", "apply_approved",
+__all__ = ["APPROVAL_KIND", "CHANNEL_KIND", "KINDS", "ROLLBACK_KIND", "TRUST_KIND", "UpdateRefused", "apply_approved",
            "boot_guard", "current", "held_here", "http_probe", "last_update", "on_boot", "plan", "receipts",
-           "request_apply", "request_rollback", "request_trust", "rollback_offline", "rollback_plan",
-           "ssh_fingerprint", "status", "trust_status", "verify_after_restart", "verify_target"]
+           "request_apply", "request_channel", "request_rollback", "request_trust", "rollback_offline", "rollback_plan",
+           "ssh_fingerprint", "status", "tracked", "trust_status", "verify_after_restart", "verify_target"]

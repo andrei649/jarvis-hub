@@ -996,6 +996,10 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
              ("hook_id", "event", "argv", "files"), "disable",
              "Turn the hook off or remove it. What its past runs did is not undone.",
              "Activate one owner hook with its exact command and files after a person accepts."),
+            ("hub.update_channel", "register", "agents.core.hub_update_apply:apply_approved",
+             ("remote", "branch"), "compensate",
+             "Choose the earlier branch again; that needs a card of its own.",
+             "Set which branch hub updates come from, after a person accepts. It changes no code by itself."),
             ("hub.update_rollback", "rollback", "agents.core.hub_update_apply:apply_approved",
              ("from", "to", "backup", "restore_data"), "none",
              "Update again to return to the newer code. Data written since the update is not kept "

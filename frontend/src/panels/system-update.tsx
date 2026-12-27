@@ -4,7 +4,7 @@
    whether the tree has uncommitted changes, and how far behind its upstream it is as of the
    last fetch, with the fetch's age. "Check now" fetches the upstream and shows the log as
    it runs. With update trust pinned (H624) it plans and requests an update to the default
-   target (the pinned commit, else the upstream) or to a tag or commit the owner types, showing
+   target (the pinned commit, else the branch updates come from, which the owner can choose: H173) or to a tag or commit the owner types, showing
    the target's signature status; otherwise the hub says why, and the steps are in
    docs/UPGRADE.md. "Restart" asks the hub to restart itself; where the owner's approval mode
    asks first it becomes an approval card, and a hub that was not started by serve.py says it
@@ -33,11 +33,12 @@ type Receipt = { id: string; kind: string; from: string | null; to: string | nul
   detail?: string | null; restart_evidence?: Restart | null };
 type Trust = { configured: boolean; mode: string | null; fingerprints?: string[]; commit?: string };
 type Plan = { can_apply: boolean; refused: string[]; from: string | null; to: string | null; from_version: string | null;
-  to_version: string | null; commit_count: number; file_count: number; migrations: string[]; migrations_uncertain?: boolean;
+  to_version: string | null; commit_count: number; commit_count_exact?: boolean; hud_bundle_changed?: boolean; frontend_changed?: boolean; file_count: number; migrations: string[]; migrations_uncertain?: boolean;
   dependencies: { changed: boolean; command: string | null; refused?: string | null };
   commits: { sha: string; subject?: string }[]; verdict?: { trusted: boolean; how?: string; signer?: string; reason?: string } | null };
 type Target = { ref: string | null; commit: string | null; signature: string; signer?: string | null; reason?: string | null };
-type UpdateCheck = Check & { trust?: Trust; target?: Target; in_progress?: Receipt | null; last_receipt?: Receipt | null; lock?: Lock };
+type UpdateCheck = Check & { trust?: Trust; target?: Target; in_progress?: Receipt | null; last_receipt?: Receipt | null; lock?: Lock;
+  follows?: { source: 'owner' | 'checkout'; label: string | null; set_at?: number | null } | null; newer?: boolean | null; shallow?: boolean | null };
 /** The step an update was at when Nerva or the computer stopped in the middle of it. */
 const cutOff = (r: Receipt) => (r.interrupted_at ? ` · cut off while ${r.interrupted_at}` : '');
 const at = (seconds: number | null | undefined) => (seconds == null ? 'at an unknown time' : showDateTime(seconds * 1000));
@@ -50,6 +51,13 @@ export function restartWords(r: Restart): string {
   return `${asked}; ${started(r.after)} started ${at(r.after.started_at)} from ${short(r.after.commit)}${same}${r.ready_at ? `, ready ${at(r.ready_at)}` : ''}`;
 }
 const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 12) : '—');
+
+/** A count the hub could not know is said to be unknown, with what is known about it. */
+function behindWords(c: UpdateCheck): string {
+  if (c.behind != null) return `${c.behind} commit(s)`;
+  if (c.newer) return `behind by an unknown number${c.shallow ? ' (this clone does not hold the whole history)' : ''}`;
+  return 'unknown';
+}
 
 export function ago(s: number | null | undefined): string {
   if (s == null) return 'fetch time unknown';
@@ -73,6 +81,7 @@ export function SystemUpdatePanel({ retryMs }: { retryMs?: number }) {
   const [confirming, setConfirming] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [ref, setRef] = useState('');
+  const [channel, setChannel] = useState('');
   const [receiptsOpen, setReceiptsOpen] = useState(false);
   const [receiptRows, setReceiptRows] = useState<Receipt[] | null>(null);
   const [receiptsErr, setReceiptsErr] = useState<string | null>(null);
@@ -137,6 +146,12 @@ export function SystemUpdatePanel({ retryMs }: { retryMs?: number }) {
       .then((r) => { setBusy(false); setNote(`approval card #${r.task_id} queued: ${what} — accept it in the approval queue`); reload(); })
       .catch((x: any) => { setBusy(false); setNote(`not queued · ${why(x)}`); });
   };
+  const askChannel = () => {
+    const name = channel.trim();
+    const cut = name.indexOf('/');
+    if (cut < 1 || cut === name.length - 1) { setNote('not queued · write it as remote/branch, such as origin/main'); return; }
+    queueCard('/api/admin/ops/update/channel', { remote: name.slice(0, cut), branch: name.slice(cut + 1) }, `take updates from ${name}`);
+  };
   const flight = c?.in_progress || null;
   const last = c?.last_receipt || null;
 
@@ -148,7 +163,9 @@ export function SystemUpdatePanel({ retryMs }: { retryMs?: number }) {
         <dl style={{ margin: 0, fontSize: 'var(--n-fs-meta)', display: 'grid', gridTemplateColumns: 'max-content 1fr', gap: '2px 8px' }}>
           <dt>Install</dt><dd style={{ margin: 0 }}>{c.install}</dd>
           <dt>Branch</dt><dd style={{ margin: 0, ...mono }}>{c.branch || '—'}{c.upstream ? ` → ${c.upstream}` : ''}</dd>
-          <dt>Behind</dt><dd style={{ margin: 0 }}>{c.behind == null ? 'unknown' : `${c.behind} commit(s)`}{c.ahead ? ` · ${c.ahead} ahead` : ''} · {c.fetched_seconds_ago == null ? 'local comparison, ' : 'as of the last fetch, '}{ago(c.fetched_seconds_ago)}</dd>
+          {c.follows && <><dt>Updates from</dt><dd style={{ margin: 0 }}><span style={mono}>{c.follows.label || '—'}</span> · {c.follows.source === 'owner'
+            ? `chosen by you${c.follows.set_at ? `, ${at(c.follows.set_at)}` : ''}` : 'the branch this checkout follows'}</dd></>}
+          <dt>Behind</dt><dd style={{ margin: 0 }}>{behindWords(c)}{c.ahead ? ` · ${c.ahead} ahead` : ''} · {c.fetched_seconds_ago == null ? 'local comparison, ' : 'as of the last fetch, '}{ago(c.fetched_seconds_ago)}</dd>
           <dt>Working tree</dt><dd style={{ margin: 0 }}>{c.dirty == null ? 'unknown' : c.dirty ? <Tag c="var(--amber)">uncommitted changes</Tag> : 'clean'}</dd>
           <dt>Restart</dt><dd style={{ margin: 0 }}>{c.restart === 'self' ? 'Nerva can restart itself' : 'restart it the way it was started'}</dd>
           {/* Pinned trust is identifiers (the mode, a commit or key fingerprints); the fallback is a sentence. */}
@@ -190,16 +207,27 @@ export function SystemUpdatePanel({ retryMs }: { retryMs?: number }) {
           {plan?.can_apply && <button className="tool-btn" disabled={busy} onClick={() => queueCard('/api/admin/ops/update/apply', ref.trim() ? { ref: ref.trim() } : {}, `update to ${short(plan.to)}`)}>request update</button>}
         </div>
       )}
+      {c?.follows && c.install === 'git' && (
+        <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <input aria-label="update channel" placeholder="take updates from another branch, such as origin/main" value={channel}
+            onChange={(ev) => setChannel(ev.target.value)} style={{ ...mono, fontSize: 'var(--n-fs-meta)', minWidth: 0, flex: '1 1 160px' }} />
+          <button className="tool-btn" disabled={busy || !channel.trim()} onClick={askChannel}>request channel</button>
+          {c.follows.source === 'owner' && <button className="tool-btn" disabled={busy}
+            onClick={() => queueCard('/api/admin/ops/update/channel', { branch: null }, 'take updates from the branch the checkout follows')}>follow the checkout again</button>}
+        </div>
+      )}
       {last?.kind === 'update' && last.result === 'verified' && !flight && (
         <button className="tool-btn" style={{ marginTop: 6 }} disabled={busy} onClick={() => queueCard('/api/admin/ops/update/rollback', {}, `roll back to ${short(last.from)}`)}>request rollback</button>
       )}
       {plan && (
         <div role="region" aria-label="update plan" style={{ fontSize: 'var(--n-fs-meta)', marginTop: 6 }}>
-          <div>{short(plan.from)} ({plan.from_version || '?'}) → {short(plan.to)} ({plan.to_version || '?'}) · {plan.commit_count} commit(s), {plan.file_count} file(s)</div>
+          <div>{short(plan.from)} ({plan.from_version || '?'}) → {short(plan.to)} ({plan.to_version || '?'}) · {plan.commit_count_exact === false ? 'about ' : ''}{plan.commit_count} commit(s), {plan.file_count} file(s)</div>
           <div>signature: {plan.verdict?.trusted ? `verified (${plan.verdict.how}${plan.verdict.signer ? ` · ${plan.verdict.signer}` : ''})` : `unverified${plan.verdict?.reason ? ` (${plan.verdict.reason})` : ''}`}</div>
           <div>dependencies: {plan.dependencies.refused ? `lock refused: ${plan.dependencies.refused}` : plan.dependencies.command || 'lock unchanged'} · data: {plan.migrations_uncertain
             ? 'possible data migration (the changed files could not be scanned)'
             : plan.migrations.length ? `possible data migration in: ${plan.migrations.join(', ')}` : 'none expected: no store code changed'}</div>
+          {plan.hud_bundle_changed ? <div>pages: change with this version, and go back with a rollback</div>
+            : plan.frontend_changed && <div>pages: only their source changed; rebuild them after the update (docs/UPGRADE.md)</div>}
           {plan.commits.slice(0, 10).map((x) => <div key={x.sha} style={mono}>{short(x.sha)} {x.subject}</div>)}
           {plan.refused.length > 0 && <div style={{ color: 'var(--amber)' }}>refused: {plan.refused.join(', ')}</div>}
         </div>

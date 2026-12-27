@@ -30,7 +30,7 @@ PRODUCER_KINDS = frozenset({
     "a2a.task", "agent_promotion", "ambient.action", "ambient.decision", "backup.restore", "call.outbound",
     "channel.reply", "checkpoint.maintenance", "checkpoint.restore", "create_task",
     "extensions.install", "files.delete", "files.rename", "goal.approve", "hermes.runtime",
-    "hooks.define", "host.control", "hub.restart", "hub.update", "hub.update_rollback",
+    "hooks.define", "host.control", "hub.restart", "hub.update", "hub.update_channel", "hub.update_rollback",
     "hub.update_trust", "kanban.worker", "lsp.install", "media.image", "media.present", "media.restore",
     "media.thumbnail", "media.video", "memory.forget", "model.pull", "monitor.alert", "monitor.log_daily",
     "monitor.log_spike", "monitor.log_trend", "monitor.recovery", "node.dispatch",

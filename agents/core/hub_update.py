@@ -436,19 +436,21 @@ def check() -> dict:
     body["commit"] = commit if code == 0 else None
     code, status, _ = _git("status", "--porcelain", "--untracked-files=no")
     body["dirty"] = bool(status) if code == 0 else None
-    code, upstream, _ = _git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
-    if code == 0 and upstream:
-        body["upstream"] = upstream
-        code, counts, _ = _git("rev-list", "--left-right", "--count", "HEAD...@{u}")
-        parts = counts.split() if code == 0 else []
-        if len(parts) == 2 and all(p.isdigit() for p in parts):
-            body["ahead"], body["behind"] = int(parts[0]), int(parts[1])
+    followed, unusable = {"source": "owner", "label": None, "ref": None, "branch": None}, None
+    try:
+        followed = hub_update_apply.tracked()
+    except hub_update_apply.UpdateRefused as exc:
+        unusable = exc.detail
+    body["follows"] = {key: followed.get(key) for key in ("source", "label", "set_at", "set_by")}
+    stands = {}
+    if followed["ref"]:
+        body["upstream"] = followed["label"]
+        stands = _stands_against(followed["ref"])
+        body.update(stands)
         age = _fetched_age()
         body["fetched_seconds_ago"] = None if age is None else round(age)
-    else:
-        reasons.append("the branch tracks no upstream")
     body["channel"] = {
-        "name": body["branch"],
+        "name": followed["branch"] if followed["source"] == "owner" else body["branch"],
         "upstream": body["upstream"],
         "scope": "installation",
     }
@@ -463,10 +465,17 @@ def check() -> dict:
             reasons.append("the pinned commit is not in this checkout yet: fetch it first")
         elif target["commit"] == hub_update_apply.head():
             reasons.append("nothing to apply: the checkout already runs the pinned commit")
-        if "the branch tracks no upstream" in reasons:
-            reasons.remove("the branch tracks no upstream")      # a pinned commit needs none
-    elif body["behind"] == 0:
+    elif unusable:                       # a pinned commit needs no branch to come from
+        reasons.append(unusable)
+    elif not followed["ref"]:
+        reasons.append("the branch tracks no upstream")
+    elif stands.get("newer") is False:
         reasons.append("nothing to apply: the checkout is not behind its upstream as of the last fetch")
+    elif target["commit"] is None:
+        reasons.append(f"{followed['label']} is not in this checkout: check now, or choose another branch")
+    elif stands.get("newer") is None:
+        reasons.append(f"the checkout has commits that {followed['label']} does not contain; nothing is ever reset "
+                       "to make them fit, so there is no update to follow")
     if trust["configured"] and target["commit"] and target["signature"] != "verified":
         reasons.append(f"the target {target['commit'][:12]} is not verified against the pinned trust "
                        f"({target.get('reason') or 'unverified'})")
@@ -475,6 +484,28 @@ def check() -> dict:
     body["apply_refused"] = reasons
     body["can_apply"] = not reasons
     return body
+
+
+def _stands_against(ref: str) -> dict:
+    """``{"behind", "ahead", "newer", "shallow"}`` of the checkout against *ref*. In a clone that does not
+    hold the whole history a count would be made up, so it is None unless it is certainly zero.
+    ``newer``: *ref* holds an update (True), nothing newer (False), or went another way (None)."""
+    out: dict[str, Any] = {"behind": None, "ahead": None, "newer": None, "shallow": None}
+    if _git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}")[0] != 0:
+        return out
+    code, said, _ = _git("rev-parse", "--is-shallow-repository")
+    out["shallow"] = said != "false" if code == 0 else None
+    contains = _git("merge-base", "--is-ancestor", ref, "HEAD")[0] == 0      # HEAD holds all of it
+    follows = _git("merge-base", "--is-ancestor", "HEAD", ref)[0] == 0
+    out["newer"] = False if contains else True if follows else None
+    if out["shallow"] is False:
+        code, counts, _ = _git("rev-list", "--left-right", "--count", f"HEAD...{ref}")
+        parts = counts.split() if code == 0 else []
+        if len(parts) == 2 and all(p.isdigit() for p in parts):
+            out["ahead"], out["behind"] = int(parts[0]), int(parts[1])
+    else:
+        out["behind"], out["ahead"] = 0 if contains else None, 0 if follows else None
+    return out
 
 
 # ── actions, followed by the HUD ───────────────────────────────────────
@@ -769,9 +800,12 @@ def _remote_of(upstream: str | None) -> str | None:
     return remote if _REMOTE.match(remote) else None
 
 
-def _run_fetch(record: dict, remote: str) -> None:
-    _log(record, f"$ git fetch --prune {remote}")
-    code, out, err = _git("fetch", "--prune", "--no-recurse-submodules", remote, timeout=FETCH_TIMEOUT_S)
+def _run_fetch(record: dict, where: dict) -> None:
+    from agents.core import hub_update_apply
+
+    remote = where["remote"]
+    _log(record, f"$ git fetch --prune {remote}" + (f" {where['branch']}" if where["source"] == "owner" else ""))
+    code, out, err = _git(*hub_update_apply.fetch_args(where), timeout=FETCH_TIMEOUT_S)
     for line in (out + "\n" + err).splitlines():
         if line.strip():
             _log(record, line)
@@ -790,7 +824,8 @@ def _run_fetch(record: dict, remote: str) -> None:
         })
         return
     after = check()
-    _log(record, f"behind {after.get('behind')} · ahead {after.get('ahead')} · upstream {after.get('upstream')}")
+    behind, ahead = ("unknown" if after.get(key) is None else after[key] for key in ("behind", "ahead"))
+    _log(record, f"behind {behind} · ahead {ahead} · upstream {after.get('upstream')}")
     _finish(record, "ok", {k: after.get(k) for k in ("behind", "ahead", "upstream", "commit")})
     _write_fetch_state({
         "id": record.get("id"),
@@ -811,8 +846,13 @@ def start_fetch() -> tuple[dict | None, str | None]:
     """Start a background fetch: ``(action, None)`` or ``(None, refusal reason)``."""
     if _install_kind() != "git":
         return None, "not_a_git_checkout"
-    code, upstream, _ = _git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
-    remote = _remote_of(upstream) if code == 0 else None
+    from agents.core import hub_update_apply
+
+    try:
+        where = hub_update_apply.tracked()
+    except hub_update_apply.UpdateRefused as exc:
+        return None, exc.code
+    remote = where["remote"]
     if remote is None:
         return None, "no_upstream"
     record = _new_action("fetch")
@@ -827,7 +867,7 @@ def start_fetch() -> tuple[dict | None, str | None]:
         "ended_at": None,
         "code": None,
     })
-    threading.Thread(target=_run_fetch, args=(record, remote), name="hub-update-fetch", daemon=True).start()
+    threading.Thread(target=_run_fetch, args=(record, where), name="hub-update-fetch", daemon=True).start()
     return action(record["id"]), None
 
 

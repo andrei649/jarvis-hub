@@ -57,6 +57,23 @@ describe('the live action log (H160)', () => {
     expect(shown()).toBe('one\ntwo\nstarted again\nupdate rolled back');
   });
 
+  it('says whether the new version or the one before it runs, and offers the pages of it (H173)', async () => {
+    const { unmount } = render(<OpsActionLog retryMs={5} />);
+    const first = await stream(1);
+    first.send({ ...RUN, phase: 'restarting' }, 0, ['restart requested']);
+    await screen.findByText(/Update in progress · restarting/);
+    expect(screen.queryByRole('button', { name: 'reload this page' })).toBeNull();
+    first.end();
+    (await stream(2)).send({ ...RUN, status: 'ok', phase: 'verified', result: { result: 'verified' } }, 0, ['restart requested', 'update verified']);
+    expect(await screen.findByText(/Update finished: Nerva runs the new version/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'reload this page' })).toBeTruthy();
+    unmount();
+    render(<OpsActionLog />);
+    (await stream(3)).send({ ...RUN, id: 'eeeeeeeeeeeeeeee', status: 'failed', phase: 'rolled_back', result: { result: 'rolled_back' } }, 0, ['update rolled back']);
+    expect(await screen.findByText(/Update did not go through: Nerva is back on the version before it/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'reload this page' })).toBeTruthy();
+  });
+
   it('says that a rollback this hub could not restart for waits for a restart', async () => {
     render(<OpsActionLog />);
     (await stream(1)).send({ ...RUN, kind: 'rollback', status: 'failed', phase: 'restart_needed' }, 0, ['not restarted: estop_engaged']);

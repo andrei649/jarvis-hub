@@ -45,7 +45,7 @@ COMMIT = "c" * 40
 #: ``report.export``, ``settings.voice_command`` and ``skills.publish``, which have their own test files.
 OWNER_KINDS = (
     "backup.restore", "extensions.install", "files.delete", "files.rename", "hooks.define",
-    "hub.update_rollback", "hub.update_trust", "lsp.install", "session.purge", "settings.retention",
+    "hub.update_channel", "hub.update_rollback", "hub.update_trust", "lsp.install", "session.purge", "settings.retention",
     "skills.publish_target", "skills.tap_add",
 )
 
@@ -203,6 +203,17 @@ def _ask_trust(rig):
     return asked["task_id"], lambda: hub_update_apply.trust_status().get("commit") == COMMIT
 
 
+def _ask_channel(rig):
+    from agents.core import hub_update
+
+    rig.patch.setattr(hub_update, "_install_kind", lambda: "git")
+    rig.patch.setattr(hub_update_apply, "tracked", lambda: {"source": "checkout", "label": "origin/main"})
+    rig.patch.setattr(hub_update_apply, "_git", lambda *a, **_k: (0, "origin", ""))
+    rig.patch.setattr(hub_update_apply, "_rev", lambda _ref: COMMIT)
+    asked = _post(rig, "/api/admin/ops/update/channel", {"branch": "beta"})
+    return asked["task_id"], lambda: (hub_update_apply.channel() or {}).get("branch") == "beta"
+
+
 def _ask_rollback(rig):
     moved = []
     hub_restart.install(lambda: None)          # only a hub that can restart itself takes the card
@@ -219,7 +230,7 @@ def _ask_rollback(rig):
 ASK = {
     "backup.restore": _ask_restore, "extensions.install": _ask_extension, "files.delete": _ask_delete,
     "files.rename": _ask_rename, "hooks.define": _ask_hook, "hub.update_rollback": _ask_rollback,
-    "hub.update_trust": _ask_trust, "lsp.install": _ask_language_server,
+    "hub.update_channel": _ask_channel, "hub.update_trust": _ask_trust, "lsp.install": _ask_language_server,
     "session.purge": _ask_erase_chats, "settings.retention": _ask_retention, "skills.tap_add": _ask_skill_source,
     "skills.publish_target": _ask_publish_target,
 }

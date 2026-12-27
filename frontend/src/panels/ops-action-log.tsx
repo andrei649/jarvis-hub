@@ -12,6 +12,8 @@ export const OPS_STREAM_PATH = '/api/admin/ops/actions/stream';
 
 export type OpsAction = { id: string; kind: string; status: 'running' | 'ok' | 'failed'; phase?: string | null;
   dropped?: number; ended_at?: number | null;
+  /** how an update or a rollback ended, once the hub that started last has said so */
+  result?: { result?: string | null } | null;
   /** taken up after a restart: it only tells how that went, and another action may start */
   reporting?: boolean };
 type Frame = { type?: string; action: OpsAction | null; from: number; lines: string[] };
@@ -79,11 +81,24 @@ export function useOpsAction(retryMs = 1500, on = true): OpsLog {
 const NAMES: Record<string, string> = { restart: 'Restart', update: 'Update', rollback: 'Rollback', fetch: 'Update check' };
 export const actionName = (kind: string) => NAMES[kind] || kind;
 
+/** H173: how an update that went through its restart ended, for the person who was watching it. */
+const OUTCOMES: Record<string, string> = {
+  'update:verified': 'Update finished: Nerva runs the new version',
+  'update:rolled_back': 'Update did not go through: Nerva is back on the version before it. The log says why',
+  'update:rollback_incomplete': 'Update did not go through, and going back is not complete: see "action needed" in Console, Restart / Update',
+  'rollback:rolled_back': 'Rollback finished: Nerva runs the version before the update',
+  'rollback:rollback_incomplete': 'Rollback is not complete: see "action needed" in Console, Restart / Update',
+};
+/** The hub that answers now may serve other pages than the ones this tab has loaded. */
+const newPages = (a: OpsAction) => a.status !== 'running' && `${a.kind}:${a.result?.result || ''}` in OUTCOMES;
+
 /** One sentence: what is happening, or how it ended. */
 export function actionState(log: OpsLog): string {
   const a = log.action;
   if (!a) return '';
   if (a.status !== 'running' && a.phase === 'restart_needed') return `${actionName(a.kind)}: restart Nerva to finish it`;
+  const said = OUTCOMES[`${a.kind}:${a.result?.result || ''}`];
+  if (a.status !== 'running' && said) return said;
   if (a.status === 'ok') return `${actionName(a.kind)} finished`;
   if (a.status === 'failed') return `${actionName(a.kind)} did not succeed: the last lines say why`;
   if (log.link === 'refused') return `${actionName(a.kind)}: this page may no longer follow it; reload the page and sign in again`;
@@ -102,6 +117,7 @@ export function OpsLogView({ log }: { log: OpsLog }) {
   return <div>
     <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>
       <Tag c={status === 'ok' ? 'var(--green)' : status === 'failed' ? 'var(--red)' : 'var(--amber)'}>{status}</Tag> {actionState(log)}
+      {newPages(log.action) && <> <button className="tool-btn" type="button" onClick={() => window.location.reload()}>reload this page</button></>}
     </div>
     {!!dropped && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{dropped} earlier line(s) are no longer kept</div>}
     <pre ref={box} role="log" aria-label="action log" tabIndex={0}

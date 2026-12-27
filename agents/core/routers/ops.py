@@ -499,7 +499,14 @@ class UpdateTrustBody(BaseModel):
     commit: StrictStr | None = Field(default=None, max_length=64)
 
 
-_UPDATE_REFUSAL_STATUS = {"invalid_ref": 400, "invalid_dirty_policy": 400, "invalid_mode": 400,
+class UpdateChannelBody(BaseModel):
+    """``branch`` null: from the branch the checkout follows again."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+    branch: StrictStr | None = Field(max_length=200)
+    remote: StrictStr = Field(default="origin", max_length=64)
+
+
+_UPDATE_REFUSAL_STATUS = {"invalid_ref": 400, "invalid_branch": 400, "invalid_dirty_policy": 400, "invalid_mode": 400,
                           "invalid_commit": 400, "invalid_principal": 400, "invalid_key": 400,
                           "invalid_fingerprint": 400, "fingerprint_mismatch": 400,
                           "approval_queue_unavailable": 503, "approval_queue_refused": 503}
@@ -591,4 +598,19 @@ async def ops_update_trust(body: UpdateTrustBody):
     await _ops_audit(f"update trust change ({result['mode']}) queued for approval (task {result['pending']})",
                      "ops_update_trust")
     return nocache_json({"status": "pending_approval", "task_id": result["pending"], "mode": result["mode"]},
+                        status_code=202)
+
+
+@router.post("/api/admin/ops/update/channel", dependencies=_OPS_WRITE)
+async def ops_update_channel(body: UpdateChannelBody):
+    """Queue a ``hub.update_channel`` card: which branch updates come from (H173). The choice is in
+    ``GET /api/admin/ops/update`` (``follows``); no code changes by it."""
+    from agents.core import hub_update_apply
+
+    result, refused = await _queue_update(hub_update_apply.request_channel, body.branch, body.remote)
+    if refused is not None:
+        return refused
+    await _ops_audit(f"update channel {result['channel']} queued for approval (task {result['pending']})",
+                     "ops_update_channel")
+    return nocache_json({"status": "pending_approval", "task_id": result["pending"], "channel": result["channel"]},
                         status_code=202)

@@ -71,6 +71,7 @@ BUILTIN_KINDS: dict[str, tuple[str, str]] = {
     "host.control": ("agents.core.hub_restart_request", "apply_approved"),
     "hub.update_rollback": ("agents.core.hub_update_apply", "apply_approved"),
     "hub.update_trust": ("agents.core.hub_update_apply", "apply_approved"),
+    "hub.update_channel": ("agents.core.hub_update_apply", "apply_approved"),
     # A local model download starts when the owner accepts it; the hub shows how it goes.
     "model.pull": ("agents.core.llm.model_setup", "apply_approved"),
     # What the Media Director plays or stops: the kernel asks for a person each time.

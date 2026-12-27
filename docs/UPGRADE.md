@@ -52,6 +52,7 @@ nerva update plan                                         # commits, files, lock
 nerva update apply                                        # queues an approval card; accept it in the approval queue
 nerva update status                                       # trust, the update in flight, the receipts
 nerva update rollback                                     # queues a card that returns to the commit before the last update
+nerva update channel set origin/beta                      # queues a card: take updates from another branch (clear: back again)
 ```
 
 - **Trust.** Nerva applies only a commit (or a tag pointing at it) whose signature verifies against
@@ -63,6 +64,16 @@ nerva update rollback                                     # queues a card that r
   re-pointed under another tag name is refused. The trust and the receipts under
   `<data root>/update/` are live state a backup restore never replaces (an older archive's copy is
   ignored); re-pin trust through its own card.
+- **Update channel.** Updates come from the branch the checkout follows. To follow another branch of
+  a remote the checkout knows, ask for it with `nerva update channel set <remote>/<branch>` or in
+  Console → Restart / Update; it is an approval card. From then on "check now", the plan, the update
+  from the approval card and `UPDATE.bat` all look at that branch. The choice is
+  `<data root>/update/channel.json`, outside the code: an update, a rollback and a backup restore
+  keep it. It does not change what is trusted, and the checkout stays on its own branch and is only
+  moved forward. While your version has commits the chosen branch does not contain, no update is
+  offered and nothing is reset. In a clone that does not hold the whole history, Nerva says that the
+  number of commits behind is unknown instead of guessing it. `nerva update channel` shows the
+  choice, `clear` takes it back.
 - **Apply.** After you accept the card: HEAD, the target and its signature are re-checked, a full
   backup is created and verified, a receipt is written (`<data root>/update/receipts.jsonl`), the
   checkout is fast-forwarded to the verified sha (never a merge), `requirements-beta.lock` is
@@ -74,7 +85,10 @@ nerva update rollback                                     # queues a card that r
   moved while the backup ran is not updated. Schema migrations run as each store opens.
   The log is shown live in Settings → Restart and update and on the Projects page, above the
   sessions, installer output included. It goes on after the restart until the update is verified
-  or rolled back; the receipt keeps it, with the last 20 lines of each install.
+  or rolled back; the receipt keeps it, with the last 20 lines of each install. It then says which
+  version runs and offers to reload the page. The pages of Nerva are part of the code: they change
+  with the update and go back with a rollback. How it ended is also in the intent log, with
+  the commit it left and the commit it went to.
 - **Check after restart.** The restarted hub polls its own `/readyz` and checks it booted from the
   target commit and reports the target's version (`JARVIS_UPDATE_VERIFY_SECONDS`, default 180).
   The probe goes straight to loopback, never through `HTTP_PROXY`.
@@ -119,8 +133,9 @@ nerva update rollback                                     # queues a card that r
   first (never discards them), and the receipt names the stash and the command that brings them back.
 - **Requirements.** The hub must be able to restart itself (started by `serve.py`, a service with
   the restart marker) so the new code can be checked; containers update by image.
-- **Not done by the updater:** rebuilding the HUD when `frontend/` changed (the plan says so),
-  release bundles (below), and binding targets to a branch or tag
+- **Not done by the updater:** rebuilding the HUD when a version changes `frontend/` and does not
+  carry the built pages (the plan says so), the desktop shell (it shows the pages of the hub, and is
+  installed on its own), release bundles (below), and binding trust to a branch or tag
   pattern the owner pins (any trusted commit that fast-forwards HEAD is accepted).
 
 ### When an update was cut off (H624, H695)

@@ -918,8 +918,8 @@ def build_parser() -> argparse.ArgumentParser:
     update_apply.add_argument("--stash", action="store_true",
                               help="stash uncommitted changes first instead of refusing (never discards them)")
     update_apply.add_argument("--offline", action="store_true",
-                              help="update here, with no hub running, to the newest commit of the branch this "
-                                   "checkout follows (what UPDATE.bat does)")
+                              help="update here, with no hub running, to the newest commit of the branch updates "
+                                   "come from, `nerva update channel` (what UPDATE.bat does)")
     update_apply.add_argument("--yes", action="store_true", help="confirm an --offline update")
     update_repair = update_verbs.add_parser(
         "repair", help="find what an update that was cut off left damaged (git, pip, packages, code) and put it "
@@ -934,6 +934,12 @@ def build_parser() -> argparse.ArgumentParser:
     update_rollback.add_argument("--offline", action="store_true",
                                  help="roll back here, with no hub running (the owner at the machine)")
     update_rollback.add_argument("--yes", action="store_true", help="confirm an --offline rollback")
+    update_channel = update_verbs.add_parser(
+        "channel", help="show which branch updates come from, or queue a card to change it (H173)")
+    update_channel.add_argument("operation", nargs="?", choices=("show", "set", "clear"), default="show",
+                                help="clear: from the branch the checkout follows again")
+    update_channel.add_argument("branch", nargs="?", metavar="REMOTE/BRANCH", help="with set, such as origin/main")
+    update_channel.add_argument("--json", action="store_true", help="with show")
     update_trust = update_verbs.add_parser(
         "trust", help="queue a card pinning which signing keys or commit an update may apply")
     trust_how = update_trust.add_mutually_exclusive_group(required=True)
@@ -6737,7 +6743,7 @@ def _update_here(ns: argparse.Namespace, ctx: Context) -> int:
     try:
         if ns.action == "apply":
             if ns.ref:
-                ctx.say("--offline updates to the newest commit of the branch this checkout follows: leave out --ref")
+                ctx.say("--offline updates to the newest commit of the branch updates come from (`nerva update channel`): leave out --ref")
                 return EXIT_USAGE
             if not ns.yes:
                 ctx.say("an offline update replaces the code of this install: add --yes")
@@ -6802,6 +6808,34 @@ def _restart_words(seen: Any) -> str | None:
     return text + (f", ready {_report_when(seen['ready_at'])}" if seen.get("ready_at") else "")
 
 
+def _update_channel(ns: argparse.Namespace, ctx: Context, client: HubClient) -> int:
+    """H173: the branch updates come from."""
+    if ns.operation == "show":
+        body = client.get("/api/admin/ops/update") or {}
+        if ns.json:
+            ctx.dump({key: body.get(key) for key in ("follows", "behind", "ahead", "newer", "shallow",
+                                                     "fetched_seconds_ago", "target", "apply_refused")})
+            return EXIT_OK
+        follows = body.get("follows") or {}
+        whose = ("chosen by you" + (f" {_report_when(follows['set_at'])}" if follows.get("set_at") else "")
+                 if follows.get("source") == "owner" else "the branch this checkout follows")
+        ctx.say(f"updates come from {_plain(follows.get('label') or 'nowhere', 270)} ({whose})")
+        news = {True: "it has a newer version", False: "nothing newer as of the last fetch"}.get(
+            body.get("newer"), "whether it can be followed is not known, or this checkout went another way")
+        count = "an unknown number of" if body.get("behind") is None else body["behind"]
+        ctx.say(f"  {news}" + (f": {count} commit(s) behind" if body.get("newer") else ""))
+        return EXIT_OK
+    remote, _, branch = (ns.branch or "").partition("/")
+    if (ns.operation == "set") != bool(branch) or (ns.operation == "clear" and ns.branch):
+        ctx.err.write("name the branch: `nerva update channel set origin/main`; `clear` takes no name\n")
+        return EXIT_USAGE
+    reply = client.post("/api/admin/ops/update/channel",
+                        {"remote": remote, "branch": branch} if branch else {"branch": None}) or {}
+    ctx.say(f"approval card #{reply.get('task_id')} queued: take updates from {_plain(reply.get('channel'), 270)} — "
+            "accept it in the approval queue")
+    return EXIT_OK
+
+
 def cmd_update(ns: argparse.Namespace, ctx: Context) -> int:
     """H624: update the install to a trusted commit, through the hub's approval queue."""
     if ns.action == "repair" or (ns.action == "apply" and ns.offline):
@@ -6864,6 +6898,8 @@ def cmd_update(ns: argparse.Namespace, ctx: Context) -> int:
         if not flight and not rows:
             ctx.say("no update is recorded on this install")
         return EXIT_OK
+    if ns.action == "channel":
+        return _update_channel(ns, ctx, client)
     if ns.action == "plan":
         query = urlencode({"ref": ns.ref}) if ns.ref else ""
         body = client.get("/api/admin/ops/update/plan" + (f"?{query}" if query else "")) or {}
@@ -6871,7 +6907,8 @@ def cmd_update(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.dump(body)
             return EXIT_OK
         ctx.say(f"{str(body.get('from'))[:12]} ({body.get('from_version')}) → {str(body.get('to'))[:12]} "
-                f"({body.get('to_version')}) · {body.get('commit_count')} commit(s), {body.get('file_count')} file(s)")
+                f"({body.get('to_version')}) · {'about ' if body.get('commit_count_exact') is False else ''}"
+                f"{body.get('commit_count')} commit(s), {body.get('file_count')} file(s)")
         verdict = body.get("verdict") or {}
         ctx.say(f"  trust: {'verified (' + str(verdict.get('how')) + ')' if verdict.get('trusted') else verdict.get('reason') or 'unchecked'}")
         deps = body.get("dependencies") or {}
