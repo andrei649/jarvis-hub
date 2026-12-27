@@ -22,8 +22,8 @@ repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
 
-from agents.core import owner_clock
 from agents.core import day_report as dr  # noqa: E402
+from agents.core import owner_clock
 from agents.core.kernel import Decision, Verdict  # noqa: E402
 from agents.core.routers import _component, report  # noqa: E402
 from agents.core.routers._deps import user_guard  # noqa: E402
