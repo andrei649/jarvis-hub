@@ -272,13 +272,12 @@ class WindowsTask(_Files):
 
     @staticmethod
     def _schtasks() -> str:
-        from agents.core.service_status import sc_path
+        from agents.core.service_status import schtasks_path
 
-        beside = sc_path()
-        found = Path(beside).with_name("schtasks.exe") if beside else None
-        if found is None or not found.is_file():
+        found = schtasks_path()
+        if found is None:
             raise WakeRefused("this computer has no Task Scheduler. Choose `file` and let another scheduler read it")
-        return str(found)
+        return found
 
     def arm(self, at: datetime, command: Sequence[str]) -> None:
         from agents.core.paths import data_path

@@ -55,7 +55,7 @@ another job:
 | `dump` | The same report as above. | `nerva support bundle` |
 | `egress` | Nerva has no proxy that intercepts encrypted traffic. The hub checks its own outgoing requests. | `/egress` in a chat shows the state; the rules are in [EGRESS_INVARIANTS.md](EGRESS_INVARIANTS.md) |
 | `fallback` | The commands sit under settings. | `nerva config fallbacks list` |
-| `gateway` | The hub runs the Telegram channel and the scheduler itself; there is no separate gateway process. | `python serve.py`, `nerva service install` to start it with the computer, `nerva pairing list` for who may write |
+| `gateway` | The hub runs the Telegram channel and the scheduler itself; there is no separate gateway process. | `python serve.py`, `nerva service install --now` to start it with your sign-in, `nerva service status`, `start`, `stop` and `list`, `nerva pairing list` for who may write |
 | `gui` | A second name for the desktop app in Hermes. | See `desktop` above. |
 | `import-agent` | One command imports from every supported agent. | `nerva import plan --from claude-code` or `nerva import plan --from codex` |
 | `login` | Deprecated in Hermes too. | `nerva auth nous login`; keys of other providers go into **Integrations** in the HUD |

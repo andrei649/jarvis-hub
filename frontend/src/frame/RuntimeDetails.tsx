@@ -22,7 +22,7 @@ const model = (value: unknown) => typeof value === 'string' &&
 const positive = (value: unknown, most: number) => typeof value === 'number' && Number.isInteger(value) &&
   value > 0 && value <= most ? value : null;
 const STARTERS: readonly unknown[] = ['desktop', 'service', 'container', 'terminal'];
-const MANAGERS: readonly unknown[] = ['systemd', 'launchd', 's6', 'nssm'];
+const MANAGERS: readonly unknown[] = ['systemd', 'launchd', 's6', 'nssm', 'task-scheduler'];
 
 function readRuntime(value: unknown): Runtime {
   const d = value && typeof value === 'object' ? value as Record<string, unknown> : {};

@@ -2335,7 +2335,7 @@ def _runnable_line(verdict: Mapping[str, Any], client: Any = None) -> str:
 #: H019 — a name from the hub (a unit, a channel) is printed only in systemd's characters;
 #: anything else (a control sequence from a hub at a wrong address) reads as unknown.
 _PRINTABLE_NAME = re.compile(r"[A-Za-z0-9:_.@\-]{1,128}")
-_SERVICE_MANAGERS = frozenset({"systemd", "launchd", "s6", "nssm", "none", "unknown"})
+_SERVICE_MANAGERS = frozenset({"systemd", "launchd", "s6", "nssm", "task-scheduler", "none", "unknown"})
 
 
 def _count_value(value: Any) -> int | None:
@@ -11164,7 +11164,8 @@ def cmd_prompt_size(ns: argparse.Namespace, ctx: Context) -> int:
 
 
 def cmd_service(ns: argparse.Namespace, ctx: Context) -> int:
-    """H089 — ``nerva service install|uninstall|show`` (``agents/cli/service_install.py``)."""
+    """H089, H016 — ``nerva service install|start|stop|restart|status|list|show|uninstall``
+    (``agents/cli/service_install.py``, ``service_control.py``)."""
     return service_install.run(ns, ctx)
 
 

@@ -49,7 +49,12 @@ python3 scripts/doctor.py           # check-up: one named reason per row, change
   answering and then ends it; `nerva hub restart` does both, on the same port. They work alike on
   Windows, macOS and Linux and act on this computer's hub of the selected profile
   (`nerva -p work hub stop`). `--json` answers a program: a start that failed has a name in
-  `result`, such as `port_in_use`. To start the hub with the computer, see `nerva service install`.
+  `result`, such as `port_in_use`.
+- **With your sign-in:** `nerva service install --now` makes it a service of yours: a systemd user
+  unit, a launch agent on macOS or a task on Windows, one for each profile that has its own
+  (`nerva -p work service install --port 8081 --now`). `nerva service status` says how it fares
+  and, when the hub keeps ending, why. `nerva service start`, `stop`, `restart`, `list` and
+  `uninstall` do what they say. Details: `deploy/systemd/README.md`, `deploy/windows/README.md`.
 
 Key surfaces:
 - **Command Center (V2 HUD):** http://127.0.0.1:8080/v2 (also at `/`; legacy at `/v1`).

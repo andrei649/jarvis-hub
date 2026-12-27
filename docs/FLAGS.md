@@ -2294,12 +2294,15 @@ the stage at boot, before any store opens. How the hub restarts depends on where
 |---|---|---|
 | POSIX `python serve.py` (systemd, docker compose, a terminal) | same-pid `os.execv` | `restart: "requested"` |
 | Windows service from `deploy/windows/install-service.ps1` (`NERVA_SERVICE_WRAPPER=nssm`) | exits `75`; NSSM `AppExit Default Restart` relaunches it (`AppExit 0 Exit` keeps a clean stop stopped) | `restart: "requested"` |
+| the Windows task from `nerva service install` (`NERVA_SERVICE_WRAPPER=task-scheduler`) | exits `75`; its keeper (`scripts/service_keeper.py`) starts it again at once (`0` and `78` end it) | `restart: "requested"` |
 | Windows, interactive session (packaged `nerva.exe`, `python serve.py` in a terminal) | spawns a successor in a new console and exits; the successor waits for the old pid (`JARVIS_RESTART_PREDECESSOR_WAIT_SECONDS`, default 60) | `restart: "requested"` |
 | Windows service without the NSSM marker (installed before it existed, or another wrapper), raw `uvicorn agents.web:app` | none | `restart: "manual"` |
 
 ### `NERVA_SERVICE_WRAPPER` · `JARVIS_RESTART_PREDECESSOR_WAIT_SECONDS`
 
-`NERVA_SERVICE_WRAPPER=nssm` is set by `install-service.ps1`; only that value is read. With
+`NERVA_SERVICE_WRAPPER` says which manager started the hub: `nssm`, set by `install-service.ps1`,
+`task-scheduler`, set by the task of `nerva service install`, or `launchd`, set by its launch agent.
+It is not yours to set. With `nssm` or `task-scheduler` the hub leaves its restart to that manager. With
 `restart: "manual"` nothing restarts the hub: `nerva backup list` and `GET /api/admin/backup`
 (`pending_restore.restart` / `action_needed`) say "restart the hub/service to apply it before
 <expires_at>", the jarvis-runtime coordinator stays paused for

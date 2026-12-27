@@ -153,6 +153,7 @@ def test_on_windows_the_process_before_the_parent_counts_only_behind_a_venv_laun
 @pytest.mark.parametrize(("launched", "block", "expected"), [
     ("unknown", {"manager": "systemd", "state": "managed"}, ("service", "systemd")),
     ("terminal", {"manager": "nssm", "state": "managed"}, ("service", "nssm")),
+    ("unknown", {"manager": "task-scheduler", "state": "managed"}, ("service", "task-scheduler")),
     ("terminal", {"manager": "systemd", "state": "unconfirmed"}, ("terminal", None)),
     ("desktop", {"manager": "launchd", "state": "managed"}, ("desktop", None)),
     ("container", {"manager": "none", "state": "unsupported"}, ("container", None)),

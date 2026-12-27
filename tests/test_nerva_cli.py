@@ -159,7 +159,7 @@ def test_the_command_tree_is_discoverable_and_complete():
     assert tree["moa"] == ["activate", "delete", "list", "run", "set"]
     assert tree["hub"] == ["restart", "start", "status", "stop"]      # H042
     # H089: the hub as a per-user service (systemd user unit / launchd agent).
-    assert tree["service"] == ["install", "show", "uninstall"]
+    assert tree["service"] == ["install", "list", "restart", "show", "start", "status", "stop", "uninstall"]      # H016
     # H027: owner-governed skill curation. Reads (status, usage, ledger, lists) change nothing;
     # every other verb previews or requests an owner-approved, recoverable change.
     assert tree["curator"] == ["adopt", "archive", "backup", "ledger", "list-archived", "list-unmanaged",

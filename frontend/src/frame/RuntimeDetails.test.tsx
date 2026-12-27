@@ -133,6 +133,7 @@ it('does not present stale model or trust readings as current', async () => {
 it.each([
   ['en', { started_by: 'desktop', service_manager: null }, 'Port8137', 'Process4242', 'Started byDesktop app'],
   ['ro', { started_by: 'service', service_manager: 'systemd' }, 'Port8137', 'Proces4242', 'Pornit deServiciu (systemd)'],
+  ['ro', { started_by: 'service', service_manager: 'task-scheduler' }, 'Port8137', 'Proces4242', 'Pornit deServiciu (task-scheduler)'],
   ['en', { started_by: '<b>root</b>', service_manager: 'C:/secret', port: 70000, pid: '4242' }, 'PortUnknown', 'ProcessUnknown', 'Started byUnknown'],
 ] as const)('shows which process answers and who started it (%s)', async (lang, owner, ...shown) => {
   apiGet.mockResolvedValue({ ...runtime, port: 8137, pid: 4242, ...owner });

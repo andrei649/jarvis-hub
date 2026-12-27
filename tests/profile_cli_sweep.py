@@ -306,9 +306,18 @@ h send hi --channel telegram --subject s --key k --quiet
 h send --file x --to t
 - desktop status  # looks at this computer
 - desktop grant display  # opens a settings window of this computer
-- service install --dry-run --force --now --name nerva  # for the default profile only; writes outside every profile
-r service uninstall --dry-run --name nerva
+- service install --dry-run --force --now --name nerva  # --name is for the default profile
+r service install --dry-run --port 9
+r service uninstall --dry-run
+- service uninstall --dry-run --name nerva  # the same
 r service show
+r service list --json
+- service status --json  # none is installed, and it answers 3: tests/test_h016_service_lifecycle.py
+- service status --name nerva  # --name is for the default profile
+- service start --name nerva  # the same
+- service start  # none is installed
+- service stop --name nerva  # the same as for start
+- service restart --name nerva  # the same
 f hub start --port 9 --safe-mode --timeout 1 --json  # it opens the log, and no hub is started here
 ! hub restart --port 9 --safe-mode --timeout 1 --force --json
 - hub status --json  # no hub runs here, and it answers 3: tests/test_h042_hub_start_status_stop.py

@@ -63,7 +63,7 @@ class RuntimeIdentity(BaseModel):
     port: int | None
     pid: int
     started_by: Literal["desktop", "service", "container", "terminal", "unknown"]
-    service_manager: Literal["systemd", "launchd", "s6", "nssm"] | None
+    service_manager: Literal["systemd", "launchd", "s6", "nssm", "task-scheduler"] | None
 
 
 #: The selected profile and its kind, without its path (``scripts/doctor.py`` compares with it).

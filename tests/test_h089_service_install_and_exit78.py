@@ -276,11 +276,12 @@ def test_install_on_macos_writes_the_agent(home):
     assert "launchctl bootstrap gui/" in ctx.out.getvalue()
 
 
-def test_a_profile_and_windows_are_refused(home):
+def test_a_profile_without_a_port_and_a_windows_without_tasks_are_refused(home):
+    """H016: a profile has a service of its own, on a port of its own (tests/test_h016_service_lifecycle.py)."""
     _tmp, checkout = home
     ctx = _ctx({**os.environ, "JARVIS_PROFILE": "work"})
     assert si.run(_ns("install"), ctx, platform="linux", python="/usr/bin/python3", root=checkout) == 1
-    assert "default profile only" in ctx.err.getvalue()
+    assert "add --port PORT" in ctx.err.getvalue()
     ctx = _ctx()
     assert si.run(_ns("install"), ctx, platform="win32") == 2
     assert "install-service.ps1" in ctx.err.getvalue()

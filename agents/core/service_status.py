@@ -5,16 +5,16 @@ The service block of ``GET /status`` and ``nerva status`` (Hermes ``hermes statu
 the unit Nerva ships is installed on this host and active, and the hub's pid and uptime.
 
 - **manager** — :func:`host_identity.identity`'s supervisor (``systemd``, ``launchd``,
-  ``s6``), or ``nssm`` on Windows when the installer's marker is set
-  (``NERVA_SERVICE_WRAPPER=nssm``, ``deploy/windows/install-service.ps1``; serve.py's
-  self-restart reads the same marker); ``none`` when nothing says a manager runs it;
+  ``s6``), or on Windows what the marker names (``NERVA_SERVICE_WRAPPER``; serve.py's
+  self-restart reads the same one): ``nssm``, set by ``deploy/windows/install-service.ps1``,
+  or ``task-scheduler``, set by the keeper of the task ``nerva service install`` makes; ``none`` when nothing says a manager runs it;
   ``unknown`` when the detector failed. ``confirmed`` is the detector's strong signal
   (``NOTIFY_SOCKET``, the journal on this stderr, the ``S6_*`` variables, a launchd job,
   the NSSM marker).
 - **unit** — what this hub runs as when a manager runs it (systemd: the ``.service`` this
   process's cgroup sits in; launchd: the job label), else the unit Nerva ships for this
-  platform (``jarvis-hub.service`` from ``deploy/systemd``, the ``JarvisHub`` Windows
-  service, or their future names ``nerva.service`` / ``Nerva``, RB-3: whichever is
+  platform (``jarvis-hub.service``, the launch agent ``ai.nerva.hub``, the ``JarvisHub`` Windows
+  service or task, or their future names ``nerva.service`` / ``Nerva``, RB-3: whichever is
   installed); ``None`` when no name can be read.
 - **other_units** — the hub's services installed here under another name than ``unit``.
   Two of them can start two hubs on one data folder; an install refuses to make a second.
@@ -22,7 +22,7 @@ the unit Nerva ships is installed on this host and active, and the hub's pid and
   runs this hub process. A hub a confirmed manager runs is all three. Otherwise the
   shipped unit is looked for (systemd's unit directories when systemd is the init, the
   Windows service registry) and, when it is installed, its state is asked once
-  (``systemctl is-active`` / ``sc query``, read-only, bounded by ``QUERY_TIMEOUT_S``).
+  (``systemctl is-active`` / ``launchctl print`` / ``sc query`` / ``schtasks /Query``, read-only, bounded by ``QUERY_TIMEOUT_S``).
   Neither binary is looked up on ``PATH`` or in the current directory (on Windows
   ``shutil.which`` searches the current directory first, so a planted ``sc.bat`` in the
   folder ``nerva status`` runs from would run): ``systemctl`` is taken only from
@@ -40,6 +40,8 @@ call. Nothing here starts, stops or changes a unit, and nothing raises.
 """
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import math
 import ntpath
@@ -66,6 +68,12 @@ SYSTEMD_UNITS = (SYSTEMD_UNIT, "nerva.service")
 #: ``deploy/windows/install-service.ps1``'s default ``-ServiceName``, and its known names.
 WINDOWS_SERVICE = "JarvisHub"
 WINDOWS_SERVICES = (WINDOWS_SERVICE, "Nerva")
+#: H016: the launch agent and the task ``nerva service install`` makes for the default profile.
+LAUNCH_AGENT = "ai.nerva.hub"
+LAUNCHCTL = "/bin/launchctl"
+WINDOWS_TASK = WINDOWS_SERVICE
+#: *Last Result* of a task that runs now (SCHED_S_TASK_RUNNING): a number in every language.
+TASK_RUNNING = 267009
 #: Set by the NSSM installer; serve.py's ``SERVICE_WRAPPER_ENV``.
 SERVICE_WRAPPER_ENV = "NERVA_SERVICE_WRAPPER"
 #: sd_booted(3): systemd is the init when this directory exists.
@@ -83,7 +91,7 @@ WINDOWS_ROOT_FALLBACK = "C:\\Windows"
 #: Set by the desktop app on the hub it starts, to the app's own pid (``desktop/src-tauri/src/hub.rs``).
 DESKTOP_SHELL_ENV = "NERVA_DESKTOP_SHELL_PID"
 
-MANAGERS = ("systemd", "launchd", "s6", "nssm", "none", "unknown")
+MANAGERS = ("systemd", "launchd", "s6", "nssm", "task-scheduler", "none", "unknown")
 #: D13 — who started this hub, as :func:`started_by` answers it.
 STARTERS = ("desktop", "service", "container", "terminal", "unknown")
 STATES = ("managed", "unconfirmed", "installed_not_managing", "installed_stopped", "not_installed",
@@ -181,6 +189,22 @@ def sc_path(env: Mapping[str, str] | None = None, *,
     return _first_file([ntpath.join(folder, "System32", "sc.exe") for folder in roots], isfile)
 
 
+def schtasks_path(env: Mapping[str, str] | None = None, *,
+                  isfile: Callable[[str], bool] = os.path.isfile) -> str | None:
+    """``schtasks.exe`` from the folder :func:`sc_path` found, or None."""
+    beside = sc_path(env, isfile=isfile)
+    return _first_file([ntpath.join(ntpath.dirname(beside), "schtasks.exe")], isfile) if beside else None
+
+
+def task_result(output: str | None) -> int | None:
+    """*Last Result* from ``schtasks /Query /FO CSV /V /NH``: the seventh column, whatever the
+    language of the words around it."""
+    for row in csv.reader(io.StringIO(output or "")):
+        if len(row) > 6 and re.fullmatch(r"-?\d{1,12}", row[6].strip()):
+            return int(row[6])
+    return None
+
+
 def cgroup_unit(text: str) -> str | None:
     """The ``.service`` this process sits in, from ``/proc/self/cgroup`` text: the leaf of
     the unified (``0::``) or the ``name=systemd`` hierarchy. A scope (a terminal's
@@ -221,8 +245,9 @@ def _own_unit(manager: str, env: Mapping[str, str], read_text: Callable[[str], s
 
 
 def _manager(ident: Any, env: Mapping[str, str], platform: str) -> tuple[str, bool]:
-    if platform == "win32" and (env.get(SERVICE_WRAPPER_ENV) or "").strip().lower() == "nssm":
-        return "nssm", True
+    wrapper = (env.get(SERVICE_WRAPPER_ENV) or "").strip().lower()
+    if platform == "win32" and wrapper in ("nssm", "task-scheduler"):
+        return wrapper, True
     if not getattr(ident, "detected", False):
         return "unknown", False
     supervisor = getattr(ident, "supervisor", "none")
@@ -300,14 +325,15 @@ def shipped_unit(*, platform: str | None = None, env: Mapping[str, str] | None =
                  isfile: Callable[[str], bool] = os.path.isfile,
                  run: Callable[[list[str]], str | None] = _run,
                  registry: Callable[[str], bool | None] = _windows_service_present,
-                 expanduser: Callable[[str], str] = os.path.expanduser) -> dict:
+                 expanduser: Callable[[str], str] = os.path.expanduser, task: bool = True) -> dict:
     """The unit Nerva ships for this platform, on this host, under any of its names:
     ``applicable`` (a unit is shipped and its manager is here), ``unit``, ``installed`` and
     ``active`` (tri-state), ``other_units`` (the hub's services installed beside it). Of
     several, the active one is reported, else the first. ``nerva status`` also reads it on
     the box when no hub answers. The manager's binary comes from :func:`systemctl_path` /
     :func:`sc_path` (fixed system folders, each candidate checked with *isfile*); when it is
-    not there nothing runs and ``active`` is unknown."""
+    not there nothing runs and ``active`` is unknown. On Windows a task of that name counts
+    where there is no service (*task* False: only services)."""
     platform = platform or sys.platform
 
     def answer(applicable: bool, unit: str | None, installed: bool | None, active: bool | None,
@@ -339,7 +365,12 @@ def shipped_unit(*, platform: str | None = None, env: Mapping[str, str] | None =
         names = [name for name, present in registered.items() if present]
         if not names:
             known = False if all(present is False for present in registered.values()) else None
-            return answer(True, WINDOWS_SERVICE, known, known)
+            binary = schtasks_path(env, isfile=isfile) if task else None
+            said = run([binary, "/Query", "/TN", WINDOWS_TASK, "/FO", "CSV", "/V", "/NH"]) if binary else ""
+            if said:
+                result = task_result(said)
+                return answer(True, WINDOWS_TASK, True, None if result is None else result == TASK_RUNNING)
+            return answer(True, WINDOWS_SERVICE, known if said is not None else None, known if said is not None else None)
         binary = sc_path(env, isfile=isfile)
         name, active = names[0], None
         for index, candidate in enumerate(names if binary else ()):
@@ -349,7 +380,15 @@ def shipped_unit(*, platform: str | None = None, env: Mapping[str, str] | None =
             if state:
                 break
         return answer(True, name, True, active, [other for other in names if other != name])
-    # macOS (launchd) and the rest: Nerva ships no unit there, so there is nothing to look for.
+    if platform == "darwin":
+        there = _present(stat or os.stat, posixpath.join(expanduser("~/Library/LaunchAgents"), f"{LAUNCH_AGENT}.plist"))
+        if not there:
+            return answer(True, LAUNCH_AGENT, there, there)
+        domain = f"gui/{os.getuid()}" if hasattr(os, "getuid") else "gui/0"
+        said = run([LAUNCHCTL, "print", f"{domain}/{LAUNCH_AGENT}"])     # nothing on stdout: not loaded
+        return answer(True, LAUNCH_AGENT, True, None if said is None else
+                      re.search(r"^\s*state = running\s*$", said, re.MULTILINE) is not None)
+    # Elsewhere Nerva ships no unit, so there is nothing to look for.
     return answer(False, None, None, None)
 
 
@@ -494,7 +533,7 @@ def snapshot(*, started_at: float | None, now: Callable[[], float] = time.time,
     return block
 
 
-__all__ = ["DESKTOP_SHELL_ENV", "MANAGERS", "POSIX_SYSTEM_BIN_DIRS", "STARTERS", "STATES", "SYSTEMD_UNIT", "SYSTEMD_UNITS",
-           "WINDOWS_ROOT_FALLBACK", "WINDOWS_SERVICE", "WINDOWS_SERVICES", "InstalledUnit", "cached_probe",
-           "cgroup_unit", "installed_units", "launched_by", "probe", "reset_cache", "sc_path",
-           "shipped_unit", "snapshot", "started_by", "systemctl_path", "systemd_state", "units_beside", "windows_state"]
+__all__ = ["DESKTOP_SHELL_ENV", "LAUNCHCTL", "LAUNCH_AGENT", "MANAGERS", "POSIX_SYSTEM_BIN_DIRS", "STARTERS", "STATES", "SYSTEMD_UNIT", "SYSTEMD_UNITS",
+           "TASK_RUNNING", "WINDOWS_TASK", "WINDOWS_ROOT_FALLBACK", "WINDOWS_SERVICE", "WINDOWS_SERVICES", "InstalledUnit", "cached_probe",
+           "cgroup_unit", "installed_units", "launched_by", "probe", "reset_cache", "sc_path", "schtasks_path",
+           "shipped_unit", "snapshot", "started_by", "systemctl_path", "systemd_state", "task_result", "units_beside", "windows_state"]

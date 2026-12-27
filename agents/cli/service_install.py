@@ -1,7 +1,8 @@
-"""H089 — ``nerva service install | uninstall | show``: run the hub as a per-user service.
+"""H089, H016 — ``nerva service``: run the hub as a per-user service.
 
 Hermes' gateway installs itself as a systemd user unit or a launchd agent from its CLI.
-This is Nerva's equivalent, for the default profile of the checkout ``nerva`` runs from:
+This is Nerva's equivalent, for the checkout ``nerva`` runs from. ``install``, ``uninstall`` and
+``show`` are here; ``start``, ``stop``, ``restart``, ``status`` and ``list`` in ``service_control``:
 
 * **Linux** — ``~/.config/systemd/user/jarvis-hub.service`` (the unit name ``nerva status``
   already looks for). ``Type=notify`` with the watchdog, as the system unit in
@@ -13,8 +14,15 @@ This is Nerva's equivalent, for the default profile of the checkout ``nerva`` ru
   = ``{SuccessfulExit: false}`` (launchd has no "do not restart on 78", so the hub run by
   this agent leaves a permanent refusal with 0 — ``agents.core.boot_refusal``), logs in the
   data root's ``logs/`` folder.
-* **Windows** — the NSSM service script in ``deploy/windows`` (it needs an elevated shell);
-  ``install`` and ``uninstall`` say so and change nothing, ``show`` names the service.
+* **Windows** — a task of the Task Scheduler, ``JarvisHub`` (``service_task``): it starts at your
+  sign-in and needs no administrator. Where the NSSM service of ``deploy/windows`` is installed
+  (it starts with the computer, and needs an elevated shell), ``install`` leaves it alone and
+  ``uninstall`` says how to remove it.
+
+H016 — a named profile (``nerva -p work service install --port 8081``) gets a service of its own:
+``jarvis-hub-work.service``, ``ai.nerva.hub.work``, the task ``JarvisHub-work``. It runs
+``scripts/start_profile.py``, so the hub sees that profile's ``.env`` and nothing of this shell or
+of the user's session, and listens on loopback only.
 
 RB-3 — the Linux unit has two known names, today's ``jarvis-hub.service`` (the default) and
 ``nerva.service`` (``--name nerva``). ``show`` and ``uninstall`` find either. ``install`` refuses
@@ -28,7 +36,7 @@ replace a file it did not write (``--force`` does), never writes through a link,
 atomically, and with ``--now`` asks the manager to load it (``systemctl --user`` from a
 fixed system folder, ``/bin/launchctl``; fixed argv, no shell). ``uninstall`` removes only
 a file this command wrote. ``--dry-run`` prints the file and the commands and writes
-nothing. A profile other than the default is refused: one unit per checkout.
+nothing.
 """
 
 from __future__ import annotations
@@ -40,7 +48,10 @@ import plistlib
 import subprocess  # nosec B404 - fixed argv: systemctl/launchctl from fixed system folders, no shell
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
+
+from agents.cli.profiles import valid_port
 
 UNIT_NAME = "jarvis-hub.service"
 #: Every name the unit has or may get, ``service_status.SYSTEMD_UNITS`` (that module is
@@ -52,7 +63,12 @@ LAUNCHD_LABEL = "ai.nerva.hub"
 LAUNCH_AGENTS_DIR = "~/Library/LaunchAgents"
 LAUNCHCTL = "/bin/launchctl"
 MARKER = "written by `nerva service install`"
-COMMAND_TIMEOUT_S = 20
+COMMAND_TIMEOUT_S = 60
+#: ``systemctl enable --now`` answers when the hub is ready, at the latest after TimeoutStartSec.
+START_TIMEOUT_S = 320
+MAX_ANSWER = 64 * 1024
+#: The file under ``logs/`` with the hub's own output, where its manager keeps none.
+SERVICE_LOGS = {"launchd": "service.err.log", "windows": "service.out.log"}
 MAX_EXISTING_BYTES = 64 * 1024
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE = 0, 1, 2
@@ -64,6 +80,24 @@ class ServiceError(Exception):
 
 def repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
+
+
+@dataclass(frozen=True)
+class Names:
+    """What the hub's service is called under each manager, for one *profile* ("" the default)."""
+
+    profile: str
+    unit: str
+    label: str
+    task: str
+
+
+def names_for(profile: str = "", unit: str = "") -> Names:
+    from agents.core.service_status import WINDOWS_TASK
+
+    if not profile:
+        return Names("", unit or UNIT_NAME, LAUNCHD_LABEL, WINDOWS_TASK)
+    return Names(profile, f"{_stem(UNIT_NAME)}-{profile}.service", f"{LAUNCHD_LABEL}.{profile}", f"{WINDOWS_TASK}-{profile}")
 
 
 def _systemd_quote(value: str, *, dollar: bool = True) -> str:
@@ -124,18 +158,18 @@ def _stem(unit: str) -> str:
 
 
 def systemd_user_unit(python: str, root: Path, env: dict[str, str] | None = None, *,
-                      unit: str = UNIT_NAME) -> str:
-    serve = root / "serve.py"
+                      unit: str = UNIT_NAME, words: list[str] | None = None, profile: str = "") -> str:
+    words = [python, *(words or [str(root / "serve.py")])]
     _systemd_quote(str(root))   # a control character in the checkout path is refused first
     return "\n".join([
         f"# {marker_line(root)}",
-        f"# Remove with `nerva service uninstall`. Logs: journalctl --user -u {_stem(unit)} -f",
+        f"# Remove with `nerva {f'-p {profile} ' if profile else ''}service uninstall`. Logs: journalctl --user -u {_stem(unit)} -f",
         "[Unit]",
-        "Description=Nerva hub (per-user service)",
+        f"Description=Nerva hub{f' of the profile {profile}' if profile else ''} (per-user service)",
         "After=network-online.target",
         "Wants=network-online.target",
-        "# The same hub under its other name: never both at once, the last one started runs.",
-        *[f"{setting}={other}" for other in UNIT_NAMES if other != unit for setting in ("Conflicts", "After")],
+        *([] if profile else ["# The same hub under its other name: never both at once, the last one started runs."]),
+        *[f"{setting}={other}" for other in (() if profile else UNIT_NAMES) if other != unit for setting in ("Conflicts", "After")],
         "",
         "[Service]",
         "# serve.py tells systemd when it is ready and feeds the watchdog (H283).",
@@ -144,7 +178,7 @@ def systemd_user_unit(python: str, root: Path, env: dict[str, str] | None = None
         "WatchdogSec=60",
         "TimeoutStartSec=300",
         f"WorkingDirectory={_systemd_path(str(root))}",
-        f"ExecStart={_systemd_quote(python)} {_systemd_quote(str(serve))}",
+        "ExecStart=" + " ".join(_systemd_quote(word) for word in words),
         *[_systemd_env(name, value) for name, value in sorted((env or {}).items())],
         "Restart=on-failure",
         "RestartSec=5",
@@ -161,11 +195,12 @@ def systemd_user_unit(python: str, root: Path, env: dict[str, str] | None = None
     ])
 
 
-def launchd_plist(python: str, root: Path, log_dir: Path, env: dict[str, str] | None = None) -> bytes:
+def launchd_plist(python: str, root: Path, log_dir: Path, env: dict[str, str] | None = None, *,
+                  label: str = LAUNCHD_LABEL, words: list[str] | None = None) -> bytes:
     payload = {
-        "Label": LAUNCHD_LABEL,
+        "Label": label,
         "Comment": marker_line(root),
-        "ProgramArguments": [python, str(root / "serve.py")],
+        "ProgramArguments": [python, *(words or [str(root / "serve.py")])],
         "WorkingDirectory": str(root),
         "RunAtLoad": True,
         "KeepAlive": {"SuccessfulExit": False},
@@ -192,6 +227,11 @@ def _target(kind: str, unit: str = UNIT_NAME) -> Path:
     if kind == "systemd":
         return Path(os.path.expanduser(USER_UNIT_DIR)) / unit
     return Path(os.path.expanduser(LAUNCH_AGENTS_DIR)) / f"{LAUNCHD_LABEL}.plist"
+
+
+def target(kind: str, names: Names) -> Path:
+    """The file of the service *names*."""
+    return _target(kind, names.unit).with_name(names.unit if kind == "systemd" else f"{names.label}.plist")
 
 
 def _read_existing(path: Path) -> bytes | None:
@@ -244,10 +284,12 @@ def _write_atomic(path: Path, data: bytes) -> None:
         raise
 
 
-def _unit_named(kind: str, name: str | None) -> str | None:
+def _unit_named(kind: str, name: str | None, profile: str = "") -> str | None:
     """The unit ``--name`` asks for; None when it was not given."""
     if name is None:
         return None
+    if profile:
+        raise ServiceError(f"--name is for the default profile; the service of {profile} has one name of its own")
     if kind != "systemd":
         raise ServiceError(f"--name chooses the Linux unit; the macOS agent is always {LAUNCHD_LABEL}")
     if f"{name}.service" not in UNIT_NAMES:
@@ -301,7 +343,7 @@ def _refuse_a_second_service(unit: str, root: Path) -> None:
                            "Make its folder readable to you, then run this again")
 
 
-def _commands(kind: str, action: str, target: Path) -> list[list[str]]:
+def _commands(kind: str, action: str, target: Path) -> list[list[str]]:      # the file's name is the service's
     if kind == "systemd":
         from agents.core.service_status import systemctl_path
 
@@ -315,77 +357,152 @@ def _commands(kind: str, action: str, target: Path) -> list[list[str]]:
     domain = f"gui/{os.getuid()}" if hasattr(os, "getuid") else "gui/0"
     if action == "load":
         return [[LAUNCHCTL, "bootstrap", domain, str(target)]]
-    return [[LAUNCHCTL, "bootout", f"{domain}/{LAUNCHD_LABEL}"]]
+    return [[LAUNCHCTL, "bootout", f"{domain}/{target.stem}"]]
+
+
+def short(detail: str) -> str:
+    """The start of what a manager said, on one line."""
+    return " ".join(detail.split())[:300]
 
 
 def _run(argv: list[str]) -> tuple[int, str]:
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=COMMAND_TIMEOUT_S,  # nosec B603
-                              check=False)
+        done = subprocess.run(argv, capture_output=True, text=True, errors="replace", check=False,  # nosec B603
+                              timeout=START_TIMEOUT_S if "enable" in argv else COMMAND_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 1, type(exc).__name__
-    detail = " ".join((done.stderr or done.stdout or "").split())[:300]
-    return done.returncode, detail
+    return done.returncode, ((done.stderr if done.returncode else "") or done.stdout or done.stderr or "")[:MAX_ANSWER]
 
 
-def _check_profile(environ) -> None:
+def _profile(environ) -> str:
     from agents.core.paths import profile_name
 
-    if profile_name(environ):
-        raise ServiceError("`nerva service` installs the default profile only; unset "
-                           "JARVIS_PROFILE / --profile (a service per profile is not built)")
+    return profile_name(environ) or ""
+
+
+def _program(root: Path, environ, port: int | None) -> tuple[Path, list[str], dict[str, str]]:
+    """What the service runs after the interpreter: ``(data root, words, environment)``."""
+    from agents.core.paths import data_root
+
+    profile, data = _profile(environ), data_root(environ)
+    if not profile:
+        env = location_env(environ)
+        return data, [str(root / "serve.py")], {**env, "JARVIS_PORT": str(port)} if port else env
+    if port is None:
+        raise ServiceError("the hub of a named profile needs a port of its own: add --port PORT")
+    if not data.is_dir():
+        raise ServiceError(f"the profile {profile} does not exist; `nerva profile create {profile}` makes it")
+    return data, [str(root / "scripts" / "start_profile.py"), str(data), "--service", "--port", str(port)], {}
 
 
 def install(*, kind: str, python: str, root: Path, environ, dry_run: bool, force: bool,
-            now: bool, say, run=_run, name: str | None = None) -> int:
-    _check_profile(environ)
-    unit = _unit_named(kind, name) or UNIT_NAME
+            now: bool, say, run=_run, name: str | None = None, port: int | None = None) -> int:
+    profile = _profile(environ)
+    unit = _unit_named(kind, name, profile) if kind != "windows" else None
+    names = names_for(profile, unit or "")
     if not (root / "serve.py").is_file():
         raise ServiceError(f"{root} has no serve.py; run nerva from the checkout you want to serve")
-    target = _target(kind, unit)
-    env = location_env(environ)
+    data_dir, words, env = _program(root, environ, port)
+    if kind == "windows":
+        return _install_task(names, python=python, root=root, data_dir=data_dir, port=port, env=env, dry_run=dry_run,
+                             force=force, now=now, say=say, run=run)
+    path = target(kind, names)
     if kind == "systemd":
-        _refuse_a_second_service(unit, root)
-        data = systemd_user_unit(python, root, env, unit=unit).encode("utf-8")
+        if not profile:
+            _refuse_a_second_service(names.unit, root)
+        data = systemd_user_unit(python, root, env, unit=names.unit, words=words, profile=profile).encode("utf-8")
     else:
-        from agents.core.paths import data_root
-
-        # The service's own data root: the location variables above are in its environment.
-        log_dir = data_root(environ) / "logs"
-        data = launchd_plist(python, root, log_dir, env)
-    existing = _read_existing(target)
+        data = launchd_plist(python, root, data_dir / "logs", env, label=names.label, words=words)
+    existing = _read_existing(path)
     if existing is not None and not _ours(existing, root, kind) and not force:
-        raise ServiceError(f"{target} exists and was not written by this command; "
+        raise ServiceError(f"{path} exists and was not written by this command; "
                            "pass --force to replace it")
-    commands = _commands(kind, "load", target) if now else []
-    for line in _elsewhere(kind):      # the same name in the other scope: another data root may be meant
+    commands = _commands(kind, "load", path) if now else []
+    for line in elsewhere(kind) if not profile else ():      # the same name in the other scope: another data root may be meant
         say(f"note: {line}; {TWO_HUBS}")
     if dry_run:
-        say(f"would write {target}:")
+        say(f"would write {path}:")
         say(data.decode("utf-8").rstrip("\n"))
         for argv in commands:
             say("would run: " + " ".join(argv))
         return EXIT_OK
     if kind == "launchd":
-        (data_root(environ) / "logs").mkdir(parents=True, exist_ok=True)
-    _write_atomic(target, data)
-    say(f"wrote {target}" + (" (replaced)" if existing is not None else ""))
+        (data_dir / "logs").mkdir(parents=True, exist_ok=True)
+    _write_atomic(path, data)
+    say(f"wrote {path}" + (" (replaced)" if existing is not None else ""))
+    if kind == "launchd" and existing is not None and commands:
+        run(_commands(kind, "unload", path)[0])     # an agent that is loaded keeps its old file
     for argv in commands:
         code, detail = run(argv)
         if code != 0:
-            say(f"failed: {' '.join(argv)} — {detail or f'exit {code}'}")
+            say(f"failed: {' '.join(argv)} — {short(detail) or f'exit {code}'}. `nerva service status` says how the hub fares")
             return EXIT_FAILED
         say("ran: " + " ".join(argv))
     if not commands:
-        say("start it with: " + "; ".join(" ".join(argv) for argv in _commands(kind, "load", target)))
+        say("start it with: " + "; ".join(" ".join(argv) for argv in _commands(kind, "load", path)))
     if kind == "systemd":
         say("a user service stops when you log out unless lingering is on: loginctl enable-linger")
     return EXIT_OK
 
 
-def _uninstall_target(kind: str, name: str | None) -> Path:
+def _install_task(names: Names, *, python: str, root: Path, data_dir: Path, port: int | None, env: dict[str, str],
+                  dry_run: bool, force: bool, now: bool, say, run) -> int:
+    from agents.cli import service_control, service_task
+
+    if not names.profile and (services := windows_names()):
+        raise ServiceError(f"the hub is the Windows service {services[0]} already, and {TWO_HUBS}. Nothing was changed. "
+                           f"To go on with a task, first remove it: {_windows_steps('uninstall', None)}")
+    made = service_task.owner(names.task, root, run)
+    if made is False and not force:
+        raise ServiceError(f"a task {names.task} exists and was not made by this command for this checkout; "
+                           "pass --force to replace it")
+    words = ["--log", str(data_dir / "logs" / SERVICE_LOGS["windows"])]
+    for name, value in sorted(env.items()):
+        words += ["--set", f"{name}={value}"]
+    if names.profile:
+        words += ["--profile", str(data_dir), "--port", str(port)]
+    xml = service_task.definition(python, root, words, service_task.current_user())
+    if dry_run:
+        say(f"would make the task {names.task}:")
+        say(xml.rstrip("\n"))
+        return EXIT_OK
+    code, said = service_task.create(names.task, xml, run)
+    if code:
+        raise ServiceError(f"the task {names.task} was not made: {short(said) or f'exit {code}'}. Where tasks are not allowed, "
+                           "the NSSM service in deploy\\windows does the same from an elevated PowerShell")
+    say(f"made the task {names.task}" + (" (replaced)" if made is not None else "") + ": it starts the hub when you sign in")
+    if now:
+        return service_control.start(service_control.Service("windows", names, root, data_dir, run), say)
+    say("start it with: nerva service start")
+    return EXIT_OK
+
+
+def _uninstall_task(names: Names, *, root: Path, data_dir: Path, dry_run: bool, say, run) -> int:
+    from agents.cli import service_control, service_task
+
+    made = service_task.owner(names.task, root, run)
+    if made is None:
+        say(f"nothing to remove: there is no task {names.task}")
+        return EXIT_OK
+    if not made:
+        raise ServiceError(f"the task {names.task} was not made by `nerva service install` for this checkout; remove it yourself")
+    if dry_run:
+        say(f"would stop and remove the task {names.task}")
+        return EXIT_OK
+    service_control.stop(service_control.Service("windows", names, root, data_dir, run), lambda _line: None, unless_outside=True)
+    argv = service_task.command(names.task, "delete")
+    code, said = run(argv)
+    if code:
+        raise ServiceError(f"{' '.join(argv)} failed: {short(said) or f'exit {code}'}")
+    say(f"removed the task {names.task}")
+    return EXIT_OK
+
+
+def _uninstall_target(kind: str, name: str | None, profile: str = "") -> Path:
     """The file ``uninstall`` is about: the one ``--name`` names, else the one that exists."""
-    unit = _unit_named(kind, name)
+    unit = _unit_named(kind, name, profile)
+    if profile:
+        return target(kind, names_for(profile))
     if kind != "systemd" or unit is not None:
         return _target(kind, unit or UNIT_NAME)
     present = [path for path in (_target(kind, known) for known in UNIT_NAMES) if os.path.lexists(path)]
@@ -396,7 +513,13 @@ def _uninstall_target(kind: str, name: str | None) -> Path:
     return present[0] if present else _target(kind)
 
 
-def _elsewhere(kind: str) -> list[str]:
+def installed_unit(name: str | None, profile: str) -> str:
+    """The Linux unit ``start``, ``stop`` and ``status`` are about: the one ``--name`` names, else
+    the one that is installed, else today's name."""
+    return _uninstall_target("systemd", name, profile).name
+
+
+def elsewhere(kind: str) -> list[str]:
     """One line for each hub unit this machine has outside the folder this command writes to."""
     if kind != "systemd":
         return []
@@ -409,12 +532,12 @@ def _elsewhere(kind: str) -> list[str]:
 
 
 def uninstall(*, kind: str, dry_run: bool, say, run=_run, root: Path | None = None,
-              name: str | None = None) -> int:
-    target = _uninstall_target(kind, name)
+              name: str | None = None, profile: str = "") -> int:
+    target = _uninstall_target(kind, name, profile)
     existing = _read_existing(target)
     if existing is None:
         say(f"nothing to remove: {target} does not exist")
-        for line in _elsewhere(kind):
+        for line in elsewhere(kind) if not profile else ():
             say(line)
         return EXIT_OK
     if not _ours(existing, root or repo_root(), kind):
@@ -428,7 +551,7 @@ def uninstall(*, kind: str, dry_run: bool, say, run=_run, root: Path | None = No
     for argv in commands:
         code, detail = run(argv)
         # Not loaded is fine: the file is still removed.
-        say(("ran: " if code == 0 else f"note: {detail or f'exit {code}'} — ") + " ".join(argv))
+        say(("ran: " if code == 0 else f"note: {short(detail) or f'exit {code}'} — ") + " ".join(argv))
     target.unlink()
     say(f"removed {target}")
     if kind == "systemd":
@@ -440,21 +563,22 @@ def uninstall(*, kind: str, dry_run: bool, say, run=_run, root: Path | None = No
     return EXIT_OK
 
 
-def show(*, kind: str, say, root: Path | None = None) -> int:
+def show(*, kind: str, say, root: Path | None = None, profile: str = "", run=_run) -> int:
     if kind == "windows":
-        _show_windows(say)
+        _show_windows(say, names_for(profile), run)
     else:
-        targets = [_target(kind, unit) for unit in (UNIT_NAMES if kind == "systemd" else (UNIT_NAME,))]
-        present = [(target, data) for target in targets if (data := _read_existing(target)) is not None]
-        for target, data in present:
-            say(f"installed: {target}" + ("" if _ours(data, root or repo_root(), kind)
+        targets = [target(kind, names_for(profile))] if profile else [
+            _target(kind, unit) for unit in (UNIT_NAMES if kind == "systemd" else (UNIT_NAME,))]
+        present = [(path, data) for path in targets if (data := _read_existing(path)) is not None]
+        for path, data in present:
+            say(f"installed: {path}" + ("" if _ours(data, root or repo_root(), kind)
                                            else " (not written by nerva service install for this checkout)"))
-        elsewhere = _elsewhere(kind)
+        others = elsewhere(kind) if not profile else []
         if not present:
             say(f"not installed ({targets[0]})")
-        for line in elsewhere:
+        for line in others:
             say(line)
-        if len(present) + len(elsewhere) > 1:
+        if len(present) + len(others) > 1:
             say(f"{TWO_HUBS}: keep one of them")
     lines = run_lines()
     if lines:   # H082: read from the data root, so it answers with the hub down too
@@ -464,22 +588,28 @@ def show(*, kind: str, say, root: Path | None = None) -> int:
     return EXIT_OK
 
 
-def _windows_names() -> list[str]:
+def windows_names() -> list[str]:
     """The hub's Windows services, under every known name; the running one first."""
     from agents.core import service_status
 
-    unit = service_status.shipped_unit(platform="win32")
+    unit = service_status.shipped_unit(platform="win32", task=False)
     if unit["installed"] is None:
         raise ServiceError("the Windows service registry could not be read")
     return [unit["unit"], *unit["other_units"]] if unit["installed"] else []
 
 
-def _show_windows(say) -> None:
-    names = _windows_names()
+def _show_windows(say, task: Names, run) -> None:
+    from agents.cli import service_task
+    from agents.core.service_status import schtasks_path
+
+    names = [] if task.profile else windows_names()
     for name in names:
         say(f"installed: the Windows service {name}")
+    if schtasks_path() is not None and service_task.owner(task.task, repo_root(), run) is not None:
+        say(f"installed: the task {task.task}, which starts the hub when you sign in")
+        names.append(task.task)
     if not names:
-        say("not installed (no Windows service of the hub)")
+        say("not installed (no Windows service or task of the hub)")
     if len(names) > 1:
         say(f"{TWO_HUBS}: keep one of them")
 
@@ -489,7 +619,7 @@ def _windows_steps(action: str, name: str | None) -> str:
 
     script = "deploy\\windows\\install-service.ps1"
     asked = dict(zip(map(_stem, UNIT_NAMES), WINDOWS_SERVICES, strict=True)).get(name or "")
-    names = [each for each in _windows_names() if asked in (None, each)] if action == "uninstall" else []
+    names = [each for each in windows_names() if asked in (None, each)] if action == "uninstall" else []
     if names:
         return ("Remove the hub's Windows service from an elevated PowerShell: "
                 + " or ".join(f"{script} -Uninstall -ServiceName {each}" for each in names)
@@ -509,12 +639,13 @@ def run_lines(limit: int = 6) -> list[str]:
 
 def register(verbs) -> None:
     service = verbs.add_parser(
-        "service", help="run the hub as a per-user service: systemd user unit or launchd agent (offline)")
+        "service", help="run the hub as a per-user service: systemd user unit, launchd agent or Windows task (offline)")
     service_verbs = service.add_subparsers(dest="action", required=True)
     inst = service_verbs.add_parser("install", help="write the unit / agent for this checkout")
     inst.add_argument("--dry-run", action="store_true", help="print the file and commands; write nothing")
     inst.add_argument("--force", action="store_true", help="replace a file this command did not write")
     inst.add_argument("--now", action="store_true", help="also enable and start it")
+    inst.add_argument("--port", type=valid_port, help="the hub's port; a named profile needs one of its own")
     names = [_stem(unit) for unit in UNIT_NAMES]
     inst.add_argument("--name", choices=names, help=f"the Linux unit's name (default {names[0]}); refused while "
                                                     "the hub is a service under the other one, also with --force")
@@ -522,27 +653,49 @@ def register(verbs) -> None:
     uninst.add_argument("--dry-run", action="store_true")
     uninst.add_argument("--name", choices=names, help="which Linux unit (default: the one that is installed)")
     service_verbs.add_parser("show", help="whether it is installed, and why its last runs ended")
+    for action, words in (("start", "start it and wait until the hub is ready"), ("stop", "let the hub finish, then stop it"),
+                          ("restart", "stop it, then start it"),
+                          ("status", "how it and its hub fare, and why it keeps ending when it does")):
+        verb = service_verbs.add_parser(action, help=words)
+        verb.add_argument("--name", choices=names, help="which Linux unit (default: the one that is installed)")
+        if action == "status":
+            verb.add_argument("--json", action="store_true")
+    service_verbs.add_parser("list", help="the hub services of this checkout, one for each profile").add_argument(
+        "--json", action="store_true")
 
 
 def run(ns: argparse.Namespace, ctx, *, platform: str | None = None, python: str | None = None,
         root: Path | None = None, runner=_run) -> int:
+    from agents.core.service_status import schtasks_path
+
     kind = _platform_kind(platform or sys.platform)
     if kind == "unsupported":
         ctx.err.write("no per-user service manager is supported on this platform\n")
         return EXIT_USAGE
     name = getattr(ns, "name", None)
     try:
-        if kind == "windows" and ns.action != "show":
+        profile = _profile(ctx.environ)
+        if kind == "windows" and ns.action in ("install", "uninstall") and (
+                name or schtasks_path() is None or (ns.action == "uninstall" and not profile and windows_names())):
             ctx.err.write(_windows_steps(ns.action, name) + "\n")
             return EXIT_USAGE
         if ns.action == "install":
             return install(kind=kind, python=python or sys.executable, root=root or repo_root(),
                            environ=ctx.environ, dry_run=ns.dry_run, force=ns.force, now=ns.now,
-                           say=ctx.say, run=runner, name=name)
+                           say=ctx.say, run=runner, name=name, port=getattr(ns, "port", None))
         if ns.action == "uninstall":
-            return uninstall(kind=kind, dry_run=ns.dry_run, say=ctx.say, run=runner, root=root, name=name)
-        return show(kind=kind, say=ctx.say, root=root)
-    except (ServiceError, OSError) as exc:
+            if kind == "windows":
+                from agents.core.paths import data_root
+
+                return _uninstall_task(names_for(profile), root=root or repo_root(), data_dir=data_root(ctx.environ),
+                                       dry_run=ns.dry_run, say=ctx.say, run=runner)
+            return uninstall(kind=kind, dry_run=ns.dry_run, say=ctx.say, run=runner, root=root, name=name, profile=profile)
+        if ns.action != "show":
+            from agents.cli import service_control
+
+            return service_control.run(ns, ctx, kind=kind, root=root or repo_root(), runner=runner)
+        return show(kind=kind, say=ctx.say, root=root, profile=profile, run=runner)
+    except (ServiceError, OSError, RuntimeError, ValueError) as exc:
         ctx.err.write(f"nerva service: {exc}\n")
         return EXIT_FAILED
 

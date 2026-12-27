@@ -37,6 +37,9 @@ On a desktop or a single-user box the hub can run as a **systemd user unit** ins
 nerva service install --dry-run   # print the unit and the commands; write nothing
 nerva service install --now       # ~/.config/systemd/user/jarvis-hub.service, enabled and started
 loginctl enable-linger "$USER"    # keep it running after you log out
+nerva service status              # how it and its hub fare, and why it keeps ending when it does
+nerva service stop                # let the hub finish, then stop it; also: start, restart
+nerva service list                # the services of all your profiles
 nerva service show                # installed or not, and why the last runs ended
 nerva service uninstall           # stop it and remove the file the install wrote
 nerva service install --name nerva   # the same unit as nerva.service (see "Rename the services")
@@ -46,7 +49,25 @@ The unit runs this checkout's `serve.py` with the interpreter `nerva` runs under
 with your data root. It does not restart on exit 78 (a refused configuration, or a crash
 cycle, below). On macOS the
 same verbs write a launchd agent (`~/Library/LaunchAgents/ai.nerva.hub.plist`, logs in the
-data root's `logs/`). `install` never replaces a file it did not write unless `--force`.
+data root's `logs/`), on Windows a task of the Task Scheduler
+([`deploy/windows/README.md`](../windows/README.md)). `install` never replaces a file it did not write unless `--force`.
+
+A named profile has a service of its own, on a port of its own:
+
+```bash
+nerva -p work service install --port 8081 --now    # jarvis-hub-work.service (macOS: ai.nerva.hub.work)
+nerva -p work service status
+```
+
+It reads that profile's `.env` and nothing of your shell, and listens on this computer only. Remove it
+before you rename or delete the profile; a service whose profile is gone ends with a message and is not
+tried again.
+
+`status` leaves with 0 when the hub is ready, 3 when the service is not installed or was stopped, and 1 for
+anything else. A **restart loop** is named there, with the ending of each start and what to do: `stopped`
+after five crashes (below), `crashing` while it is still tried again, or waiting for a port or a data folder
+that something else holds. A service whose program cannot even be started leaves no record; then the count and
+the exit status come from systemd. `nerva service start` watches the start and says how it went.
 
 ## Operate
 

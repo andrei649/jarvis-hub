@@ -122,8 +122,8 @@ def test_not_installed_unsupported_and_unknown_are_honest():
     assert no_systemd["state"] == "unsupported" and no_systemd["installed"] is None
     assert no_systemd["unit"] is None
 
-    mac, _ = _probe(_ident(), platform="darwin")
-    assert mac["state"] == "unsupported"
+    other, _ = _probe(_ident(), platform="freebsd14")
+    assert other["state"] == "unsupported"
 
     unreadable, _ = _probe(_ident(), present={service_status.SD_BOOTED},
                            unreadable={"/etc/systemd/system/jarvis-hub.service"})
@@ -143,6 +143,34 @@ def test_launchd_names_its_job_label():
     assert bad["unit"] is None
 
 
+def test_the_launch_agent_is_found_and_asked_whether_it_runs():
+    """H016: `nerva service install` writes one on macOS."""
+    absent, calls = _probe(_ident(), platform="darwin")
+    assert (absent["state"], absent["unit"], calls) == ("not_installed", "ai.nerva.hub", [])
+    plist = "/home/u/Library/LaunchAgents/ai.nerva.hub.plist"
+    for answer, state, active in (("", "installed_stopped", False), (None, "installed_not_managing", None),
+                                  ("x = {\n\tstate = not running\n}", "installed_stopped", False),
+                                  ("x = {\n\tstate = running\n}", "installed_not_managing", True)):
+        row, calls = _probe(_ident(), platform="darwin", present={plist}, answer=answer)
+        assert (row["state"], row["active"]) == (state, active)
+        assert len(calls) == 1 and calls[0][:2] == ["/bin/launchctl", "print"] and calls[0][2].endswith("/ai.nerva.hub")
+
+
+def test_the_windows_task_is_found_where_there_is_no_service():
+    """H016: its state is a number, whatever the language of Windows."""
+    def task(answer, **kw):
+        return _probe(_ident(), platform="win32", registry=lambda name: False, answer=answer, **kw)
+
+    row, calls = task('"PC","\\JarvisHub","N/A","Wird ausgeführt","Nur interaktiv","27.12.2026","267009","PC\\me"\n')
+    assert (row["state"], row["unit"], row["active"]) == ("installed_not_managing", "JarvisHub", True)
+    assert calls == [["C:\\Windows\\System32\\schtasks.exe", "/Query", "/TN", "JarvisHub", "/FO", "CSV", "/V", "/NH"]]
+    assert task('"PC","\\JarvisHub","N/A","Bereit","Nur interaktiv","27.12.2026","78"\n')[0]["state"] == "installed_stopped"
+    assert task("")[0]["state"] == "not_installed" and task(None)[0]["state"] == "unknown"
+    assert task("?", isfile=lambda path: False)[0]["state"] == "not_installed"
+    managed, _ = _probe(_ident(), platform="win32", env={"NERVA_SERVICE_WRAPPER": "task-scheduler"})
+    assert (managed["manager"], managed["state"]) == ("task-scheduler", "managed")
+
+
 def test_windows_nssm_marker_and_the_service_registry():
     managed, _ = _probe(_ident(), platform="win32", env={"NERVA_SERVICE_WRAPPER": "nssm"})
     assert (managed["manager"], managed["state"], managed["managing"]) == ("nssm", "managed", True)
@@ -152,7 +180,7 @@ def test_windows_nssm_marker_and_the_service_registry():
     assert (stopped["state"], stopped["unit"]) == ("installed_stopped", "JarvisHub")
     assert calls == [["C:\\Windows\\System32\\sc.exe", "query", "JarvisHub"]]
 
-    absent, _ = _probe(_ident(), platform="win32", registry=lambda name: False)
+    absent, _ = _probe(_ident(), platform="win32", registry=lambda name: False, answer="")
     assert absent["state"] == "not_installed"
     unknown, _ = _probe(_ident(), platform="win32", registry=lambda name: None)
     assert unknown["state"] == "unknown"

@@ -600,7 +600,7 @@ OTHER_PURPOSES = {
     "NERVA_REPO_URL": "Git repository install.sh clones Nerva from.",
     "NERVA_SAVE_TRAJECTORIES": "Save every model turn whole (prompt, tool calls, results, reply) to a file under the "
                                "data root, for study.",
-    "NERVA_SERVICE_WRAPPER": "Which service manager started the hub (nssm or launchd), written by the service installer.",
+    "NERVA_SERVICE_WRAPPER": "Which service manager started the hub (nssm, launchd or task-scheduler), written by the service installer.",
     "NERVA_SKIN": "Colour skin of the terminal interface, by its short name; it wins over the saved one.",
     "NERVA_SOURCE_REVISION": "Commit a benchmark or continuity report is about.",
     "NERVA_UID": "User id the container's files belong to on the host.",
