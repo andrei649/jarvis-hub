@@ -283,7 +283,7 @@ export function SavedFacts() {
         setFacts(current => [...current.filter(f => f.entry_id !== entry.entry_id), entry]);
         setUndo(null);
       } }} />
-    {message && <p role="status" style={{ fontSize: 'var(--n-fs-meta)', color: /refused|not saved|not corrected/i.test(message) ? 'var(--amber)' : 'var(--accent-light)' }}>{message}</p>}
+    {message && <p role="status" style={{ fontSize: 'var(--n-fs-meta)', color: /refused|not saved|not corrected|refuzat|nu a fost (?:salvat|corectat)/i.test(message) ? 'var(--amber)' : 'var(--accent-light)' }}>{message}</p>}
     {undo && <button className="tool-btn" disabled={busy} aria-label="Undo forgotten fact" onClick={undoForget}>Undo forgotten fact</button>}
     <div style={{ marginTop: 12, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{loading ? 'Loading saved facts…' : readError ? 'Saved facts unavailable. Try again.' : facts.length ? `${facts.length} saved fact${facts.length === 1 ? '' : 's'}` : 'No saved facts.'}</div>
     {readError && <button className="tool-btn" onClick={() => setRefresh(n => n + 1)}>Retry</button>}

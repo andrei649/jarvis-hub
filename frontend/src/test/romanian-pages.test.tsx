@@ -9,8 +9,11 @@ import { inRomanianToo, isPage, visibleTexts } from '../../scripts/romanian-page
 import { CONSOLE_PANELS } from '../console-routes';
 import { ActionFailureBanner, ConsolePanel } from '../gap';
 import catalogue from '../romanian/catalogue.json';
+import { RemoveLearnedDialog } from '../panels/memory-learned-dialogs';
+import { SavedFacts } from '../panels/saved-facts';
 import { ShortcutsPanel } from '../shortcuts-panel';
 import { end, fill, opensWith, part, say } from '../romanian/words';
+import { TurnTools } from '../turn-tools';
 
 const WORDS = catalogue as Record<string, string>;
 const SRC = join(__dirname, '..');
@@ -188,5 +191,37 @@ describe('what is drawn', () => {
     try { page = await drawn(id, 200); } catch { cleanup(); page = await drawn(id, 503); }   // some pages rely on a field
     expect(page.textContent!.length).toBeGreaterThan(20);
     expect(english(page)).toEqual([]);
+  });
+});
+
+describe('a state said in one word', () => {
+  it('is Romanian beside its sentences, and stays as it is where the code reads it', () => {
+    const word = (code: string) => (visibleTexts(code, '/frontend/src/panels/example.tsx') as { sites: Site[] }).sites.map((s) => s.key).filter(Boolean);
+    expect(word("const LABEL = { running: 'running…', done: 'done', failed: 'it did not work' }; export const bad = (s: string) => s === 'done';"))
+      .toEqual(['running…', 'done', 'it did not work']);
+    expect(word("const TRUST = { yes: ['trusted', 'var(--green)'], no: ['not trusted', 'var(--amber)'] };")).toEqual(['trusted', 'not trusted']);
+    // Rows of a list, a style and a table of the code's own words are no such table.
+    expect(word("const ROWS = [{ label: 'Jobs now', component: 'JobsPanel' }]; const BOX = { padding: '2px 0', textAlign: 'left' }; const NEXT = { on: 'off', off: 'on' };"))
+      .toEqual(['Jobs now']);
+  });
+
+  it('is Romanian on the tools under a reply and in the question before something learned is removed', () => {
+    const { container } = render(<TurnTools tools={(['requested', 'running', 'done', 'failed'] as const).map((state, n) => ({ key: String(n), tool: 'web_search', state, event: '' }))} />);
+    expect(container.textContent).toBe(['cerut', 'rulează…', 'gata', 'cu eșec'].map((word) => `⚙ web_search · ${word}`).join(''));
+    render(<RemoveLearnedDialog target={{ id: 'user:a', store: 'user', name: 'Ceai' }} onClose={() => {}} onRemoved={() => {}} onRefresh={() => {}} />);
+    expect(screen.getByRole('alertdialog').textContent).toContain('Uită Ceai?');
+    expect(screen.getByRole('button', { name: 'Uită' })).toBeTruthy();
+  });
+
+  it('keeps the colour of a refusal when a fact is not saved', async () => {
+    const record = { available: true, enabled: true, injected: true, entries: [] };
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => new Response(JSON.stringify(record),
+      { status: init?.method === 'POST' ? 403 : 200, headers: { 'content-type': 'application/json' } })));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    render(<SavedFacts />);
+    fireEvent.change(await screen.findByLabelText('Fapt de salvat'), { target: { value: 'Preferă ceai' } });
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Salvează faptul' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Salvează faptul' }));
+    expect((await screen.findByText(/refuzată/)).style.color).toBe('var(--amber)');
   });
 });

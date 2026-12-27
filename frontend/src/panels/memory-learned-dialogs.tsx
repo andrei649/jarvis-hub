@@ -5,6 +5,7 @@
 import React, { useEffect, useState } from 'react';
 import { loadEntry, removeEntry, updateEntry } from '../api/memory-graph';
 import { inpS } from '../panel-kit';
+import { say } from '../romanian/words';
 import { Modal, describeError } from './memory-graph-dialogs';
 
 export type LearnedTarget = { id: string; store: 'memory' | 'user' | 'facts' | 'skill'; name: string; pinned?: boolean; pending?: boolean };
@@ -72,12 +73,12 @@ export function EditLearnedDialog({ target, onClose, onSaved, onRefresh }: { tar
 function removal(target: LearnedTarget) {
   if (target.store === 'skill') {
     return target.pending
-      ? { verb: 'Discard', done: 'Discarded', note: 'It awaits your review and was never loaded. Its folder is kept in the discard archive.' }
-      : { verb: 'Archive', done: 'Archived', note: 'The skill stops loading. Its folder is moved to the skill archive and can be put back from there.' };
+      ? { verb: say('Discard'), done: say('Discarded'), note: 'It awaits your review and was never loaded. Its folder is kept in the discard archive.' }
+      : { verb: say('Archive'), done: say('Archived'), note: 'The skill stops loading. Its folder is moved to the skill archive and can be put back from there.' };
   }
   return target.store === 'facts'
-    ? { verb: 'Forget', done: 'Forgot', note: 'This stored fact is erased for good. There is no undo.' }
-    : { verb: 'Forget', done: 'Forgot', note: 'It leaves every later prompt. Undo in Long-Term Memory brings it back.' };
+    ? { verb: say('Forget'), done: say('Forgot'), note: 'This stored fact is erased for good. There is no undo.' }
+    : { verb: say('Forget'), done: say('Forgot'), note: 'It leaves every later prompt. Undo in Long-Term Memory brings it back.' };
 }
 
 export const removalVerb = (target: LearnedTarget): string => removal(target).verb;

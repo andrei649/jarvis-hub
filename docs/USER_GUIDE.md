@@ -455,7 +455,7 @@ without a recorded price is counted after the turn, not before it.
   Telegram. In the chat, `/help` and the commands you use every day (`/status`, `/stop`, `/queue`, `/new`,
   `/undo`, `/sessions`, `/approvals`, `/memory`, `/jobs`, `/remind` and others) answer in Romanian. Still in
   English: what a page repeats word for word from the hub or from a provider (the reason of a refusal, the risk
-  of a command, a log), the answers of the rarer commands (the table of `/context`, `/goal`, `/model`, `/worktree`, `/diff`,
+  of a command, a log, the one word for a state), the answers of the rarer commands (the table of `/context`, `/goal`, `/model`, `/worktree`, `/diff`,
   `/checkpoints`, `/egress`, `/suggestions` and others) and the `nerva` commands. Those tell the hour on the
   same clock. In the two nights
   when the clock changes, see

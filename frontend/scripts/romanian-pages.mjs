@@ -17,7 +17,7 @@ const BOTH = /trings\.ts$|\/panels\/job-words\.ts$|\/docket\/(?:kinds|phrases|te
 const VERBATIM = new Set(['code', 'kbd', 'pre', 'style', 'script', 'samp']);
 const SPOKEN = new Set(['title', 'aria-label', 'placeholder', 'alt', 'label', 'aria-description', 'aria-roledescription', 'aria-valuetext']);
 /** Properties of a component that name something instead of saying it. */
-const NAMES = /^(?:id|key|path|className|style|type|kind|tone|c|value|name|href|src|method|role|lang|area|view|to|icon|variant|size|mode|status|live|as|d|k|viewBox|htmlFor|autoComplete|inputMode|data-.*|phrase|group|of|event|field|route|panel|slug|scope|testId|surface|tag|target|color|fill|stroke|transform|cls|aria-(?!label|description|roledescription|valuetext).*)$/;
+const NAMES = /^(?:id|key|path|className|style|type|kind|tone|c|value|name|href|src|method|role|lang|area|view|to|icon|variant|size|mode|status|live|as|d|k|viewBox|htmlFor|autoComplete|inputMode|data-.*|phrase|group|of|event|field|route|panel|slug|scope|testId|surface|tag|target|color|fill|stroke|transform|cls|textAlign|verticalAlign|aria-(?!label|description|roledescription|valuetext).*)$/;
 /** Properties of an object that say something, even in one word. */
 const SAID = /^(?:label|title|sub|subtitle|text|hint|desc|description|about|heading|empty|note|detail|summary|help|caption|message|placeholder|why|say|said|words|ti)$/;
 /** Calls whose arguments are read by code, not by a person. */
@@ -209,21 +209,31 @@ export function visibleTexts(code, file = 'page.tsx') {
     } else if (node.type === 'ArrayExpression' && node.elements.some((x) => isText(plain(x)) && ROMANIAN.test(plain(x).value))) skip(node);
     else if (node.type === 'VariableDeclarator' && /^(?:RO|EN)$|_(?:RO|EN)$|^(?:RO|EN)_/.test(node.id?.name || '')) skip(node.init);
 
+    if (node.type === 'VariableDeclarator' && node.init && !inFunction) table(plain(node.init));
     if (!BOTH.test(id)) kept(node, parent, inFunction);
     for (const k in node) if (k !== 'type' && k !== 'parent' && node[k] && typeof node[k] === 'object') walk(node[k], node, down);
+  }
+
+  /** `const LABEL = { running: 'running…', done: 'done', stopped: 'stopped by the loop guard' }`, outside a function:
+   *  beside a sentence, one word is said too. */
+  const tables = new Set();
+  function table(node) {
+    const said = node.type === 'ObjectExpression' ? node.properties.map((p) => plain(p.value)) : [];
+    if (said.every((v) => isText(v) && !STYLE.test(v.value)) && said.some((v) => phrase(v.value))) tables.add(node);
   }
 
   /** A sentence that is kept somewhere before it is drawn. */
   function kept(node, parent, inFunction) {
     if (node.type === 'Property' && !node.computed && node.value) {
       const name = String(node.key.name ?? node.key.value);
-      const wanted = SAID.test(name) ? (s) => !STYLE.test(s.trim()) && !NAME.test(s.trim()) : NAMES.test(name) ? () => false : phrase;
+      const wanted = SAID.test(name) || (!NAMES.test(name) && tables.has(parent)) ? (s) => !STYLE.test(s.trim()) && !NAME.test(s.trim()) : NAMES.test(name) ? () => false : phrase;
       const e = plain(node.value);
       const fixed = isText(e) || (e?.type === 'TemplateLiteral');
       if (inFunction) say(node.value, { ...DRAWN, where: `kept:${name}` }, wanted);
       else if (fixed) {
         const before = sites.length;
-        say(node.value, { ...DRAWN, where: `kept:${name}` }, wanted);
+        // A word of a table is reached through its key, so the state of the same name elsewhere is not it.
+        say(node.value, { ...DRAWN, where: tables.has(parent) && !phrase(joined(e) ?? ' ') ? 'table' : `kept:${name}` }, wanted);
         // Outside a function the value is made when the program starts, before the language is known.
         if (sites.length > before) {
           const site = sites[before], inner = site.write;
@@ -235,7 +245,9 @@ export function visibleTexts(code, file = 'page.tsx') {
       const all = node.elements.map((x) => { const e = plain(x); return e && isText(e) ? e : null; });
       // The second of `['advanced', 'Advanced']`: the name to read, beside the one the code uses.
       const named = (e, i) => all.length === 2 && i === 1 && !!all[0] && /^[\p{Ll}_-]+$/u.test(all[0].value) && /^\p{Lu}\p{Ll}{2,}$/u.test(e.value);
-      all.forEach((e, i) => { if (e && (phrase(e.value) || named(e, i)) && !taken.has(e.start)) at.push([i, e]); });
+      // A state and its colour: `['trusted', 'var(--green)']`.
+      const coloured = (e, i) => all.length === 2 && /^\p{L}{3,}$/u.test(e.value) && /^(?:var\(--[\w-]+\))?$/.test(all[1 - i]?.value ?? 'x');
+      all.forEach((e, i) => { if (e && (phrase(e.value) || named(e, i) || coloured(e, i)) && !taken.has(e.start)) at.push([i, e]); });
       if (at.length) {
         for (const [, e] of at) put(e, e.value.trim().replace(/\s+/g, ' '), () => quoted(e.value), { where: 'kept:list' });
         put({ start: node.start, end: node.start }, null, () => '__ro.row(');
