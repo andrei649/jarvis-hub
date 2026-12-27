@@ -155,7 +155,7 @@ _PREFERENCES = frozenset().union(
                   "operating_guidance tool_loop_max_iterations tool_loop_context_tokens tool_loop_per_tool_cap "
                   "tool_search tool_search_threshold_pct tool_search_max_tokens tool_loop_stall_halt_enabled "
                   "skills_in_prompt channel_tools tool_result_thresholds tool_result_retention_seconds "
-                  "tool_result_max_files registry_planning_enabled execute_code_idle_ttl"),
+                  "tool_result_max_files registry_planning_enabled execute_code_idle_ttl gpu_handoff"),
     _names("agents", "agent_timeout_seconds reasoning_timeout_seconds clarify_timeout_seconds disabled_toolsets"),
     _names("voice", "stt_model_size stt_language tts_voice sentence_streaming dictation_cleanup "
                     "stt_echo_transcripts stt_engine"),

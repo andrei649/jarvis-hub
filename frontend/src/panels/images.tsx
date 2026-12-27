@@ -356,6 +356,7 @@ export function ImagesPanel() {
       {submitted && <p style={{ fontSize: 'var(--n-fs-label)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{submitted}</p>}
       {taskId && <p style={{ fontSize: 'var(--n-fs-label)' }}>Task {taskId}</p>}
       <div role="status" aria-live="polite" style={{ fontSize: 'var(--n-fs-label)', margin: '8px 0' }}>{message}</div>
+      {task?.note && <p style={{ fontSize: 'var(--n-fs-label)', overflowWrap: 'anywhere' }}>{task.note}</p>}
       <a href={appUrl("/v2/console/decision-inbox")} style={{ color: 'var(--accent-light)' }}>Open Decision Inbox</a>
       {taskId && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
         <button className="tool-btn" onClick={check}>Check status</button>

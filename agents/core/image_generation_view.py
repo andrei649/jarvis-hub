@@ -4,8 +4,9 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from agents.core.llm.gpu_handoff import NOT_STARTED, words
 from agents.core.media_backends.comfyui import _HISTORY_ERROR_MARKER, _HISTORY_ERROR_REASON
 from agents.core.media_backends.local_openai_image import (
     _RESPONSE_FAILURE_MARKER,
@@ -33,6 +34,8 @@ class ImageTaskView(BaseModel):
     artifact: ImageArtifactView | None = None
     resume_available: bool = False
     enhance_available: bool = False
+    # What became of the chat model, and why a picture was not started, in words (H515).
+    note: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def _cloud_provider_response_failed(task) -> bool:
@@ -69,7 +72,7 @@ def _local_provider_response_failed(task) -> bool:
         return False
     media = execution["result"]
     return (type(media) is dict
-            and set(media) == {"ok", "reason", "provider_response_failed"}
+            and set(media) - {"handoff"} == {"ok", "reason", "provider_response_failed"}
             and media["ok"] is False
             and type(media["reason"]) is str
             and media["reason"] == execution["reason"]
@@ -94,6 +97,13 @@ def project_image_task(task) -> ImageTaskView:
     # checks the durable artifact. A local-tool-shaped result is not cloud proof.
     if task.kind == "plugin.egress":
         return result
+    media = task.result.get("result") if type(task.result) is dict else None
+    if type(media) is dict:
+        reason = media.get("reason") if type(media.get("reason")) is str else ""
+        result.note = words(reason, media.get("handoff")) or None
+        if media.get("ok") is False and reason in NOT_STARTED:
+            result.state = "refused"
+            return result
     if _local_provider_response_failed(task):
         result.state = "failed"
         return result

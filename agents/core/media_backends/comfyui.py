@@ -523,6 +523,51 @@ class ComfyUIBackend:
     def __init__(self, config: ComfyUIConfig, *, transport=None):
         self.config = config
         self._transport = transport
+        # What is known of the one job this instance sends: "" not sent, "sent" its answer is
+        # not known, "running", "over". It decides how long the memory is waited for.
+        self._job = ""
+        self._prompt_id = None
+
+    @property
+    def address(self):
+        return self.config.base_url
+
+    def _client(self):
+        return httpx.AsyncClient(
+            trust_env=False, follow_redirects=False, transport=self._transport,
+            headers={"Accept-Encoding": "identity"},
+            timeout=httpx.Timeout(10.0, connect=3.0),
+        )
+
+    async def answers(self):
+        """Refuse when the image program does not answer. Nothing is sent to it but a question."""
+        try:
+            async with self._client() as client:
+                await self._request(client, "GET", "/queue")
+        except (httpx.HTTPError, ImageGenerationError):
+            raise ImageGenerationError("image_program_unavailable") from None
+
+    async def settled(self, seconds):
+        """Wait until this instance's job is over, or *seconds*. A job whose answer was lost has
+        no number, so then the whole queue has to be empty."""
+        if self._job in ("", "over"):
+            return
+        with contextlib.suppress(TimeoutError, httpx.HTTPError, ImageGenerationError):
+            async with asyncio.timeout(seconds), self._client() as client:
+                while True:
+                    queue = await self._request(client, "GET", "/queue")
+                    rows = [*(queue.get("queue_running") or ()), *(queue.get("queue_pending") or ())]
+                    if not (rows if self._prompt_id is None else
+                            any(isinstance(row, list) and self._prompt_id in row[:2] for row in rows)):
+                        return
+                    await asyncio.sleep(self.config.poll_interval)
+
+    async def release(self):
+        """Have ComfyUI unload its models and free their memory, once the job at hand is over.
+        It answers with nothing, and before the memory is free."""
+        with contextlib.suppress(httpx.HTTPError):
+            async with self._client() as client:
+                await client.post(self.config.base_url + "/free", json={"unload_models": True, "free_memory": True})
 
     async def _request(self, client, method, path, *, binary=False, **kwargs):
         limit = self.config.max_image_bytes if binary else self.config.max_json_bytes
@@ -613,12 +658,9 @@ class ComfyUIBackend:
         box = checked_region_box(references[0], opts["region"], reference_size) if "region" in opts else None
         try:
             async with asyncio.timeout(self.config.timeout):
-                async with httpx.AsyncClient(
-                    trust_env=False, follow_redirects=False, transport=self._transport,
-                    headers={"Accept-Encoding": "identity"},
-                    timeout=httpx.Timeout(10.0, connect=3.0),
-                ) as client:
+                async with self._client() as client:
                     reference_name = [await self._upload(client, data) for data in references] or None
+                    self._job = "sent"
                     try:
                         submitted = await self._request(client, "POST", "/prompt", json={"prompt": _workflow(self.config, prompt, opts, reference_name, reference_size)})
                     except httpx.HTTPError:
@@ -628,12 +670,14 @@ class ComfyUIBackend:
                     prompt_id = submitted.get("prompt_id")
                     if not isinstance(prompt_id, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,80}", prompt_id) or submitted.get("node_errors"):
                         raise ImageGenerationError("invalid_response")
+                    self._job, self._prompt_id = "running", prompt_id
                     while True:
                         history = await self._request(client, "GET", "/history/" + prompt_id)
                         entry = history.get(prompt_id)
                         if entry is not None:
                             break
                         await asyncio.sleep(self.config.poll_interval)
+                    self._job = "over"
                     if not isinstance(entry, dict):
                         raise ImageGenerationError("invalid_response")
                     status = entry.get("status", {})

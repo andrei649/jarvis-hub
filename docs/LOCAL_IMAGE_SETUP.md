@@ -30,9 +30,39 @@ owner-managed trusted infrastructure; ComfyUI must not be configured to proxy
 this fixed workflow to a remote provider.
 
 The Action Kernel must be enabled and bound, and the active system profile must
-permit heavy features. Nerva does not unload the LLM or otherwise coordinate GPU
-memory in this slice. A missing/incompatible model or insufficient GPU memory is
+permit heavy features. A missing/incompatible model or insufficient GPU memory is
 a generation failure, never a success placeholder.
+
+## The graphics card: the chat model steps aside
+
+LM Studio or Ollama keeps the chat model in the memory of the graphics card, and a
+picture needs that memory. Around one approved picture Nerva does this:
+
+1. It waits until no local model is answering, up to two minutes. A model still
+   answering then: the picture is not started, and the page says so.
+2. It unloads what LM Studio and Ollama on this computer list as loaded, and checks
+   that each is gone. Embedding models are small and stay.
+3. It sends the picture to ComfyUI. A chat question asked meanwhile waits, and the
+   answer says how long it waited. It goes ahead after half of its own time limit;
+   the server then loads the model beside the picture, which can fail for lack of
+   memory. Models in the cloud never wait.
+4. It has ComfyUI free its memory (`POST /free`) and loads the same models again, with
+   the context size they had. An Ollama model keeps the time it had left; an idle limit
+   (TTL) in LM Studio is not kept. The picture shows once the models are back.
+
+This also happens when the picture fails or is stopped, and at the next start when
+the hub was ended in between. When ComfyUI's answer was lost, the reload waits up to
+two minutes for its queue to be empty.
+
+A model that does not unload stops the picture before anything is sent, and so does a
+ComfyUI that does not answer. When Nerva may not control the server (`llm.control_enabled`
+off, or LM Studio without its `lms` program), or the server does not say what is loaded,
+the picture is made with the chat model still loaded, and the page says that too.
+
+The switch is **Settings → Unload the chat model for a picture made on this computer**
+(`llm.gpu_handoff`, on as shipped). Turn it off when your card holds both: pictures then
+start at once. A program other than Nerva that uses the same LM Studio or Ollama is not
+seen; its answer can be cut off.
 
 **Queue mediation:** image proposals authorize and enqueue the identical
 canonical `tool.rpc` tuple: title `Tool 'image_generate' via RPC`, payload

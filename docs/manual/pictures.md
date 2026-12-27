@@ -2,9 +2,9 @@
 summary: Ask about a picture or about your screen, make and change pictures on this computer or with a service, and order a short video.
 pages: /v2/chat, /v2/console/images, /v2/console/screen-reflex, /v2/console/media-gallery, /v2/console/integrations, /v2/console/decision-inbox
 commands: nerva config env-path
-settings: llm.tool_loop_enabled
+settings: llm.tool_loop_enabled, llm.gpu_handoff
 variables: NERVA_VLM_BACKEND, NERVA_VLM_MODEL, NERVA_LOCAL_IMAGE_GENERATION, NERVA_COMFYUI_CHECKPOINT, NERVA_MEDIA_CATALOG, NERVA_VIDEO_PROVIDER
-tests: frontend/src/test/composer-images.test.tsx, frontend/src/test/screen-reflex-panel.test.tsx, frontend/src/test/images-panel.test.tsx, tests/test_h520_image_ingest.py, tests/test_image_generation_api_flow.py, tests/test_image_edit.py, tests/test_cloud_image.py, tests/test_hermes_video_generation.py
+tests: frontend/src/test/composer-images.test.tsx, frontend/src/test/screen-reflex-panel.test.tsx, frontend/src/test/images-panel.test.tsx, tests/test_h520_image_ingest.py, tests/test_image_generation_api_flow.py, tests/test_image_edit.py, tests/test_h515_gpu_handoff.py, tests/test_cloud_image.py, tests/test_hermes_video_generation.py
 ---
 # Pictures and videos
 
@@ -16,6 +16,7 @@ Nerva can look at a picture or at your screen and answer questions about it, whe
 - **Removes what a camera wrote into a photo**, such as the place, before the photo is kept or sent, and turns it the right way up.
 - **Looks at your screen once, when you ask.** Ctrl+Shift+X (⌘⇧X on a Mac) works on every page of Nerva. The answer appears over the page, and the picture is not kept.
 - **Makes pictures on this computer** with ComfyUI, or with a service: OpenAI, FAL, OpenRouter, Krea, xAI or DeepInfra.
+- **Makes room on the graphics card.** For a picture made on this computer, Nerva unloads the chat model of LM Studio or Ollama and loads it again after. A chat question asked meanwhile waits, and the answer says how long. With a card that holds both, switch off `llm.gpu_handoff`.
 - **Changes a picture that it made.** You say what should be different and how much, or draw a rectangle so that only that part changes.
 - **Orders a short video** from FAL, xAI or DeepInfra, when you ask for one in a chat. The card that waits for your yes names the seconds and the most it can cost.
 - **Asks before each one.** You approve the exact text and size, and one yes makes one picture or video.

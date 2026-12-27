@@ -333,13 +333,14 @@ class LocalCapacity:
             logger.warning("the memory for %s could not be checked", model, exc_info=True)
             return Load(None)
 
-    async def after_load(self, server: str, load: Load) -> dict:
-        """``{"resident", "detail", "capacity"}``: what the server and the memory say now."""
+    async def after_load(self, server: str, load: Load, *, listed_as: str = "") -> dict:
+        """``{"resident", "detail", "capacity"}``: what the server and the memory say now.
+        *listed_as*: the name it was loaded under, when that is not its own."""
         if load.plan is None:
             return {"resident": None, "detail": "Loaded. The memory it takes could not be measured.", "capacity": None}
         before, model = load.plan.seen, load.plan.model
         try:
-            after = await self._until(server, lambda seen: seen.holds(model) is not False)
+            after = await self._until(server, lambda seen: seen.holds(listed_as or model) is not False)
             took = after.size_loaded(model) if server == "ollama" else None
             changed = _changed(before, after)
             if server != "ollama" and load.plan.need_from == "file" and changed is not None \
@@ -351,7 +352,7 @@ class LocalCapacity:
             logger.warning("the memory %s takes could not be measured", model, exc_info=True)
             return {"resident": None, "detail": "Loaded. The memory it takes could not be measured.", "capacity": None}
         gone = f"Unloaded for it: {', '.join(load.unloaded)}. " if load.unloaded else ""
-        return {"resident": after.holds(model), "unloaded": list(load.unloaded),
+        return {"resident": after.holds(listed_as or model), "unloaded": list(load.unloaded),
                 "capacity": _facts(load.plan, before, after, changed),
                 "detail": f"{gone}Loaded. " + (f"It takes {gib(took)}. " if took else "")
                           + (f"{after.why_not}." if after.why_not else f"Free now: {after.memory.words()}.")}

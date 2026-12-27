@@ -1059,12 +1059,14 @@ class AutonomyCoordinator:
         from .image_generation_runtime import LocalImageRuntime, is_image_task
         from .video_analysis import is_video_task
         from .image_tool_dispatcher import INPUT_SCHEMA, ImageToolDispatcher
+        from .llm import gpu_handoff
 
         image_runtime = LocalImageRuntime(
             queue=getattr(self._orch, "autonomy_queue", None),
             approved_task=_APPROVED_TASK.get,
             authorizer=action_kernel,
             enqueue=self._governed_enqueue,
+            handoff=lambda **picture: gpu_handoff.for_picture(self._orch, **picture),
         )
         image_dispatcher = ImageToolDispatcher(
             image_runtime, cloud_runtime=lambda: getattr(self._orch, "cloud_images", None),

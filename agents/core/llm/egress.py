@@ -43,6 +43,7 @@ from agents.core.observability.egress_monitor import EGRESS_MONITOR, request_por
 from agents.core.outbound import client_options, sync_client_options
 
 from . import cloud_ledger
+from .gpu_handoff import attend
 from .host_protocol import HostProtocolRefused, protocol_refusal
 from .local_keys import KEYS as LOCAL_KEYS
 from .local_keys import authorize, authorize_sync
@@ -216,6 +217,7 @@ def llm_async_client(backend: str, *, own_pool: bool = False, **kwargs) -> httpx
         _owners_way(backend, kwargs, client_options)
     client = httpx.AsyncClient(event_hooks=event_hooks, **kwargs)
     client_ref[0] = client
+    attend(client)                          # H515: an answer waits while a picture has the graphics card
     return client
 
 

@@ -1656,6 +1656,15 @@ class Orchestrator:
         self.session_id = sid
         logger.info(f"Session: {self.session_id}")
 
+    async def _warm_local_models(self, preload: bool) -> bool:
+        from .llm.gpu_handoff import finish_interrupted
+
+        try:
+            await finish_interrupted(self)
+        except Exception:
+            logger.warning("the models of an unfinished picture were not loaded again", exc_info=True)
+        return await self.llm_router.warm_up() if preload else False
+
     async def load_agents(self):
         await self.llm_router.detect()
         logger.info(f"LLM backend: {self.llm_router.name}")
@@ -1671,8 +1680,12 @@ class Orchestrator:
         # system.startup_warmup_timeout_seconds — before any channel opens (H677,
         # lifecycle_budget.gate_warmup). Gate with JARVIS_LLM_WARMUP=0 for
         # environments where preloading is unwanted.
-        if env_flag("JARVIS_LLM_WARMUP", True):
-            self._warmup_task = asyncio.create_task(self.llm_router.warm_up())
+        # First, the models that a picture had unloaded when the hub was stopped (H515).
+        from .llm import gpu_handoff
+
+        preload = env_flag("JARVIS_LLM_WARMUP", True)
+        if preload or gpu_handoff.record_path().exists():
+            self._warmup_task = asyncio.create_task(self._warm_local_models(preload))
             self._warmup_task.add_done_callback(_log_task_result)
 
         # Personalization (PRIVATE) — import the owner's Drive "AI" folder via

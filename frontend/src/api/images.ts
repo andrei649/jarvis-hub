@@ -2,7 +2,7 @@ import { apiFetchOnce } from './client';
 
 export type ImageArtifact = { id: string; bytes: number; width: number; height: number };
 export type ImageState = 'awaiting_approval' | 'queued' | 'generating' | 'ready' | 'failed' | 'rejected' | 'deferred' | 'refused' | 'uncertain';
-export type ImageTask = { task_id: number; state: ImageState; artifact: ImageArtifact | null; resume_available?: boolean; enhance_available?: boolean };
+export type ImageTask = { task_id: number; state: ImageState; artifact: ImageArtifact | null; resume_available?: boolean; enhance_available?: boolean; note?: string };
 export type CloudImageSize = '1024x1024' | '1536x1024' | '1024x1536';
 export type CloudImageQuality = 'low' | 'medium' | 'high';
 export type CloudImageProviderId = 'openai' | 'openai-codex' | 'fal' | 'openrouter' | 'krea' | 'xai' | 'deepinfra';
@@ -341,14 +341,16 @@ export async function imageTask(taskId: number, signal?: AbortSignal): Promise<I
     const response = await apiFetchOnce('/api/media/generation-tasks/' + taskId, { admin: true, signal }); readStatus(response);
     const value = await json(response, signal);
     if (value?.task_id !== taskId || !states.includes(value?.state)) fail();
+    // What became of the chat model, and why a picture was not started: the hub's own sentence.
+    const note = typeof value.note === 'string' && value.note ? { note: value.note.slice(0, 1000) } : {};
     if (value.state === 'ready') {
       if (!artifactValid(value.artifact)) fail();
       const { id, bytes, width, height } = value.artifact;
-      return { task_id: taskId, state: 'ready', artifact: { id, bytes, width, height }, enhance_available: value.enhance_available === true };
+      return { task_id: taskId, state: 'ready', artifact: { id, bytes, width, height }, enhance_available: value.enhance_available === true, ...note };
     }
     if (value.artifact !== null) fail();
     return { task_id: taskId, state: value.state, artifact: null,
-      ...(value.resume_available === true ? {resume_available:true} : {}), enhance_available: false };
+      ...(value.resume_available === true ? {resume_available:true} : {}), enhance_available: false, ...note };
   });
 }
 export async function imageBlob(artifact: ImageArtifact, signal?: AbortSignal): Promise<Blob> {

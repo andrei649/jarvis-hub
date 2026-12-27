@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .autonomy.queue import MediationStateUnavailable
 from .env_config import env_str
+from .llm.gpu_handoff import NotHandedOver
 from .media_backends.comfyui import (
     _HISTORY_ERROR_MARKER,
     _HISTORY_ERROR_REASON,
@@ -122,7 +123,10 @@ def _write_exclusive(path, value):
 
 
 class LocalImageRuntime:
-    def __init__(self, *, queue, approved_task, authorizer, enqueue):
+    def __init__(self, *, queue, approved_task, authorizer, enqueue, handoff=None):
+        # H515: ``handoff(program=, job=)`` gives the graphics card from the chat model to one
+        # picture and back, or is None (switched off, or no local model server).
+        self._handoff = handoff
         self._queue = queue
         self._approved_task = approved_task
         self._authorizer = authorizer
@@ -350,6 +354,9 @@ class LocalImageRuntime:
                 reason = getattr(exc, "reason", "local_guard_failed")
                 return False, reason
 
+        # One instance per picture: it also knows whether its job is over when the card goes back.
+        program = ComfyUIBackend(config) if isinstance(config, ComfyUIConfig) else None
+
         async def comfyui(prompt, opts):
             nonlocal reason, detail, provider_response_failed
             try:
@@ -361,7 +368,7 @@ class LocalImageRuntime:
                 if provider is None or provider.config(args) != config:
                     raise ImageGenerationError("backend_binding_changed")
                 return await provider.generate(config, prompt, opts, guard=recheck,
-                                               backend_factories={"comfyui": ComfyUIBackend,
+                                               backend_factories={"comfyui": lambda _config: program,
                                                                   "openai_images": LocalOpenAIImageBackend})
             except ImageGenerationError as exc:
                 # A governance gate that declined after the request completed withholds
@@ -379,7 +386,23 @@ class LocalImageRuntime:
         comfyui.__name__ = args.get("backend", env_str("JARVIS_LOCAL_IMAGE_DEFAULT_BACKEND", "comfyui"))
         manager = MediaGenManager(backends={"image": comfyui}, agent=task.agent,
                                   local_guard=guard, catalog=default_catalog_if_enabled())
-        result = await manager.generate("image", args["prompt"], opts=options)
+        handoff = self._handoff(program=program, job=str(task.id)) if self._handoff is not None else None
+        try:
+            if handoff is None:
+                result = await manager.generate("image", args["prompt"], opts=options)
+            else:
+                # The approval is checked before a model is unloaded for it, and used up after.
+                allowed, why = guard("image", args["prompt"], options, consume=False)
+                if allowed and self._record_path(task, "attempt").exists():
+                    allowed, why = False, "approval_consumed_result_may_be_unknown"
+                if not allowed:
+                    return {"ok": False, "reason": why}
+                async with handoff:
+                    result = await manager.generate("image", args["prompt"], opts=options)
+        except (NotHandedOver, ImageGenerationError) as exc:
+            result, reason = {"ok": False}, exc.reason
+        if handoff is not None and handoff.receipt:
+            result["handoff"] = handoff.receipt
         if not result.get("ok"):
             result["reason"] = reason
             if provider_response_failed:

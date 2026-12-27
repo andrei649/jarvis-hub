@@ -337,12 +337,14 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     # ``validation_failed`` (also a preflight that raised),
     # ``runtime_changed_restart_required`` / ``backend_source_changed`` (the code itself
     # changed), ``local_guard_failed`` / ``kernel_error`` (the kernel raised or gave no
-    # verdict).
+    # verdict). ``gpu_busy`` (H515) is a deferral: a local model was answering, nothing was
+    # attempted. A model that would not unload (``gpu_unload_failed``) and an image program
+    # that does not answer (``image_program_unavailable``) are failures.
     "tool.rpc": ("image_task_required", "tool_not_allowed", "permission_revoked",
                  "approval_class_mismatch", "approval_tool_mismatch", "trusted_execution_required", "kernel_denied",
                  "cloud_worker_required", "approved_payload_changed", "backend_binding_changed",
                  "mediation_execution_required", "local_image_disabled", "kernel_required",
-                 "heavy_features_paused"),
+                 "heavy_features_paused", "gpu_busy"),
     "repo.sync": (),
     # session.loop_tick — a /loop wakeup is a turn, never an autonomy-worker task.
     "session.loop_tick": (),

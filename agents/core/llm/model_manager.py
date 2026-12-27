@@ -320,6 +320,9 @@ class ModelManager:
         """
         if not self._enabled or not model_id:
             return
+        from .gpu_handoff import until_free
+
+        await until_free()                      # H515: a picture has the card; nothing is loaded beside it
         try:
             async with self._lock:
                 if self._capacity is not None and await self._ensure_measured(model_id):
@@ -456,6 +459,12 @@ class ModelManager:
             if resident is not None:
                 resident.refs = refs
                 resident.last_used = self._clock()
+
+    def lost(self, models: list[str]) -> None:
+        """*models* are not loaded any more, by somebody else's hand (H515)."""
+        for model_id in models:
+            self._residents.pop(model_id, None)
+        self._read_at = None
 
     # ── helpers ─────────────────────────────────────────────────────
     def _pick_lru_evictable(self) -> Optional[_Resident]:

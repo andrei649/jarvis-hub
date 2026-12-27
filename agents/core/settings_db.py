@@ -402,6 +402,7 @@ DEFAULTS: list[dict[str, Any]] = [
     # over agents.yaml and cannot widen the agent's approved models.
     dict(category="llm",     key="agent_overrides", value={},                       label='Model and on/off switch of one agent: JSON {"friday": {"provider": "ollama", "model": "...", "channels": {"telegram": {"enabled": false}}}} (Agents → an agent → Settings)', kind="json"),
     dict(category="llm",     key="chat_cloud_models", value=False,                  label="Let /model and channel choices pick a cloud model (messages then leave this machine)", kind="toggle"),
+    dict(category="llm",     key="gpu_handoff", value=True,                         label="Unload the chat model for a picture made on this computer, and load it again after it (off = both share the graphics card)", kind="toggle"),
     dict(category="llm",     key="model_pull_max_gb", value=20,                    label="Local model pull size cap (GB) — a governed Ollama pull whose layers exceed it is refused", kind="number"),
     # agents — per-agent model-call ceilings (Hermes absorption 5c). The flat ceiling
     # was read by the orchestrator but never seeded, so the HUD could not see it; the

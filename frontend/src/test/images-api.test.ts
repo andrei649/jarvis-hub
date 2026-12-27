@@ -132,6 +132,12 @@ describe('owner image transport', () => {
     vi.mocked(fetch).mockResolvedValue(reply({ task_id: 17, state: 'ready', artifact: { ...artifact, path: 'PRIVATE' }, payload: 'PRIVATE' }));
     expect(await imageTask(17)).toEqual({ task_id: 17, state: 'ready', artifact, enhance_available: false });
   });
+  it("passes on the hub's sentence about the chat model, and nothing that is not a text", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(reply({ task_id: 17, state: 'refused', artifact: null, note: 'Not started: busy.' }));
+    expect(await imageTask(17)).toEqual({ task_id: 17, state: 'refused', artifact: null, enhance_available: false, note: 'Not started: busy.' });
+    vi.mocked(fetch).mockResolvedValueOnce(reply({ task_id: 17, state: 'ready', artifact, note: { html: '<b>' } }));
+    expect(await imageTask(17)).toEqual({ task_id: 17, state: 'ready', artifact, enhance_available: false });
+  });
   it('accepts only the finite failed projection with no artifact or leaked provider detail', async () => {
     vi.mocked(fetch).mockResolvedValueOnce(reply({ task_id: 17, state: 'failed', artifact: null, reason: 'PRIVATE', prompt: 'PRIVATE' }));
     expect(await imageTask(17)).toEqual({ task_id: 17, state: 'failed', artifact: null, enhance_available: false });

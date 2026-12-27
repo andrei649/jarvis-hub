@@ -1058,7 +1058,7 @@ Unblocks: T-0.39 and the finance part of TASK-2. The other parts of TASK-2 are o
 
 30 minutes, if ComfyUI is installed already. Why this is yours: it needs your graphics card, your ComfyUI and a model file. Nerva installs none of them. The full guide is [LOCAL_IMAGE_SETUP.md](LOCAL_IMAGE_SETUP.md).
 
-1. Start ComfyUI on this computer at `http://127.0.0.1:8188`, with a checkpoint in its `models\checkpoints` folder. A model that needs separate text encoders does not work here. If the card is small, unload the chat model first: Nerva does not do it for you.
+1. Start ComfyUI on this computer at `http://127.0.0.1:8188`, with a checkpoint in its `models\checkpoints` folder. A model that needs separate text encoders does not work here. Leave the chat model loaded: Nerva unloads it for the picture and loads it again after.
 2. Close the hub. In a new PowerShell window start it with these lines. Do not put them in `.env`:
    ```powershell
    $env:JARVIS_LOCAL_IMAGE_GENERATION = "1"

@@ -29,6 +29,7 @@ from ..autonomy.remediation import (
     _default_exec,
     _default_probe,
 )
+from .gpu_handoff import busy_reason
 
 logger = logging.getLogger("jarvis.llm.ollama_control")
 
@@ -133,11 +134,12 @@ class OllamaController:
         )
 
     async def load_model(self, model: str, agent: str = "jarvis", *, make_room: bool = False,
-                         refresh: bool = True) -> dict:
+                         refresh: bool = True, context: int = 0, keep_alive: int = -1) -> dict:
         """Load *model* when it fits the memory that is free now (H382). *make_room*: the owner
         asked that loaded models are unloaded for it, as few as it takes. Without *refresh* the
         router is left alone: looking for its servers again closes the client of every answer
-        that is under way."""
+        that is under way. *context* and *keep_alive* load it again as it was (H515): with that
+        many tokens, for that many seconds."""
         if not self.enabled:
             return self._done("disabled", "load_model", model=model,
                               reason="Ollama control is disabled")
@@ -147,6 +149,8 @@ class OllamaController:
         if not _MODEL_RE.fullmatch(model or ""):
             return self._done("rejected", "load_model", model=model,
                               reason=f"invalid model id: {model!r}")
+        if waiting := busy_reason():
+            return self._done("failed", "load_model", model=model, reason=waiting)
         blocked = self._contract_blocked(
             "ollama.load", "load_model", agent=agent, model=model
         )
@@ -160,7 +164,7 @@ class OllamaController:
                 reason="Ollama server is not running; authorize and start it first",
             )
         if self.capacity is None:
-            return await self._load(model, refresh)
+            return await self._load(model, refresh, context, keep_alive)
         async with self.capacity.lock:
             async def unload(victim: str) -> bool:
                 return (await self._unload(victim, agent)).get("status") == "ok"
@@ -169,7 +173,7 @@ class OllamaController:
                                                    in_use=getattr(self.router, "active_model", None) or "")
             if load.refused:
                 return self._done("no_room", "load_model", model=model, **load.refusal())
-            result = await self._load(model, refresh)  # one that is loaded already is kept loaded from now on
+            result = await self._load(model, refresh, context, keep_alive)  # one that is loaded already is kept loaded from now on
             if result["status"] != "ok":
                 return {**result, "unloaded": list(load.unloaded)} if load.unloaded else result
             found = await self.capacity.after_load("ollama", load)
@@ -178,16 +182,16 @@ class OllamaController:
                               reason="Ollama said it loaded the model, but does not list it as loaded")
         return {**result, **found}
 
-    async def _load(self, model: str, refresh: bool = True) -> dict:
+    async def _load(self, model: str, refresh: bool = True, context: int = 0, keep_alive: int = -1) -> dict:
         from .local_fitness import _saved_num_ctx
 
         # With the window the chats ask for: another one would load the model again at the first message.
-        window = await asyncio.to_thread(_saved_num_ctx)
+        window = context or await asyncio.to_thread(_saved_num_ctx)
         try:
             response = await self._http_client().post("/api/generate", json={
                 "model": model,
                 "prompt": "",
-                "keep_alive": -1,
+                "keep_alive": keep_alive,
                 "stream": False,
                 **({"options": {"num_ctx": window}} if window else {}),
             })
@@ -224,6 +228,8 @@ class OllamaController:
         if model and not _MODEL_RE.fullmatch(model):
             return self._done("rejected", "unload_model", model=model,
                               reason=f"invalid model id: {model!r}")
+        if waiting := busy_reason():
+            return self._done("failed", "unload_model", model=model, reason=waiting)
         blocked = self._contract_blocked(
             "ollama.unload", "unload_model", agent=agent, model=model or ""
         )

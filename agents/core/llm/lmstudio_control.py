@@ -41,6 +41,7 @@ from ..autonomy.remediation import (
     _default_exec,
     _default_probe,
 )
+from .gpu_handoff import busy_reason
 
 logger = logging.getLogger("jarvis.llm.lmstudio_control")
 
@@ -165,16 +166,20 @@ class LMStudioController:
         return self._done("ok" if recovered else "failed", "start_server",
                           online=recovered, output=_clip(result))
 
-    async def load_model(self, model: str, agent: str = "jarvis", *, make_room: bool = False) -> dict:
+    async def load_model(self, model: str, agent: str = "jarvis", *, make_room: bool = False, context: int = 0,
+                         identifier: str = "") -> dict:
         """Load *model* when it fits the memory that is free now (H382). *make_room*: the owner
-        asked that loaded models are unloaded for it, as few as it takes."""
+        asked that loaded models are unloaded for it, as few as it takes. *context* and
+        *identifier* load it again as it was: with that many tokens, under that name (H515)."""
         if not self.enabled:
             return self._done("disabled", "load_model", model=model, reason="LM Studio control is disabled")
         blocked = self._gate(agent, "load_model")
         if blocked:
             return blocked
-        if not _MODEL_RE.match(model or ""):
+        if not _MODEL_RE.match(model or "") or identifier and not _MODEL_RE.match(identifier):
             return self._done("rejected", "load_model", reason=f"invalid model id: {model!r}")
+        if waiting := busy_reason():
+            return self._done("failed", "load_model", model=model, reason=waiting)
         blocked = self._contract_blocked("lmstudio.load", "load_model", agent=agent, model=model)
         if blocked:
             return blocked
@@ -200,8 +205,10 @@ class LMStudioController:
                 return self._done("rejected", "load_model", reason=f"invalid model id: {resolved!r}")
             target, resolved_from = resolved, model
         resolved_note = {} if resolved_from is None else {"resolved_from": resolved_from}
+        as_it_was = (*(("--context-length", str(int(context))) if context else ()),
+                     *(("--identifier", identifier) if identifier else ()))
         if self.capacity is None:
-            return await self._load(target, resolved_note)
+            return await self._load(target, resolved_note, as_it_was)
         async with self.capacity.lock:
             async def unload(victim: str) -> bool:
                 return (await self._unload(victim, agent)).get("status") == "ok"
@@ -214,18 +221,18 @@ class LMStudioController:
                                   detail="It is loaded already.", **resolved_note)
             if load.refused:
                 return self._done("no_room", "load_model", model=target, **resolved_note, **load.refusal())
-            result = await self._load(target, resolved_note)
+            result = await self._load(target, resolved_note, as_it_was)
             if result["status"] != "ok":
                 return {**result, "unloaded": list(load.unloaded)} if load.unloaded else result
-            found = await self.capacity.after_load("lm-studio", load)
+            found = await self.capacity.after_load("lm-studio", load, listed_as=identifier)
         if found["resident"] is False:
             return self._done("failed", "load_model", model=target, reason="LM Studio said it loaded the model, but does "
                               "not list it as loaded", capacity=found["capacity"], unloaded=list(load.unloaded))
         return {**result, **found}
 
-    async def _load(self, target: str, resolved_note: dict) -> dict:
+    async def _load(self, target: str, resolved_note: dict, options: tuple[str, ...] = ()) -> dict:
         try:
-            result = await self._exec_fn([self.lms_bin, "load", target, "-y"], self.timeout, False)
+            result = await self._exec_fn([self.lms_bin, "load", target, "-y", *options], self.timeout, False)
         except Exception as e:
             return self._done("failed", "load_model", model=target, reason=str(e))
         if result.ok:
@@ -255,6 +262,8 @@ class LMStudioController:
             return blocked
         if model and not _MODEL_RE.match(model):
             return self._done("rejected", "unload_model", reason=f"invalid model id: {model!r}")
+        if waiting := busy_reason():
+            return self._done("failed", "unload_model", model=model, reason=waiting)
         blocked = self._contract_blocked("lmstudio.unload", "unload_model", agent=agent, model=model or "")
         if blocked:
             return blocked
@@ -263,6 +272,9 @@ class LMStudioController:
         argv = [self.lms_bin, "unload", model] if model else [self.lms_bin, "unload", "--all"]
         try:
             result = await self._exec_fn(argv, self.timeout, False)
+        except FileNotFoundError:
+            return self._done("failed", "unload_model", model=model, program_missing=True,
+                              reason=f"LM Studio's command line program ({self.lms_bin}) is not installed or not in the path")
         except Exception as e:
             return self._done("failed", "unload_model", model=model, reason=str(e))
         if result.ok:

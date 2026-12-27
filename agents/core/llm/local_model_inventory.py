@@ -144,6 +144,13 @@ def _residents(runtime: list[dict] | None) -> set[str]:
             and isinstance(item.get("state"), str) and item["state"].lower() == "loaded"}
 
 
+def _lm_keys(native: list[dict] | None) -> dict[str, str]:
+    """The model behind each loaded name (H515): ``lms load`` takes the model, ``lms unload`` the name."""
+    return {name: key for row in native or [] if (key := _trim_id(row.get("key")))
+            for instance in (row.get("loaded_instances") if isinstance(row.get("loaded_instances"), list) else ())
+            if (name := _trim_id(_object(instance).get("id")))}
+
+
 def _loaded_contexts(details: dict[str, dict]) -> dict[str, int]:
     """The context size each model is loaded with; what a model could take is not one."""
     return {name: row["context_tokens"] for name, row in details.items() if row.get("context_tokens")}
@@ -201,6 +208,7 @@ async def _probe_providers(lm_url: str, ollama_url: str) -> dict[str, dict[str, 
             "catalog_ids": set(_index(lm or [], "id")) - excluded,
             "residency_ok": runtime is not None,
             "resident_ids": residents,
+            "loaded_from": _lm_keys(native),
             "details": lm_details,
         },
         "ollama": {
@@ -213,6 +221,7 @@ async def _probe_providers(lm_url: str, ollama_url: str) -> dict[str, dict[str, 
             "resident_ids": set(loaded),
             "loaded_bytes": {name: row["size"] for name, row in loaded.items()
                              if type(row.get("size")) is int and row["size"] > 0},
+            "expires": {name: row["expires_at"] for name, row in loaded.items() if isinstance(row.get("expires_at"), str)},
             "details": ollama_details,
             "digests": {name: row["digest"] for name, row in installed.items()
                         if isinstance(row.get("digest"), str) and len(row["digest"]) <= 128},
