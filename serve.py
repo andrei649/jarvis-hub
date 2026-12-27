@@ -325,6 +325,10 @@ def update_boot_guard() -> bool:
 
         with _kept_alive("putting an update right"):
             moved = hub_update_apply.boot_guard(tuple(missing))
+    except SystemExit:           # another process moves these files: no crash of this hub, so no crash cycle
+        if LEDGER:
+            LEDGER.ended(LEDGER.BLOCKED, "another process was updating this install", status=1)
+        raise
     except Exception as exc:  # noqa: BLE001 — the new code is broken: fall back, never crash here
         moved = _update_guard_fallback(exc)
     if not moved:

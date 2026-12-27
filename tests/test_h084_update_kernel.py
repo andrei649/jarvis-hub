@@ -28,6 +28,7 @@ def _rig(tmp_path, monkeypatch, *, mode="enforce", verdict=Verdict.GRANT,
     monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
     monkeypatch.delenv("JARVIS_SAFE_MODE", raising=False)
     monkeypatch.setattr(hub_update_apply, "state_dir", lambda: tmp_path / "update")
+    monkeypatch.setattr(hub_update_apply, "lock_path", lambda: tmp_path / "checkout.lock")   # not this checkout's own
     monkeypatch.setattr(hub_update_apply, "plan", lambda *_a, **_kw: _admissible_plan())
     monkeypatch.setattr(hub_update_apply, "_audit", lambda *_a, **_kw: None)
     monkeypatch.setattr(hub_restart, "available", lambda: True)

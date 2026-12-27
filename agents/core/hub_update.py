@@ -420,8 +420,11 @@ def check() -> dict:
     body["in_progress"] = hub_update_apply._in_progress(in_flight) if in_flight else None
     last = hub_update_apply.receipts(1)
     body["last_receipt"] = hub_update_apply._public(last[-1]) if last else None
+    body["lock"] = hub_update_apply.lock_status()
     if in_flight:
         reasons.append("an update or rollback is in progress")
+    elif kept := hub_update_apply._kept_from(body["lock"]):
+        reasons.append(kept)
     if install == "container":
         reasons.append("a container is updated by pulling a new image, not from inside it")
     if install != "git":

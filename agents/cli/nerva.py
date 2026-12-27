@@ -6779,6 +6779,29 @@ def _update_here(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK if body["ok"] else EXIT_FAILED
 
 
+def _start_words(row: Any) -> str:
+    row = row if isinstance(row, Mapping) else {}
+    return f"process {row.get('pid') or 'unknown'}" + (f" (start {_plain(row['start'], 32)})" if row.get("start") else "")
+
+
+def _restart_words(seen: Any) -> str | None:
+    """H013: what the receipt of an update or a rollback says about its restart."""
+    if not isinstance(seen, Mapping):
+        return None
+    manager = f" under {_plain(seen['manager'], 32)}" if seen.get("manager") else ""
+    if seen.get("by") == "nerva":
+        text = f"asked for {_report_when(seen.get('requested_at'))} by {_start_words(seen.get('before'))}{manager}"
+    else:
+        text = f"left to you {_report_when(seen.get('requested_at'))}"
+    after = seen.get("after")
+    if not isinstance(after, Mapping):
+        return f"{text}; no new process has answered yet"
+    text += f"; {_start_words(after)} started {_report_when(after.get('started_at'))} from {str(after.get('commit'))[:12]}"
+    if seen.get("new_process") is False:
+        text += ", which is the same start: Nerva did not restart"
+    return text + (f", ready {_report_when(seen['ready_at'])}" if seen.get("ready_at") else "")
+
+
 def cmd_update(ns: argparse.Namespace, ctx: Context) -> int:
     """H624: update the install to a trusted commit, through the hub's approval queue."""
     if ns.action == "repair" or (ns.action == "apply" and ns.offline):
@@ -6814,6 +6837,9 @@ def cmd_update(ns: argparse.Namespace, ctx: Context) -> int:
         else:
             ctx.say("trust: none — every apply is refused (`nerva update trust`)")
         flight = body.get("in_progress")
+        lock = body.get("lock") or {}
+        if lock.get("held") or lock.get("left"):
+            ctx.say(f"lock: {_plain(lock.get('says') if lock.get('held') else lock['left'], 300)}")
         if flight:
             ctx.say(f"in progress: {flight.get('kind')} {str(flight.get('from'))[:12]} → "
                     f"{str(flight.get('to'))[:12]} ({flight.get('phase')})")
@@ -6821,12 +6847,18 @@ def cmd_update(ns: argparse.Namespace, ctx: Context) -> int:
                 ctx.say(f"  action needed: {flight['action_needed']}")
             elif flight.get("interrupted_at"):
                 ctx.say(f"  cut off while {flight['interrupted_at']}")
+            if restart := _restart_words(flight.get("restart_evidence")):
+                ctx.say(f"  restart: {restart}")
         rows = (body.get("receipts") or [])[-10:]
         for row in rows:
             ctx.say(f"  {row.get('id')} {row.get('kind'):<8} {str(row.get('from'))[:12]} → "
                     f"{str(row.get('to'))[:12]} {row.get('result') or row.get('phase')}"
                     + (f" ({row.get('reason')})" if row.get("reason") else "")
                     + (f", cut off while {row['interrupted_at']}" if row.get("interrupted_at") else ""))
+        if not flight and rows and (restart := _restart_words(rows[-1].get("restart_evidence"))):
+            ctx.say(f"  restart: {restart}")
+        if not flight and rows and rows[-1].get("detail"):
+            ctx.say(f"  {_plain(rows[-1]['detail'], 300)}")
         if not flight and rows and rows[-1].get("action_needed"):
             ctx.say(f"  action needed: {rows[-1]['action_needed']}")
         if not flight and not rows:

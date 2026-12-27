@@ -324,6 +324,7 @@ def test_pinned_keys_that_cannot_be_read_never_count_as_none_pinned(tmp_path, mo
 
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
     monkeypatch.setattr(hub_update, "_install_kind", lambda: "git")
+    monkeypatch.setattr(hub_update_apply, "lock_path", lambda: tmp_path / "checkout.lock")   # not this checkout's own
     monkeypatch.setattr(hub_update_repair, "diagnose", lambda: {"ok": True, "parts": []})
     monkeypatch.setattr(hub_update_repair, "_fetch", lambda say: pytest.fail("the network was asked"))
     hub_update_apply._trust_path().parent.mkdir(parents=True)

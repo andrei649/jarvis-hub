@@ -63,6 +63,19 @@ loopback with no proxy. What the automatic rollback cannot do is :data:`AUTO_ROL
 **Rollback** (:func:`request_rollback`): the last update, as a ``hub.update_rollback`` card
 (the same steps), and :func:`rollback_offline` for a hub that is not running.
 
+**One at a time** (:func:`checkout_lock`, H013). An update, a rollback and a repair hold an OS file
+lock on the checkout, ``nerva-update.lock`` in its git folder, before they back anything up: the hub
+of another profile, or a command at the computer, runs the same files and is refused with the
+process that holds it. The system frees it when that process ends. The offline commands also hold
+``hub.lock``, so no hub starts on this data while files and packages move (:func:`alone`). What
+``serve.py`` and ``scripts/update_repair.py`` do with the standard library alone, when this module
+does not load, does not take the lock; they go by the processes the record names.
+
+**What the restart did** (:func:`_note_restart`, :func:`_note_started`, H013). The receipt keeps
+which process asked for the restart, which one started in its place (a restart on POSIX keeps the
+process number, so each start has an id of its own), under which service manager, and when it
+answered ready.
+
 Every request, apply, verification and rollback is audited (the intent log, and the hub log).
 """
 
@@ -89,7 +102,8 @@ import time
 import urllib.request
 import uuid
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -145,7 +159,9 @@ PIP_TIMEOUT_S = 900
 GPG_TIMEOUT_S = 30
 
 _STATE_LOCK = threading.RLock()
-_BOOT: dict[str, Any] = {"commit": None}
+#: This process as a start of Nerva. ``id`` is new in every process image, also after a restart
+#: that keeps the process number.
+_BOOT: dict[str, Any] = {"commit": None, "id": uuid.uuid4().hex[:12], "started_at": None}
 
 
 class UpdateRefused(Exception):
@@ -238,6 +254,258 @@ def _phase(record: dict, phase: str) -> None:
     record["phase"] = phase
     record.setdefault("phases", []).append({"phase": phase, "at": time.time()})
     hub_update.note_phase(record.get("action_id"), phase)
+
+
+# ── one update of the checkout at a time ────────────────────────────────────────
+
+LOCK_NAME = "nerva-update.lock"
+#: A look at the lock (:func:`lock_status`) takes it for a moment: a real taker tries again.
+_LOCK_TRIES, _LOCK_PAUSE = 5, 0.05
+_LOCK_GUARD = threading.Lock()
+#: The lock while this process holds it, and which thread does (it may take it again).
+_LOCK: dict[str, Any] = {"handle": None, "thread": None, "depth": 0, "note": None}
+
+
+def lock_path() -> Path:
+    """Beside git's own state: what the lock protects is the checkout, whose code the hub of every
+    profile runs, and not one data folder."""
+    folder = hub_update._git_dir()
+    return (folder if folder is not None else state_dir()) / LOCK_NAME
+
+
+def _lock_note(kind: str, receipt_id: str | None) -> dict:
+    from agents.core.paths import data_root
+
+    return {"pid": os.getpid(), "kind": kind, "receipt": receipt_id, "since": time.time(), "home": str(data_root())}
+
+
+def _write_lock_note(handle: Any, note: dict) -> None:
+    with suppress(OSError):              # who holds it is for people; the lock is the system's
+        handle.seek(0)
+        handle.truncate()
+        handle.write(json.dumps(note))
+        handle.flush()
+
+
+def _read_lock_note(handle: Any) -> dict:
+    try:
+        handle.seek(0)
+        note = json.loads(handle.read(4096))
+    except (OSError, ValueError):
+        return {}
+    return note if isinstance(note, dict) else {}
+
+
+def _lock_words(note: dict) -> str:
+    since = note.get("since")
+    when = time.strftime(" since %Y-%m-%d %H:%M:%S", time.localtime(since)) if type(since) in (int, float) else ""
+    what = {"rollback": "rolling back", "repair": "repairing"}.get(str(note.get("kind")), "updating")
+    return f"process {note.get('pid') or 'unknown'} is {what} this install{when}"
+
+
+def _left_behind(note: dict) -> dict | None:
+    """The update the hub of another data folder left on this checkout, from the last note in the
+    lock: its process is gone, or waits for a restart, and only that hub (or a repair for it) can
+    end it. The note keeps it while others hold the lock."""
+    from agents.core.paths import data_root
+
+    for left in (note, note.get("left")):
+        if not isinstance(left, dict):
+            continue
+        home, receipt_id = left.get("home"), left.get("receipt")
+        if isinstance(home, str) and home and receipt_id and home != str(data_root()):
+            record = _read_json(Path(home) / "update" / "current.json")
+            if record is not None and record.get("id") == receipt_id:
+                return {"home": home, "receipt": receipt_id}
+    return None
+
+
+def _refuse_on_top() -> None:
+    """New work, with the lock in hand: not on a checkout whose last update has not ended. Putting
+    an own record right is no new work, and needs no other hub."""
+    if left := (_LOCK["note"] or {}).get("left"):
+        raise UpdateRefused("update_in_progress", _left_words(left))
+
+
+def _left_words(left: dict) -> str:
+    return (f"the update of the Nerva on {left['home']} has not ended: start that Nerva, or run "
+            "`nerva update repair` for it")
+
+
+@contextmanager
+def checkout_lock(kind: str, receipt_id: str | None = None) -> Iterator[None]:
+    """Hold the checkout for one update, rollback or repair; ``update_in_progress`` with the
+    process that holds it when another one does. The thread that holds it may take it again."""
+    from agents.core import install_identity
+
+    me = threading.get_ident()
+    with _LOCK_GUARD:
+        if _LOCK["handle"] is not None:
+            if _LOCK["thread"] != me:
+                raise UpdateRefused("update_in_progress", _lock_words(_LOCK["note"] or {}))
+            _LOCK["depth"] += 1
+            if receipt_id:
+                _LOCK["note"] = {**_LOCK["note"], "kind": kind, "receipt": receipt_id}
+                _write_lock_note(_LOCK["handle"], _LOCK["note"])
+        else:
+            path = lock_path()
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                handle = install_identity._open_hub_lock(path)
+            except OSError as exc:
+                raise UpdateRefused("update_lock_unavailable", f"{path}: {type(exc).__name__}") from None
+            try:
+                _lock_or_refuse(handle)
+            except BaseException:
+                handle.close()
+                raise
+            note = {**_lock_note(kind, receipt_id), "left": _left_behind(_read_lock_note(handle))}
+            _write_lock_note(handle, note)
+            _LOCK.update(handle=handle, thread=me, depth=1, note=note)
+    try:
+        yield
+    finally:
+        with _LOCK_GUARD:
+            _LOCK["depth"] -= 1
+            if _LOCK["depth"] == 0:
+                handle = _LOCK["handle"]
+                _LOCK.update(handle=None, thread=None, note=None)
+                try:
+                    install_identity._file_unlock(handle)
+                finally:
+                    handle.close()
+
+
+def _lock_or_refuse(handle: Any) -> None:
+    from agents.core import install_identity
+
+    for left in reversed(range(_LOCK_TRIES)):
+        try:
+            install_identity._file_lock(handle, blocking=False)
+            return
+        except (BlockingIOError, PermissionError):         # held (POSIX, Windows)
+            if not left:
+                raise UpdateRefused("update_in_progress", _lock_words(_read_lock_note(handle))) from None
+            time.sleep(_LOCK_PAUSE)
+        except OSError as exc:                             # a file system that cannot lock
+            raise UpdateRefused("update_lock_unavailable", f"{lock_path()}: {type(exc).__name__}") from None
+
+
+def lock_status() -> dict:
+    """Who works on the checkout right now: ``{"held", "here", "pid", "kind", "receipt", "since",
+    "home", "says", "left"}``; ``left`` is what the hub of another data folder left unfinished on it.
+    A look: nothing is created, and what cannot be read counts as free."""
+    from agents.core import install_identity
+
+    free = {"held": False, "here": False, "says": None, "left": None}
+
+    def left_by(note: dict) -> str | None:
+        left = _left_behind(note)
+        return _left_words(left) if left else None
+
+    with _LOCK_GUARD:                    # and one look at a time, so that two do not take each other for a holder
+        if _LOCK["handle"] is not None:
+            return {**_LOCK["note"], "held": True, "here": True, "says": _lock_words(_LOCK["note"]),
+                    "left": left_by(_LOCK["note"])}
+        try:
+            handle = lock_path().open("r", encoding="ascii")
+        except OSError:
+            return free
+        with handle:
+            for left in reversed(range(_LOCK_TRIES)):
+                try:
+                    install_identity._file_lock(handle, blocking=False)
+                except (BlockingIOError, PermissionError):
+                    if left:
+                        time.sleep(_LOCK_PAUSE)
+                        continue
+                    note = _read_lock_note(handle)
+                    keep = {k: note.get(k) for k in ("pid", "kind", "receipt", "since", "home")}
+                    return {"held": True, "here": False, **keep, "says": _lock_words(note), "left": None}
+                except OSError:
+                    return free
+                note = _read_lock_note(handle)
+                install_identity._file_unlock(handle)
+                return {**free, "left": left_by(note)}
+    return free
+
+
+def _kept_from(seen: dict | None = None) -> str | None:
+    """What keeps a new update or rollback off the checkout, in words, or None."""
+    seen = lock_status() if seen is None else seen
+    return _busy(seen) or seen["left"]
+
+
+def _busy(seen: dict | None = None) -> str | None:
+    """Who else works on the checkout right now, in words, or None. Work of this thread is not
+    someone else's: an offline update holds the lock while it plans."""
+    seen = lock_status() if seen is None else seen
+    mine = seen["here"] and _LOCK["thread"] == threading.get_ident()
+    return seen["says"] if seen["held"] and not mine else None
+
+
+@contextmanager
+def alone(kind: str, say: Callable[[str], None] | None = None) -> Iterator[None]:
+    """For a person at the computer: no hub runs this code, none starts on this data while the
+    work goes on, and no other update or repair works on the checkout."""
+    from agents.core import install_identity, paths
+
+    root = paths.install_root()
+    profiles = paths.profiles_root(root)
+    homes = [root, *(sorted(profiles.iterdir()) if profiles.is_dir() else ())]
+    mine = paths.data_root()
+    for home in homes:
+        if home != mine and install_identity.hub_lock_taken(home):
+            raise UpdateRefused("hub_running", f"Nerva runs on {home}: stop it first")
+    had = install_identity.holds_hub_lock()
+    try:
+        install_identity.acquire_hub_lock()
+    except install_identity.HubAlreadyRunning as exc:
+        raise UpdateRefused("hub_running", f"Nerva runs on this data ({exc}): stop it first") from None
+    try:
+        with checkout_lock(kind):
+            _SAY["to"] = say
+            try:
+                yield
+            finally:
+                _SAY["to"] = None
+    finally:
+        if not had:
+            install_identity.release_hub_lock()
+
+
+# ── what the restart did ───────────────────────────────────────────────────────
+
+def _this_start() -> dict:
+    return {"pid": os.getpid(), "start": _BOOT["id"], "started_at": _BOOT["started_at"], "commit": _BOOT["commit"]}
+
+
+def _service_manager() -> str | None:
+    try:
+        from agents.core import lifecycle_ledger
+
+        return lifecycle_ledger.manager() or None
+    except Exception:  # noqa: BLE001 — who starts Nerva is a detail of the record
+        return None
+
+
+def _note_restart(record: dict, by: str) -> None:
+    """The restart this record waits for: *by* is ``nerva`` when this hub asks for its own, and
+    ``owner`` when a person has to start Nerva."""
+    record["restart_evidence"] = {
+        "requested_at": time.time(), "by": by, "manager": _service_manager() if by == "nerva" else None,
+        # a command at the computer is no start of Nerva: there is no process to replace
+        "before": _this_start() if _BOOT["started_at"] is not None else None, "after": None, "ready_at": None}
+
+
+def _note_started(record: dict) -> None:
+    """This start of Nerva answers the restart the record waits for."""
+    seen = record.get("restart_evidence")
+    if not isinstance(seen, dict):
+        seen = {"requested_at": None, "by": None, "before": None, "ready_at": None}
+    before = seen.get("before") if isinstance(seen.get("before"), dict) else {}
+    record["restart_evidence"] = {**seen, "manager": _service_manager() or seen.get("manager"), "after": _this_start(),
+                                  "new_process": before.get("start") != _BOOT["id"] if before else None}
 
 
 def _pending_path() -> Path:
@@ -851,8 +1119,7 @@ def plan(ref: str | None = None, dirty_policy: str = "refuse") -> dict:
         return body
     if not body["trust"]["configured"]:
         refused.append("no_trust_configured")
-    in_flight = current()
-    if in_flight:
+    if current() or _kept_from():
         refused.append("update_in_progress")
     if not _restart_ready():
         refused.append("restart_manual")
@@ -941,7 +1208,7 @@ def request_apply(orch: Any, ref: str | None = None, dirty_policy: str = "refuse
     _refuse_under_stop(orch)
     p = plan(ref, dirty_policy)
     if not p["can_apply"]:
-        raise UpdateRefused(p["refused"][0], "; ".join(p["refused"]))
+        raise UpdateRefused(p["refused"][0], "; ".join([*p["refused"], *filter(None, [_kept_from()])]))
     payload = _plan_payload(p)
     preview = {
         "action": f"Update Nerva {p['from_version'] or '?'} → {p['to_version'] or '?'}",
@@ -1274,6 +1541,12 @@ def _return_to(commit: str, log, *, reinstall: bool, leaving: str | None = None,
     return out
 
 
+def _name_in_lock(kind: str, receipt: dict) -> None:
+    """The record the lock is held for, for whoever finds it held."""
+    with checkout_lock(kind, receipt["id"]):
+        pass
+
+
 def _record_return(receipt: dict, back: dict) -> None:
     """Copy what :func:`_return_to` did into the receipt, with what the owner must run."""
     if back["deps"] is not None:
@@ -1349,9 +1622,33 @@ def _merge(payload: dict, receipt: dict, log) -> str | None:
     return "fast_forward_failed"
 
 
-def _run_pipeline(payload: dict, approved_by: str, task_id: Any, action_record: dict | None,
+def _run_pipeline(payload: dict, approved_by: str, task_id: Any, action_record: dict | None, **kw: Any) -> dict:
+    """:func:`_update_steps` with the checkout held (H013); an update that finds it held by
+    another process ends ``refused`` and has changed nothing."""
+    with ExitStack() as held:
+        return _update_steps(payload, approved_by, task_id, action_record, **kw, refused=_take_checkout(held, "update", new=True))
+
+
+def _take_checkout(held: ExitStack, kind: str, receipt_id: str | None = None, *,
+                   new: bool = False) -> UpdateRefused | None:
+    """Take :func:`checkout_lock` until *held* ends, or say what keeps this work from it."""
+    try:
+        held.enter_context(checkout_lock(kind, receipt_id))
+        if new:
+            _refuse_on_top()
+    except UpdateRefused as exc:
+        return exc
+    return None
+
+
+def _refused_by_lock(receipt: dict, log, exc: UpdateRefused) -> dict:
+    log(f"nothing changed: {exc.detail or exc.code}")
+    return _close_current(receipt, "refused", reason=exc.code, detail=exc.detail)
+
+
+def _update_steps(payload: dict, approved_by: str, task_id: Any, action_record: dict | None,
                   *, effect_check=None, kill_switch: Any = None,
-                  offline: Callable[[dict, Any], dict] | None = None) -> dict:
+                  offline: Callable[[dict, Any], dict] | None = None, refused: UpdateRefused | None = None) -> dict:
     """``offline`` is the end of an update no hub runs (:mod:`hub_update_repair`): instead of
     asking for a restart it gets the receipt and the log."""
     receipt: dict[str, Any] = {
@@ -1392,6 +1689,11 @@ def _run_pipeline(payload: dict, approved_by: str, task_id: Any, action_record: 
         return _close_current(receipt, "refused", reason=lost)
 
     _phase(receipt, "started")
+    if refused is not None:
+        return _refused_by_lock(receipt, log, refused)
+    _name_in_lock("update", receipt)
+    if current():
+        return _close_current(receipt, "refused", reason="update_in_progress")
     if lost := authority_lost():
         return _close_current(receipt, "refused", reason=lost)
     # 1. re-check what the card showed, just before acting
@@ -1508,6 +1810,7 @@ def _run_pipeline(payload: dict, approved_by: str, task_id: Any, action_record: 
         + (" (this update changes files that may migrate)" if receipt["migrations"] else ""))
     # 6. restart; the restarted hub verifies itself (on_boot)
     _phase(receipt, "restarting")
+    _note_restart(receipt, "nerva" if offline is None else "owner")
     _save_current(receipt)
     _append_receipt({**receipt, "result": None})
     if offline is not None:
@@ -1639,6 +1942,11 @@ def recover_cut_off(receipt: dict) -> dict:
     ``recovered`` set: nothing of the checkout had changed
     (``unchanged``), the owner has moved it since (``left_alone``), or something still works in
     it or git could not do it (``blocked``, and the next start tries again)."""
+    with checkout_lock("rollback", receipt["id"]):
+        return _recover_steps(receipt)
+
+
+def _recover_steps(receipt: dict) -> dict:
     log = _logger_for(receipt)
     step = receipt.setdefault("interrupted_at", update_repair.step_of(receipt))
     kind = receipt["kind"]
@@ -1971,6 +2279,7 @@ def verify_after_restart(probe=None, *, deadline: float | None = None, poll: flo
     probe = probe or http_probe
     end = time.monotonic() + (verify_seconds() if deadline is None else deadline)
     seen: dict = {}
+    waiting = None
     while True:
         try:
             seen = probe() or {}
@@ -1992,17 +2301,25 @@ def verify_after_restart(probe=None, *, deadline: float | None = None, poll: flo
                 receipt["action_needed"] = (
                     f"`git stash apply {str(receipt['stash'])[:12]}` brings back your changes to the code, "
                     "which are set aside in git since before this version")
+            if isinstance(receipt.get("restart_evidence"), dict):
+                receipt["restart_evidence"]["ready_at"] = time.time()
             return _close_current(receipt, "verified", verified_at=time.time())
         reason = "; ".join(problems)
         if time.monotonic() >= end:
             held = _automatic_halt()
-            if held is None:
-                break
-            _hold_rollback(receipt, held, reason)
+            if held is not None:
+                _hold_rollback(receipt, held, reason)
+            else:
+                with ExitStack() as mine:
+                    busy = _take_checkout(mine, "rollback", receipt["id"])
+                    if busy is None:
+                        logger.error("update %s failed its post-restart check: %s — rolling back", receipt["id"], reason)
+                        _logger_for(receipt)(f"post-restart check failed: {reason}")
+                        return _auto_rollback(receipt, reason, restart=restart)
+                if busy.detail != waiting:         # another process moves these files: after it
+                    waiting = busy.detail
+                    _logger_for(receipt)(f"automatic rollback waits: {busy.detail or busy.code}")
         sleep(poll)
-    logger.error("update %s failed its post-restart check: %s — rolling back", receipt["id"], reason)
-    _logger_for(receipt)(f"post-restart check failed: {reason}")
-    return _auto_rollback(receipt, reason, restart=restart)
 
 
 #: The hub's key could not be read when a repair began (H695).
@@ -2077,14 +2394,20 @@ def _finish_moved_back(receipt: dict, log, planned: str, halt: Callable[[], str 
     restart (H084); the packages and the data stage are finished all the same, because old
     code on new packages is worse than a finished rollback that waits for its restart."""
     receipt["restart"] = "manual"
+    _note_restart(receipt, "owner")
     if planned == "self":
         from agents.core import hub_restart
 
         held = halt()
-        if held is None and hub_restart.request("update rollback"):
+        if held is None:                 # before the request: this hub may stop at once after it
+            _note_restart(receipt, "nerva")
             receipt["restart"] = "requested"
+            _save_current(receipt)
+        if held is None and hub_restart.request("update rollback"):
             log("restart requested to run the previous commit")
             return receipt
+        receipt["restart"] = "manual"
+        _note_restart(receipt, "owner")
         if held is not None:
             log(f"not restarted: {held}")
     log("restart Nerva to run the previous commit")
@@ -2097,6 +2420,11 @@ def _finish_moved_back(receipt: dict, log, planned: str, halt: Callable[[], str 
 def _auto_rollback(receipt: dict, reason: str, *, restart: bool, was_cut_off: bool = False) -> dict:
     """Move a failed update back. The callers inside Nerva read the stops first (H084); the
     owner's offline command does not, and never restarts."""
+    with checkout_lock("rollback", receipt["id"]):
+        return _move_back(receipt, reason, restart=restart, was_cut_off=was_cut_off)
+
+
+def _move_back(receipt: dict, reason: str, *, restart: bool, was_cut_off: bool) -> dict:
     receipt.pop("rollback_held", None)
     log = _logger_for(receipt)
     _phase(receipt, "rolling_back")
@@ -2181,7 +2509,7 @@ def _data_restore_incomplete(receipt: dict, reason: str) -> tuple[str, str]:
 def on_boot() -> dict | None:
     """Called once by the hub's start: finish a rollback, or start the post-restart check."""
     try:
-        _BOOT["commit"] = head()
+        _BOOT.update(commit=head(), started_at=time.time())
         try:
             hub_update.resume_after_restart()
         except Exception:  # noqa: BLE001 — a log that cannot go on never costs the update its check
@@ -2195,6 +2523,9 @@ def on_boot() -> dict | None:
         if followed is not None:
             hub_update.note_phase(followed["id"], str(receipt.get("phase")))
             hub_update._log(followed, f"Nerva started again from commit {str(_BOOT['commit'])[:12]}")
+        if receipt.get("phase") in ("rolled_back_restarting", "restarting", "verifying"):
+            _note_started(receipt)
+            _save_current(receipt)
         if receipt.get("phase") == "rolled_back_restarting":
             result, problem = _rollback_result(receipt, _BOOT["commit"])
             _drop_needed(receipt, _RESTART_WORDS)      # that is this start
@@ -2255,6 +2586,10 @@ def boot_guard(missing: tuple[str, ...] = ()) -> bool:
     was cut off in the middle is put right first (:func:`recover_cut_off`)."""
     try:
         receipt = current()
+        busy = _busy()
+        if busy and not (cut_off(receipt) and _worker(receipt)):
+            # H013: another profile's hub, or a person, moves the files this start would load
+            raise SystemExit(f"Nerva did not start: {busy}. Start Nerva again when it has finished")
         if cut_off(receipt):
             return _recover_at_boot(receipt)
         if not receipt or receipt.get("kind") != "update" or receipt.get("phase") not in ("restarting", "verifying"):
@@ -2298,7 +2633,7 @@ def rollback_plan(restore_data: bool | None = None) -> dict:
     refused = []
     if last is None:
         refused.append("nothing_to_roll_back")
-    if current():
+    if current() or _kept_from():
         refused.append("update_in_progress")
     if not _restart_ready():
         refused.append("restart_manual")
@@ -2320,7 +2655,7 @@ def request_rollback(orch: Any, restore_data: bool | None = None, *, requested_b
     _refuse_under_stop(orch)
     rp = rollback_plan(restore_data)
     if not rp["can_rollback"]:
-        raise UpdateRefused(rp["refused"][0], "; ".join(rp["refused"]))
+        raise UpdateRefused(rp["refused"][0], "; ".join([*rp["refused"], *filter(None, [_kept_from()])]))
     payload = {"operation": ROLLBACK_KIND, **{k: rp[k] for k in _ROLLBACK_KEYS if k != "operation"}}
     preview = {"action": f"Roll Nerva back {rp['from_version'] or '?'} → {rp['to_version'] or '?'}",
                "from": rp["from"], "to": rp["to"],
@@ -2341,8 +2676,15 @@ def request_rollback(orch: Any, restore_data: bool | None = None, *, requested_b
     return {"pending": queued["pending"], "plan": rp}
 
 
-def _rollback_command(payload: dict, approved_by: str, task_id: Any, action_record: dict | None,
-                      *, restart: bool = True, kill_switch: Any = None) -> dict:
+def _rollback_command(payload: dict, approved_by: str, task_id: Any, action_record: dict | None, **kw: Any) -> dict:
+    """:func:`_rollback_steps` with the checkout held (H013), as :func:`_run_pipeline`."""
+    with ExitStack() as held:
+        return _rollback_steps(payload, approved_by, task_id, action_record, **kw,
+                               refused=_take_checkout(held, "rollback", new=True))
+
+
+def _rollback_steps(payload: dict, approved_by: str, task_id: Any, action_record: dict | None,
+                    *, restart: bool = True, kill_switch: Any = None, refused: UpdateRefused | None = None) -> dict:
     """Roll back to the commit the card (or the owner's offline command) names. Inside the hub
     (``restart``) the stops are read before the first change and again before the restart, not
     in between (H084, :func:`_finish_moved_back`); offline, a person at the machine is the authority and nothing restarts."""
@@ -2355,8 +2697,11 @@ def _rollback_command(payload: dict, approved_by: str, task_id: Any, action_reco
                                "action_id": (action_record or {}).get("id")}
     log = _Logger(action_record, receipt, _SAY["to"])
     _phase(receipt, "started")
+    if refused is not None:
+        return _refused_by_lock(receipt, log, refused)
     if current():
         return _close_current(receipt, "refused", reason="update_in_progress")
+    _name_in_lock("rollback", receipt)
     if restart and (held := hub_update.restart_halt(kill_switch)):
         return _close_current(receipt, "refused", reason=held)
     if head() != payload["from"]:
@@ -2396,6 +2741,13 @@ def rollback_offline(restore_data: bool | None = None) -> dict:
     load_keys()
     if install_identity.hub_lock_held_elsewhere():
         raise UpdateRefused("hub_running", "a hub is running: ask it (`nerva update rollback`)")
+    if current() is None and last_update() is None:
+        raise UpdateRefused("nothing_to_roll_back")
+    with alone("rollback"):              # H013: and none starts while the files move
+        return _rollback_here(restore_data)
+
+
+def _rollback_here(restore_data: bool | None) -> dict:
     stuck = current()
     if cut_off(stuck):
         if worker := _worker(stuck):
@@ -2412,6 +2764,7 @@ def rollback_offline(restore_data: bool | None = None) -> dict:
     last = last_update()
     if last is None:
         raise UpdateRefused("nothing_to_roll_back")
+    _refuse_on_top()
     now = head()
     if now != last.get("to"):
         raise UpdateRefused("head_moved")
@@ -2431,7 +2784,7 @@ def status() -> dict:
     in_flight = current()
     last = receipts(20)
     return {"trust": trust_status(), "auto_rollback_limits": AUTO_ROLLBACK_LIMITS,
-            "in_progress": _in_progress(in_flight) if in_flight else None,
+            "in_progress": _in_progress(in_flight) if in_flight else None, "lock": lock_status(),
             "last_receipt": _public(last[-1]) if last else None,
             "receipts": [_public(r) for r in last], "rollback": {
                 k: v for k, v in rollback_plan().items() if k in ("can_rollback", "refused", "to", "restore_data")}}
@@ -2454,7 +2807,7 @@ def _public(row: dict) -> dict:
             "approved_by", "task_id",
             "started_at", "ended_at", "phase", "result", "reason", "rollback_reason", "action_id", "boots",
             "stash", "stash_restored", "action_needed", "dependencies_restored", "packages_left_installed", "rollback_problem",
-            "booted_from", "rollback_held", "interrupted_at", "recovered", "log")
+            "booted_from", "rollback_held", "interrupted_at", "recovered", "detail", "restart_evidence", "log")
     out = {k: row.get(k) for k in keep if k in row}
     held = row.get("rollback_held")
     if held in STOP_WORDS and cut_off(row):

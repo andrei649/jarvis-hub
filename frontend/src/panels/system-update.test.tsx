@@ -142,6 +142,22 @@ describe('Restart / Update panel', () => {
     expect(screen.getByText('restart…').disabled).toBe(false);
   });
 
+  it('shows who holds the install, and what the last restart really did (H013)', async () => {
+    const before = { pid: 41, start: 'aaaa1111bbbb', started_at: 1700000000, commit: 'a'.repeat(40) };
+    const after = { pid: 41, start: 'cccc2222dddd', started_at: 1700000060, commit: 'b'.repeat(40) };
+    const evidence = { requested_at: 1700000050, by: 'nerva', manager: 'systemd', before, after, new_process: true, ready_at: 1700000070 };
+    let body = { ...CHECK, lock: { held: true, says: 'process 77 is updating this install since 2026-12-27 10:00:00' },
+      last_receipt: { id: 'r1', kind: 'update', from: before.commit, to: after.commit, result: 'verified', restart_evidence: evidence } };
+    hub((url) => (url.includes(STREAM) ? { frames: [{ action: null, from: 0, lines: [] }, forever] } : { status: 200, body }));
+    const shown = render(<SystemUpdatePanel />);
+    expect(await screen.findByText(/process 77 is updating this install since/)).toBeTruthy();
+    expect(screen.getByText(/by process 41 \(start aaaa1111bbbb\) under systemd; process 41 \(start cccc2222dddd\) started .* from bbbbbbbbbbbb, ready /)).toBeTruthy();
+    shown.unmount();
+    body = { ...CHECK, in_progress: { ...body.last_receipt, result: null, phase: 'restarting', restart_evidence: { ...evidence, after: null, ready_at: null } } };
+    render(<SystemUpdatePanel />);
+    expect(await screen.findByText(/no new process has answered yet/)).toBeTruthy();
+  });
+
   it('says when the hub cannot restart itself', async () => {
     hub((url) => (url.includes('/api/admin/ops/update') ? { status: 200, body: { ...CHECK, restart: 'manual' } } : { status: 404, body: {} }));
     render(<SystemUpdatePanel />);

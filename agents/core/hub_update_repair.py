@@ -23,11 +23,10 @@ import subprocess  # nosec B404 - fixed argv, no shell
 import sys
 import tempfile
 from collections.abc import Callable
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from agents.core import hub_update, hub_update_apply, install_identity, paths
+from agents.core import hub_update, hub_update_apply
 from scripts import bootstrap, update_repair
 
 logger = logging.getLogger("jarvis.hub_update_repair")
@@ -115,34 +114,12 @@ def diagnose() -> dict:
     return {"ok": all(part["ok"] for part in parts), "parts": parts}
 
 
-@contextmanager
-def _alone(say: Say):
-    """No hub runs this code, and none starts on this data while the work goes on."""
-    root = paths.install_root()
-    profiles = paths.profiles_root(root)
-    homes = [root, *(sorted(profiles.iterdir()) if profiles.is_dir() else ())]
-    mine = paths.data_root()
-    for home in homes:
-        if home != mine and install_identity.hub_lock_taken(home):
-            raise UpdateRefused("hub_running", f"Nerva runs on {home}: stop it first")
-    try:
-        install_identity.acquire_hub_lock()
-    except install_identity.HubAlreadyRunning as exc:
-        raise UpdateRefused("hub_running", f"Nerva runs on this data ({exc}): stop it first") from None
-    hub_update_apply._SAY["to"] = say
-    try:
-        yield
-    finally:
-        hub_update_apply._SAY["to"] = None
-        install_identity.release_hub_lock()
-
-
 def repair(say: Say, *, files: bool = False) -> dict:
     """Put right what :func:`diagnose` names, and return a new diagnosis with ``receipt`` when an
     update was cut off. Raises :class:`UpdateRefused` while a hub runs."""
     before = {part["part"]: part for part in diagnose()["parts"]}
     receipt = None
-    with _alone(say):
+    with hub_update_apply.alone("repair", say):
         for part in before.values():
             if not part["ok"]:
                 say(f"{part['part']}: {part['problem']}")
@@ -227,7 +204,7 @@ def apply_offline(say: Say, *, stash: bool = False, check: Callable[[Path], str 
     "failed", "plan", "receipt"}``. Raises :class:`UpdateRefused` before anything changed."""
     if hub_update._install_kind() != "git":
         raise UpdateRefused("not_a_git_checkout", "this install is updated the way it was installed")
-    with _alone(say):
+    with hub_update_apply.alone("update", say):
         damaged = [part for part in diagnose()["parts"] if not part["ok"]]
         if damaged:
             raise UpdateRefused("damaged", "; ".join(f"{part['part']}: {part['problem']}" for part in damaged)

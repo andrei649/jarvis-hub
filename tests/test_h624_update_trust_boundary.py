@@ -17,6 +17,7 @@ def isolated_update(tmp_path, monkeypatch):
     monkeypatch.setattr(hub_update_apply, "state_dir", lambda: state)
     monkeypatch.setattr(hub_update_apply, "head", lambda: FROM)
     monkeypatch.setattr(hub_update_apply, "_rev", lambda value: TO if value == TO else None)
+    monkeypatch.setattr(hub_update_apply, "lock_path", lambda: state / "checkout.lock")   # not this checkout's own
     # which untracked files were there before the stash: a read-only `git status` of its own
     monkeypatch.setattr(hub_update_apply, "_untracked", lambda: ("0" * 64, False))
     monkeypatch.setattr(hub_restart, "request",

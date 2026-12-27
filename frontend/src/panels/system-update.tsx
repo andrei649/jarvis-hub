@@ -15,6 +15,7 @@ import { apiGet, apiPost } from '../api/client';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { Card, Tag, mono, note as noteS, refusalReason, useApi } from '../panel-kit';
 import { OpsLogView, useOpsAction } from './ops-action-log';
+import { showDateTime } from '../clock';
 
 export const OPS_UPDATE_PATH = '/api/admin/ops/update';
 
@@ -22,18 +23,32 @@ type Check = { version: string; install: string; restart: 'self' | 'manual'; bra
   upstream: string | null; behind: number | null; ahead: number | null; fetched_seconds_ago: number | null;
   dirty: boolean | null; can_apply: boolean; apply_refused: string[]; manual_steps: string };
 type Action = { id: string; kind: string; status: 'running' | 'ok' | 'failed' };
+type Start = { pid: number; start: string; started_at: number | null; commit: string | null };
+type Restart = { requested_at: number | null; by: string | null; manager?: string | null; before: Start | null; after?: Start | null;
+  new_process?: boolean | null; ready_at: number | null };
+type Lock = { held: boolean; says: string | null };
 type Receipt = { id: string; kind: string; from: string | null; to: string | null; from_version?: string | null; to_version?: string | null;
   phase?: string; result?: string | null; reason?: string | null; rollback_reason?: string | null; action_id?: string | null;
-  data_restore_staged?: boolean; data_restored?: boolean; stash_restored?: boolean; action_needed?: string | null; interrupted_at?: string | null; log?: string[] };
+  data_restore_staged?: boolean; data_restored?: boolean; stash_restored?: boolean; action_needed?: string | null; interrupted_at?: string | null; log?: string[];
+  detail?: string | null; restart_evidence?: Restart | null };
 type Trust = { configured: boolean; mode: string | null; fingerprints?: string[]; commit?: string };
 type Plan = { can_apply: boolean; refused: string[]; from: string | null; to: string | null; from_version: string | null;
   to_version: string | null; commit_count: number; file_count: number; migrations: string[]; migrations_uncertain?: boolean;
   dependencies: { changed: boolean; command: string | null; refused?: string | null };
   commits: { sha: string; subject?: string }[]; verdict?: { trusted: boolean; how?: string; signer?: string; reason?: string } | null };
 type Target = { ref: string | null; commit: string | null; signature: string; signer?: string | null; reason?: string | null };
-type UpdateCheck = Check & { trust?: Trust; target?: Target; in_progress?: Receipt | null; last_receipt?: Receipt | null };
+type UpdateCheck = Check & { trust?: Trust; target?: Target; in_progress?: Receipt | null; last_receipt?: Receipt | null; lock?: Lock };
 /** The step an update was at when Nerva or the computer stopped in the middle of it. */
 const cutOff = (r: Receipt) => (r.interrupted_at ? ` · cut off while ${r.interrupted_at}` : '');
+const at = (seconds: number | null | undefined) => (seconds == null ? 'at an unknown time' : showDateTime(seconds * 1000));
+const started = (s: Start | null) => (s ? `process ${s.pid} (start ${s.start})` : 'an unknown process');
+/** What the receipt says about the restart: who asked, and which process answered (H013). */
+export function restartWords(r: Restart): string {
+  const asked = r.by === 'nerva' ? `asked for ${at(r.requested_at)} by ${started(r.before)}${r.manager ? ` under ${r.manager}` : ''}` : `left to you ${at(r.requested_at)}`;
+  if (!r.after) return `${asked}; no new process has answered yet`;
+  const same = r.new_process === false ? ', which is the same start: Nerva did not restart' : '';
+  return `${asked}; ${started(r.after)} started ${at(r.after.started_at)} from ${short(r.after.commit)}${same}${r.ready_at ? `, ready ${at(r.ready_at)}` : ''}`;
+}
 const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 12) : '—');
 
 export function ago(s: number | null | undefined): string {
@@ -140,8 +155,10 @@ export function SystemUpdatePanel({ retryMs }: { retryMs?: number }) {
           <dt>Trust</dt><dd style={{ margin: 0, ...(c.trust?.configured ? mono : noteS) }}>{c.trust?.configured ? `${c.trust.mode} · ${c.trust.commit ? short(c.trust.commit) : (c.trust.fingerprints || []).join(', ')}` : 'none pinned (nerva update trust)'}</dd>
           {c.target?.commit && <><dt>Target</dt><dd style={{ margin: 0 }}><span style={mono}>{short(c.target.commit)}</span> ({c.target.ref}) · signature {c.target.signature === 'verified'
             ? <Tag c="var(--green)">verified</Tag> : <Tag c="var(--amber)">{c.target.signature}{c.target.reason ? `: ${c.target.reason}` : ''}</Tag>}</dd></>}
+          {c.lock?.held && <><dt>Lock</dt><dd style={{ margin: 0 }}>{c.lock.says}</dd></>}
           {flight && <><dt>In progress</dt><dd style={{ margin: 0 }}><Tag c="var(--amber)">{flight.kind} {flight.phase}</Tag> {short(flight.from)} → {short(flight.to)}{cutOff(flight)}{flight.action_needed ? ` · action needed: ${flight.action_needed}` : ''}</dd></>}
-          {last && <><dt>Last</dt><dd style={{ margin: 0 }}>{last.kind} {short(last.from)} → {short(last.to)} · {last.result || last.phase}{last.reason ? ` (${last.reason})` : ''}{cutOff(last)}{last.action_needed ? ` · action needed: ${last.action_needed}` : ''}</dd></>}
+          {last && <><dt>Last</dt><dd style={{ margin: 0 }}>{last.kind} {short(last.from)} → {short(last.to)} · {last.result || last.phase}{last.reason ? ` (${last.reason})` : ''}{cutOff(last)}{last.action_needed ? ` · action needed: ${last.action_needed}` : ''}{last.detail ? ` · ${last.detail}` : ''}</dd></>}
+          {(flight || last)?.restart_evidence && <><dt>Last restart</dt><dd style={{ margin: 0 }}>{restartWords((flight || last)!.restart_evidence!)}</dd></>}
         </dl>
       )}
       {c?.can_apply && !flight && <div style={{ fontSize: 'var(--n-fs-meta)', marginTop: 6 }}><Tag c="var(--green)">update available</Tag> plan it below, then request it: it runs once you accept its approval card</div>}

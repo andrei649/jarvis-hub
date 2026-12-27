@@ -101,6 +101,20 @@ nerva update rollback                                     # queues a card that r
   `git reset --keep <from>` in the checkout (the receipt's `from`), reinstall
   `requirements-beta.lock`, and restore the pre-update backup if a migration ran.
   `nerva update status` shows this as `auto_rollback_limits`.
+- **One at a time.** An update, a rollback and a repair hold a lock on the checkout
+  (`nerva-update.lock` in its git folder) from before the backup until they are done. Another
+  profile's hub, or a command at this computer, runs the same files: it is refused
+  (`update_in_progress`) with the process that holds the lock and since when, and a Nerva that is
+  started meanwhile does not start. The system frees the lock when that process ends, so there is no
+  lock file to delete. When that process was cut off, the profile it ran for has to be started, or
+  repaired, before another profile can update. `nerva update rollback --offline`, `apply --offline`
+  and `repair` also keep any hub from starting on this data until they have finished.
+- **Proof of the restart.** The receipt records which process asked for the restart and when, which
+  service manager runs Nerva, which process started in its place and from which commit, and when it
+  answered ready. A restart on macOS and Linux keeps the process number, so every start has an
+  identifier of its own. `nerva update status` and Console → Restart / Update show it, and say "no new process
+  has answered yet" until one has. After a rollback the record names the start and its commit; it
+  does not wait for ready.
 - **Dirty tree.** Uncommitted changes refuse the update; `nerva update apply --stash` stashes them
   first (never discards them), and the receipt names the stash and the command that brings them back.
 - **Requirements.** The hub must be able to restart itself (started by `serve.py`, a service with
