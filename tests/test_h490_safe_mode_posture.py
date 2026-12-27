@@ -203,7 +203,7 @@ _NUMBERS_NOT_FORCED = {
     "memory.checkpoint_every", "memory.decay_candidate_threshold",
     "memory.recall_top_k", "memory.recall_timeout_s",
     # the shipped default is already the loosest value (0 = no cap)
-    "llm.daily_cost_cap_usd",
+    "llm.daily_cost_cap_usd", "llm.turn_cost_cap_usd",
     # sizes, routing thresholds and timeouts of a model call
     "llm.max_tokens", "llm.deep_max_tokens", "llm.ollama_num_ctx", "llm.min_context_tokens", "llm.hybrid_local_max",
     "llm.hybrid_flash_max", "agents.agent_timeout_seconds", "agents.reasoning_timeout_seconds",

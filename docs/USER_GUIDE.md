@@ -437,6 +437,18 @@ covers chats, tool rounds, background work, image questions, video questions and
 OpenRouter reports what it charged for each answer, and that amount is used as it is; for the others
 Nerva uses the prices it has recorded.
 
+**What one answer may spend.** `llm.turn_cost_cap_usd` in Settings (0 is no limit of its own) is a
+second limit, for one message: every agent that answers it, their tools and the sub-agents they wait
+for count together. It is held in the same way as the daily limit below, and can only refuse more. An
+answer that reaches it ends there and says which tools ran.
+
+**The other limits of one answer.** **Usage and cost → Limits of one answer**, or `nerva limits`, shows
+what the hub holds an answer to now: its time, how often the model may be asked, how often a failed
+request is sent again, and the time and number of its sub-agents, each with its setting and what
+happens there. An answer with tools is asked to finish when four fifths of its time or of its model
+turns are used, and gets one last word without tools. If the model gives none, the reply lists the
+tools that ran and how each ended. Time in which Nerva waits for your approval does not count.
+
 **Change in Settings** sets the daily limit in dollars (`llm.daily_cost_cap_usd`, 0 is no limit).
 With a limit:
 

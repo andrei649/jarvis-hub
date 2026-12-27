@@ -135,6 +135,9 @@ finish, with its tools. When the iterations are used up, or only the time that t
 left, it gets one more request without tools. The exit is `ITERATION_LIMIT` or `DEADLINE`, with the
 model's last words, or, when there are none, a list of the tools that ran.
 
+A request that does not fit in `llm.turn_cost_cap_usd` after tools have run ends the loop with
+`COST_LIMIT`: the reply says why and which tools ran.
+
 ## 3. Everything the loop reports
 
 - **Events** (`tool_requested`, `tool_started`, `tool_result` / `tool_failed`,

@@ -294,7 +294,7 @@ def _narrowed(name: str, value: Any, default: Any) -> Any:
         if not _number(value) or value < 0 or (value == 0 and name not in _ZERO_IS_LEAST):
             return _REFUSED
         return value if value <= default else _REFUSED
-    if name == "llm.daily_cost_cap_usd":            # shipped as 0, no cap: any cap is lower
+    if name in ("llm.daily_cost_cap_usd", "llm.turn_cost_cap_usd"):     # shipped as 0, no cap: any cap is lower
         return value if _number(value) and value > 0 else _REFUSED
     if name in _ORDERED:
         order = _ORDERED[name]
@@ -316,7 +316,7 @@ def _narrowed(name: str, value: Any, default: Any) -> Any:
 
 
 _NARROWING = frozenset(_RESTRICTIVE) | _CAPPED | frozenset(_ORDERED) | _SUBSET | {
-    "llm.daily_cost_cap_usd", "autonomy.agent_modes", "security.website_blocklist"}
+    "llm.daily_cost_cap_usd", "llm.turn_cost_cap_usd", "autonomy.agent_modes", "security.website_blocklist"}
 
 
 def portable_setting(name: str, value: Any, default: Any) -> tuple[bool, Any, str]:

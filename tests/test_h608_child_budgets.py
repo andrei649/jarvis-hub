@@ -15,6 +15,7 @@ import pytest
 from agents.core import cost_tracker, estop, settings_db
 from agents.core.autonomy.queue import TaskQueue
 from agents.core.autonomy_coordinator import make_subagent_runner
+from agents.core.delegate_tool import _child_view
 from agents.core.llm import cloud_ledger
 from agents.core.subagents import SubAgentManager
 from agents.core.turn_usage import turn_usage_scope
@@ -105,6 +106,29 @@ async def test_children_that_run_at_the_same_time_have_their_own_turn_limit_and_
     assert bills[0]["cost_usd"] < bills[1]["cost_usd"]
     # The turn that delegated still has all of it on its receipt.
     assert parent.snapshot()["estimated_cost_usd"] == pytest.approx(children.claude.invoice(), abs=1e-6)
+
+
+async def test_a_child_that_uses_up_the_hubs_own_rounds_fails_and_keeps_its_last_word(children):
+    children.tools([])
+    asked, provider = [], children.claude
+
+    async def answer(row):
+        asked.append(bool(row.body.get("tools")))
+        provider.calls = ["call"] if asked[-1] else []
+        return provider(row)
+
+    children.answers["anthropic"] = answer
+    (child,) = await _batch(children, {"task": "Stamp until told to stop"})
+    assert asked == [True] * 8 + [False]
+    assert (child["status"], child["result"]["error"]) == ("failed", "budget_turns")
+    assert "the 8 model turns it was allowed" in child["result"]["detail"]
+    assert child["result"]["output"].startswith("paid answer") and "model turns (8)" in child["result"]["output"]
+    assert _child_view(child, "Stamp until told to stop")["output"] == child["result"]["output"]
+    (row,) = (await _rows(children)).values()
+    assert row["used"]["turns"] == 8 and row["used"]["model_calls"] == 9
+    from agents.core.subagent_delivery import _block
+
+    assert "> paid answer" in _block({"spawn_id": child["id"], "goal": "Stamp", **child}, 1000)
 
 
 # ── money ────────────────────────────────────────────────────────────────────────

@@ -72,6 +72,10 @@ class OverLimit(Exception):
     """The request does not fit. ``str()`` is the sentence for the owner."""
 
 
+class OverTurnLimit(OverLimit):
+    """H286: it does not fit in what this one answer may spend."""
+
+
 @dataclass(eq=False)
 class _Request:
     """One request on its way: what :func:`settle` needs once its answer is read."""
@@ -443,8 +447,7 @@ def _admit(request, backend: str, route: str) -> _Request | None:
     """Set the request's amount aside, or raise :class:`OverLimit`. Runs off the event loop."""
     from agents.core.http_client import host_is_local
 
-    from . import cloud_spend
-    from .data_handling import current_auxiliary_task
+    from . import cloud_spend, turn_cost
     from .provider_routing import at_openrouter
 
     kind = _kind(request)
@@ -479,6 +482,23 @@ def _admit(request, backend: str, route: str) -> _Request | None:
     if cap and bound is None:
         raise OverLimit(f"{model} has no known price, so the daily cloud limit cannot be kept with it. Choose a model "
                         "with a known price, or turn the limit off in Settings.")
+    request_id = uuid.uuid4().hex
+    if why := turn_cost.hold(request_id, bound, cloud_spend.turn_cap(), model):
+        raise OverTurnLimit(why)
+    try:
+        row = _set_aside(request_id, backend, model, kind, declared, bound, cap, charges)
+    except BaseException:
+        turn_cost.settle(request_id, 0.0)            # it does not leave
+        raise
+    return row
+
+
+def _set_aside(request_id: str, backend: str, model: str, kind: str, declared: dict | None, bound: float | None,
+               cap: float, charges: bool) -> _Request | None:
+    """The row of a request that may go, or :class:`OverLimit` when the day has no room for it."""
+    from . import cloud_spend
+    from .data_handling import current_auxiliary_task
+
     path = _path()
     try:
         meter = _meter() if cap else None
@@ -486,7 +506,7 @@ def _admit(request, backend: str, route: str) -> _Request | None:
 
         today = cost_tracker._today()
         row = _Request(backend, model, kind, declared, bound, path, today, current_auxiliary_task() or "", charges,
-                       *_made_for(backend))
+                       *_made_for(backend), id=request_id)
         with closing(_open_file()) as conn, one_writer(conn):
             if cap:
                 now = _standing(conn, *meter)
@@ -637,6 +657,8 @@ def follow(request, wire) -> None:
     if row is None or "trace" in wire.extensions:
         return
 
+    from . import turn_cost
+
     async def seen(event: str, info: dict) -> None:
         sent = info.get("request")
         method = getattr(sent, "method", b"")
@@ -645,6 +667,7 @@ def follow(request, wire) -> None:
             if not row.held:                 # a second connection after a failed one
                 await asyncio.to_thread(_write, row, _insert)
                 row.held = True
+                turn_cost.settle(row.id, row.bound_usd)
         elif event.startswith("connection.") and event.endswith(".failed") and not row.left:
             _release(row)
 
@@ -690,15 +713,21 @@ def _drop(row: _Request) -> None:
 
 
 def _release(row: _Request) -> None:
+    from . import turn_cost
+
     if row.held and _write(row, lambda conn, _row: conn.execute("DELETE FROM requests WHERE id=?", (row.id,))):
         row.held = False
         row.final_usd = 0.0
+        turn_cost.settle(row.id, 0.0)
 
 
 def _finish(row: _Request, state: str, *, cost: float | None, basis: str, counts=(0, 0, 0, 0)) -> None:
+    from . import turn_cost
+
     _drop(row)
     if cost is not None:
         row.final_usd = cost
+    turn_cost.settle(row.id, cost)
     _write(row, lambda conn, _row: conn.execute(
         "UPDATE requests SET state=?, cost_usd=?, basis=?, input_tokens=?, output_tokens=?, cache_read_tokens=?,"
         " cache_write_tokens=? WHERE id=? AND state='open'", (state, cost, basis, *counts, row.id)))

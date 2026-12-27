@@ -368,6 +368,8 @@ def build_parser() -> argparse.ArgumentParser:
     configure_usage(verbs)
     from .insights_cmd import register_parser as configure_insights
     configure_insights(verbs)
+    from .limits_cmd import register_parser as configure_limits
+    configure_limits(verbs)
     from .insights_cmd import register_monitoring as configure_monitoring
     configure_monitoring(verbs)
     from .portal import register_parser as configure_portal
@@ -9744,7 +9746,7 @@ TURN_STOP_REASONS = frozenset({
     "window_invalid", "context_refused", "turn_revoked", "replay_refused",
     "tool_call_limit", "no_capability", "no_tools", "tools_withdrawn",
     "guardian_denied", "repeated_call", "approval_required", "failing_tool",
-    "iteration_limit", "deadline", "thinking_exhausted", "generation_failed",
+    "iteration_limit", "deadline", "cost_limit", "thinking_exhausted", "generation_failed",
     "generation_refused", "continuation_refused",
 })
 
@@ -11484,6 +11486,12 @@ def cmd_insights(ns: argparse.Namespace, ctx: Context) -> int:
     return run_insights(ns, ctx)
 
 
+def cmd_limits(ns: argparse.Namespace, ctx: Context) -> int:
+    from .limits_cmd import run as run_limits
+
+    return run_limits(ns, ctx)
+
+
 def cmd_monitoring(ns: argparse.Namespace, ctx: Context) -> int:
     from .insights_cmd import run_monitoring
 
@@ -11551,6 +11559,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     "processes": cmd_processes,
     "usage": cmd_usage,
     "insights": cmd_insights,
+    "limits": cmd_limits,
     "monitoring": cmd_monitoring,
     "browser": cmd_browser,
     "memory": cmd_memory,

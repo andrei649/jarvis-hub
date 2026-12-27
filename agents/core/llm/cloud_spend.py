@@ -37,6 +37,26 @@ def saved_cap() -> float | None:
     return effective_cap(_NoRouter)
 
 
+def turn_cap() -> float | None:
+    """H286: the most one answer may spend (``llm.turn_cost_cap_usd``), 0 without such a limit,
+    None when it cannot be read: then no paid request is sent."""
+    from agents.core import settings_db
+
+    try:
+        settings_db.DB_PATH.stat()
+    except FileNotFoundError:
+        return 0.0
+    except OSError:
+        return None
+    try:
+        found, value = settings_db.read_setting("llm", "turn_cost_cap_usd", readonly=True)
+    except (OSError, ValueError, settings_db.SettingsUnreadable):
+        return None
+    if not found:
+        return 0.0
+    return float(value) if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
+
+
 class _NoRouter:
     _daily_cost_cap = 0
 

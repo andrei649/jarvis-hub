@@ -327,6 +327,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm",     key="chat_control",     value=True,                  label="LM Studio control via chat",            kind="toggle"),
     dict(category="llm",     key="hybrid_local_max", value=131072,                 label="Local routing threshold — prompts up to N input tokens stay local (0 = unlimited)", kind="number"),
     dict(category="llm",     key="daily_cost_cap_usd", value=0,                 label="Daily cloud spend cap (USD, 0 = no cap) — over it, routing degrades to local", kind="number"),
+    # H286 — a second limit beside the daily one: it only refuses more (agents/core/llm/turn_cost.py).
+    dict(category="llm",     key="turn_cost_cap_usd", value=0,                  label="Most one answer may spend on cloud models (USD, 0 = only the daily cap); its agents, tools and sub-agents count together", kind="number"),
     # H378 — choosing a model whose output costs at least this much asks for an explicit
     # confirmation, on every surface that picks a model (agents/core/llm/selection_guards.py).
     dict(category="llm",     key="cost_confirm_usd_per_mtok", value=40,          label="Ask before choosing a model whose output costs at least this many USD per million tokens (0 = never ask)", kind="number"),
@@ -1978,7 +1980,7 @@ def _validate_value(key: str, value: Any, kind: str, opts: list) -> str | None:
         # a NaN recall timeout silently switched recall off).
         if isinstance(value, float) and not math.isfinite(value):
             return f"{key}: expected a finite number"
-        if key == "daily_cost_cap_usd" and (value < 0 or value > sys.float_info.max):
+        if key in ("daily_cost_cap_usd", "turn_cost_cap_usd") and (value < 0 or value > sys.float_info.max):
             return f"{key}: expected a non-negative USD amount"
     elif kind == "select":
         if value not in opts:

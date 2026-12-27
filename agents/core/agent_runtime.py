@@ -947,6 +947,7 @@ class AgentToolRuntime:
                         ToolLoopExitReason.TURN_REVOKED, ToolLoopExitReason.REPLAY_REFUSED,
                         ToolLoopExitReason.NO_CAPABILITY, ToolLoopExitReason.NO_TOOLS,
                         ToolLoopExitReason.TOOLS_WITHDRAWN, ToolLoopExitReason.GUARDIAN_DENIED,
+                        ToolLoopExitReason.COST_LIMIT,
                     } else 'failed')
             record_agent_observation(agent_id, kind)
         from . import trajectory  # H652: the turn's own exit, for its saved trajectory
@@ -1043,8 +1044,11 @@ class AgentToolRuntime:
                 return ToolLoopResult(_CONTEXT_REPLY, ToolLoopExitReason.REPLAY_REFUSED)
             except Exception as exc:
                 from .conversation_clock import CompactionClockRefused
-                from .llm.data_handling import DataHandlingRefused
+                from .llm.data_handling import DataHandlingRefused, TurnCostRefused
 
+                if isinstance(exc, TurnCostRefused) and ending.acted:
+                    # H286: what one answer may spend is spent. It ends here, with what ran.
+                    return ToolLoopResult(f"{exc.reply()} {ending.account()}", ToolLoopExitReason.COST_LIMIT)
                 # The last word is extra: a provider that breaks on it costs the person nothing of
                 # what is known. A refusal is the owner's rule and is told as such.
                 if ending.closing is None or isinstance(exc, (DataHandlingRefused, CompactionClockRefused)):

@@ -1724,7 +1724,7 @@ class SubAgentManager:
                 # The wall clock ran out: cancel the child's work, not just the wait for it.
                 payload = dict(cut) if cut is not None else {
                     "error": "timeout", "timeout_seconds": timeout,
-                    "detail": f"the sub-agent did not finish within {timeout:.4g} s and was cancelled"}
+                    "detail": self._why_stopped(rec, timeout, own_timeout, transcript)}
                 rec["stop_reason"] = payload["error"]
                 # G18 (H401): what the hung child was doing, written before it is cancelled.
                 dump = await self._timeout_dump(rec, child, transcript) if payload["error"] != "budget_cost" else None
@@ -2115,6 +2115,20 @@ class SubAgentManager:
         if meter is not None:
             await self._store_call("delegation_meter", rec["delegation_id"],
                                    {"limits": rec["limits"], "used": meter.used()})
+
+    def _why_stopped(self, rec: dict, timeout: float, own_timeout: float, transcript: Transcript) -> str:
+        """H286: which limit ended a child, and whether it was still doing anything."""
+        limit = (f"all that the answer waiting for it had left; its own limit is {own_timeout:g} s"
+                 if timeout < own_timeout else "the limit of its program" if rec.get("runtime")
+                 else "the time it was given" if own_timeout < self.child_timeout()       # H608
+                 else "autonomy.subagent_timeout_seconds")
+        said = f"the sub-agent did not finish within {timeout:.4g} s and was cancelled ({limit})"
+        idle = time.time() - float(rec.get("activity_at") or rec["created_at"])
+        if idle <= min(self.stall_seconds(), timeout / 2):
+            return said
+        last = next((row for row in reversed(list(transcript.recent)) if row.get("type") == "tool"), None)
+        since = f"since {card_safe(last['tool'])[:64]}" if last and last.get("tool") else "and had called no tool"
+        return f"{said}; it was silent for the last {idle:.3g} s, {since}"
 
     async def _timeout_dump(self, rec: dict, child: asyncio.Future, transcript: Transcript) -> Optional[str]:
         """Write what a timed-out child was doing — where its coroutine waits, its last

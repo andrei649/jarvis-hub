@@ -111,11 +111,12 @@ def _over_limit(backend: str, request: httpx.Request, exc: Exception) -> Excepti
     """H370 — the request does not fit in what is left of the daily limit, so it stays here."""
     from agents.core.turn_notices import record_turn_notice
 
-    from .data_handling import DailyLimitRefused, remember_refusal
+    from .data_handling import DailyLimitRefused, TurnCostRefused, remember_refusal
 
-    refused = DailyLimitRefused(str(exc))
-    _record(backend, request, allowed=False, reason="daily cloud limit")
-    record_turn_notice("daily_cloud_spend", str(exc))
+    for_turn = isinstance(exc, cloud_ledger.OverTurnLimit)                  # H286
+    refused = (TurnCostRefused if for_turn else DailyLimitRefused)(str(exc))
+    _record(backend, request, allowed=False, reason="cloud limit for one answer" if for_turn else "daily cloud limit")
+    record_turn_notice("turn_cloud_spend" if for_turn else "daily_cloud_spend", str(exc))
     remember_refusal(refused)
     return refused
 

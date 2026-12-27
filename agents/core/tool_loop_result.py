@@ -25,6 +25,7 @@ class ToolLoopExitReason(StrEnum):
     FAILING_TOOL = "failing_tool"
     ITERATION_LIMIT = "iteration_limit"
     DEADLINE = "deadline"
+    COST_LIMIT = "cost_limit"
 
 
 @dataclass(frozen=True, slots=True)

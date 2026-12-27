@@ -1964,17 +1964,20 @@ cannot delegate at all), `llm.tool_loop_subagent_spawn_cap` (children per turn),
 **`autonomy.subagent_timeout_seconds`**
 (default 300, whole seconds 5..3600, no "off"; an unreadable value is 300): a child past
 it is cancelled, its spawn is recorded `failed` with `error: timeout`, and its slot is
-released when its task has ended. A sync tool handler a child had already started runs
+released when its task has ended. A child somebody waits for never has longer than the
+turn that waits has left (H416), so that turn can still say what came of it; the reason
+names the limit that ended the child, and how long it had been silent (H286). A sync tool handler a child had already started runs
 to its end (ToolRPC cannot interrupt a thread); the cancelled child can call nothing
 further, and its slot stays taken (the record shows `threads_running`) until that thread
 returns, so the threads running for children never exceed the cap. A call may name lower
 `limits` for each child (seconds, model turns, dollars; H608,
 [DELEGATION_PATTERNS.md](DELEGATION_PATTERNS.md)), never higher ones. A child inherits the
 delegating request's usage collector (`turn_usage`, not detached). Each of its requests to a cloud model
-counts toward `llm.daily_cost_cap_usd` before it is sent (H370, `llm/cloud_ledger.py`). The delegating turn is still bounded by its own agent timeout
+counts toward `llm.turn_cost_cap_usd` (H286, default 0 = no limit for one answer; `llm/turn_cost.py`)
+and toward `llm.daily_cost_cap_usd` before it is sent (H370, `llm/cloud_ledger.py`). The delegating turn is still bounded by its own agent timeout
 (`agents.agent_timeout_seconds`, 120 s by default; `agents.reasoning_timeout_seconds` on
 the deep route): children that need longer
-than that end with the turn.
+than that are stopped before it ends.
 
 **The batch quality gate.** A `delegate_task` call is refused whole, before any child
 starts, when a goal is a placeholder (`todo`, `task 3`), carries an unexpanded template

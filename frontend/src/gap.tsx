@@ -119,6 +119,7 @@ import { DataHandling } from './panels/data-handling';
 import { CredentialShares } from './panels/credential-shares';
 import { ReleaseAdvisories } from './panels/release-advisories';
 import { UsagePanel } from './panels/usage';
+import { TurnLimits } from './panels/turn-limits';
 import { UsageInsights } from './panels/usage-insights';
 import { PendingSkillEdit, editableWords } from './panels/pending-skill-edit';
 import { PackageScan } from './panels/package-scan';
@@ -2940,7 +2941,7 @@ export function ReviewPanel() {
 /* H417 — Usage: what was used over a period, with which tools and when, and below it the totals
    since the ledger began, by agent, model and place. */
 function UsagePage() {
-  return <><UsageInsights /><UsagePanel /></>;
+  return <><UsageInsights /><TurnLimits /><UsagePanel /></>;
 }
 function APMPanel() {
   // Main's measured usage/billing view (totals, locality, agents, models) and, below it,

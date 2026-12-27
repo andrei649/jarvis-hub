@@ -130,6 +130,19 @@ async def get_usage_insights(days: int = Query(30, ge=1, le=365)):
     return nocache_json(await insights(orch, days))
 
 
+@router.get("/api/analytics/turn-limits", dependencies=[Depends(admin_guard)])
+async def get_turn_limits():
+    """H286 — what one answer may spend, as it is enforced now: time, model turns, money, tries and
+    sub-agents, each with its unit, the setting it comes from and what happens when it is reached
+    (``turn_limits.py``). A limit that cannot be read has ``source: unknown`` and no value."""
+    from agents.core.turn_limits import effective_limits
+
+    orch = get_orch()
+    if not orch:
+        return nocache_json({"error": "not initialized"}, status_code=503)
+    return nocache_json({"limits": await asyncio.to_thread(effective_limits, orch)})
+
+
 @router.get("/api/analytics/monitoring", dependencies=[Depends(admin_guard)])
 async def get_monitoring():
     """H047 — is the measuring itself working? For each record the figures are read from: kept
