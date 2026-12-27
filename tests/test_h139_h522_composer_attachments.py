@@ -355,6 +355,14 @@ def test_a_file_that_cannot_be_read_is_refused_with_the_reason_and_not_kept(hub)
     assert upload(hub, "../../etc", "a.txt", b"x").status_code == 409
 
 
+def test_a_text_whose_first_letters_are_those_of_a_picture_is_taken_as_text(hub):
+    chat = new_chat(hub, "h522-letters")
+    for text in ("BMW;120\nAudi;90\n", "GIF89a is a picture format"):
+        assert upload(hub, chat, "cars.csv", text.encode()).json().get("text_bytes") == len(text)
+    bitmap = upload(hub, chat, "cars.bmp", picture((1, 2, 3), kind="BMP"))
+    assert bitmap.json()["error"] == "file_is_image"
+
+
 def test_what_a_message_does_not_carry_of_a_file_is_said_to_the_person_and_to_the_model(hub):
     chat = new_chat(hub, "h522-long")
     long = upload(hub, chat, "long.txt", b"line of text\n" * 6000).json()

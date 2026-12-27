@@ -87,6 +87,32 @@ it('opens a picture a message names only after a click on it, and stages it once
   expect(screen.getByRole('button', { name: 'Attach /home/me/shot.png' })).toBeTruthy();
 });
 
+it('offers the picture of a message that begins with its path, and none for a command', async () => {
+  bar();
+  type('/home/me/shot.png what does it say?');
+  expect(await screen.findByRole('button', { name: 'Attach /home/me/shot.png' })).toBeTruthy();
+  type('/learn from /home/me/shot.png');
+  expect(screen.queryByRole('button', { name: 'Attach /home/me/shot.png' })).toBeNull();
+  drop(new File(['%PDF'], 'one.pdf', { type: 'application/pdf' }));
+  expect(await screen.findByText(/A command that starts with \/ cannot carry files or images\./)).toBeTruthy();
+  expect(asked('/api/chat/attachments')).toEqual([]);
+});
+
+it('does not describe a picture for a command, which could not use it', async () => {
+  answer = ({ path }) => path.includes('selected-prepare') ? Response.json({ reason: 'vlm_selected_unavailable' }, { status: 409 })
+    : path.includes('/composer/prepare') ? Response.json({ ...status, input_mode: 'described' }) : undefined;
+  const onSubmit = vi.fn(() => true);
+  bar({ onSubmit });
+  fireEvent.change(screen.getByLabelText('Attach images'), { target: { files: [new File(['image'], 'shot.png', { type: 'image/png' })] } });
+  type('/status');
+  await screen.findByText(/writes a description/);
+  await waitFor(() => expect(screen.getByText(/A command that starts with \/ cannot carry files or images\./)).toBeTruthy());
+  fireEvent.keyDown(composerField(), { key: 'Enter' });
+  expect(onSubmit).not.toHaveBeenCalled();
+  type('/home/me/shot.png what does it say?');
+  await waitFor(() => expect(composerSend().disabled).toBe(false));
+});
+
 it('sends whole files by their id, says what does not fit, and deletes what is kept', async () => {
   let saved: ReturnType<typeof kept>[] = [];
   answer = ({ path, method }) => {

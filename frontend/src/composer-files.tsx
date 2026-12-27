@@ -23,7 +23,7 @@ const words = (ro: boolean) => ro ? {
   use: 'Trimite cu mesajul', leave: 'Scoate din mesaj', remove: 'Șterge', removeAll: 'Șterge toate fișierele', until: 'păstrat până la', close: 'Închide',
   gone: 'Un fișier ales nu mai este păstrat. Atașează-l din nou.', notDeleted: 'Fișierul nu a putut fi șters.',
   where: 'Agentul primește textul fișierelor alese; dacă răspunde un model din cloud, textul ajunge la el. Copia rămâne pe calculatorul Nervei.',
-  images: 'Trimite imaginile și fișierele în mesaje separate.', sending: 'Se citesc fișierele…', command: 'O comandă care începe cu / nu poate duce fișiere. Scrie un mesaj obișnuit sau scoate fișierele.',
+  images: 'Trimite imaginile și fișierele în mesaje separate.', sending: 'Se citesc fișierele…', command: 'O comandă care începe cu / nu poate duce fișiere sau imagini. Scrie un mesaj obișnuit sau scoate-le.',
 } : {
   title: 'Files for this message', whole: 'Whole file (PDF, Office, text)', saved: 'Files kept in this chat',
   reading: 'Reading', tooLarge: 'the file must be between 1 byte and 10 MiB', failed: 'the file could not be kept. Check the connection and try again',
@@ -33,7 +33,7 @@ const words = (ro: boolean) => ro ? {
   use: 'Send with the message', leave: 'Leave out', remove: 'Delete', removeAll: 'Delete all files', until: 'kept until', close: 'Close',
   gone: 'A chosen file is no longer kept. Attach it again.', notDeleted: 'The file could not be deleted.',
   where: 'The agent gets the text of the chosen files; when a cloud model answers, the text goes to it. The copy stays on Nerva’s computer.',
-  images: 'Send images and files in separate messages.', sending: 'Still reading the files…', command: 'A command that starts with / cannot carry files. Write an ordinary message, or leave the files out.',
+  images: 'Send images and files in separate messages.', sending: 'Still reading the files…', command: 'A command that starts with / cannot carry files or images. Write an ordinary message, or leave them out.',
 };
 
 function isKept(value: unknown): value is KeptFile {

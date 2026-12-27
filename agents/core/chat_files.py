@@ -91,13 +91,13 @@ def _suffix(name: str, data: bytes) -> str:
 def _plain_text(data: bytes) -> str:
     from .image_source import sniff
 
-    if sniff(data) not in ("", "SVG"):
-        raise FileRefused("file_is_image", "this is a picture: attach it with Attach image")
     try:
         text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
     except UnicodeDecodeError:
         text = "\x00"
-    if "\x00" in text:
+    if "\x00" in text:          # only now: a text may begin with the letters of a picture, as "BMW" does
+        if sniff(data) not in ("", "SVG"):
+            raise FileRefused("file_is_image", "this is a picture: attach it with Attach image")
         raise FileRefused("file_type", f"this file cannot be read as text. Nerva reads {TAKES}; save a text "
                                        "file in the UTF-8 encoding")
     return text

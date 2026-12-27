@@ -1451,6 +1451,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/chat/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Attached Files */
+        get: operations["attached_files_api_chat_attachments_get"];
+        put?: never;
+        /** Attach File */
+        post: operations["attach_file_api_chat_attachments_post"];
+        /** Remove Attached Files */
+        delete: operations["remove_attached_files_api_chat_attachments_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/chat/attachments/{file_id}": {
         parameters: {
             query?: never;
@@ -1462,6 +1481,24 @@ export interface paths {
         get: operations["reply_attachment_api_chat_attachments__file_id__get"];
         put?: never;
         post?: never;
+        /** Remove Attached File */
+        delete: operations["remove_attached_file_api_chat_attachments__file_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/chat/attachments/named-image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Named Image */
+        post: operations["named_image_api_chat_attachments_named_image_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -24321,6 +24358,8 @@ export interface components {
             tool_events: boolean;
             /** Attachments */
             attachments?: components["schemas"]["ChatAttachment"][] | null;
+            /** Attached Files */
+            attached_files?: string[] | null;
             /**
              * Require Full Attachments
              * @default false
@@ -26710,6 +26749,11 @@ export interface components {
              * @default false
              */
             confirm_expensive: boolean;
+        };
+        /** NamedImage */
+        NamedImage: {
+            /** Reference */
+            reference: string;
         };
         /** NodeDispatchBody */
         NodeDispatchBody: {
@@ -32482,6 +32526,107 @@ export interface operations {
             };
         };
     };
+    attached_files_api_chat_attachments_get: {
+        parameters: {
+            query?: {
+                session_id?: string | null;
+                agent?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    attach_file_api_chat_attachments_post: {
+        parameters: {
+            query: {
+                name: string;
+                session_id?: string | null;
+                agent?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_attached_files_api_chat_attachments_delete: {
+        parameters: {
+            query?: {
+                session_id?: string | null;
+                agent?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     reply_attachment_api_chat_attachments__file_id__get: {
         parameters: {
             query?: never;
@@ -32492,6 +32637,73 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_attached_file_api_chat_attachments__file_id__delete: {
+        parameters: {
+            query?: {
+                session_id?: string | null;
+                agent?: string;
+            };
+            header?: never;
+            path: {
+                file_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    named_image_api_chat_attachments_named_image_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NamedImage"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

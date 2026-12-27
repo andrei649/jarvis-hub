@@ -521,6 +521,8 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
   const draft=useComposerImages(val.trim(),agent,sessionId,selectedTurn,lang==='ro');
   const vault = useVaultNotes(val.trim(), agent, sessionId, selectedTurn && !draft.enabled);
   const command = val.trim().startsWith('/');
+  // What the hub runs as a command (commands.py): `/home/me/shot.png` at the start of a message is a path.
+  const hubCommand = /^\/[A-Za-z][\w-]*(?:@\w+)?(?:\s|$)/.test(val.trim());
   const office = useOfficeDocument(agent, sessionId, demo, draft.enabled || vault.open || command, lang);
   const [officeSending, setOfficeSending] = useState(false);
   const passageActive = !!office.file || !!office.status || office.attachments.length > 0;
@@ -615,12 +617,15 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
     setVal(current => current.trim() ? current : found.text);
   }, [selectedTurn, demo]);
   const learn = seedWords(lang);
+  // A description goes to the agent with the message; a command would run without it.
+  const describesForCommand = draft.enabled && draft.destination?.input_mode === 'described' && hubCommand;
   // What is dropped or pasted: images to their review, any other file to the whole files.
   const takeTransfer = (event: React.DragEvent | React.ClipboardEvent, data: DataTransfer) => {
     const given = Array.from(data.files || []).filter(file => !file.type.startsWith('image/'));
     if (!given.length || !selectedTurn || demo) return false;
     event.preventDefault();
     if (draft.enabled || Array.from(data.files).length > given.length) files.say(files.words.images);
+    else if (command) files.say(files.words.command);
     else if (!files.blocked) void files.add(given);
     return true;
   };
@@ -819,7 +824,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
       });
       return;
     }
-    if(draft.enabled){const vision=draft.submission();if(!vision)return;
+    if(draft.enabled){const vision=draft.submission();if(!vision||describesForCommand)return;
       if(onSubmit(val.trim()||'Describe these images.',vision)===false)return;
       draft.clear();setVal('');setSentCount(n=>n+1);return;}
     if (turnModel && !command) {
@@ -939,7 +944,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
     [draft.enabled && !draft.ready, s.whyImages, null],
     [passageActive && !officeReady, s.whyOffice, null],
     [!!files.why, files.why, null],
-    [files.active && command, files.words.command, null],
+    [files.active && command || describesForCommand, files.words.command, null],
     [tooLong, plural(lang, s.whyTooLong, typedLength - limit,
       { n: (typedLength - limit).toLocaleString(locale), max: limit.toLocaleString(locale) }), null],
   ];
@@ -1087,7 +1092,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
         <button type="button" className="tool-btn" onClick={() => { setVal(current => current === seed.text ? '' : current); setTaken(null); }}>{learn.drop}</button>
       </div>}
       {selectedTurn && !demo && <ImageMentions text={val} draft={draft} scope={historyScope} ro={lang === 'ro'}
-        disabled={command || officeActive || boardInUse || !!currentHistory || vault.open || blenderMode}/>}
+        disabled={hubCommand || officeActive || boardInUse || !!currentHistory || vault.open || blenderMode}/>}
       <ChatFiles draft={files} lang={lang}/>
       {officeSending
         ? <p role="status" id={officeSendingId}>{lang === 'ro' ? 'Se trimit pasajele selectate…' : 'Sending selected passages…'}</p>
