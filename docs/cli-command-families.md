@@ -50,7 +50,7 @@ another job:
 | `computer-use` | Nerva has its own desktop driver, so there is no foreign one to install. | `nerva desktop status` |
 | `console` | There is no second prompt with a shorter command list. | `nerva chat -i`, where the owner's slash commands work, and `nerva completion bash` for the shell |
 | `cron` | Another name. | `nerva jobs list` |
-| `dashboard` | The hub serves the web interface itself. | `python serve.py`, or `nerva profile start demo --port 8081` for a named profile |
+| `dashboard` | The hub serves the web interface itself. | `nerva hub start`, `nerva hub status` and `nerva hub stop`; `python serve.py` keeps it in the terminal |
 | `debug` | Nerva never uploads a report. | `nerva support bundle`, or `/debug` in a chat |
 | `dump` | The same report as above. | `nerva support bundle` |
 | `egress` | Nerva has no proxy that intercepts encrypted traffic. The hub checks its own outgoing requests. | `/egress` in a chat shows the state; the rules are in [EGRESS_INVARIANTS.md](EGRESS_INVARIANTS.md) |

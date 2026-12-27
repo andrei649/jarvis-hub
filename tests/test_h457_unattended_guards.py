@@ -218,6 +218,9 @@ async def test_loaded_previous_output_is_sanitized_not_blocked(home):
     "docker compose -p jarvis restart",
     "docker restart jarvis",
     "nerva update apply --ref main",
+    "nerva hub stop --force",
+    "python -m agents.cli.nerva hub restart",
+    "nerva service restart",
     "python -m agents.cli.nerva uninstall",
     "./uninstall.sh",
     "cmd /c UNINSTALL.bat",
@@ -246,6 +249,7 @@ def test_lifecycle_commands_are_found(text):
     "pkill -f other_tool.py",
     "launchctl list",
     "nerva update status",
+    "nerva hub status",
     "./start.sh",
 ])
 def test_prose_and_unrelated_commands_are_not_lifecycle(text):

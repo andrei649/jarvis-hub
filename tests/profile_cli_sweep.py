@@ -309,6 +309,10 @@ h send --file x --to t
 - service install --dry-run --force --now --name nerva  # for the default profile only; writes outside every profile
 r service uninstall --dry-run --name nerva
 r service show
+f hub start --port 9 --safe-mode --timeout 1 --json  # it opens the log, and no hub is started here
+! hub restart --port 9 --safe-mode --timeout 1 --force --json
+- hub status --json  # no hub runs here, and it answers 3: tests/test_h042_hub_start_status_stop.py
+! hub stop --timeout 1 --force --json
 ! uninstall --dry-run --confirm --purge-data --yes-purge /none --no-backup --gui --root .
 r uninstall --dry-run --gui-only
 r uninstall --gui-summary
@@ -329,9 +333,9 @@ _EXTENSION = {"manifest_version": 1, "api_version": 1, "id": "boats", "version":
               "capabilities": ["tools", "commands"], "tools": ["summarize"], "commands": ["boats"], "events": [],
               "requires": {"extensions": {}, "python": {}}}
 
-#: Never called with made-up arguments: they install, remove or check the whole installation.
+#: Never called with made-up arguments: they install, start, remove or check the whole installation.
 #: Each of their options needs its line.
-_NOT_GUESSED = {"uninstall", "service", "doctor"}
+_NOT_GUESSED = {"uninstall", "service", "hub", "doctor"}
 #: Done, or done with something to report (a failed check, a finding).
 _WORKED = (0, 1, 5)
 

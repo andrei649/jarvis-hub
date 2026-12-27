@@ -1619,6 +1619,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     # H089 — the hub as a per-user service (systemd user unit / launchd agent).
     service_install.register(verbs)
+    from .hub_cmd import register as configure_hub
+    configure_hub(verbs)
 
     # H014 — the same module uninstall.sh / UNINSTALL.bat run; nothing is decided here.
     # On Windows the verb runs from the .venv it would delete (locked), so the module refuses
@@ -2520,6 +2522,17 @@ def _scheduler_line(ctx: Context) -> str | None:
     return owner["summary"] + (". That process has not ended yet" if owner["process"] == "verified" else "")
 
 
+def _local_hub_line(ctx: Context) -> str | None:
+    """H042: no hub answered, yet one runs on this data folder: it starts, stops, hangs or has
+    another address. None when there is none."""
+    from .hub_cmd import running_line
+
+    try:
+        return running_line(ctx)
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def cmd_status(ns: argparse.Namespace, ctx: Context) -> int:
     client = None
     try:
@@ -2538,8 +2551,11 @@ def cmd_status(ns: argparse.Namespace, ctx: Context) -> int:
         # H082: and why the last run ended, from this machine's own data root.
         last = service_install.run_lines(1) if here else []
         scheduler = _scheduler_line(ctx) if here else None
-        if line or last or scheduler:
+        local = _local_hub_line(ctx) if here else None
+        if line or last or scheduler or local:
             ctx.say(f"nerva — no hub answered at {client.base_url}")
+        if local:
+            ctx.say(f"  hub:         {local}")
         if line:
             ctx.say(f"  service:     {line}")
         for run_line in last:
@@ -11152,6 +11168,12 @@ def cmd_service(ns: argparse.Namespace, ctx: Context) -> int:
     return service_install.run(ns, ctx)
 
 
+def cmd_hub(ns: argparse.Namespace, ctx: Context) -> int:
+    """H042: ``nerva hub start|status|stop|restart`` (``agents/cli/hub_cmd.py``)."""
+    from .hub_cmd import run
+    return run(ns, ctx)
+
+
 def cmd_uninstall(ns: argparse.Namespace, ctx: Context) -> int:
     """Delegate to agents.core.uninstall — its refusals, typed purge prompt and exit codes."""
     from agents.core import uninstall as _uninstall
@@ -11552,6 +11574,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     "support": cmd_support,
     "trial": cmd_trial,
     "service": cmd_service,
+    "hub": cmd_hub,
     "uninstall": cmd_uninstall,
     "security": cmd_security,
     "completion": cmd_completion,
@@ -11595,6 +11618,7 @@ _LOCAL_EDITS: dict[str, Callable[[argparse.Namespace], bool]] = {
     "doctor": lambda ns: ns.ack is not None or ns.fix_acl,
     "update": lambda ns: (ns.action in ("rollback", "apply") and ns.offline and ns.yes)
     or (ns.action == "repair" and not ns.check and not ns.json),
+    "hub": lambda ns: ns.action != "status",      # H042: its log, and the request to stop
     "uninstall": lambda ns: ns.purge_data,
     "trial": lambda ns: ns.action in ("record", "return-path", "remove"),
 }
@@ -11635,7 +11659,7 @@ def main(argv: list[str] | None = None, *, context: Context | None = None) -> in
         return _VERBS[ns.verb](ns, ctx)
     except HubUnavailable as exc:
         ctx.err.write(
-            f"{exc.reason}. Start the hub (python serve.py) or point NERVA_HUB_URL at it "
+            f"{exc.reason}. Start the hub (`nerva hub start`, or python serve.py) or point NERVA_HUB_URL at it "
             f"(now {exc.url}).\n"
         )
         return EXIT_NO_HUB

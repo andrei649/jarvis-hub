@@ -43,6 +43,13 @@ python3 scripts/doctor.py           # check-up: one named reason per row, change
 - **Any OS:** `./start.sh` (or `python serve.py`) → the Command Center opens at
   **http://127.0.0.1:8080/v2** once `/readyz` answers (`--no-browser` to skip;
   `--doctor` runs the check-up).
+- **In the background:** `nerva hub start` starts the hub without keeping a terminal busy and
+  returns when it is ready, or says why it did not start. `nerva hub status` tells whether it is
+  starting, ready, stopping, hanging or not running. `nerva hub stop` lets it finish what it is
+  answering and then ends it; `nerva hub restart` does both, on the same port. They work alike on
+  Windows, macOS and Linux and act on this computer's hub of the selected profile
+  (`nerva -p work hub stop`). `--json` answers a program: a start that failed has a name in
+  `result`, such as `port_in_use`. To start the hub with the computer, see `nerva service install`.
 
 Key surfaces:
 - **Command Center (V2 HUD):** http://127.0.0.1:8080/v2 (also at `/`; legacy at `/v1`).

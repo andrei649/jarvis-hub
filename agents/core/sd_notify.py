@@ -204,6 +204,13 @@ class NotifyingServer(uvicorn.Server):
             if not self.should_exit:   # told to stop as it started: it serves nobody
                 lifecycle_ledger.served(ready=told or not enabled())
 
+    async def on_tick(self, counter: int) -> bool:
+        """H042: twice a second, whether `nerva hub stop` asked this run to end."""
+        if counter % 5 == 0 and not self.should_exit and lifecycle_ledger.asked_to_stop():
+            lifecycle_ledger.stopping(detail=lifecycle_ledger.ASKED_WORDS)
+            self.should_exit = True
+        return await super().on_tick(counter)
+
     @contextmanager
     def capture_signals(self) -> Iterator[None]:
         """uvicorn drains on SIGINT and SIGTERM. A closed terminal sends SIGHUP, which cut the

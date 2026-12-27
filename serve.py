@@ -734,6 +734,8 @@ def main():
             if LEDGER:
                 LEDGER.ended(LEDGER.BLOCKED, "another hub already runs on this data root", status=1)
             raise SystemExit(f"Nerva is already running on this data root: {exc}") from None
+        if LEDGER:
+            LEDGER.listens(config.host, config.port)   # H042: for `nerva hub status`
         from agents.core import boot_refusal
 
         boot_refusal.clear()   # H089: the configuration was accepted; an earlier refusal is over
@@ -769,7 +771,8 @@ def main():
 #:   systemd / docker / a terminal keep the same process.
 #: * ``service`` — Windows under the NSSM service (``deploy/windows/install-service.ps1``
 #:   sets ``NERVA_SERVICE_WRAPPER=nssm``): exit with ``RESTART_EXIT_CODE``; NSSM
-#:   (``AppExit Default Restart``) starts the hub again once this process is gone.
+#:   (``AppExit Default Restart``) starts the hub again once this process is gone. The same
+#:   under the task `nerva service install` makes (``scripts/service_keeper.py``).
 #: * ``spawn`` — Windows, an interactive session (the packaged nerva.exe from the Start
 #:   Menu, or ``python serve.py`` in a terminal): start a successor in a new console
 #:   and exit; the successor waits for this pid to be gone before it applies.
@@ -809,7 +812,7 @@ def _restart_path(environ=None):
     if _OS_NAME != "nt":
         return "exec"
     env = os.environ if environ is None else environ
-    if env.get(SERVICE_WRAPPER_ENV, "").strip().lower() == "nssm":
+    if env.get(SERVICE_WRAPPER_ENV, "").strip().lower() in ("nssm", "task-scheduler"):
         return "service"
     session = _windows_session_id()
     if session is not None and session != 0:
@@ -913,7 +916,7 @@ def run_server(server) -> None:
     print(f"Nerva restarting ({reason})…", flush=True)
     install_identity.release_hub_lock()   # the next hub takes it again in main()
     if path == "service":
-        raise SystemExit(RESTART_EXIT_CODE)  # NSSM: AppExit Default Restart
+        raise SystemExit(RESTART_EXIT_CODE)  # NSSM: AppExit Default Restart; the task's keeper too
     if path == "spawn":
         try:
             _spawn_successor()

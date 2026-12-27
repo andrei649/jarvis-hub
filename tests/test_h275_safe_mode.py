@@ -661,6 +661,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
     assert readers == sorted([
         # H227: the inspector's status line and `nerva inspect` only report the flag.
         "agents/cli/nerva.py",
+        # H042: `nerva hub start --safe-mode` passes the switch on to serve.py.
+        "agents/cli/hub_cmd.py",
         "agents/core/inspector.py",
         "agents/core/acquisition/runtime.py",
         "agents/core/agent.py",

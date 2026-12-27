@@ -350,7 +350,8 @@ by the service manager.
 
 ## After the install
 
-- Start: `./start.sh` / `START.bat` → `http://127.0.0.1:8080/v2`.
+- Start: `./start.sh` / `START.bat` → `http://127.0.0.1:8080/v2`. In the background:
+  `nerva hub start`, `nerva hub status`, `nerva hub stop`.
 - A phone or a second device is a separate, token-gated decision:
   [`PHONE_ACCESS.md`](PHONE_ACCESS.md). The installer never makes it for you.
 - Update: `python3 scripts/update_repair.py --update` (Windows: `UPDATE.bat`) — the venv is

@@ -124,7 +124,7 @@ def test_the_command_tree_is_discoverable_and_complete():
         "doctor", "extensions", "status", "config", "approvals", "kernel", "tools", "inspect", "logs", "estop", "jobs", "sessions", "chat", "acp", "send", "completion",
         "prompt-size", "desktop", "security", "todo", "skills", "company", "auth", "checkpoints", "kanban", "project", "secrets", "support",
         "uninstall", "backup", "channels", "pairing", "hooks", "webhook", "provider", "model", "goal", "memory", "agents", "profile",
-        "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "outside", "peers", "sync", "processes", "usage", "insights", "monitoring", "browser", "pets", "skin", "import", "update", "service", "trial", "portal",
+        "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "outside", "peers", "sync", "processes", "usage", "insights", "monitoring", "browser", "pets", "skin", "import", "update", "service", "hub", "trial", "portal",
         "accounts",
     }
     assert tree["channels"] == ["activate", "deactivate", "setup", "status", "test", "trial"]      # H017, H018, H151
@@ -157,6 +157,7 @@ def test_the_command_tree_is_discoverable_and_complete():
     assert tree["import"] == ["apply", "cleanup", "plan", "preview-hermes", "sources", "transfer-hermes"]
     # H032: Mixture-of-Agents committee presets and parallel quorum synthesis.
     assert tree["moa"] == ["activate", "delete", "list", "run", "set"]
+    assert tree["hub"] == ["restart", "start", "status", "stop"]      # H042
     # H089: the hub as a per-user service (systemd user unit / launchd agent).
     assert tree["service"] == ["install", "show", "uninstall"]
     # H027: owner-governed skill curation. Reads (status, usage, ledger, lists) change nothing;

@@ -210,7 +210,8 @@ def test_a_stop_ends_the_wait_of_a_hub_that_is_the_first_process_of_its_containe
 
 
 @_POSIX
-def test_a_start_waits_before_it_goes_on_and_a_stop_ends_the_wait(root):
+@pytest.mark.parametrize("how,status", [("SIGTERM", -signal.SIGTERM), ("`nerva`", 0)])
+def test_a_start_waits_before_it_goes_on_and_a_stop_ends_the_wait(root, how, status):
     said_as_it_sleeps = ("import time\nreal = time.sleep\n"
                          "time.sleep = lambda s: (print(f'asleep for {s:g} s', file=sys.stderr, flush=True), real(s))\n")
     _crashed_before(root, 3, "nssm")
@@ -218,14 +219,17 @@ def test_a_start_waits_before_it_goes_on_and_a_stop_ends_the_wait(root):
         _program(said_as_it_sleeps + _BROKEN), env=_env(root, NERVA_SERVICE_WRAPPER="nssm"), cwd=REPO, stderr=subprocess.PIPE, text=True)
     try:
         assert any("so this one waits 90 s before it goes on" in line for line in waiting.stderr)
-        assert waiting.stderr.readline() == "asleep for 90 s\n"
-        waiting.send_signal(signal.SIGTERM)
-        assert waiting.wait(10) == -signal.SIGTERM
+        assert waiting.stderr.readline() == "asleep for 1 s\n"          # in steps, to hear `nerva hub stop` (H042)
+        if how == "SIGTERM":
+            waiting.send_signal(signal.SIGTERM)
+        else:
+            ledger.ask_to_stop(root / ledger.DIR_NAME, ledger.history()[0])
+        assert waiting.wait(10) == status
     finally:
         waiting.kill()
         waiting.wait(10)
         waiting.stderr.close()
-    assert "stopped by SIGTERM" in _last(root)
+    assert f"stopped by {how}" in _last(root)
     assert _next(time.time()).wait_s == 0
 
 

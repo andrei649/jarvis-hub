@@ -557,8 +557,9 @@ def _command_finding(tokens: list[str]) -> str | None:
     if head == "nerva" or (head.startswith("python") and args[:2] in (["-m", "agents.cli.nerva"], ["-m", "agents.cli"])):
         rest = verbs[1:] if head.startswith("python") else verbs
         if ("uninstall" in rest[:2] or rest[:2] in (["update", "apply"], ["update", "rollback"])
-                or (rest[:1] == ["service"] and rest[1:2] in (["install"], ["uninstall"]))):
-            return f"nerva {' '.join(rest[:2])} (replaces or removes the running hub)"
+                or (rest[:1] == ["service"] and rest[1:2] in (["install"], ["uninstall"], ["stop"], ["restart"]))
+                or rest[:2] in (["hub", "stop"], ["hub", "restart"])):
+            return f"nerva {' '.join(rest[:2])} (stops, replaces or removes the running hub)"
     if head in _SELF_SCRIPTS:
         return f"{head} (removes or updates the running hub)"
     if head in _SHELLS and args and _base(args[0]) in _SELF_SCRIPTS:

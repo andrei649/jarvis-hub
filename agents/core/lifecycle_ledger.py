@@ -81,6 +81,9 @@ ABNORMAL = frozenset({EXIT, EXCEPTION, FAULT, OOM, VANISHED, START_TIMEOUT})
 #: Managers that start the hub again whatever status it left with. A refused configuration
 #: (78) ends the matter under the others; here it comes round again, so it counts too.
 RESPAWNS_ALWAYS = frozenset({"container", "s6"})
+#: H042: ``<run id>.stop`` beside a run's record asks that run, and no later one, to end.
+ASKED = ".stop"
+ASKED_WORDS = "stopped by `nerva`"
 
 _FAULT_WORDS = {
     "Aborted": "aborted (SIGABRT); with systemd's watchdog armed, that is the watchdog stopping a "
@@ -158,14 +161,27 @@ def _boot_id() -> str:
         return ""
 
 
+def _stat(pid: int) -> list[str]:
+    """What Linux says about *pid*: its state first, when it started twentieth."""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        return text.rpartition(")")[2].split()
+    except OSError:
+        return []
+
+
 def _process_start(pid: int) -> str:
     """When *pid* started, as the kernel counts it: a pid alone is reused (a container's
     hub is always the same one). Empty where it cannot be read."""
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
-        return stat.rpartition(")")[2].split()[19]
-    except (OSError, IndexError):
-        return ""
+    if not sys.platform.startswith("linux"):     # macOS and Windows have no /proc
+        try:
+            import psutil
+
+            return f"{psutil.Process(pid).create_time():.2f}"
+        except Exception:                        # no psutil, or no such process
+            return ""
+    found = _stat(pid)
+    return found[19] if len(found) > 19 else ""
 
 
 def _oom_kills() -> int | None:
@@ -183,14 +199,15 @@ def _oom_kills() -> int | None:
 def manager(env: Mapping[str, str] | None = None, *, pid: int | None = None,
             ppid: int | None = None) -> str:
     """The service manager that started this process and starts it again when it dies:
-    ``systemd``, ``launchd``, ``nssm``, ``s6``, ``container``, or empty. Only a signal that
+    ``systemd``, ``launchd``, ``nssm``, ``task-scheduler`` (its keeper,
+    ``scripts/service_keeper.py``), ``s6``, ``container``, or empty. Only a signal that
     names this very process counts: ``INVOCATION_ID`` alone also reaches every shell in a
     desktop terminal."""
     env = os.environ if env is None else env
     pid = os.getpid() if pid is None else pid
     ppid = os.getppid() if ppid is None else ppid
     wrapper = (env.get("NERVA_SERVICE_WRAPPER") or "").strip().lower()
-    if wrapper in ("nssm", "launchd"):
+    if wrapper in ("nssm", "launchd", "task-scheduler"):
         return wrapper
     if str(pid) in ((env.get("SYSTEMD_EXEC_PID") or "").strip(), (env.get("WATCHDOG_PID") or "").strip()):
         return "systemd"
@@ -265,8 +282,8 @@ def _prune(base: Path, records: list[dict]) -> None:
     over = {record["id"] for record in records if record.get("ended")}
     with contextlib.suppress(OSError):
         for entry in base.iterdir():
-            empty = entry.suffix == ".fault" and entry.stat().st_size == 0 and entry.stem in over
-            if empty or (entry.suffix in (".json", ".fault") and entry.stem not in keep):
+            done = entry.stem in over and (entry.suffix == ASKED or (entry.suffix == ".fault" and entry.stat().st_size == 0))
+            if done or (entry.suffix in (".json", ".fault", ASKED) and entry.stem not in keep):
                 with contextlib.suppress(OSError):
                     entry.unlink()
 
@@ -281,7 +298,15 @@ def _alive(record: dict, boot: str) -> bool:
     if record.get("boot_id") != boot or pid == os.getpid() or not _pid_alive(pid):
         return False
     known, now = record.get("proc_start"), _process_start(pid)
-    return not (known and now and known != now)
+    return not (known and now and known != now) and _stat(pid)[:1] != ["Z"]   # a zombie runs nothing
+
+
+def is_running(record: dict) -> bool | None:
+    """Whether the process of *record* runs now: None when the pid is in use and nothing tells
+    whether it is still this run. Whoever signals a pid needs a plain True."""
+    if not _alive(record, _boot_id()):
+        return False
+    return True if record.get("proc_start") and record["proc_start"] == _process_start(record["pid"]) else None
 
 
 def _fault(base: Path, record: dict) -> tuple[str, str] | None:
@@ -313,6 +338,8 @@ def _post_mortem(base: Path, record: dict, boot: str) -> dict:
     if isinstance(record.get("stopping"), dict):
         return {"kind": START_TIMEOUT if record["stopping"].get("kind") == START_TIMEOUT else CUT_SHORT,
                 "detail": f"{record['stopping'].get('detail')}; it was killed before it finished stopping"}
+    if (base / f"{record['id']}{ASKED}").exists():
+        return {"kind": CUT_SHORT, "detail": f"{ASKED_WORDS}; it did not end by itself and was killed"}
     before, now = record.get("oom_kills"), _oom_kills()
     if type(before) is int and now is not None and now > before:
         return {"kind": OOM, "detail": "suspected out of memory: it vanished while the kernel was killing "
@@ -432,6 +459,27 @@ def _place(exc: BaseException) -> str:
     return "" if frame is None else f"{Path(frame.tb_frame.f_code.co_filename).name}:{frame.tb_lineno}"
 
 
+def listens(host: str, port: int) -> None:
+    """H042: the address this run is about to serve, for whoever asks from outside it."""
+    if _current is not None:
+        _current.record["address"] = {"host": str(host), "port": int(port)}
+        _current.save()
+
+
+def ask_to_stop(base: Path, record: dict) -> None:
+    """Ask the run of *record* to end in order. It is a file the run looks for, so it works on
+    every system, needs no key and no port, and only who can write in the data root can ask."""
+    fd = os.open(base / f"{record['id']}{ASKED}",
+                 os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    os.close(fd)
+
+
+def asked_to_stop() -> bool:
+    """Whether somebody asked this run to end (:func:`ask_to_stop`)."""
+    run = _current
+    return run is not None and (run.folder / f"{run.record['id']}{ASKED}").exists()
+
+
 def served(*, ready: bool = True) -> None:
     """The port is bound and requests are answered. Not *ready*: the service manager waits
     to be told so and was not (no agent loaded), so its start timeout still runs."""
@@ -507,7 +555,12 @@ def wait_before_going_on(seconds: float) -> None:
     """The pause between two turns of a crash cycle. A stop ends it (:func:`install_hooks`)."""
     from . import host_identity
 
-    time.sleep(seconds)
+    while seconds > 0:
+        if asked_to_stop():
+            ended(STOPPED, ASKED_WORDS)
+            raise SystemExit(0)
+        time.sleep(min(seconds, 1.0))
+        seconds -= 1.0
     address = host_identity.notify_address(os.environ.get("NOTIFY_SOCKET"))
     if address is None or not hasattr(socket, "AF_UNIX"):
         return
@@ -586,7 +639,7 @@ def _at_exit() -> None:
 # ── what the owner reads ─────────────────────────────────────────────────────────
 
 
-def _clock(value) -> str:
+def shown_time(value) -> str:
     try:
         from agents.core import owner_clock
 
@@ -603,25 +656,56 @@ def _plain(text: object, limit: int = 300) -> str:
 
 def describe(record: dict) -> str:
     """One run in one line: when it started, whether it served, how it ended."""
-    head = f"started {_clock(record['started_at'])}"
+    head = f"started {shown_time(record['started_at'])}"
     end = record.get("ended")
     if end is None:
         return f"{head}, still running (pid {record['pid']})"
     where = f" at {_plain(end['where'])}" if end.get("where") else ""
     status = f" (exit status {end['status']})" if type(end.get("status")) is int else ""
-    when = f" {_clock(end['at'])}" if end.get("at") else ""
+    when = f" {shown_time(end['at'])}" if end.get("at") else ""
     times = record.get("times")
-    again = f" ({times} starts in a row since {_clock(record.get('first_at'))})" if type(times) is int else ""
+    again = f" ({times} starts in a row since {shown_time(record.get('first_at'))})" if type(times) is int else ""
     return (f"{head}, {'served' if record.get('served_at') else 'never served'}, ended{when}: "
             f"{_plain(end.get('detail') or end['kind'])}{where}{status}{again}")
 
 
-def history(limit: int = KEEP_RUNS) -> list[dict]:
+def history(limit: int = KEEP_RUNS, *, base: Path | None = None) -> list[dict]:
     """The runs on record, newest first, read without changing anything."""
-    base = folder()
+    base = folder() if base is None else base
     return [] if base is None else _reconcile(base, write=False)[:limit]
 
 
-__all__ = ["BLOCKED", "CYCLE_GAP_S", "CYCLE_LIMIT", "CYCLE_WAITS_S", "DIR_NAME", "EXIT", "HELD", "REFUSED", "RESTART", "SIGNAL", "STOPPED", "Start", "begin", "describe", "ended",
+def loop(records: list[dict], *, now: float | None = None) -> dict:
+    """H016: whether the service manager keeps starting a hub that keeps ending. ``state``:
+
+    * ``stopped``: the last start refused to go on after :data:`CYCLE_LIMIT` crashes;
+    * ``crashing``: at least two crashes in a row, and the run after them has not lasted;
+    * ``waiting``: its port, address or data root is not to be had, and it keeps trying;
+    * ``none``.
+
+    ``endings`` holds the runs that make the loop, newest first (:func:`describe`), and
+    ``count`` how many starts they stand for."""
+    now = time.time() if now is None else now
+    rows = [record for record in records if record.get("manager")]
+    if not rows:
+        return {"state": "none", "count": 0, "endings": []}
+    trying = rows[0].get("ended") is None and not rows[0].get("served_at") and len(rows) > 1
+    if trying and (rows[1].get("ended") or {}).get("kind") == BLOCKED:
+        rows = rows[1:]                          # the next try of the same
+    kind = (rows[0].get("ended") or {}).get("kind")
+    if kind == HELD:
+        found, state = _streak(rows[1:], rows[0]["started_at"]), "stopped"
+    elif kind == BLOCKED:
+        return {"state": "waiting", "count": rows[0].get("times") or 1, "endings": [describe(rows[0])]}
+    else:
+        running = rows[0].get("ended") is None
+        lasted = running and now - rows[0]["started_at"] > CYCLE_GAP_S + _held(rows[0])
+        found = [] if lasted else _streak(rows[1:], rows[0]["started_at"]) if running else _streak(rows, now)
+        state = "crashing" if len(found) >= 2 else "none"
+    return {"state": state, "count": 0 if state == "none" else len(found),
+            "endings": [] if state == "none" else [describe(record) for record in found]}
+
+
+__all__ = ["ASKED_WORDS", "BLOCKED", "CYCLE_GAP_S", "CYCLE_LIMIT", "CYCLE_WAITS_S", "DIR_NAME", "EXIT", "HELD", "REFUSED", "RESTART", "SIGNAL", "STOPPED", "Start", "ask_to_stop", "asked_to_stop", "begin", "describe", "ended",
            "ended_by_exception", "ended_by_signal", "ended_unbound", "ended_while_starting", "finished_stopping", "history", "install_hooks",
-           "manager", "served", "stopping", "stopping_by_signal", "wait_before_going_on", "watch_faults"]
+           "is_running", "listens", "loop", "manager", "served", "shown_time", "stopping", "stopping_by_signal", "wait_before_going_on", "watch_faults"]
