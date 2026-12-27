@@ -3,15 +3,21 @@ import { apiFetchOnce, apiGet } from './api/client';
 import { isNetworkedOrigin, loadOwnerSession, ownerSession } from './api/owner-session';
 import { selectableChatAgents, type ChatAgent } from './chat-routing-policy';
 import { showDateTime } from './clock';
+import { defineStrings, pick } from './frame/strings';
 
 type Heartbeat = { revision: string; prompt: string; agent: string; channel: string; status: 'active' | 'running' | 'paused' | 'done'; interval_seconds: number; limit: number; runs: number; next_at: number | null; last_started_at: number | null; last_finished_at: number | null; reason: string | null };
 type State = { heartbeat: Heartbeat | null; scheduler_running: boolean };
 type Action = 'start' | 'pause' | 'resume' | 'clear';
 
-const words = {
+const words = defineStrings({
   en: { title: 'This conversation: recurring instruction', needsSaved: 'Save and open a conversation before scheduling an instruction.', loading: 'Loading recurring instruction…', failed: 'Could not load the recurring instruction.', refresh: 'Refresh recurring instruction', changed: 'This instruction changed elsewhere. Refresh before making another change.', uncertain: 'The result could not be confirmed. Refresh before making another change.', scheduler: 'Scheduler', available: 'Available', unavailable: 'Unavailable', prompt: 'Instruction', agent: 'Agent', cadence: 'Repeat every (minutes)', limit: 'Maximum runs', next: 'Next run', status: 'Status', reason: 'Reason', runs: 'Runs', none: 'None', never: 'Not scheduled', start: 'Start recurring instruction', confirm: 'Confirm start', cancel: 'Cancel', pause: 'Pause recurring instruction', resume: 'Resume recurring instruction', clear: 'Clear recurring instruction', disclosure: 'This starts recurring normal owner turns in this saved conversation. The selected agent uses a local model. Its tools can use the network.', updates: 'In Chat, select Refresh saved messages to see replies. Pausing or clearing stops future runs. A turn already underway can finish.', invalid: 'Enter an instruction of at most 2,000 characters, without a leading slash, a cadence of 1–1,440 minutes, and 1–100 runs.' },
   ro: { title: 'Această conversație: instrucțiune recurentă', needsSaved: 'Salvează și deschide o conversație înainte de programarea instrucțiunii.', loading: 'Se încarcă instrucțiunea recurentă…', failed: 'Instrucțiunea recurentă nu a putut fi încărcată.', refresh: 'Actualizează instrucțiunea recurentă', changed: 'Instrucțiunea a fost schimbată în altă parte. Actualizează înainte de altă modificare.', uncertain: 'Rezultatul nu a putut fi confirmat. Actualizează înainte de altă modificare.', scheduler: 'Planificator', available: 'Disponibil', unavailable: 'Indisponibil', prompt: 'Instrucțiune', agent: 'Agent', cadence: 'Repetă la fiecare (minute)', limit: 'Număr maxim de rulări', next: 'Următoarea rulare', status: 'Stare', reason: 'Motiv', runs: 'Rulări', none: 'Niciuna', never: 'Neprogramată', start: 'Pornește instrucțiunea recurentă', confirm: 'Confirmă pornirea', cancel: 'Anulează', pause: 'Pune instrucțiunea pe pauză', resume: 'Reia instrucțiunea', clear: 'Șterge instrucțiunea', disclosure: 'Aceasta pornește ture normale recurente ale proprietarului în conversația salvată. Agentul ales folosește un model local. Instrumentele sale pot folosi rețeaua.', updates: 'În Chat, apasă Actualizează mesajele salvate pentru a vedea răspunsurile. Pauza sau ștergerea oprește rulările viitoare. O rulare începută se poate încheia.', invalid: 'Introdu o instrucțiune de cel mult 2.000 de caractere, fără slash inițial, un interval de 1–1.440 minute și 1–100 de rulări.' },
-};
+});
+
+const STATES = defineStrings({
+  en: { active: 'active', running: 'running', paused: 'paused', done: 'done' },
+  ro: { active: 'activă', running: 'în curs', paused: 'în pauză', done: 'încheiată' },
+});
 
 export function SessionHeartbeat({ lang, sessionId, instance, agent, agents, onAvailabilityChange }: { lang: string; sessionId: string; instance: string | null; agent: string; agents: ChatAgent[]; onAvailabilityChange: (exists: boolean) => void }) {
   const k = lang === 'ro' ? words.ro : words.en;
@@ -91,7 +97,7 @@ export function SessionHeartbeat({ lang, sessionId, instance, agent, agents, onA
             <dt>{k.limit}</dt><dd>{hb.limit}</dd>
             <dt>{k.runs}</dt><dd>{hb.runs}</dd>
             <dt>{k.next}</dt><dd>{time(hb.next_at)}</dd>
-            <dt>{k.status}</dt><dd>{lang === 'ro' ? ({ active: 'activă', running: 'în curs', paused: 'în pauză', done: 'încheiată' } as const)[hb.status] : hb.status}</dd>
+            <dt>{k.status}</dt><dd>{pick(STATES, lang)[hb.status] ?? hb.status}</dd>
             {hb.reason && <><dt>{k.reason}</dt><dd>{hb.reason}</dd></>}
           </dl>
           <p>{k.updates}</p>

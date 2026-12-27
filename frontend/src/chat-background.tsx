@@ -3,6 +3,7 @@ import { apiFetchOnce, apiGet, getAdminToken, getToken } from './api/client';
 import { csrfToken, isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession } from './api/owner-session';
 import { selectableChatAgents, type ChatAgent } from './chat-routing-policy';
 import { popOutChat, popoutProblem } from './chat-popout';
+import { defineStrings, pick } from './frame/strings';
 
 export type BackgroundItem = {
   session_id: string; session_instance: string; title: string | null;
@@ -13,7 +14,7 @@ type BackgroundList = { items: BackgroundItem[]; more: boolean; current: Backgro
 type Action = 'start' | 'cancel' | 'dismiss';
 
 const principal = () => JSON.stringify([getToken(), getAdminToken(), ownerSession()?.signed_in ? csrfToken() : '']);
-const words = {
+const words = defineStrings({
   en: { title: 'Background work', close: 'Close', refresh: 'Refresh background work', empty: 'No background work or new replies.',
     newOne: 'new result', newMany: 'new results', activeOne: 'active task', activeMany: 'active tasks',
     extra: 'more elsewhere',
@@ -38,7 +39,12 @@ const words = {
     invalid: 'Introdu 1–2.000 de caractere, fără slash inițial.', more: 'Există activitate în mai multe conversații.',
     reply: 'Răspuns nou', review: 'De verificat', status: 'Stare', reason: 'Motiv',
   },
-};
+});
+
+const STAGES = defineStrings({
+  en: { queued: 'queued', running: 'running', done: 'done', cancelled: 'cancelled', failed: 'failed', interrupted: 'interrupted' },
+  ro: { queued: 'în așteptare', running: 'în curs', done: 'finalizată', cancelled: 'anulată', failed: 'eșuată', interrupted: 'întreruptă' },
+});
 
 export function ChatBackground({ lang, sessionId, instance, agents, turnActive, refreshSaved }: {
   lang: string; sessionId: string; instance: string | null; agents: ChatAgent[]; turnActive: boolean; refreshSaved?: () => void;
@@ -142,7 +148,6 @@ export function ChatBackground({ lang, sessionId, instance, agents, turnActive, 
   }
 
   const here = (item: BackgroundItem) => !!refreshSaved && item.session_id === sessionId && item.session_instance === instance;
-  const stages = { queued: 'în așteptare', running: 'în curs', done: 'finalizată', cancelled: 'anulată', failed: 'eșuată', interrupted: 'întreruptă' };
   function openItem(item: BackgroundItem) {
     if (!live(scope)) return;
     if (here(item)) {
@@ -178,7 +183,7 @@ export function ChatBackground({ lang, sessionId, instance, agents, turnActive, 
         {visibleItems.length === 0 && <p>{k.empty}</p>}
         <ul style={{ paddingInlineStart: 20 }}>{visibleItems.map(item => <li key={`${item.session_id}:${item.session_instance}`} style={{ margin: '12px 0', overflowWrap: 'anywhere' }}>
           <strong>{item.title || item.session_id}</strong>{' '}
-          {item.task && <span>{k.status}: {lang === 'ro' ? stages[item.task.status] : item.task.status} · {item.task.agent}
+          {item.task && <span>{k.status}: {pick(STAGES, lang)[item.task.status] ?? item.task.status} · {item.task.agent}
             {item.task.reason && (lang === 'ro' && item.task.status === 'running'
               ? ' · Dacă Nerva s-a oprit, verifică discuția și anulează rularea înainte de a porni alta.'
               : ` · ${k.reason}: ${item.task.reason}`)}</span>}

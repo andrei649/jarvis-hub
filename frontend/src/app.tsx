@@ -81,7 +81,7 @@ import { Notices } from './frame/Notices';
 import { ChatEdits } from './frame/ChatEdits';
 import { useFrameAttention } from './frame/attention';
 import { hubReading, hubSnapshotFrom, hubWithLocality, initialHubSnapshot, type FirstRunNotice, type FrameNavigation, type HubLoaderData } from './frame/types';
-import { langOf, type Lang } from './frame/strings';
+import { langOf, pick, type Lang } from './frame/strings';
 import { Home } from './home/Home';
 import { ChatPage } from './home/ChatPage';
 import type { ComposerDraft, HeldFollowup, RecipientHold, RecipientRefusal, RecipientSwitch, RecipientSwitchDropped, TalkInput } from './home/talk/types';
@@ -651,7 +651,7 @@ function App({ floating = false }: {
   const clockMinute = Math.floor(clock.getTime() / 60_000);
   const minuteClock = useMemo(() => new Date(clockMinute * 60_000), [clockMinute]);
   setClockLanguage(lang);              // before the pages below write a date (H284)
-  const t = V2.I18N[lang];
+  const t = pick<any>(V2.I18N, lang);
   // %-local is honest, in priority order: a real measured split from /api/analytics/
   // locality (the brand metric, from run-history routes) → strict-local proof (100%)
   // → demo sample → unknown (hidden, never faked).

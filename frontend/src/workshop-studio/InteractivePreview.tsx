@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import './InteractivePreview.css';
 import { WorkshopCalculator } from './WorkshopCalculator';
+import { defineStrings } from '../frame/strings';
 
 type Access = 'network' | 'local_files' | 'secrets' | 'navigation';
 type Counter = { id: string; label: string; initial: number };
@@ -97,7 +98,7 @@ export function parseInteractivePreview(source: string): ParseResult {
     sections: sections as Section[], buttons: buttons as Button[], calculator } };
 }
 
-const copy = {
+const copy = defineStrings({
   en: { open: 'Open preview', close: 'Close preview', reset: 'Reset preview', allowed: 'Allowed: local counters and visibility only.',
     requested: 'Requested access', denied: 'denied', none: 'none', format: 'Interactive preview format is invalid. Use Nerva interactive JSON.',
     limit: 'Interactive preview exceeds a size or item limit.', target: 'Interactive preview has an invalid action target.',
@@ -109,7 +110,7 @@ const copy = {
     limit: 'Previzualizarea depășește limita de dimensiune sau elemente.', target: 'Previzualizarea are o țintă invalidă.',
     countLimit: 'Contorul a atins limita; resetează previzualizarea.', preview: 'Previzualizare interactivă',
     rename: 'Redenumește un buton', choose: 'Alege butonul de redenumit', label: 'Eticheta butonului', save: 'Salvează eticheta', cancel: 'Anulează' },
-};
+});
 
 export function InteractivePreview({ source, lang, busy, onSave, initiallyOpen = false }: {
   source: string; lang: string; busy?: boolean; onSave?: (content: string) => Promise<boolean>; initiallyOpen?: boolean;

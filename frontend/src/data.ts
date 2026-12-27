@@ -3,6 +3,8 @@
    lifted from product data.js, plus prototype-only mock streams)
    ============================================================ */
 
+import { defineStrings } from './frame/strings';
+
 const GLYPHS = {
   jarvis:'M0,-8 L7,-2 L4,7 L-4,7 L-7,-2 Z M0,-3 L0,3 M-3,0 L3,0',
   friday:'M-7,0 L7,0 M-4,-4 L4,-4 M-5,4 L5,4 M-2,-7 L2,-7',
@@ -225,7 +227,7 @@ const KG = {
 };
 
 /* i18n — EN primary, RO toggle */
-const I18N = {
+const I18N = defineStrings({
   en:{
     sub:'PERSONAL INTELLIGENCE · OS', online:'ONLINE', agents:'AGENTS',
     situation:'SITUATION', cockpit:'Cockpit', agentsMode:'Agents',
@@ -268,10 +270,10 @@ const I18N = {
     convoRegion:'Transcrierea conversației',
     timeTravel:'Călătorie în timp — cunoștințe la data de',
   },
-};
+});
 
 /* H221 — the languages the HUD is translated into, in menu order (EN, RO first). Each code
-   owns a full I18N table (the i18n-completeness gate keeps the tables aligned, and the
+   owns a full I18N table (the i18n-completeness gate keeps every catalogue aligned, and the
    language-menu test pins this list to them); `label` is the language's own name, so the
    list reads right whichever language is active; `dir` feeds the document's text direction. */
 export const LANGUAGES = [

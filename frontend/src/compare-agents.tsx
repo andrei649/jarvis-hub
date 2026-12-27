@@ -5,6 +5,7 @@ import { ObsidianChatNote, type NoteReceipt, type NoteSubmission, type Target } 
 import { obsidianOpenUri } from '../../apps/jarvis-os/public/js/obsidian-source.js';
 import './chat-task-dialog.css';
 import './compare-agents.css';
+import { defineStrings } from './frame/strings';
 
 type Agent = { id: string; name?: string; role?: string };
 type Opinion = { agent: string; ok: boolean; text?: string; model?: string; route?: string; reason?: string; note?: string };
@@ -18,7 +19,7 @@ function noteTitle(agent: string, question: string): string {
   return Array.from(clean).slice(0, 120).join('').replace(/[. ]+$/, '') || 'Agent answer';
 }
 
-const copy = {
+const copy = defineStrings({
   en: {
     title: 'Compare two agents', question: 'Question', first: 'First agent', second: 'Second agent',
     limit: 'Up to 4,096 characters. Only this text is sent; chat history and attachments are excluded. Supported local models receive a direct-answer request.',
@@ -59,7 +60,7 @@ const copy = {
     saveNote: 'Salvează în Obsidian', savedNote: 'Salvat în Obsidian', openNote: 'Deschide în Obsidian',
     noteQuestion: 'Întrebare', noteAgent: 'Răspuns de la', noteModel: 'Model raportat', noteRoute: 'Rută raportată', noteAnswer: 'Răspuns',
   },
-};
+});
 
 type Labels = typeof copy.en;
 function OpinionCard({ result, id, index, k, lang, isCurrent }: {

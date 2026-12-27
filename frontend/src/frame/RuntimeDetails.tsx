@@ -4,7 +4,7 @@ import { apiFetchOnce } from '../api/client';
 import type { HubSnapshot } from '../signals/types';
 import { Disclosure } from './kit/Disclosure';
 import { RUNFOOT_STRINGS } from './frame-strings';
-import { fmt, pick, type Lang } from './strings';
+import { defineCatalog, fmt, pick, type Lang } from './strings';
 import { hubReading } from './types';
 
 type Starter = 'desktop' | 'service' | 'container' | 'terminal';
@@ -45,26 +45,8 @@ export function loadedEntry(): string | null {
   return null;
 }
 
-export function RuntimeDetails({ hub, lang, demo }: { hub: HubSnapshot; lang: Lang; demo: boolean }) {
-  const [runtime, setRuntime] = useState<Runtime | null>(null);
-  const [state, setState] = useState<'checking' | 'ready' | 'unavailable'>('checking');
-  // A person who opens the panel asks about now: a reading of up to a minute ago would still say
-  // that nothing differs right after an update. Only the reads nobody asked for are held apart.
-  const readNow = useRef<() => void>(() => undefined);
-  const words = lang === 'ro' ? {
-    title: 'Detalii despre rulare', checking: 'Se verifică versiunea…', unavailable: 'Detaliile rulării sunt indisponibile. Verifică autentificarea sau conexiunea, apoi revino aici. Păstrează această filă și ciorna.',
-    offline: 'Backend deconectat. Pornește sau reconectează backendul, apoi revino aici. Păstrează această filă și ciorna.',
-    loaded: 'Interfață încărcată', served: 'Interfață disponibilă', startup: 'Versiune la pornire', checkout: 'Cod pe disc',
-    profile: 'Profil de date', scope: 'Tip de profil', backend: 'Furnizor configurat', configured: 'Model configurat',
-    model: 'Model încărcat', trust: 'Trimiterea datelor', strict: 'Mod strict local activ', flexible: 'Modul strict local nu este raportat ca activ',
-    trustUnknown: 'Necunoscută', caveat: 'Verifică furnizorul ales pentru fiecare mesaj. Trimiterea în cloud depinde de permisiuni și de regulile de rutare.',
-    restart: 'Codul de pe disc diferă de cel pornit. Repornește backendul când ești pregătit.',
-    reload: 'Interfața disponibilă diferă de cea încărcată. Termină sau copiază ciorna, apoi reîncarcă fila când ești pregătit.',
-    demo: 'Exemplu demo — detaliile live nu sunt citite.', unknown: 'Necunoscut',
-    port: 'Port', process: 'Proces', owner: 'Pornit de',
-    owners: { desktop: 'Aplicația desktop', service: 'Serviciu', container: 'Container', terminal: 'Terminal' },
-    scopes: { named: 'Profil separat', custom: 'Profil personalizat', default: 'Profil implicit' }, mismatch: 'Versiuni diferite',
-  } : {
+export const RUNTIME_STRINGS = defineCatalog({
+  en: {
     title: 'Runtime details', checking: 'Checking versions…', unavailable: 'Runtime details unavailable. Check sign-in or connection, then return here. Keep this tab and your draft.',
     offline: 'Backend offline. Start or reconnect the backend, then return here. Keep this tab and your draft.',
     loaded: 'Loaded UI', served: 'Served UI', startup: 'Backend startup revision', checkout: 'On-disk revision',
@@ -77,7 +59,30 @@ export function RuntimeDetails({ hub, lang, demo }: { hub: HubSnapshot; lang: La
     port: 'Port', process: 'Process', owner: 'Started by',
     owners: { desktop: 'Desktop app', service: 'Service', container: 'Container', terminal: 'Terminal' },
     scopes: { named: 'Named profile', custom: 'Custom profile', default: 'Default profile' }, mismatch: 'Versions differ',
-  };
+  },
+  ro: {
+    title: 'Detalii despre rulare', checking: 'Se verifică versiunea…', unavailable: 'Detaliile rulării sunt indisponibile. Verifică autentificarea sau conexiunea, apoi revino aici. Păstrează această filă și ciorna.',
+    offline: 'Backend deconectat. Pornește sau reconectează backendul, apoi revino aici. Păstrează această filă și ciorna.',
+    loaded: 'Interfață încărcată', served: 'Interfață disponibilă', startup: 'Versiune la pornire', checkout: 'Cod pe disc',
+    profile: 'Profil de date', scope: 'Tip de profil', backend: 'Furnizor configurat', configured: 'Model configurat',
+    model: 'Model încărcat', trust: 'Trimiterea datelor', strict: 'Mod strict local activ', flexible: 'Modul strict local nu este raportat ca activ',
+    trustUnknown: 'Necunoscută', caveat: 'Verifică furnizorul ales pentru fiecare mesaj. Trimiterea în cloud depinde de permisiuni și de regulile de rutare.',
+    restart: 'Codul de pe disc diferă de cel pornit. Repornește backendul când ești pregătit.',
+    reload: 'Interfața disponibilă diferă de cea încărcată. Termină sau copiază ciorna, apoi reîncarcă fila când ești pregătit.',
+    demo: 'Exemplu demo — detaliile live nu sunt citite.', unknown: 'Necunoscut',
+    port: 'Port', process: 'Proces', owner: 'Pornit de',
+    owners: { desktop: 'Aplicația desktop', service: 'Serviciu', container: 'Container', terminal: 'Terminal' },
+    scopes: { named: 'Profil separat', custom: 'Profil personalizat', default: 'Profil implicit' }, mismatch: 'Versiuni diferite',
+  },
+});
+
+export function RuntimeDetails({ hub, lang, demo }: { hub: HubSnapshot; lang: Lang; demo: boolean }) {
+  const [runtime, setRuntime] = useState<Runtime | null>(null);
+  const [state, setState] = useState<'checking' | 'ready' | 'unavailable'>('checking');
+  // A person who opens the panel asks about now: a reading of up to a minute ago would still say
+  // that nothing differs right after an update. Only the reads nobody asked for are held apart.
+  const readNow = useRef<() => void>(() => undefined);
+  const words = pick(RUNTIME_STRINGS, lang);
 
   useEffect(() => {
     if (demo || !hub.serverUp) { setRuntime(null); setState('checking'); return; }

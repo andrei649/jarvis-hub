@@ -8,6 +8,7 @@
 import React, { useEffect, useId, useState } from 'react';
 import { apiGet } from './api/client';
 import { modelFacts, type ModelAbout } from './model-facts';
+import { defineStrings, pick } from './frame/strings';
 
 export type TurnModel = { provider: string; model: string };
 type Row = { provider: string; model: string; about: ModelAbout | null };
@@ -16,25 +17,29 @@ type Committee = { provider: string; model: string; about: string; local: boolea
 type Offered = { local: Row[]; cloud: Cloud[]; committees?: Committee[] };
 
 const LOCAL: Record<string, string> = { 'lm-studio': 'LM Studio', ollama: 'Ollama' };
-const words = (lang: string) => lang === 'ro' ? {
-  label: 'Model doar pentru acest mesaj', own: 'modelul conversației', loading: 'Se citesc modelele…',
-  failed: 'Modelele nu au putut fi citite. Închide și deschide meniul ca să reîncerci.',
-  help: 'Nu se salvează nimic. Dacă modelul nu poate răspunde, mesajul e refuzat și ciorna rămâne.',
-  only: 'Doar acest mesaj', drop: 'Renunță la modelul ales', here: 'rulează pe serverul local al hub-ului',
-  blocked: 'Un model ales pentru un singur mesaj merge doar cu text simplu. Renunță la el sau la ce ai atașat.',
-  sending: 'Mesajul se trimite.', several: 'Mai multe modele împreună',
-  stays: 'toate rulează pe serverele locale ale hub-ului', leaves: 'mesajul pleacă de pe acest calculator',
-  writes: 'scrie răspunsul',
-} : {
-  label: 'Model for this message only', own: "the conversation's model", loading: 'Reading the models…',
-  failed: 'The models could not be read. Close and open the menu to try again.',
-  help: 'Nothing is saved. If the model cannot answer, the message is refused and your draft stays.',
-  only: 'This message only', drop: 'Drop the chosen model', here: "runs on the hub's local server",
-  blocked: 'A model for one message goes with plain text only. Drop it, or remove what is attached.',
-  sending: 'The message is being sent.', several: 'Several models together',
-  stays: "all run on the hub's local servers", leaves: 'the message leaves this machine',
-  writes: 'writes the answer',
-};
+const TURN_MODEL_STRINGS = defineStrings({
+  en: {
+    label: 'Model for this message only', own: "the conversation's model", loading: 'Reading the models…',
+    failed: 'The models could not be read. Close and open the menu to try again.',
+    help: 'Nothing is saved. If the model cannot answer, the message is refused and your draft stays.',
+    only: 'This message only', drop: 'Drop the chosen model', here: "runs on the hub's local server",
+    blocked: 'A model for one message goes with plain text only. Drop it, or remove what is attached.',
+    sending: 'The message is being sent.', several: 'Several models together',
+    stays: "all run on the hub's local servers", leaves: 'the message leaves this machine',
+    writes: 'writes the answer',
+  },
+  ro: {
+    label: 'Model doar pentru acest mesaj', own: 'modelul conversației', loading: 'Se citesc modelele…',
+    failed: 'Modelele nu au putut fi citite. Închide și deschide meniul ca să reîncerci.',
+    help: 'Nu se salvează nimic. Dacă modelul nu poate răspunde, mesajul e refuzat și ciorna rămâne.',
+    only: 'Doar acest mesaj', drop: 'Renunță la modelul ales', here: 'rulează pe serverul local al hub-ului',
+    blocked: 'Un model ales pentru un singur mesaj merge doar cu text simplu. Renunță la el sau la ce ai atașat.',
+    sending: 'Mesajul se trimite.', several: 'Mai multe modele împreună',
+    stays: 'toate rulează pe serverele locale ale hub-ului', leaves: 'mesajul pleacă de pe acest calculator',
+    writes: 'scrie răspunsul',
+  },
+});
+const words = (lang: string) => pick(TURN_MODEL_STRINGS, lang);
 export const turnModelWords = words;
 
 export function ComposerModel({ lang, open, value, disabled, onChange }: {

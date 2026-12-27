@@ -71,11 +71,16 @@ const SIGN_IN_RO: Record<string, readonly [string, string]> = {
   rate_limited: ['Limita planului tău ChatGPT este atinsă deocamdată.', 'ChatGPT arată cât s-a folosit la Setări > Utilizare (chatgpt.com/settings/usage). Întreabă din nou mai târziu sau alege alt model.'],
 };
 
+/** Likewise for the Nous Portal account. */
+const PORTAL_RO: Record<string, readonly [string, string]> = {
+  auth: ['Nous Portal nu a acceptat conectarea ta.', 'Întreabă din nou: Nerva reînnoiește întâi conectarea. Dacă refuzul rămâne, conectează-te din nou din Consolă > Start > Integrări > Nous Portal.'],
+};
+
 function shown(failure: TurnFailure, lang?: string): readonly [string, string] {
   const signIn = lang === 'ro' && failure.provider === 'chatgpt-plan'
     ? SIGN_IN_RO[failure.code === 'auth' && failure.status ? 'refused' : failure.code] : undefined;
   if (signIn) return signIn;
-  const ro = lang === 'ro' ? FAILURE_RO[failure.code] : undefined;
+  const ro = lang === 'ro' ? (failure.provider === 'nous-portal' && PORTAL_RO[failure.code]) || FAILURE_RO[failure.code] : undefined;
   if (!ro) return [`${failure.title}.`, failure.action];
   const who = failure.provider ?? (failure.source === 'local' ? 'Modelul local' : 'Furnizorul modelului');
   const action = failure.code === 'rate_limited' && failure.retry_after

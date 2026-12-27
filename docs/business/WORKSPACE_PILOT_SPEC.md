@@ -1540,7 +1540,8 @@ lifespan in the same process on another loop never cancels the first one's.
   step; destructive actions confirm; forms validate inline and map server `error` codes to translated
   messages; dialogs and drawers trap and return focus; everything keyboard reachable with visible focus;
   landmarks and labels; `aria-live` for streaming and toasts; no layout shift; no English in Romanian mode
-  and vice versa (typed i18n dictionary, `ro` default + `en`, identical keys); Markdown rendered with the
+  and vice versa (typed i18n dictionary, `ro` default + `en`, identical keys, checked by the i18n gates; a text that
+  Romanian lacks all the same is shown in English); Markdown rendered with the
   shared safe renderer `frontend/src/markdown.tsx` (no `dangerouslySetInnerHTML` on model or document
   text). When guardrails run in REDACT/BLOCK mode (`posture.guardrails_mode`), the chat says answers
   arrive in one piece.

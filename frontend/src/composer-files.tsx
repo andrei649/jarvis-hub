@@ -6,6 +6,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { apiFetchOnce, apiPostChatFile } from './api/client';
 import { onOwnerSession } from './api/owner-session';
 import { showDate } from './clock';
+import { defineStrings, pick } from './frame/strings';
 
 export type KeptFile = { id: string; name: string; size: number; text_bytes: number; sent_bytes: number; notes: string[]; kept_until: string };
 /** What a message names of a kept file, beside the reviewed passages of `attachments`. */
@@ -14,27 +15,31 @@ const MAX_CHOSEN = 8, MAX_BYTES = 10 * 1024 * 1024, MAX_TEXT = 128_000;
 const PATH = '/api/chat/attachments';
 export const FILE_ACCEPT = '.pdf,.docx,.xlsx,.pptx,.odt,.ods,.epub,.rtf,.ipynb,.txt,.md,.csv,.tsv,.json,.yaml,.yml,.toml,.ini,.xml,.html,.log,.py,.js,.ts,.tsx,.css,.sql,.sh,text/*';
 
-const words = (ro: boolean) => ro ? {
-  title: 'Fișiere pentru mesaj', whole: 'Fișier întreg (PDF, Office, text)', saved: 'Fișierele păstrate ale conversației',
-  reading: 'Se citește', tooLarge: 'fișierul trebuie să aibă între 1 octet și 10 MiB', failed: 'fișierul nu a putut fi păstrat. Verifică conexiunea și încearcă din nou',
-  owner: 'Doar proprietarul poate atașa fișiere. Conectează-te și încearcă din nou.', none: 'Nu există fișiere păstrate pentru această conversație și acest agent.',
-  unread: 'Fișierele păstrate nu au putut fi citite.', many: 'Cel mult 8 fișiere într-un mesaj.',
-  tooMuch: 'Textul fișierelor alese depășește 128.000 de octeți, cât duce un mesaj. Scoate unul.', cut: 'din text se trimit doar primii 64.000 de octeți',
-  use: 'Trimite cu mesajul', leave: 'Scoate din mesaj', remove: 'Șterge', removeAll: 'Șterge toate fișierele', until: 'păstrat până la', close: 'Închide',
-  gone: 'Un fișier ales nu mai este păstrat. Atașează-l din nou.', notDeleted: 'Fișierul nu a putut fi șters.',
-  where: 'Agentul primește textul fișierelor alese; dacă răspunde un model din cloud, textul ajunge la el. Copia rămâne pe calculatorul Nervei.',
-  images: 'Trimite imaginile și fișierele în mesaje separate.', sending: 'Se citesc fișierele…', command: 'O comandă care începe cu / nu poate duce fișiere sau imagini. Scrie un mesaj obișnuit sau scoate-le.',
-} : {
-  title: 'Files for this message', whole: 'Whole file (PDF, Office, text)', saved: 'Files kept in this chat',
-  reading: 'Reading', tooLarge: 'the file must be between 1 byte and 10 MiB', failed: 'the file could not be kept. Check the connection and try again',
-  owner: 'Only the owner can attach files. Sign in and try again.', none: 'No files are kept for this chat and agent.',
-  unread: 'The kept files could not be read.', many: 'At most 8 files with one message.',
-  tooMuch: 'The text of the chosen files is over 128,000 bytes, which is what one message carries. Leave one out.', cut: 'only the first 64,000 bytes of its text are sent',
-  use: 'Send with the message', leave: 'Leave out', remove: 'Delete', removeAll: 'Delete all files', until: 'kept until', close: 'Close',
-  gone: 'A chosen file is no longer kept. Attach it again.', notDeleted: 'The file could not be deleted.',
-  where: 'The agent gets the text of the chosen files; when a cloud model answers, the text goes to it. The copy stays on Nerva’s computer.',
-  images: 'Send images and files in separate messages.', sending: 'Still reading the files…', command: 'A command that starts with / cannot carry files or images. Write an ordinary message, or leave them out.',
-};
+const FILE_STRINGS = defineStrings({
+  en: {
+    title: 'Files for this message', whole: 'Whole file (PDF, Office, text)', saved: 'Files kept in this chat',
+    reading: 'Reading', tooLarge: 'the file must be between 1 byte and 10 MiB', failed: 'the file could not be kept. Check the connection and try again',
+    owner: 'Only the owner can attach files. Sign in and try again.', none: 'No files are kept for this chat and agent.',
+    unread: 'The kept files could not be read.', many: 'At most 8 files with one message.',
+    tooMuch: 'The text of the chosen files is over 128,000 bytes, which is what one message carries. Leave one out.', cut: 'only the first 64,000 bytes of its text are sent',
+    use: 'Send with the message', leave: 'Leave out', remove: 'Delete', removeAll: 'Delete all files', until: 'kept until', close: 'Close',
+    gone: 'A chosen file is no longer kept. Attach it again.', notDeleted: 'The file could not be deleted.',
+    where: 'The agent gets the text of the chosen files; when a cloud model answers, the text goes to it. The copy stays on Nerva’s computer.',
+    images: 'Send images and files in separate messages.', sending: 'Still reading the files…', command: 'A command that starts with / cannot carry files or images. Write an ordinary message, or leave them out.',
+  },
+  ro: {
+    title: 'Fișiere pentru mesaj', whole: 'Fișier întreg (PDF, Office, text)', saved: 'Fișierele păstrate ale conversației',
+    reading: 'Se citește', tooLarge: 'fișierul trebuie să aibă între 1 octet și 10 MiB', failed: 'fișierul nu a putut fi păstrat. Verifică conexiunea și încearcă din nou',
+    owner: 'Doar proprietarul poate atașa fișiere. Conectează-te și încearcă din nou.', none: 'Nu există fișiere păstrate pentru această conversație și acest agent.',
+    unread: 'Fișierele păstrate nu au putut fi citite.', many: 'Cel mult 8 fișiere într-un mesaj.',
+    tooMuch: 'Textul fișierelor alese depășește 128.000 de octeți, cât duce un mesaj. Scoate unul.', cut: 'din text se trimit doar primii 64.000 de octeți',
+    use: 'Trimite cu mesajul', leave: 'Scoate din mesaj', remove: 'Șterge', removeAll: 'Șterge toate fișierele', until: 'păstrat până la', close: 'Închide',
+    gone: 'Un fișier ales nu mai este păstrat. Atașează-l din nou.', notDeleted: 'Fișierul nu a putut fi șters.',
+    where: 'Agentul primește textul fișierelor alese; dacă răspunde un model din cloud, textul ajunge la el. Copia rămâne pe calculatorul Nervei.',
+    images: 'Trimite imaginile și fișierele în mesaje separate.', sending: 'Se citesc fișierele…', command: 'O comandă care începe cu / nu poate duce fișiere sau imagini. Scrie un mesaj obișnuit sau scoate-le.',
+  },
+});
+const words = (ro: boolean) => pick(FILE_STRINGS, ro ? 'ro' : 'en');
 
 function isKept(value: unknown): value is KeptFile {
   const row = value as KeptFile;

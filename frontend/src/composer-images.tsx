@@ -1,6 +1,7 @@
 import React, {useEffect,useMemo,useRef,useState} from 'react';
 import {apiFetchOnce} from './api/client';
 import {isSvg,rasterizeSvg} from './picture';
+import { defineStrings, pick } from './frame/strings';
 
 /** The hub reads the type from the bytes and hands every other one on as PNG; an SVG is drawn here (H520). */
 const TYPES=['image/png','image/jpeg','image/gif','image/webp','image/bmp','image/tiff','image/avif','image/svg+xml'];
@@ -44,15 +45,19 @@ function validSelectionRequirements(data:Destination){
 }
 
 const identityOf=(file:File)=>[file.name,file.size,file.lastModified,file.type].join(':');
-const notes=(ro:boolean)=>ro?{
-  type:'folosește PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF sau SVG',size:'imaginea trebuie să aibă între 1 octet și 4 MiB',
-  many:'Cel mult opt imagini, cu tot cu cele alese anterior și cele care se citesc încă',unread:'Imaginea nu a putut fi citită',
-  svg:'SVG-ul nu a putut fi desenat',eight:'Cel mult opt imagini, anterioare și noi',
-}:{
-  type:'use PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF or SVG',size:'image must be between 1 byte and 4 MiB',
-  many:'At most eight images, including previous selections and images still reading',unread:'Image could not be read',
-  svg:'The SVG could not be drawn',eight:'At most eight images across previous and new selections',
-};
+const IMAGE_NOTES = defineStrings({
+  en: {
+    type:'use PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF or SVG',size:'image must be between 1 byte and 4 MiB',
+    many:'At most eight images, including previous selections and images still reading',unread:'Image could not be read',
+    svg:'The SVG could not be drawn',eight:'At most eight images across previous and new selections',
+  },
+  ro: {
+    type:'folosește PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF sau SVG',size:'imaginea trebuie să aibă între 1 octet și 4 MiB',
+    many:'Cel mult opt imagini, cu tot cu cele alese anterior și cele care se citesc încă',unread:'Imaginea nu a putut fi citită',
+    svg:'SVG-ul nu a putut fi desenat',eight:'Cel mult opt imagini, anterioare și noi',
+  },
+});
+const notes=(ro:boolean)=>pick(IMAGE_NOTES,ro?'ro':'en');
 
 export function useComposerImages(prompt='',agent='jarvis',sessionId='',selectedTurn=false,ro=false){
   const say=notes(ro);

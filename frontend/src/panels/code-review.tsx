@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPatch, apiPost } from '../api/client';
 import { Card, inpS, mono, note as noteS, refusalReason, taS } from '../panel-kit';
 import { useAppearanceContext } from '../theme/appearance-context';
+import { defineCatalog } from '../frame/strings';
 
 interface DiffLine {
   kind: 'context' | 'add' | 'del';
@@ -99,7 +100,7 @@ interface ReviewSession {
   last_pr_draft: PrDraft | null;
 }
 
-const STRINGS = {
+const STRINGS = defineCatalog({
   en: {
     cardTitle: 'CODE REVIEW · local git diff & governed PR draft',
     repoPathLabel: 'Repository path (FileScope)',
@@ -190,7 +191,7 @@ const STRINGS = {
     preparePrBtn: 'Pregătește ciornă PR',
     draftReady: 'Ciorna PR a fost compilată local (trimiterea externă necesită aprobare WriteBack).',
   },
-};
+});
 
 const STATUS_COLOR: Record<ChangeStatus, string> = {
   added: 'var(--green)',

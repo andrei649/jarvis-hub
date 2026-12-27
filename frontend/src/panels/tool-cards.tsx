@@ -19,6 +19,7 @@ import { LABEL } from '../theme/type';
 import { ConfirmAction } from '../confirm';
 import { apiGet } from '../api/client';
 import { showDateTime } from '../clock';
+import { defineStrings, pick } from '../frame/strings';
 import { inTwo, pageIsRomanian, useRomanian } from '../page-lang';
 
 export const TOOL_CARDS_PATH = '/autonomy/approvals';
@@ -56,13 +57,17 @@ export function expiryLine(expiresAt: unknown, ro = pageIsRomanian()): string {
   return t(`expires ${showDateTime(at)} · unanswered, it does not run`, `expiră ${showDateTime(at)} · fără răspuns, nu rulează`);
 }
 
+const ANSWERS = defineStrings({
+  en: { approved: 'approved', rejected: 'denied', deferred: 'deferred', other: 'answered',
+    expired: 'expired without an answer · it did not run', withdrawn: 'withdrawn · it did not run' },
+  ro: { approved: 'aprobată', rejected: 'refuzată', deferred: 'amânată', other: 'a primit răspuns',
+    expired: 'a expirat fără răspuns · nu a rulat', withdrawn: 'retrasă · nu a rulat' },
+});
+
 /** An answer in words. Silence is never worded as a refusal. */
 export function answerLine(answer: Answer | null | undefined, ro = pageIsRomanian()): string {
-  const words: Record<string, string> = { approved: 'approved', rejected: 'denied', deferred: 'deferred',
-    expired: 'expired without an answer · it did not run', withdrawn: 'withdrawn · it did not run' };
-  const romanian: Record<string, string> = { approved: 'aprobată', rejected: 'refuzată', deferred: 'amânată',
-    expired: 'a expirat fără răspuns · nu a rulat', withdrawn: 'retrasă · nu a rulat' };
-  const said = (ro ? romanian : words)[String(answer?.answer)] || (ro ? 'a primit răspuns' : 'answered');
+  const words: Record<string, string> = pick(ANSWERS, ro ? 'ro' : 'en');
+  const said = words[String(answer?.answer)] || words.other;
   const where = answer?.surface ? ` · ${ro ? 'din' : 'from'} ${answer.surface}` : '';
   return said + where + (answer?.reason ? ` · “${answer.reason}”` : '');
 }

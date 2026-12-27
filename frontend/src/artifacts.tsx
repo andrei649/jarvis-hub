@@ -20,12 +20,13 @@ import { Markdown } from './markdown';
 import { OfficeExportButton } from './office-export';
 import { WorkshopProjects, type WorkshopRef } from './workshop-projects';
 import { showDateTime } from './clock';
+import { defineStrings } from './frame/strings';
 
 /* Canvas bounds Markdown bodies to 4,000 chars (agents/core/canvas.py). Send no
    more than the backend keeps, and disclose visibly when the copy was cut. */
 export const MARKDOWN_LIMIT = 4000;
 
-const I18N = {
+const I18N = defineStrings({
   en: {
     tab: 'Artifacts',
     loading: 'Loading artifacts…',
@@ -56,9 +57,9 @@ const I18N = {
     save: '⬒ salvează', saving: 'se salvează…', saved: '✓ salvat',
     savedTrunc: '✓ salvat · trunchiat la 4.000 caractere',
     saveError: '⚠ salvarea a eșuat — reîncearcă',
-    saveTitle: 'save to artifacts',
+    saveTitle: 'salvează în artefacte',
   },
-};
+});
 const labels = (lang) => I18N[lang === 'ro' ? 'ro' : 'en'];
 export function artifactsTabLabel(lang) { return labels(lang).tab; }
 

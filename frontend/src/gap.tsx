@@ -146,7 +146,7 @@ import { chordOf, displayChord, loadOverrides } from './shortcuts';
 import { phraseFor } from './docket/phrases';
 import { isMoney } from './docket/kinds';
 import { tierKey } from './frame/kit/marks';
-import type { Lang } from './frame/strings';
+import { defineCatalog, pick, type Lang } from './frame/strings';
 
 function MediaOutcome({ value }) {
   if (!value) return null;
@@ -4304,7 +4304,7 @@ export function ActivityTimelinePanel() {
 // and Missions (governed workspaces) into one surface, plus session history and the
 // activity timeline, so the owner can run multiple subjects in parallel with history.
 // Reuses the existing panels (their data layer already works); this is the layout.
-const PROJECTS_SAMPLE = {
+const PROJECTS_SAMPLE = defineCatalog({
   en: {
     note: 'Demo sample · read-only projects',
     board: 'Exhibition planning', columns: ['To do', 'In progress', 'Done'],
@@ -4323,10 +4323,10 @@ const PROJECTS_SAMPLE = {
     sessions: 'Sesiuni', session: 'Planul de iluminat', sessionDetail: 'Ieri',
     activity: 'Activitate', event: 'Sala a fost confirmată', eventDetail: 'Astăzi',
   },
-} as const;
+});
 
 function ProjectsSample({ lang }: { lang: Lang }) {
-  const s = PROJECTS_SAMPLE[lang];
+  const s = pick(PROJECTS_SAMPLE, lang);
   return <div style={{ padding: '16px 20px', maxWidth: 1440, margin: '0 auto' }}>
     <p role="note" style={{ ...noteS, color: 'var(--ink-2)', margin: '0 0 12px' }}>{s.note}</p>
     <Card title={s.board} live="seed">

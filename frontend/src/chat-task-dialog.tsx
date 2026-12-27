@@ -2,8 +2,9 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { createTask, fetchBoards } from './panels/kanban/api';
 import type { BoardMeta, KanbanTask } from './panels/kanban/types';
 import './chat-task-dialog.css';
+import { defineStrings } from './frame/strings';
 
-const copy = {
+const copy = defineStrings({
   en: { heading: 'Create triage task', board: 'Board', title: 'Title', description: 'Description',
     create: 'Create task', creating: 'Creating…', cancel: 'Cancel', close: 'Close', loading: 'Loading boards…',
     noBoards: 'No boards available.', loadFailed: 'Could not load boards.', saveFailed: 'Could not confirm task creation.',
@@ -12,7 +13,7 @@ const copy = {
     create: 'Creează sarcina', creating: 'Se creează…', cancel: 'Anulează', close: 'Închide', loading: 'Se încarcă tablourile…',
     noBoards: 'Nu există tablouri disponibile.', loadFailed: 'Nu s-au putut încărca tablourile.', saveFailed: 'Crearea sarcinii nu a putut fi confirmată.',
     retry: 'Reîncearcă', created: 'Creată în', retryHint: 'Reîncercarea verifică aceeași cerere de creare.' },
-};
+});
 
 export function ChatTaskDialog({ text, opener, onClose, lang }: {
   text: string; opener: HTMLElement; onClose: () => void; lang: string;

@@ -41,7 +41,7 @@ const HOLE = /\{(\d+)(?::([^{}]*))?\}/g;
 export function romanian(text: string): string | undefined {
   if (typeof text !== 'string' || !pageIsRomanian()) return undefined;
   const key = text.trim().replace(/\s+/g, ' ');
-  return Object.prototype.hasOwnProperty.call(WORDS, key) ? WORDS[key] : undefined;
+  return (Object.prototype.hasOwnProperty.call(WORDS, key) && WORDS[key].trim() && WORDS[key]) || undefined;
 }
 /** Two texts that are put together keep the space between them. */
 const spaced = (text: string, words: string) => text.slice(0, text.length - text.trimStart().length) + words + text.slice(text.trimEnd().length);

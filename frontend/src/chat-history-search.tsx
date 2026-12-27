@@ -4,6 +4,7 @@ import { csrfToken, isNetworkedOrigin, onOwnerSession, ownerSession } from './ap
 import { isLocalOnlyAgent } from './signals/agents-policy';
 import { showStamp } from './clock';
 import './chat-history-search.css';
+import { defineCatalog } from './frame/strings';
 
 export type Hit = { session_id: string; turn: number; role: 'user' | 'assistant'; timestamp: string | null;
   agent_id: string | null; snippet: string; injection_flagged?: boolean };
@@ -29,7 +30,7 @@ export function historySourceLabel(source: unknown): string | null {
 }
 const excerptBytes = (text: string) => new TextEncoder().encode(text).length;
 
-const copy = {
+const copy = defineCatalog({
   en: { title: 'Search chat history', query: 'Search saved message text', search: 'Search', close: 'Close',
     hint: 'Searches saved conversation turns. Open a result to review its current, redacted source.',
     searching: 'Searching…', reviewing: 'Opening source…', continuing: 'Reopening conversation…',
@@ -83,7 +84,7 @@ const copy = {
     disclosure: 'Agentul selectat primește doar pasajul ales când trimiți următorul mesaj. Conversația curentă rămâne deschisă.',
     local: 'Agentul selectat rulează strict local.', staged: 'Pasajul este atașat la ciorna curentă. Verifică-l înainte de trimitere.',
   },
-};
+});
 
 function validHit(value: any): value is Hit {
   return value && typeof value.session_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value.session_id)

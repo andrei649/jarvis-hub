@@ -27,6 +27,7 @@ import {
 } from '../theme/registry';
 import { NotificationSettings } from './notification-settings';
 import './appearance.css';
+import { defineCatalog } from '../frame/strings';
 
 type Lang = 'en' | 'ro';
 type SyncState = 'loading' | 'local' | 'synced' | 'saving' | 'unsynced';
@@ -78,7 +79,7 @@ interface Copy {
   };
 }
 
-const COPY: Record<Lang, Copy> = {
+const COPY = defineCatalog<Copy, Lang>({
   en: {
     intro: 'Choose how Nerva looks. Each change applies at once and syncs to your hub.',
     outside: 'Appearance is available inside the HUD.',
@@ -123,7 +124,12 @@ const COPY: Record<Lang, Copy> = {
       retry: 'Sync again',
     },
     mark: { local: 'Kept on this browser', synced: 'Saved', saving: 'Saving…', unsynced: 'Not synced' },
-    errors: {},
+    errors: {
+      'Appearance saved on this browser only. Sync failed.':
+        'Appearance saved on this browser only. Sync failed.',
+      'Appearance is using this browser’s saved choices. Server unavailable.':
+        'Appearance is using this browser’s saved choices. Server unavailable.',
+    },
     mini: {
       home: 'Home', work: 'Work', agents: 'Agents', awaiting: 'await your signature',
       entry1: 'Sweep €4,200 to savings', entry2: 'Draft a reply with the agenda',
@@ -191,7 +197,7 @@ const COPY: Record<Lang, Copy> = {
       live: 'În direct · verificat la 10:50',
     },
   },
-};
+});
 
 const asLang = (value: unknown): Lang => (value === 'ro' ? 'ro' : 'en');
 const asSchemePreference = (value: unknown): SchemePreference =>

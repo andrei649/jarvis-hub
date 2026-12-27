@@ -3,6 +3,7 @@ import { appUrl } from '../base-path';
 import { getAdminToken, namedWrite } from '../api/client';
 import { pageOriginHeaders } from '../api/page-origin';
 import './WorkshopPublication.css';
+import { defineStrings } from '../frame/strings';
 
 type Frozen = { snapshot_id: string; preview: { sha256: string; title: string; bytes: number } };
 type Recipient = { id: number; name: string; email: string };
@@ -38,7 +39,7 @@ async function workspaceRequest<T>(path: string, method = 'GET', body?: unknown)
   return response.json() as Promise<T>;
 }
 
-const words = {
+const words = defineStrings({
   en: { title: 'Named Workspace publication', signIn: 'Sign in to Workspace in this browser to choose named recipients.',
     choose: 'Recipients', create: 'Create private draft', revision: 'Add a revision to',
     request: 'Request approval for reviewed digest', published: 'Approval request submitted. An administrator can decide it in Workspace.',
@@ -57,7 +58,7 @@ const words = {
     office: 'Originalele Office și fișierele editate salvate în browser nu sunt în această copie.',
     none: 'Nu există publicări Workspace pentru această planșă.',
   },
-};
+});
 
 export function WorkshopPublicationOwner({ boardId, frozen, lang }: { boardId: string; frozen: Frozen | null; lang: string }) {
   const s = lang === 'ro' ? words.ro : words.en;

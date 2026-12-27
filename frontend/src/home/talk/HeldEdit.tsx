@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef } from 'react';
+import { defineStrings, pick } from '../../frame/strings';
 
 /* H193 — change the words of a message that waits, also while another reply runs. The message
    keeps its place, its agent and its conversation; nothing here sends it. */
@@ -20,25 +21,27 @@ export interface HeldDraft {
   readonly problem?: 'changed' | 'failed';
 }
 
-const EN = {
-  edit: 'Edit', label: 'New words for message {n}', save: 'Save changes', cancel: 'Cancel',
-  plain: 'Only plain text can wait. A command or a file reference is sent on its own.',
-  long: 'This message is {n} characters over the limit.',
-  changed: 'Its words were changed in another window meanwhile. They are shown above and yours are still here. Save again to replace them.',
-  failed: 'This could not be saved. Your words are still here; the message waits as shown above.',
-  gone: 'Message {n} was sent or removed somewhere else before you saved. Your new words were not used:',
-  take: 'Move to composer', discard: 'Discard my words',
-};
-const RO: typeof EN = {
-  edit: 'Editează', label: 'Textul nou pentru mesajul {n}', save: 'Salvează modificările', cancel: 'Renunță',
-  plain: 'Doar textul simplu poate aștepta. O comandă sau o referință la un fișier se trimite separat.',
-  long: 'Mesajul depășește limita cu {n} caractere.',
-  changed: 'Textul a fost schimbat între timp în altă fereastră. Îl vezi mai sus, iar al tău este încă aici. Salvează din nou ca să îl înlocuiești.',
-  failed: 'Nu am putut salva. Textul tău este încă aici; mesajul așteaptă așa cum se vede mai sus.',
-  gone: 'Mesajul {n} a fost trimis sau șters din altă parte înainte să salvezi. Textul tău nou nu a fost folosit:',
-  take: 'Mută în caseta de mesaj', discard: 'Șterge textul meu',
-};
-export const heldEditWords = (lang: string) => lang === 'ro' ? RO : EN;
+const HELD_EDIT_STRINGS = defineStrings({
+  en: {
+    edit: 'Edit', label: 'New words for message {n}', save: 'Save changes', cancel: 'Cancel',
+    plain: 'Only plain text can wait. A command or a file reference is sent on its own.',
+    long: 'This message is {n} characters over the limit.',
+    changed: 'Its words were changed in another window meanwhile. They are shown above and yours are still here. Save again to replace them.',
+    failed: 'This could not be saved. Your words are still here; the message waits as shown above.',
+    gone: 'Message {n} was sent or removed somewhere else before you saved. Your new words were not used:',
+    take: 'Move to composer', discard: 'Discard my words',
+  },
+  ro: {
+    edit: 'Editează', label: 'Textul nou pentru mesajul {n}', save: 'Salvează modificările', cancel: 'Renunță',
+    plain: 'Doar textul simplu poate aștepta. O comandă sau o referință la un fișier se trimite separat.',
+    long: 'Mesajul depășește limita cu {n} caractere.',
+    changed: 'Textul a fost schimbat între timp în altă fereastră. Îl vezi mai sus, iar al tău este încă aici. Salvează din nou ca să îl înlocuiești.',
+    failed: 'Nu am putut salva. Textul tău este încă aici; mesajul așteaptă așa cum se vede mai sus.',
+    gone: 'Mesajul {n} a fost trimis sau șters din altă parte înainte să salvezi. Textul tău nou nu a fost folosit:',
+    take: 'Mută în caseta de mesaj', discard: 'Șterge textul meu',
+  },
+});
+export const heldEditWords = (lang: string) => pick(HELD_EDIT_STRINGS, lang);
 
 export function HeldEdit({ draft, lang, saving, onChange, onSave, onClose }: {
   readonly draft: HeldDraft; readonly lang: string; readonly saving: boolean;

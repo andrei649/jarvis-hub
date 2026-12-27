@@ -1,4 +1,10 @@
-/* The strings convention for Phase B (PHASE_B_PLAN.md §9.2.2).
+/* The strings convention for Phase B (PHASE_B_PLAN.md §9.2.2), and the one place where a catalogue is made (H136).
+
+   What a module says in more than one language is one catalogue: a table of texts for each language.
+   `defineStrings` makes a flat one, `defineCatalog` one with tables or functions inside, or with more languages.
+   A text that a language lacks, or has blank, is the English one, wherever the table is read. The gate
+   (test/i18n-completeness.test.ts) checks every catalogue that is made here, as it is written, and fails on a
+   table in several languages that is made elsewhere.
 
    Every user-visible string of a Phase B module comes from one {en, ro} pair of tables that
    the module defines and exports, and that module's test asserts the pair is complete:
@@ -41,9 +47,38 @@ export type Translation<T extends Table> = { readonly [K in keyof T]: T[K] exten
 /** A module's strings: the English table and its Romanian mirror. */
 export interface Strings<T extends Table> { readonly en: Translation<T>; readonly ro: Translation<T> }
 
+/** The tables of one catalogue, by language, as they are written. */
+export type Tables = { readonly en: object } & { readonly [lang: string]: object };
+const WRITTEN = new WeakMap<object, Tables>();
+const MADE: Tables[] = [];
+
+/** *other*, with the English text wherever it has none; *other* itself when it has them all. */
+function filled(en: unknown, other: unknown): unknown {
+  if (typeof en === 'string') return typeof other === 'string' && other.trim() ? other : en;
+  if (!en || typeof en !== 'object') return typeof other === typeof en ? other : en;
+  if (!other || typeof other !== 'object' || Array.isArray(en) !== Array.isArray(other)) return en;
+  const has = other as Record<string, unknown>;
+  const whole = Object.entries(en).map(([key, text]) => [key, filled(text, Object.prototype.hasOwnProperty.call(has, key) ? has[key] : undefined)] as const);
+  if (whole.every(([key, text]) => has[key] === text)) return other;
+  return Array.isArray(en) ? whole.map(([, text]) => text) : { ...has, ...Object.fromEntries(whole) };
+}
+
+/** Declare what a module says, in English and in the other languages it has. */
+export function defineCatalog<T extends object, L extends string>(
+  tables: { readonly en: T } & { readonly [lang in L]: NoInfer<T> }): { readonly [lang in L | 'en']: T } {
+  const written = tables as unknown as Tables;
+  const made = Object.fromEntries(Object.entries(written).map(([lang, table]) => [lang, lang === 'en' ? table : filled(written.en, table)]));
+  WRITTEN.set(made, written);
+  MADE.push(written);
+  return made as { readonly [lang in L | 'en']: T };
+}
+
+/** Every catalogue made since the program started, as written: with the gaps that English fills. */
+export const catalogs = (): readonly Tables[] => MADE;
+
 /** Declare a module's strings. Typing makes Romanian mirror English; the test makes it complete. */
 export function defineStrings<T extends Table>(strings: { en: T; ro: Translation<T> }): Strings<T> {
-  return strings as unknown as Strings<T>;
+  return defineCatalog<Translation<T>, 'en' | 'ro'>(strings as unknown as Strings<T>);
 }
 
 /** The language a value names: 'ro' only for exactly 'ro', everything else English. */
@@ -52,7 +87,7 @@ export function langOf(value: unknown): Lang {
 }
 
 /** The table for a language (anything that is not 'ro' reads English). */
-export function pick<T extends Table>(strings: Strings<T>, lang: unknown): Translation<T> {
+export function pick<T>(strings: { readonly en: T; readonly ro: T }, lang: unknown): T {
   return strings[langOf(lang)];
 }
 
@@ -96,32 +131,71 @@ function isPlural(value: unknown): value is Plural {
 
 const CEDILLA = /[ŞşŢţ]/;   // Ş ş Ţ ţ — the wrong Romanian letters
 
-/** Everything wrong with a module's strings, one sentence per problem; [] when complete.
- *  Use it in the module's test: `expect(stringProblems(MY_STRINGS)).toEqual([])`. */
-export function stringProblems(strings: { en: Table; ro: Table } | Strings<Table>): string[] {
-  const problems: string[] = [];
-  const en = strings.en as Table;
-  const ro = strings.ro as Table;
-  for (const key of Object.keys(en)) if (!(key in ro)) problems.push(`ro is missing "${key}"`);
-  for (const key of Object.keys(ro)) if (!(key in en)) problems.push(`ro has "${key}", which en does not`);
-  for (const lang of LANGS) {
-    for (const [key, value] of Object.entries(strings[lang] as Table)) {
-      const texts = typeof value === 'string' ? [value] : isPlural(value) ? [value.one, value.few, value.other] : null;
-      if (!texts) { problems.push(`${lang}.${key} is neither a string nor a plural with one, few and other`); continue; }
-      if (texts.some((text) => text.trim() === '')) problems.push(`${lang}.${key} is blank`);
-      if (lang === 'ro' && texts.some((text) => CEDILLA.test(text))) problems.push(`ro.${key} uses a cedilla ş or ţ; Romanian takes ș and ț`);
+type Problem = (text: string) => void;
+
+/** What a function says when it is given marks for its values; null when it wants more than a word. */
+function said(say: (...values: unknown[]) => unknown, marks: string[]): string | null {
+  try {
+    const text = say(...marks);
+    return typeof text === 'string' ? text : null;
+  } catch { return null; }
+}
+
+function compare(lang: string, path: string, en: unknown, other: unknown, problem: Problem): void {
+  const kind = (value: unknown) => typeof value === 'string' ? 'string' : isPlural(value) ? 'plural' : Array.isArray(value) ? 'list' : typeof value === 'object' && value ? 'table' : typeof value;
+  if (kind(en) !== kind(other)) { problem(`"${path}" is a ${kind(en)} in en but not in ${lang}`); return; }
+  const same = (a: string[], b: string[]) => {
+    const [pa, pb] = [a.join(','), b.join(',')];
+    if (pa !== pb) problem(`"${path}" has placeholders {${pa}} in en but {${pb}} in ${lang}`);
+  };
+  if (typeof en === 'string') same(placeholders(en), placeholders(other as string));
+  else if (isPlural(en)) {
+    const all = (value: Plural) => [...new Set([value.one, value.few, value.other].flatMap(placeholders))].sort();
+    same(all(en), all(other as Plural));
+  } else if (typeof en === 'function') {
+    const marks = Array.from({ length: Math.max(en.length, (other as typeof en).length) }, (_, i) => `⟦${i}⟧`);
+    const [a, b] = [said(en as never, marks), said(other as never, marks)];
+    if (b !== null && !b.trim()) problem(`${lang}.${path} is blank`);
+    if (a !== null && b !== null) same(marks.filter((m) => a.includes(m)), marks.filter((m) => b.includes(m)));
+  } else if (en && typeof en === 'object') {
+    const at = (key: string) => (path ? `${path}.${key}` : key);
+    for (const key of Object.keys(other as object)) if (!(key in en)) problem(`${lang} has "${at(key)}", which en does not`);
+    for (const [key, text] of Object.entries(en)) {
+      if (!(key in (other as object))) problem(`${lang} is missing "${at(key)}"`);
+      else compare(lang, at(key), text, (other as Record<string, unknown>)[key], problem);
     }
   }
-  for (const key of Object.keys(en)) {
-    if (!(key in ro)) continue;
-    const a = en[key];
-    const b = ro[key];
-    if (typeof a !== typeof b) { problems.push(`"${key}" is a ${typeof a === 'string' ? 'string' : 'plural'} in en but not in ro`); continue; }
-    const all = (value: Entry) => typeof value === 'string' ? placeholders(value)
-      : isPlural(value) ? [...new Set([...placeholders(value.one), ...placeholders(value.few), ...placeholders(value.other)])].sort() : [];
-    const pa = all(a).join(',');
-    const pb = all(b).join(',');
-    if (pa !== pb) problems.push(`"${key}" has placeholders {${pa}} in en but {${pb}} in ro`);
+}
+
+/** The texts of a table, with where they stand. */
+export function textsOf(table: unknown, path = ''): [path: string, text: string][] {
+  if (typeof table === 'string') return [[path, table]];
+  if (!table || typeof table !== 'object') return [];
+  return Object.entries(table).flatMap(([key, value]) => textsOf(value, path ? `${path}.${key}` : key));
+}
+
+/** Everything wrong with a catalogue as it is written, one sentence per problem; [] when it is complete. */
+export function catalogProblems(catalog: Tables | object): string[] {
+  const tables = WRITTEN.get(catalog) ?? catalog as Tables;
+  const problems: string[] = [];
+  for (const [lang, table] of Object.entries(tables)) {
+    if (lang !== 'en') compare(lang, '', tables.en, table, (text) => problems.push(text));
+    const blank = new Set<string>();
+    for (const [at, text] of textsOf(table)) {
+      const path = at.replace(/\.(?:one|few|other)$/, '');
+      if (!text.trim() && !blank.has(path)) { blank.add(path); problems.push(`${lang}.${path} is blank`); }
+      if (lang === 'ro' && CEDILLA.test(text)) problems.push(`ro.${path} uses a cedilla ş or ţ; Romanian takes ș and ț`);
+    }
   }
   return problems;
+}
+
+/** The same for a flat table, whose entries are strings and plurals.
+ *  Use it in the module's test: `expect(stringProblems(MY_STRINGS)).toEqual([])`. */
+export function stringProblems(strings: { en: Table; ro: Table } | Strings<Table>): string[] {
+  const written = WRITTEN.get(strings) ?? strings as Tables;
+  const odd = Object.entries(written).flatMap(([lang, table]) => Object.entries(table)
+    .filter(([, value]) => typeof value !== 'string' && !isPlural(value))
+    .map(([key]) => `${lang}.${key} is neither a string nor a plural with one, few and other`));
+  return [...odd, ...catalogProblems(strings)];
 }

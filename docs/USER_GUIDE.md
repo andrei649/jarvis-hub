@@ -472,7 +472,8 @@ without a recorded price is counted after the turn, not before it.
   `/undo`, `/sessions`, `/approvals`, `/memory`, `/jobs`, `/remind` and others) answer in Romanian. Still in
   English: what a page repeats word for word from the hub or from a provider (the reason of a refusal, the risk
   of a command, a log, the one word for a state), the answers of the rarer commands (the table of `/context`, `/goal`, `/model`, `/worktree`, `/diff`,
-  `/checkpoints`, `/egress`, `/suggestions` and others) and the `nerva` commands. Those tell the hour on the
+  `/checkpoints`, `/egress`, `/suggestions` and others) and the `nerva` commands. A text of a page that
+  has no Romanian yet is shown in English. The `nerva` commands tell the hour on the
   same clock. In the two nights
   when the clock changes, see
   [Choose a time when clocks change](automations-operations.md#choose-a-time-when-clocks-change).

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { apiEditOffice, apiPostBlenderPreview, apiPostOfficePreview, getAdminToken, getToken } from './api/client';
 import { isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession } from './api/owner-session';
 import './composer-office.css';
+import { defineStrings } from './frame/strings';
 
 type Kind = 'docx' | 'xlsx' | 'pptx' | 'text' | 'blend' | 'godot';
 const isOffice = (k: Kind | undefined): k is 'docx' | 'xlsx' | 'pptx' => k === 'docx' || k === 'xlsx' || k === 'pptx';
@@ -69,7 +70,7 @@ async function readLocalText(file: File, kind: 'text' | 'godot', pageLabel: stri
   return { kind, segments, total_segments: segments.length };
 }
 
-const labels = {
+const labels = defineStrings({
   en: { attach: 'Attach document', files: 'Files', filesHint: 'Accepts DOCX, XLSX, PPTX, text (TXT, MD, CSV), Blender .blend, and local Godot project.godot, .tscn, or .gd text.', close: 'Close document preview', closeBlend: 'Close Blender inspection', closeGodot: 'Close Godot source review', previewGodot: 'Review Godot source', chooseGodot: 'Choose source page', page: 'Page', godotLoading: 'Reading Godot source in your browser…', textLoading: 'Reading the text file in your browser…', textBounds: 'This file is read in your browser. Only the passage you attach goes with your message; the file and its path are not uploaded.', textSize: 'Choose a text file that is not empty, up to 1 MiB.', textInvalid: 'Choose a nonempty text file. If it is not empty, save it as UTF-8 and choose it again.', godotBounds: 'This source is read in your browser. Only the passage you attach goes with your message; the file and its path are not uploaded.', godotSize: 'Choose a Godot text file up to 1 MiB.', godotInvalid: 'Choose a nonempty Godot text file encoded as UTF-8.',
     retry: 'Retry preview', inspect: 'Inspect with Blender', fileSize: 'Choose a DOCX, XLSX, or PPTX file up to 8 MiB, a TXT, MD, or CSV file up to 1 MiB, or a .blend file up to 64 MiB.',
     blendSize: 'Choose a .blend file up to 64 MiB.', blendIntent: 'Inspect uploads this file to the connected hub, where Blender lists datablock names without rendering or editing. When you send, the chosen agent receives only the passage you attach.',
@@ -110,7 +111,7 @@ const labels = {
     editHint: 'Fișierul original și pasajul ales rămân neschimbate. Se descarcă doar copia revizuită; nimic nu este trimis agentului.',
     editInvalid: 'Alege textul exact afișat sau o celulă A1 și limitează valoarea nouă la 8.192 de caractere.', editWorking: 'Se pregătește copia editată…',
     editFailed: 'Copia editată nu a putut fi descărcată. Verifică ținta și reîncearcă.', editDownloaded: 'Copia editată a fost descărcată. Originalul și pasajul ales sunt neschimbate.' },
-} as const;
+});
 
 export function useOfficeDocument(agent: string, session: string, demo: boolean, blocked: boolean, lang: string) {
   const l = labels[lang === 'ro' ? 'ro' : 'en'];

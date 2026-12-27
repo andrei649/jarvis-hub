@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { apiGetBlob, apiPost } from '../api/client';
 import { WorkshopPublicationOwner } from './WorkshopPublication';
 import './WorkshopHandoff.css';
+import { defineStrings } from '../frame/strings';
 
 type Preview = { title: string; sha256: string; bytes: number; card_count: number; version_count: number;
   source_manifest: { source_id: string; sha256: string }[]; source_labels: string[];
@@ -11,7 +12,7 @@ type PickerWindow = Window & { showSaveFilePicker?: (options: { suggestedName: s
   types: { description: string; accept: Record<string, string[]> }[] }) => Promise<{
     createWritable: () => Promise<{ write: (blob: Blob) => Promise<void>; close: () => Promise<void> }> }> };
 
-const copy = {
+const copy = defineStrings({
   en: { title: 'Portable board copy', preview: 'Preview copy', save: 'Choose destination and save',
     noBoard: 'Select a board to export. You can import a copy here.', importFile: 'Choose a portable file',
     inspect: 'Inspect file', import: 'Import as a new board', sources: 'Sources', cards: 'Cards', versions: 'Versions',
@@ -34,7 +35,7 @@ const copy = {
     error: 'Copia portabilă nu a putut fi procesată. Verifică fișierul și încearcă din nou.',
     tooLarge: 'Fișierul depășește limita de 2 MB.',
   },
-};
+});
 
 export function WorkshopHandoff({ boardId, lang, onImported }: {
   boardId?: string | null; lang: string; onImported: (boardId: string) => void;

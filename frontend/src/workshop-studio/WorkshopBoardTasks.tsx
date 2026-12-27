@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { fmt, pick } from '../frame/strings';
+import { defineCatalog, fmt, pick } from '../frame/strings';
 import {
   approveWorkshopBoardTask,
   cancelWorkshopBoardTask,
@@ -28,7 +28,7 @@ interface CorrectionDraftState {
   conflict: boolean;
 }
 
-const copy = {
+const copy = defineCatalog({
   en: {
     title: 'Board tasks',
     target: 'Target card',
@@ -115,7 +115,7 @@ const copy = {
     correctionFailed: 'Cererea de corecție a eșuat. Actualizează starea salvată. Textul tău este păstrat.',
     returnFailed: 'Întoarcerea nu s-a încheiat. Actualizează și verifică corecția salvată.',
   },
-};
+});
 
 function toDraftSteps(task: BoardTask): BoardTaskPlanStepInput[] {
   return (task.steps || []).map((step, idx) => ({

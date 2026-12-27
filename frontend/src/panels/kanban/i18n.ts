@@ -6,9 +6,9 @@
  */
 
 import { useMemo } from 'react'
+import { defineCatalog } from '../../frame/strings'
 import { useAppearanceContext } from '../../theme/appearance-context'
 type PluginTranslate = (key: string, ...args: unknown[]) => string
-type PluginLocaleBundles = Record<string, KanbanMessages>
 
 type KanbanMessages = {
   nav: string
@@ -2420,7 +2420,7 @@ const zhHant: KanbanMessages = {
 }
 
 /** Registered via `ctx.i18n.register` at plugin load (disposer tracked). */
-export const KANBAN_LOCALES: PluginLocaleBundles = { en, ro, ja, zh, 'zh-hant': zhHant }
+export const KANBAN_LOCALES = defineCatalog<KanbanMessages, 'ro' | 'ja' | 'zh' | 'zh-hant'>({ en, ro, ja, zh, 'zh-hant': zhHant })
 
 // Bind the message SHAPE to a plugin translator: string leaves resolve now,
 // function leaves forward their args through t(path, …). One tiny generic
@@ -2456,15 +2456,15 @@ export function useKanban(): KanbanText {
   const appearance = useAppearanceContext()
   const rawLocale = appearance?.preferences.lang || (typeof document === 'undefined' ? 'en' : document.documentElement.lang) || 'en'
   const locale = rawLocale.toLowerCase()
-  const messages = locale.startsWith('ro')
-    ? ro
+  const messages = KANBAN_LOCALES[locale.startsWith('ro')
+    ? 'ro'
     : locale.startsWith('ja')
-      ? ja
+      ? 'ja'
       : locale.startsWith('zh-hant') || locale.startsWith('zh-tw')
-        ? zhHant
+        ? 'zh-hant'
         : locale.startsWith('zh')
-          ? zh
-          : en
+          ? 'zh'
+          : 'en']
   const t: PluginTranslate = (key, ...args) => {
     const value = key.split('.').reduce<unknown>((current, part) => current && typeof current === 'object' ? (current as Record<string, unknown>)[part] : undefined, messages)
     return typeof value === 'function' ? (value as (...a: unknown[]) => string)(...args) : typeof value === 'string' ? value : key

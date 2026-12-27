@@ -3,6 +3,8 @@
    they become a draft of `/learn …` that says where it came from. Nothing is sent, no recipient is
    chosen and nothing already written is replaced. */
 
+import { defineStrings, pick } from './frame/strings';
+
 export type LearnSeed = { text: string; cut: boolean };
 const MAX_SEED = 2000;
 
@@ -28,12 +30,16 @@ export function takeLearnSeed(): LearnSeed | null {
   return { text: `/learn ${letters.slice(0, MAX_SEED).join('').trimEnd()}`, cut: letters.length > MAX_SEED };
 }
 
-export const seedWords = (lang: string) => lang === 'ro' ? {
-  from: 'O cerere de învățare a venit dintr-un link. Citește-o înainte să o trimiți; nimic nu s-a trimis.',
-  waits: 'O cerere de învățare a venit dintr-un link. Mesajul tău de mai jos rămâne; golește câmpul ca să o folosești.',
-  cut: 'Era mai lungă: s-au păstrat primele 2.000 de caractere.', use: 'Pune-o în mesaj', drop: 'Renunță la cerere',
-} : {
-  from: 'A learning request came from a link. Read it before you send it; nothing was sent.',
-  waits: 'A learning request came from a link. Your message below stays; empty the field to use it.',
-  cut: 'It was longer: the first 2,000 characters were kept.', use: 'Put it in the message', drop: 'Discard the request',
-};
+const SEED_STRINGS = defineStrings({
+  en: {
+    from: 'A learning request came from a link. Read it before you send it; nothing was sent.',
+    waits: 'A learning request came from a link. Your message below stays; empty the field to use it.',
+    cut: 'It was longer: the first 2,000 characters were kept.', use: 'Put it in the message', drop: 'Discard the request',
+  },
+  ro: {
+    from: 'O cerere de învățare a venit dintr-un link. Citește-o înainte să o trimiți; nimic nu s-a trimis.',
+    waits: 'O cerere de învățare a venit dintr-un link. Mesajul tău de mai jos rămâne; golește câmpul ca să o folosești.',
+    cut: 'Era mai lungă: s-au păstrat primele 2.000 de caractere.', use: 'Pune-o în mesaj', drop: 'Renunță la cerere',
+  },
+});
+export const seedWords = (lang: string) => pick(SEED_STRINGS, lang);

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { inpS } from '../panel-kit';
 import { inTwo } from '../page-lang';
+import { defineStrings, pick } from '../frame/strings';
 
 const REASONING_EFFORTS = ['none','minimal','low','medium','high','xhigh','max','ultra'] as const;
 export type JobOptions = { repeat?: number | null; deliver?: string[]; model?: string; provider?: string; script?: string; no_agent?: boolean; workdir?: string; enabled_toolsets?: string[] | null; reasoning_effort?: typeof REASONING_EFFORTS[number] };
@@ -12,6 +13,11 @@ const ROUTES_RO: Record<string, [string, string]> = {
   origin: ['Conversația care a cerut', 'Conversația Telegram din care ai programat jobul. Dacă jobul a fost creat în altă parte sau conversația nu poate fi folosită, rezultatul ajunge în canalul principal.'],
   all: ['Toate canalele conectate', 'Fiecare canal care poate primi când rulează jobul. Conversațiile numite cu # nu sunt incluse.'],
 };
+
+const ACTION_KINDS = defineStrings({
+  en: {remind:'remind', ask:'ask', brief:'brief', task:'task'},
+  ro: {remind:'memento', ask:'întreabă un agent', brief:'rezumat', task:'sarcină cu aprobare'},
+});
 
 export function ScheduleBuilder({ onChange, ro = false }: { onChange: (value: string) => void; ro?: boolean }) {
   const t = inTwo(ro);
@@ -141,7 +147,7 @@ export function JobBuilder({onSave,toolsets=[],targets=[],ro=false,busy=false}: 
     <label>{t('Name', 'Nume')}<input aria-label="job name" style={inpS} value={name} onChange={e=>setName(e.target.value)}/></label>
     <ScheduleBuilder ro={ro} onChange={setWhen}/>
     <label>{t('Schedule', 'Program')}<input aria-label="job schedule" style={inpS} value={when} onChange={e=>setWhen(e.target.value)}/></label>
-    <label>{t('Action', 'Acțiune')}<select aria-label="job action" style={inpS} value={kind} onChange={e=>setKind(e.target.value)}>{['remind','ask','brief','task'].map(k=><option key={k} value={k}>{ro ? ({remind:'memento',ask:'întreabă un agent',brief:'rezumat',task:'sarcină cu aprobare'} as Record<string,string>)[k] : k}</option>)}</select></label>
+    <label>{t('Action', 'Acțiune')}<select aria-label="job action" style={inpS} value={kind} onChange={e=>setKind(e.target.value)}>{(['remind','ask','brief','task'] as const).map(k=><option key={k} value={k}>{pick(ACTION_KINDS, ro ? 'ro' : 'en')[k]}</option>)}</select></label>
     {kind!=='brief' && <label>{kind==='ask'?t('Prompt','Cerere'):kind==='task'?t('Task title','Titlul sarcinii'):t('Message','Mesaj')}<textarea aria-label="job message" style={{...inpS,width:'100%'}} value={text} onChange={e=>setText(e.target.value)}/></label>}
     {kind==='remind' && <label>{t('Media IDs (optional)', 'ID-uri media (opțional)')}<textarea aria-label="scheduled media IDs" style={inpS} value={mediaIds} onChange={e=>setMediaIds(e.target.value)}/><small>{t('Up to 8 retained artifact IDs from the gallery, separated by commas. Saving binds these files to the current Telegram home (or owner chat) and bot. 16 MiB per file, 32 MiB total. No paths or URLs.', 'Cel mult 8 ID-uri de fișiere păstrate în galerie, separate prin virgulă. La salvare, fișierele se leagă de canalul principal din Telegram (sau de conversația ta) și de bot. 16 MiB pe fișier, 32 MiB în total. Fără căi sau adrese web.')}</small></label>}
     {kind==='ask' && <label>Agent<input aria-label="job agent" style={inpS} value={agent} onChange={e=>setAgent(e.target.value)}/></label>}

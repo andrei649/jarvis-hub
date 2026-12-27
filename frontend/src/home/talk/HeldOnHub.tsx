@@ -2,31 +2,34 @@ import React, { useState } from 'react';
 import { agentDisplayName } from './RecipientPicker';
 import { HeldEdit, heldEditWords, type HeldDraft } from './HeldEdit';
 import type { HubHeld } from './held-on-hub';
+import { defineStrings, pick } from '../../frame/strings';
 
 /* H060 — the messages the hub keeps unsent in this conversation, above the message box. */
 
-const EN = {
-  title: 'Messages waiting on the hub',
-  paused: 'You stopped a reply here. New messages wait on the hub until you send them or resume the chat.',
-  resume: 'Resume chat', one: '1 message waits unsent.', many: '{n} messages wait unsent.',
-  same: 'This list is the same in every window, in the terminal and in Telegram, also after a restart.',
-  send: 'Send this message', drop: 'Discard', review: 'Message',
-  steer: 'Steer with this',
-  recipient: 'Written for {agent}. Choose {agent} as the recipient to send it.',
-  cut: 'This message was sent, and its reply was cut off. It may have had effects: check the conversation and activity. It is not sent again.',
-  failed: 'The hub did not confirm that. The list shows what it last said.',
-};
-const RO: typeof EN = {
-  title: 'Mesaje în așteptare pe hub',
-  paused: 'Ai oprit un răspuns aici. Mesajele noi așteaptă pe hub până le trimiți sau reiei conversația.',
-  resume: 'Reia conversația', one: 'Un mesaj așteaptă netrimis.', many: '{n} mesaje așteaptă netrimise.',
-  same: 'Lista este aceeași în orice fereastră, în terminal și în Telegram, și după o repornire.',
-  send: 'Trimite acest mesaj', drop: 'Șterge', review: 'Mesajul',
-  steer: 'Ghidează cu acesta',
-  recipient: 'Scris pentru {agent}. Alege {agent} ca destinatar ca să îl trimiți.',
-  cut: 'Mesajul a fost trimis, iar răspunsul s-a întrerupt. Poate a avut efecte: verifică conversația și activitatea. Nu se trimite din nou.',
-  failed: 'Hubul nu a confirmat. Lista arată ultimul lui răspuns.',
-};
+const HELD_ON_HUB_STRINGS = defineStrings({
+  en: {
+    title: 'Messages waiting on the hub',
+    paused: 'You stopped a reply here. New messages wait on the hub until you send them or resume the chat.',
+    resume: 'Resume chat', one: '1 message waits unsent.', many: '{n} messages wait unsent.',
+    same: 'This list is the same in every window, in the terminal and in Telegram, also after a restart.',
+    send: 'Send this message', drop: 'Discard', review: 'Message',
+    steer: 'Steer with this',
+    recipient: 'Written for {agent}. Choose {agent} as the recipient to send it.',
+    cut: 'This message was sent, and its reply was cut off. It may have had effects: check the conversation and activity. It is not sent again.',
+    failed: 'The hub did not confirm that. The list shows what it last said.',
+  },
+  ro: {
+    title: 'Mesaje în așteptare pe hub',
+    paused: 'Ai oprit un răspuns aici. Mesajele noi așteaptă pe hub până le trimiți sau reiei conversația.',
+    resume: 'Reia conversația', one: 'Un mesaj așteaptă netrimis.', many: '{n} mesaje așteaptă netrimise.',
+    same: 'Lista este aceeași în orice fereastră, în terminal și în Telegram, și după o repornire.',
+    send: 'Trimite acest mesaj', drop: 'Șterge', review: 'Mesajul',
+    steer: 'Ghidează cu acesta',
+    recipient: 'Scris pentru {agent}. Alege {agent} ca destinatar ca să îl trimiți.',
+    cut: 'Mesajul a fost trimis, iar răspunsul s-a întrerupt. Poate a avut efecte: verifică conversația și activitatea. Nu se trimite din nou.',
+    failed: 'Hubul nu a confirmat. Lista arată ultimul lui răspuns.',
+  },
+});
 
 export interface HeldOnHubProps {
   readonly held?: HubHeld; readonly lang: string; readonly agent: string; readonly agents: readonly { id: string; name?: string }[];
@@ -47,7 +50,7 @@ export function HeldOnHub({ held, lang, agent, agents, busy, onSend, editing, on
   const [failed, setFailed] = useState(false);
   const list = held?.list;
   if (!held || !list || (!list.paused && !list.items.length)) return null;
-  const s = lang === 'ro' ? RO : EN;
+  const s = pick(HELD_ON_HUB_STRINGS, lang);
   const waiting = list.items.filter(item => item.state === 'held').length;
   const run = (work: () => Promise<boolean>) => {
     setWorking(true);

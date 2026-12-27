@@ -10,6 +10,7 @@ import { apiGet, apiPost } from '../api/client';
 import { showDateTime } from '../clock';
 import { Card, State, Tag, mono, note as noteS, refusalReason, useApi } from '../panel-kit';
 import { useRomanian } from './memory-removal';
+import { defineStrings, pick } from '../frame/strings';
 
 export const PROCESSES_PATH = '/api/processes';
 const LIST_EVERY_MS = 5_000;
@@ -30,6 +31,11 @@ const WHY: Record<string, [string, string]> = {
   time_limit: ['its time limit was reached', 'a ajuns la limita de timp'], estop: ['the emergency stop ended it', 'l-a oprit oprirea de urgență'],
   hub_stop: ['the hub stopped', 's-a oprit hub-ul'], hub_lost: ['the hub had ended without stopping it', 'hub-ul se închisese fără să-l oprească'],
 };
+
+const PROGRAM_STATES = defineStrings({
+  en: { running: 'running', exited: 'exited', stopped: 'stopped', lost: 'lost' },
+  ro: { running: 'rulează', exited: 'încheiat', stopped: 'oprit', lost: 'necunoscut' },
+});
 
 function span(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
@@ -133,7 +139,7 @@ export function ProcessesPanel() {
       : 'No program. An agent starts one when it asks for a command that goes on (a build, a server) and you approve it.'}</div>}
     {programs.map((p) => <div key={p.id} data-testid={`program-${p.id}`} style={{ borderTop: '1px solid var(--panel-line)', padding: '4px 0' }}>
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-        <Tag c={colour(p)}>{ro ? { running: 'rulează', exited: 'încheiat', stopped: 'oprit', lost: 'necunoscut' }[p.status] : p.status}</Tag>
+        <Tag c={colour(p)}>{pick(PROGRAM_STATES, ro ? 'ro' : 'en')[p.status] ?? p.status}</Tag>
         <span style={{ ...mono, wordBreak: 'break-all' }}>{p.command}</span>
         <span style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
           <button className="tool-btn" aria-expanded={open === p.id} aria-label={`${open === p.id ? (ro ? 'ascunde ce a scris' : 'hide the output of') : (ro ? 'arată ce a scris' : 'show the output of')} ${p.id}`}

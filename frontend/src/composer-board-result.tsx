@@ -7,6 +7,7 @@ import { obsidianOpenUri } from '../../apps/jarvis-os/public/js/obsidian-source.
 import { fetchBoard, fetchBoards, fetchTask } from './panels/kanban/api';
 import type { BoardMeta, KanbanTask, KanbanTaskDetail } from './panels/kanban/types';
 import './composer-board-result.css';
+import { defineStrings } from './frame/strings';
 
 export type BoardResultRef = { board: string; taskId: string };
 export type BoardReference = { board: string; task_id: string; source: 'result' | 'latest_summary'; excerpt: string; sha256: string };
@@ -40,12 +41,12 @@ function originalPassage(body: string, start: number, end: number): string {
   return from >= 0 && to > from ? body.slice(from, to) : '';
 }
 
-const copy = {
+const copy = defineStrings({
   en: { heading: 'Attach completed task result', board: 'Board', task: 'Completed task', choose: 'Choose a task', loading: 'Loading completed tasks…', emptyBoards: 'No boards available.', emptyTasks: 'No completed tasks on this board.', noResult: 'This task has no recorded result or summary.', unavailable: 'Could not load the task. Retry.', missingRef: 'The requested board or completed task is unavailable. Choose another board or task.', retry: 'Retry', close: 'Close', sourceResult: 'Recorded task result', sourceSummary: 'Latest summary (fallback; no recorded result)', passage: 'Result text to review', select: 'Attach selected passage', all: 'Attach full result', limit: 'Attachment limit: 64,000 UTF-8 bytes per item; 128,000 total across up to 8 items. Select a shorter passage if needed.', selected: 'Exact text for the next chat message', remove: 'Remove', review: 'Review attached task result', destination: 'Destination: the next message in this chat, to', changed: 'The task changed or is no longer complete. Review its current result again.', failed: 'Could not recheck the task. Retry Transmit.', refused: 'The message was not accepted. Your reviewed passages are still attached.', noSelection: 'Select a passage in the result first.', groupLimit: 'The group is full or exceeds 128,000 UTF-8 bytes. Remove an item or choose a shorter passage.', staged: 'Staged task results', add: 'Add another task', reviewItem: 'Review this task again', changedItem: 'Changed or missing; review again or remove before sending.', auth: 'Board access expired. Sign in and review task results again.' },
   ro: { heading: 'Atașează rezultatul unei sarcini finalizate', board: 'Tablou', task: 'Sarcină finalizată', choose: 'Alege o sarcină', loading: 'Se încarcă sarcinile finalizate…', emptyBoards: 'Nu există tablouri disponibile.', emptyTasks: 'Nu există sarcini finalizate în acest tablou.', noResult: 'Sarcina nu are rezultat sau rezumat înregistrat.', unavailable: 'Sarcina nu a putut fi încărcată. Reîncearcă.', missingRef: 'Tabloul sau sarcina finalizată cerută nu este disponibilă. Alege alt tablou sau altă sarcină.', retry: 'Reîncearcă', close: 'Închide', sourceResult: 'Rezultat înregistrat al sarcinii', sourceSummary: 'Ultimul rezumat (alternativă; nu există rezultat înregistrat)', passage: 'Textul rezultatului de revizuit', select: 'Atașează pasajul selectat', all: 'Atașează rezultatul complet', limit: 'Limită: 64.000 de octeți UTF-8 per element, 128.000 în total și maximum 8 elemente. Selectează un pasaj mai scurt dacă este necesar.', selected: 'Textul exact pentru următorul mesaj de chat', remove: 'Elimină', review: 'Revizuiește rezultatul atașat', destination: 'Destinație: următorul mesaj din acest chat, către', changed: 'Sarcina s-a schimbat sau nu mai este finalizată. Revizuiește din nou rezultatul actual.', failed: 'Sarcina nu a putut fi verificată din nou. Reîncearcă trimiterea.', refused: 'Mesajul nu a fost acceptat. Pasajele revizuite rămân atașate.', noSelection: 'Selectează întâi un pasaj din rezultat.', groupLimit: 'Grupul este plin sau depășește 128.000 de octeți UTF-8. Elimină un element sau alege un pasaj mai scurt.', staged: 'Rezultate pregătite', add: 'Adaugă altă sarcină', reviewItem: 'Revizuiește din nou această sarcină', changedItem: 'Modificată sau lipsă; revizuiește din nou sau elimină înainte de trimitere.', auth: 'Accesul la tablou a expirat. Autentifică-te și revizuiește din nou rezultatele.' },
-} as const;
+});
 
-const noteCopy = {
+const noteCopy = defineStrings({
   en: { save: 'Save results to Obsidian', saved: 'Saved to Obsidian',
     failed: 'Could not preview the note. Your reviewed results are still attached.',
     invalid: 'The note preview was invalid. Nothing was saved.',
@@ -54,7 +55,7 @@ const noteCopy = {
     failed: 'Nota nu a putut fi previzualizată. Rezultatele revizuite sunt încă atașate.',
     invalid: 'Previzualizarea notei este invalidă. Nu s-a salvat nimic.',
     stale: 'Una sau mai multe surse s-au schimbat. Revizuiește din nou rezultatele pregătite înainte de salvare.' },
-} as const;
+});
 
 export function useBoardResult(agent: string, session: string, enabled: boolean, lang: string) {
   const labels = copy[lang === 'ro' ? 'ro' : 'en'];

@@ -36,6 +36,7 @@ import { LABEL } from '../theme/type';
 import { onOwnerClock, showOffset, showStamp, two } from '../clock';
 import { inTwo, pageIsRomanian, useRomanian } from '../page-lang';
 import { blueprintAbout, blueprintTitle, fieldLabel, optionWord, statusWord, summaryWords } from './job-words';
+import { defineStrings, pick } from '../frame/strings';
 
 /** H450 — a one-shot's time, on the owner's clock: "once at 2026-10-01 09:00", "o dată, pe 01.10.2026 la 09:00". */
 export function onceAt(job: any, ro = pageIsRomanian()): string {
@@ -420,6 +421,10 @@ type JobProposal = {id: string; operation?: 'create' | 'edit' | 'pause' | 'resum
 
 /** What the review says of the operations that carry no changed fields, in English and Romanian. */
 type Wording = [english: string, romanian: string];
+const WEEKDAYS = defineStrings({
+  en: {mon: 'mon', tue: 'tue', wed: 'wed', thu: 'thu', fri: 'fri', sat: 'sat', sun: 'sun'},
+  ro: {mon: 'lun', tue: 'mar', wed: 'mie', thu: 'joi', fri: 'vin', sat: 'sâm', sun: 'dum'},
+});
 const OPERATIONS: Record<string, {title: Wording; button: Wording; ask: Wording; after: Wording; note: Wording; done: Wording; again: Wording}> = {
   resume: {title: ['Proposed resume', 'Reluare propusă'], button: ['Resume', 'Reia'],
     ask: ['Resume', 'Reiei'], after: ['Automatic starts resume on the schedule above.', 'Pornirile automate se reiau după programul de mai sus.'],
@@ -597,7 +602,7 @@ function BlueprintForm({blueprint, values, onChange, ro}: {
       value={String(given ?? (own ? '' : field.default ?? ''))} onChange={ev => set(field, ev.target.value)} /></label>;
     if (field.type === 'weekdays') {
       const picked = String(given ?? (own ? '' : field.default ?? '')).split(',');
-      const names = ro ? {mon: 'lun', tue: 'mar', wed: 'mie', thu: 'joi', fri: 'vin', sat: 'sâm', sun: 'dum'} as Record<string, string> : {};
+      const names = pick(WEEKDAYS, ro ? 'ro' : 'en') as Record<string, string>;
       const days = field.options || [];
       return <div key={field.key} role="group" aria-label={field.key} style={{display: 'flex', gap: 4, flexWrap: 'wrap'}}>
         {days.map(day => <button key={day} type="button" className="tool-btn" aria-pressed={picked.includes(day)}

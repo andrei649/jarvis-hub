@@ -4,6 +4,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetchOnce } from './api/client';
 import type { useComposerImages } from './composer-images';
+import { defineStrings, pick } from './frame/strings';
 
 export type ImageMention = { reference: string; kind: 'path' | 'url' };
 const MAX_SCAN = 8192, MAX_OFFERED = 8;
@@ -52,13 +53,17 @@ export function imageMentions(text: string): ImageMention[] {
   return found.sort((a, b) => a.at - b.at).slice(0, MAX_OFFERED).map(({ reference, kind }) => ({ reference, kind }));
 }
 
-const strings = (ro: boolean) => ro ? {
-  title: 'Mesajul numește imagini. Nu s-a deschis niciuna.', attach: 'Atașează', path: 'un fișier de pe calculatorul Nervei',
-  url: 'Nerva o descarcă de la această adresă', busy: 'Se deschide…', failed: 'Imaginea nu a putut fi deschisă.',
-} : {
-  title: 'Your message names images. None was opened.', attach: 'Attach', path: 'a file on Nerva’s computer',
-  url: 'Nerva downloads it from this address', busy: 'Opening…', failed: 'The image could not be opened.',
-};
+const MENTION_STRINGS = defineStrings({
+  en: {
+    title: 'Your message names images. None was opened.', attach: 'Attach', path: 'a file on Nerva’s computer',
+    url: 'Nerva downloads it from this address', busy: 'Opening…', failed: 'The image could not be opened.',
+  },
+  ro: {
+    title: 'Mesajul numește imagini. Nu s-a deschis niciuna.', attach: 'Atașează', path: 'un fișier de pe calculatorul Nervei',
+    url: 'Nerva o descarcă de la această adresă', busy: 'Se deschide…', failed: 'Imaginea nu a putut fi deschisă.',
+  },
+});
+const strings = (ro: boolean) => pick(MENTION_STRINGS, ro ? 'ro' : 'en');
 
 /** The picture as a file, the same one each time, so it is never attached twice. */
 function asFile(name: string, dataUri: string): File {
