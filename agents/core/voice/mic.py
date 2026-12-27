@@ -39,7 +39,9 @@ logger = logging.getLogger("jarvis.voice.mic")
 ARMABLE = ("host", "hud", "mobile")
 DEFAULT_ALLOWED = ["hud", "mobile"]
 SETTING = "voice.mic_surfaces"
-LEASE_SECONDS = 45.0
+#: More than a minute: a browser lets a page that is hidden for long run its timers once a minute, and that
+#: page may still have the microphone.
+LEASE_SECONDS = 75.0
 MAX_LEASES = 32
 MAX_CLIENT_LEN = 64
 MAX_DEVICE_LEN = 96

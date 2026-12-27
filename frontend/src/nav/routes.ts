@@ -67,9 +67,14 @@ export function landingPath(area: AreaId): string {
 }
 
 export const ROUTE_STRINGS = defineStrings({
-  en: { titleArea: '{area} · Nerva', titlePage: '{page} · {area} · Nerva', titleAlone: '{page} · Nerva' },
-  ro: { titleArea: '{area} · Nerva', titlePage: '{page} · {area} · Nerva', titleAlone: '{page} · Nerva' },
+  en: { titleArea: '{area} · Nerva', titlePage: '{page} · {area} · Nerva', titleAlone: '{page} · Nerva', micOpen: '● mic open · {title}' },
+  ro: { titleArea: '{area} · Nerva', titlePage: '{page} · {area} · Nerva', titleAlone: '{page} · Nerva', micOpen: '● microfon deschis · {title}' },
 });
+
+/** H222: a title while a microphone is open. A browser shows it on the tab of a page that is hidden. */
+export function titleWithMicOpen(title: string, lang: Lang | string = 'en'): string {
+  return fmt(pick(ROUTE_STRINGS, lang).micOpen, { title });
+}
 
 /** The document title for a route (§3.4). The "· Console · Nerva" titles are gone. */
 export function pageTitle(route: RouteLike, lang: Lang | string = 'en'): string {

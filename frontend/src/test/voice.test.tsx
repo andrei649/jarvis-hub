@@ -130,6 +130,7 @@ function VoiceHarness({ opts = {}, onState = () => {} }: any) {
       <button onClick={() => voice.finish()}>finish</button>
       <button onClick={() => voice.speak('spoken reply')}>speak</button>
       <output data-testid="status">{voice.status}</output>
+      <output data-testid="standby">{String(voice.standby)}</output>
       <output data-testid="barge">{String(voice.bargeInterrupted)}</output>
       <output data-testid="error">{voice.error || ''}</output>
       <output data-testid="transcript">{voice.transcript}</output>
@@ -556,6 +557,7 @@ describe('useVoice state machine', () => {
         const view = render(<VoiceHarness opts={{ wakeWord: true, mode: 'ptt', onTurn }} />);
         await waitFor(() => expect(latestRec).not.toBeNull());
         expect(latestRec.continuous).toBe(true);
+        await waitFor(() => expect(screen.getByTestId('standby').textContent).toBe('true'));   // an open microphone (H222)
 
         await act(async () => {
           latestRec.onresult?.({
@@ -566,6 +568,8 @@ describe('useVoice state machine', () => {
 
         await waitFor(() => expect(onTurn).toHaveBeenCalledWith('summarize today'));
         expect(stopSpy).toHaveBeenCalled();
+        view.rerender(<VoiceHarness opts={{ wakeWord: false, mode: 'ptt', onTurn }} />);
+        await waitFor(() => expect(screen.getByTestId('standby').textContent).toBe('false'));
         view.unmount();
       } finally {
         delete (window as any).SpeechRecognition;

@@ -421,6 +421,8 @@ DEFAULTS: list[dict[str, Any]] = [
     # H247 — which surfaces may open a microphone (agents/core/voice/mic.py). "host" is the
     # hub's own always-on wake-word listener: off until the owner adds it here.
     dict(category="voice",   key="mic_surfaces",     value=["hud", "mobile"],    label="Surfaces allowed to open a microphone (hud, mobile; add host for the hub's always-on wake word)", kind="tags", opts=["host", "hud", "mobile"]),
+    # H222 — the hub's own window that says so (agents/core/voice/cue.py).
+    dict(category="voice",   key="mic_cue",          value=True,                 label="Show a small sign on this computer's screen, in front of every window, while a microphone is open", kind="toggle"),
     dict(category="voice",   key="sentence_streaming", value=False,               label="Sentence-level TTS streaming (H5.16) — speak the reply sentence-by-sentence so audio starts sooner", kind="toggle"),
     dict(category="voice",   key="dictation_cleanup", value=False,                label="Dictation cleanup (0.24) — strip fillers/stutters + spoken punctuation from STT transcripts", kind="toggle"),
     dict(category="voice",   key="stt_echo_transcripts", value=False,             label="Echo voice-note transcripts on chat channels (H071) — say back what was heard before answering it", kind="toggle"),

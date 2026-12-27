@@ -1131,3 +1131,4 @@ tokens each offered tool's definition costs, and the whole offer.
 **2026-12-27 (H290):** Integrations has **State of your keys**: every tool that needs a key or a sign-in with its state (not set, set, working, expired, revoked, refused, unreadable) and the step that mends it (`GET /api/admin/credentials`, admin; offline `nerva config env --credentials`). mobile: frozen, 2026-11-25.
 
 **2026-12-27 (H042, H016):** `nerva hub start|status|stop|restart` runs the hub in the background and `nerva service` controls it as a service of this computer, also one for each profile and on Windows; terminal only, no route. mobile: frozen, 2026-11-25.
+**2026-12-27 (H222):** the hub's computer shows a sign in front of every window while a microphone is open there, a browser tab says it in its title, and the voice settings give the reason when no sign can be shown (`cue` in `GET /api/voice/mic` and `GET /api/voice/listening`). mobile: frozen, 2026-11-25.

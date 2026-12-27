@@ -199,7 +199,9 @@ voice pipeline and satellites, from `GET /api/voice/listening/stream`, or that w
 own mic). An open mic shows a menu-bar title — `● listening` / `● ascultă` or
 `○ wake word` / `○ cuvânt de trezire` — on macOS
 (and next to the icon on Linux; Windows has no tray titles); the tooltip names the state
-in English or Romanian on macOS and Windows (Linux trays have no tooltip).
+in English or Romanian on macOS and Windows (Linux trays have no tooltip). It depends on a
+window that still runs. On the hub's own computer the hub shows a sign of its own, in front of
+every window and with none of these open (`agents/core/voice/cue.py`).
 
 **Background throttling (H182).** Both windows run with webview background throttling
 off, so a hidden HUD keeps reading a streaming reply (macOS 14+ honours the policy).

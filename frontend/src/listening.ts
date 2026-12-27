@@ -1,12 +1,16 @@
-/* H222 — whether Nerva is listening, forwarded to the desktop shell's tray so it shows
-   while the HUD windows are hidden or unfocused. The hub's state (its voice pipeline and
+/* H222 — whether Nerva is listening, shown where it is seen while the page is hidden or
+   unfocused: in the desktop shell's tray, and in front of the page's title, which a browser
+   writes on the tab and in the list of windows. The hub's state (its voice pipeline and
    satellites) comes from GET /api/voice/listening/stream, read with the HUD's own token
    (EventSource cannot send one), else from polling GET /api/voice/listening; this
-   window's own mic counts as listening. Read-only: nothing here opens or closes a mic,
-   and outside the desktop app it asks the hub nothing. */
+   window's own mic counts as listening. Read-only: nothing here opens or closes a mic. On
+   the hub's own computer the hub shows a sign itself, with no page open (voice/cue.py). */
 import { useEffect, useState } from 'react';
 import { apiFetchOnce, apiGet } from './api/client';
+import { appUrl } from './base-path';
 import { hasDesktopBridge, setDesktopListening } from './desktop';
+import { gatewayChannel } from './gateway';
+import { titleMicrophone } from './hud-routing';
 import { useAppearanceContext } from './theme/appearance-context';
 
 export const LISTENING_STATES = ['off', 'armed', 'listening', 'thinking', 'speaking'] as const;
@@ -26,7 +30,7 @@ export function loudest(...states: Listening[]): Listening {
 }
 
 /** Follow the hub's listening state until the returned stop is called: the stream while
- *  it lasts, then a poll every POLL_MS. */
+ *  it lasts, else a poll every POLL_MS, with a try for the stream before each. */
 export function followListening(onState: (s: Listening) => void): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -36,9 +40,9 @@ export function followListening(onState: (s: Listening) => void): () => void {
     apiGet('/api/voice/listening')
       .then((raw) => { if (!stopped) onState(readListening(raw)); })
       .catch(() => { /* hub down or refused: keep the last state */ })
-      .finally(() => { if (!stopped) timer = setTimeout(poll, POLL_MS); });
+      .finally(() => { if (!stopped) timer = setTimeout(follow, POLL_MS); });
   };
-  (async () => {
+  const follow = async () => {
     try {
       const res = await apiFetchOnce('/api/voice/listening/stream', { accept: 'text/event-stream', signal: ctrl.signal });
       if (!res.ok || !res.body) throw new Error(`listening stream -> ${res.status}`);
@@ -62,22 +66,46 @@ export function followListening(onState: (s: Listening) => void): () => void {
       }
     } catch { /* no stream: poll instead */ }
     poll();
-  })();
+  };
+  void follow();
   return () => { stopped = true; ctrl.abort(); if (timer) clearTimeout(timer); };
 }
 
-/** The state this window shows the tray: the hub's, or listening while its own mic is on. */
-export function useListeningIndicator(demo: boolean, ownMic: boolean): Listening {
+/** The same for a browser, where every page of a hub shares the few connections to it: one page
+ *  follows and tells the others, and when it is closed another takes over. */
+export function followListeningTogether(onState: (s: Listening) => void): () => void {
+  if (typeof BroadcastChannel === 'undefined' || !navigator.locks) return followListening(onState);
+  const name = gatewayChannel(appUrl('/api/voice/listening'));
+  const channel = new BroadcastChannel(name);
+  const gone = new AbortController();
+  let last: Listening | null = null;
+  let letGo: (() => void) | null = null;
+  channel.onmessage = ({ data }) => {
+    if (data?.ask === true) { if (letGo && last) channel.postMessage({ state: last }); return; }
+    onState(readListening(data));
+  };
+  channel.postMessage({ ask: true });
+  navigator.locks.request(name, { signal: gone.signal }, () => new Promise<void>((done) => {
+    const stop = followListening((state) => { last = state; onState(state); channel.postMessage({ state }); });
+    letGo = () => { stop(); done(); };
+  })).catch(() => { /* closed while it waited for its turn */ });
+  return () => { gone.abort(); letGo?.(); channel.close(); };
+}
+
+/** The state this window shows: the hub's, or its own microphone's (`waiting`: open for the wake word). */
+export function useListeningIndicator(demo: boolean, ownMic: boolean, waiting = false): Listening {
   const [hub, setHub] = useState<Listening>('off');
   const appearance = useAppearanceContext();
   const lang = appearance?.preferences.lang;
   const desktop = hasDesktopBridge();
   useEffect(() => {
-    if (demo || !desktop) { setHub('off'); return undefined; }
-    return followListening(setHub);
+    if (demo) { setHub('off'); return undefined; }
+    return desktop ? followListening(setHub) : followListeningTogether(setHub);
   }, [demo, desktop]);
-  const shown = demo ? 'off' : loudest(hub, ownMic ? 'listening' : 'off');
+  const shown = demo ? 'off' : loudest(hub, ownMic ? 'listening' : waiting ? 'armed' : 'off');
   useEffect(() => { if (desktop) setDesktopListening(shown, lang); }, [shown, desktop, lang]);
   useEffect(() => () => { if (desktop) setDesktopListening('off'); }, [desktop]);
+  const open = shown === 'listening' || shown === 'armed';
+  useEffect(() => { titleMicrophone(open); return () => titleMicrophone(false); }, [open]);
   return shown;
 }

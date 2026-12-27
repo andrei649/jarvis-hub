@@ -3,7 +3,7 @@
    The hub keeps one lease per device (agents/core/voice/mic.py): a browser on the hub's
    own machine shares the hub's microphone, so its hands-free loop and the hub's wake-word
    listener cannot both open it. Before the loop takes the microphone it arms a lease as
-   `hud:<this tab>`; while it runs it renews the lease (a lease not renewed for 45 s
+   `hud:<this tab>`; while it runs it renews the lease (a lease not renewed for 75 s
    lapses); when it stops it releases it.
 
    Only the hub's own refusal stops the loop: 403 (the owner has not allowed the HUD to

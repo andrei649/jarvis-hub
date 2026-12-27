@@ -537,6 +537,10 @@ job's configuration and its last attempts.
 - **Nerva does not hear its wake word** — `GET /status` gives the microphone's state under the channel `voice`:
   `not_consented` (allow **host** under `voice.mic_surfaces`), `mic_busy` or `mic_paused` (another surface has the
   microphone), `not_installed`, or `device` while a lost microphone is opened again.
+- **No sign on the screen while a microphone is open** — **Voice settings…** → **MICROPHONES** and `cue` in
+  `GET /api/voice/listening` give the reason: `turned_off` (`voice.mic_cue`), `no_display` (the hub has no
+  desktop: start it as your own user, not as a service of the system) or `no_tkinter` (on Debian and Ubuntu
+  `sudo apt install python3-tk`, with a Python of the system).
 - **A message sent from the shell is `not confirmed`** — Telegram or the hub took the message and its answer
   was lost, so it may be in the chat. Look there before you send it again. A script that may run
   twice gives each delivery a name, such as `--key backup-2026-12-24`: within 24 hours the same

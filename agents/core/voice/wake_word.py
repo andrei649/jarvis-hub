@@ -87,7 +87,8 @@ class WakeWordDetector:
                     self._running = False
                     self._close()
                     return
-                listening.set_state(listening.HUB, "armed")   # H222: the mic is open for the wake word
+                listening.set_held(listening.HUB, True)       # H222: open until it is let go, also while Nerva answers
+                listening.set_state(listening.HUB, "armed")   # the mic is open for the wake word
                 logger.info("Wake word detection started")
                 await self._listen_loop()
                 return
@@ -96,6 +97,7 @@ class WakeWordDetector:
                 if self._halted:
                     self._close()
                     return
+                listening.set_held(listening.HUB, False)
                 listening.set_state(listening.HUB, "off")
                 kind, wait = "device" if isinstance(exc, OSError) else "error", self._backoff.failure()
                 logger.warning("The microphone was lost (%s); opening it again in %.0f s", type(exc).__name__, wait)
@@ -200,6 +202,7 @@ class WakeWordDetector:
         self._running = False
         if self._loop is not None and not self._loop.is_closed():
             self._loop.call_soon_threadsafe(self._stopped.set)
+        listening.set_held(listening.HUB, False)
         listening.set_state(listening.HUB, "off")
         self._close()
         logger.info("Wake word detection stopped")

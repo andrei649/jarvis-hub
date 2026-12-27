@@ -87,6 +87,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   const [level, setLevel] = useState(0);
   const [active, setActive] = useState(false);
   const [bargeInterrupted, setBargeInterrupted] = useState(false);
+  const [standby, setStandby] = useState(false);   // the browser listens for the wake word
   const [micLive, setMicLive] = useState(false);   // the microphone itself is open (the loop can outlive it)
   const [busy, setBusyState] = useState(false);    // a recording is on its way to an answer
   const [sounding, setSounding] = useState(false); // a clip or the browser voice plays now; false in the silence between two sentences
@@ -661,6 +662,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     let rec: any = null;
 
     const dropStandbyLease = (transferToActive = false) => {
+      setStandby(false);
       if (standbyRenew) { clearInterval(standbyRenew); standbyRenew = null; }
       if (standbyLeased) {
         standbyLeased = false;
@@ -689,6 +691,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
           alive = false;
           if (standbyRenew) { clearInterval(standbyRenew); standbyRenew = null; }
           standbyLeased = false;
+          setStandby(false);
           try {
             if (rec) {
               rec.onend = null;
@@ -740,6 +743,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
           }
         };
         rec.start();
+        setStandby(true);
       } catch {
         dropStandbyLease();
       }
@@ -761,5 +765,5 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
 
   useEffect(() => () => { startGenRef.current++; activeRef.current = false; if (cancelSpeakRef.current) cancelSpeakRef.current(); releaseStream(); }, []);
 
-  return { supported, wakeSupported, caps, status, error, transcript, level, active, micLive, busy, sounding, reading, bargeInterrupted, start, stop, finish, discard, refuse, toggle, speak, cancelSpeak, pushSpeakDelta, micHolder, takeOver };
+  return { supported, wakeSupported, caps, status, error, transcript, level, active, micLive, standby, busy, sounding, reading, bargeInterrupted, start, stop, finish, discard, refuse, toggle, speak, cancelSpeak, pushSpeakDelta, micHolder, takeOver };
 }

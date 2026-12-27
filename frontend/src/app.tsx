@@ -1783,7 +1783,7 @@ function App({ floating = false }: {
   }, [activeId, thinking, reconnectingTurns, submit]);
   // Hands-free voice loop: mic → local Whisper → runTurn → speak the reply, repeat.
   const voice = useVoice({ lang: voiceCfg.lang === 'auto' ? lang : voiceCfg.lang, mode: voiceCfg.mode, ttsSource: voiceCfg.tts, micMuted: trust.mic === 'off', barge: voiceCfg.barge === 'on', wakeWord: voiceCfg.wake === 'on', onTurn: (text:string)=>runTurn(text,'voice') });
-  useListeningIndicator(demo, voice.active && voice.micLive !== false);   // H222: the tray says when Nerva is listening
+  useListeningIndicator(demo, voice.active && voice.micLive !== false, voice.standby);   // H222: the tray and the title say so
   voiceRef.current = voice;
 
   // Leaving DEMO is a provenance boundary, not just a URL toggle. Clear every

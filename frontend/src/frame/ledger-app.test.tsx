@@ -155,6 +155,15 @@ describe('App under the Ledger frame', () => {
     expect(document.title).toBe('Today · Nerva');
   });
 
+  it('says in the title that the hub has a microphone open, for a page that is hidden (H222)', async () => {
+    global.fetch = vi.fn(async (url) => (String(url).endsWith('/api/voice/listening')
+      ? { ok: true, status: 200, headers: new Headers(), json: async () => ({ state: 'armed', mic_open: true, sources: { hub: 'armed' }, seq: 1 }) }
+      : { ok: false, status: 503, json: async () => ({ error: 'not initialized' }) })) as unknown as typeof fetch;
+    start('/v2/cockpit');
+    render(<App />);
+    await waitFor(() => expect(document.title).toBe('● mic open · Today · Nerva'));
+  });
+
   it('draws the same frame for a browser that still carries the deleted switch\'s classic word, and keeps its URL', async () => {
     localStorage.setItem('hud.frame', 'classic');
     start('/v2/memory?frame=classic&demo=1');

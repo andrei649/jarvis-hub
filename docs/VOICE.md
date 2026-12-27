@@ -156,6 +156,7 @@ so a headless deploy is unaffected.
 |------|---------|--------------|
 | `agents/core/voice/pipeline.py` (`VoicePipeline`) | wake → record → STT → orchestrator → TTS → play (`pygame`) | `pyaudio`, `pygame` |
 | `agents/core/voice/wake_word.py` (`WakeWordDetector`) | always-on "jarvis"/"hub" detection | `openwakeword`, `pyaudio` |
+| `agents/core/voice/cue.py`, `cue_window.py` | the small sign in front of every window while a microphone is open (`voice.mic_cue`) | `tkinter`; on Linux the X library is enough |
 | `agents/core/voice/stt.py` (`STTEngine`) | faster-whisper (CUDA/CPU), RO default | `faster-whisper` (`torch` only to use an NVIDIA card) |
 | `agents/core/voice/voice_capability.py`, `voice_consent.py` | what each voice is, and the owner's consent to the ones that can sound like a person | — |
 | `agents/core/voice/tts.py` (`TTSEngine.speak`) | the voice `auto` (a new install): **Piper → Kokoro → edge-tts**. A voice of XTTS, ElevenLabs, Fish Audio or a speech server first asks that service. An engine that fails leaves the reply to the next one | `edge-tts`, `kokoro-onnx`, `piper-tts` (+ XTTS server / `ELEVENLABS_API_KEY` / `FISH_AUDIO_API_KEY` for cloning) |

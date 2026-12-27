@@ -1057,6 +1057,8 @@ NOT_MEMORY = {
     "agents/core/routers/plugins.py: ActivationHintStore()",
     "agents/core/routers/skill_taps.py: taps",
     "agents/core/routers/vault.py: _open_vault()",
+    "agents/core/voice/cue_window.py: lines",
+    "agents/core/voice/listening.py: self._held",
     "agents/core/voice/listening.py: self._subscribers",
     "agents/core/workspace/extract.py: stack[-1]",
     "agents/core/workspace/win_job_process.py: live_stdio",

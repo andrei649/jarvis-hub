@@ -570,10 +570,11 @@ LISTENING_KEEPALIVE = 60       # idle ticks between keepalive comments (15 s)
 @router.get("/api/voice/listening", dependencies=[Depends(user_guard)])
 async def voice_listening():
     """Whether the hub or a satellite is listening now: each source's state, the loudest
-    one and ``mic_open``. Nothing here can open or close a mic."""
-    from agents.core.voice import listening
+    one and ``mic_open``. ``cue`` says whether the hub's own sign for it is on this computer's
+    screen, and why not. Nothing here can open or close a mic."""
+    from agents.core.voice import cue, listening
 
-    return nocache_json(listening.snapshot())
+    return nocache_json({**listening.snapshot(), "cue": cue.status()})
 
 
 async def listening_events(read=None, *, sleep=asyncio.sleep, tick: float = LISTENING_TICK,
@@ -649,17 +650,18 @@ def _mic_refusal(refused) -> JSONResponse:
 @router.get("/api/voice/mic", dependencies=[Depends(user_guard)])
 async def voice_mic_status():
     """H247 — which surface holds each device's microphone, the paused leases and the
-    kinds the owner allows to arm (``voice.mic_surfaces``)."""
-    from agents.core.voice import mic
+    kinds the owner allows to arm (``voice.mic_surfaces``), and whether the hub's sign for an
+    open microphone is on this computer's screen (``cue``, H222)."""
+    from agents.core.voice import cue, mic
 
-    return nocache_json(mic.ARBITER.status())
+    return nocache_json({**mic.ARBITER.status(), "cue": cue.status()})
 
 
 @router.post("/api/voice/mic/arm", dependencies=[Depends(user_guard)])
 async def voice_mic_arm(body: MicArmBody, request: Request):
     """Arm (or renew) a HUD's or a phone's microphone lease. 403 when the owner has not
     allowed the kind, 409 naming the holder when the device's microphone is held (unless
-    ``take_over``). A browser or phone renews within 45 s, or its lease lapses."""
+    ``take_over``). A browser or phone renews within 75 s, or its lease lapses."""
     from agents.core.voice import mic
 
     if body.surface not in ("hud", "mobile"):

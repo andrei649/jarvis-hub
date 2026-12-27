@@ -163,9 +163,9 @@ def test_status_names_every_holder_and_what_is_allowed(board):
 
 
 def test_the_numbers(board):
-    assert mic.LEASE_SECONDS == 45 and mic.MAX_LEASES == 32 and mic.DEFAULT_ALLOWED == ["hud", "mobile"]
+    assert mic.LEASE_SECONDS == 75 and mic.MAX_LEASES == 32 and mic.DEFAULT_ALLOWED == ["hud", "mobile"]
     board.arm("hud", "tab1", device="remote:tab1")
-    board.clock.now += 44
+    board.clock.now += 74
     assert board.holder("remote:tab1") is not None
     board.clock.now += 2
     assert board.holder("remote:tab1") is None

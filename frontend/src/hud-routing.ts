@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { CONSOLE_PANELS, CONSOLE_PANEL_MAP } from './console-routes';
 
 import { HUD_MODES, HUD_MODES_SET } from './hud-modes';
-import { pageTitle } from './nav/routes';
+import { pageTitle, titleWithMicOpen } from './nav/routes';
 export { HUD_MODES, HUD_MODES_SET } from './hud-modes';
 export type HudRoute = { mode: string; panel: string | null; path: string; title: string; valid: boolean };
 const CHANGE = 'nerva-route-change';
@@ -168,14 +168,25 @@ export function titleProfile(name: string): void {
   titledProfile = name;
   notifyHudRouteChange();
 }
+/** H222: whether the title says that a microphone is open. */
+let titledMicrophone = false;
+export function titleMicrophone(open: boolean): void {
+  if (open === titledMicrophone) return;
+  titledMicrophone = open;
+  notifyHudRouteChange();
+}
 /** `lang` titles the document (the registry's labels are in both languages). */
 export function useHudRoute(floating = false, lang: string = 'en') {
   const href = useSyncExternalStore(subscribe, snapshot, () => '/v2/');
   const url = new URL(href, window.location.origin);
   const route = parseHudRoute(logicalPath(url.pathname) ?? '', url.search, url.hash, floating);
   const profile = useSyncExternalStore(subscribe, () => titledProfile, () => '');
+  const micOpen = useSyncExternalStore(subscribe, () => titledMicrophone, () => false);
   const [notice, setNotice] = useState('');
-  useEffect(() => { document.title = pageTitle(route, lang) + (profile ? ` · ${profile}` : ''); }, [href, floating, lang, profile]);
+  useEffect(() => {
+    const title = pageTitle(route, lang) + (profile ? ` · ${profile}` : '');
+    document.title = micOpen ? titleWithMicOpen(title, lang) : title;
+  }, [href, floating, lang, profile, micOpen]);
   useEffect(() => {
     if (!route.valid) setNotice('Page not found. Returned to ' + route.mode + '.');
     if (url.pathname !== appUrl(route.path)) navigateHud(route.path, true);

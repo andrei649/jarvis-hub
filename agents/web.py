@@ -993,6 +993,10 @@ async def lifespan(application: FastAPI):
     else:
         logger.warning("TELEGRAM_BOT_TOKEN not set — telegram channel disabled")
 
+    # H222: before a channel can open the microphone, whether or not a page is ever opened.
+    from agents.core.voice import cue as mic_cue
+    mic_cue.CUE.start()
+
     # H677: the first message must not race a cold model. Wait for the boot warm-up —
     # bounded by system.startup_warmup_timeout_seconds — before any channel opens.
     from agents.core.lifecycle_budget import WARMUP_SETTING, gate_warmup, warmup_timeout
@@ -1092,6 +1096,8 @@ async def lifespan(application: FastAPI):
     application.state.inbound_policy = None
     if orch is not None:
         await orch.stop_channels()
+    await asyncio.to_thread(mic_cue.CUE.stop)    # H222: after the microphone is closed, not before
+    if orch is not None:
         # BUG-7 / NEW-1: release pooled httpx clients (LLM backends), MCP
         # sessions and the autonomy sqlite queue so a closed app context
         # (e.g. a TestClient context manager) does not leak them.

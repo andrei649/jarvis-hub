@@ -2,9 +2,9 @@
 summary: Say what you want instead of typing it, and hear the answer.
 pages: /v2/chat, /v2/console/channels-config, /v2/console/support-voice
 commands: nerva channels test, nerva channels activate, nerva config set
-settings: voice.stt_model_size, voice.stt_language, voice.tts_voice, voice.local_only, voice.dictation_cleanup, voice.mic_surfaces, general.wake_words, voice.persona_voice_consent
+settings: voice.stt_model_size, voice.stt_language, voice.tts_voice, voice.local_only, voice.dictation_cleanup, voice.mic_surfaces, voice.mic_cue, general.wake_words, voice.persona_voice_consent
 variables: XTTS_SERVER_URL, NERVA_VOICE_COMMANDS
-tests: frontend/src/test/voice.test.tsx, frontend/src/test/voice-stream-speak.test.tsx, tests/test_local_speech_packages.py, tests/test_voice_stt.py, tests/test_h613_piper_command_voice.py, tests/test_h247_mic_lease.py, tests/test_h109_voice_round_trip.py, tests/test_learning_state_and_phone_mic.py
+tests: frontend/src/test/voice.test.tsx, frontend/src/test/voice-stream-speak.test.tsx, tests/test_local_speech_packages.py, tests/test_voice_stt.py, tests/test_h613_piper_command_voice.py, tests/test_h247_mic_lease.py, tests/test_h222_cue_window.py, tests/test_h109_voice_round_trip.py, tests/test_learning_state_and_phone_mic.py
 ---
 # Voice
 
@@ -19,6 +19,7 @@ The **Voice** button under a chat turns what you say into a message and reads th
 - **Wakes when it is called.** With **WAKE WORD** on, an open page starts to listen when you say "hey Nerva" or "hey Jarvis".
 - **Listens without a page**, if you allow it: the microphone of the computer that Nerva runs on, always waiting for its wake word.
 - **Shows who has the microphone.** Only one page or program uses a microphone at a time. **Voice settings…** names it, with **pause** and **stop**.
+- **Shows that a microphone is open, also when you see no page of Nerva.** The computer that Nerva runs on has a small sign with a red dot in front of every window. In a browser the title of the tab begins with "● mic open". The setting `voice.mic_cue` turns the sign off.
 - **Answers voice notes** on [Telegram](telegram.md).
 
 ## Example
@@ -51,6 +52,7 @@ nerva config set voice.local_only true
 - A page on another device gets the microphone only over `https`. On a page, LANG set to **AUTO** follows the language of the page. Voice notes are taken for Romanian until you change `voice.stt_language`.
 - **WAKE WORD** uses the speech recognition of the browser, which may send the sound to the maker of the browser. Not every browser has it.
 - The computer's own microphone stays closed until you add `host` to `voice.mic_surfaces`. It needs `openwakeword` with its models, `pyaudio`, and `pygame` to play the answer. These models know "hey Jarvis" and not "Nerva", and what follows is always taken for Romanian.
+- The sign needs a desktop. Where Nerva runs without one, or the sign cannot be drawn, **Voice settings…** says so and why. A microphone of another computer or a phone has no such sign there: a browser marks the tab, and on Windows the desktop app only says it when you point at its icon next to the clock.
 - **BARGE-IN** is an experiment and off as shipped: with loudspeakers Nerva may interrupt itself. The tests use made-up recordings and stand-ins for the speech programs, so try it with your own microphone and room.
 
 ## More
