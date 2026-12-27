@@ -26,6 +26,7 @@ from .checkpoint_windows_write import (
     open_dir_child,
     open_dir_path,
     stat_child,
+    verify_private_handle,
     win_install_payload_file,
     win_read_payload_file,
     win_rename_at,
@@ -137,6 +138,13 @@ def _dir_info(fd: int, *, private: bool, owned: bool = True) -> os.stat_result |
             or (sys.platform != "win32" and private and (info.st_mode & 0o077))
             or (owned and hasattr(os, "geteuid") and info.st_uid != os.geteuid())):
         raise PayloadRefusal("directory_invalid")
+    if sys.platform == "win32" and private:
+        # Windows has no mode bits or euid: the owner and the protected DACL are the
+        # privacy fence. A directory that inherited a shared parent's ACL is refused.
+        try:
+            verify_private_handle(fd)
+        except OSError as exc:
+            raise PayloadRefusal("directory_invalid") from exc
     return info
 
 
@@ -203,7 +211,7 @@ def _open_path(path: Path, *, create: bool) -> int | None:
 def _open_child(parent: int, name: str, *, create: bool, private: bool) -> int | None:
     if sys.platform == "win32":
         try:
-            fd = open_dir_child(parent, name, create=create)
+            fd = open_dir_child(parent, name, create=create, private=private)
         except OSError as exc:
             raise PayloadRefusal("directory_invalid") from exc
         if fd is None:
