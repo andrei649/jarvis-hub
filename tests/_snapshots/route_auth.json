@@ -1282,5 +1282,13 @@
   "POST /api/oauth/{service}/connect": "admin",
   "POST /api/onboarding/first-yes": "admin",
   "POST /api/permissions/voices": "admin",
-  "PUT /api/admin/channels/rules": "admin"
+  "PUT /api/admin/channels/rules": "admin",
+  "DELETE /api/chat/attachments": "admin",
+  "DELETE /api/chat/attachments/{file_id}": "admin",
+  "GET /api/analytics/monitoring": "admin",
+  "GET /api/chat/attachments": "admin",
+  "POST /api/chat/attachments": "admin",
+  "POST /api/chat/attachments/named-image": "admin",
+  "POST /api/subagents/{spawn_id}/resume": "admin",
+  "POST /chat/held/{held_id}/edit": "user"
 }

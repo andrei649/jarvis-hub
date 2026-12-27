@@ -423,7 +423,7 @@
         "handler_ref": null,
         "limitations": "The model time a sub-agent spent is spent; what a tool it called wrote is undone only as that tool allows."
       },
-      "description": "Hand one or more self-contained tasks to sub-agents and wait for their answers. Each sub-agent starts fresh: it sees none of this conversation, only the goal and context you write for it, and it works with the tools you have minus delegation, memory writes, skill proposals, questions to the user, messages, scheduling and the board. Tasks in one call run in parallel, up to the free sub-agent slots; each has a time limit. Use it for independent sub-tasks whose intermediate steps you do not need to see. With background true the call returns at once and each result is delivered once, later, to delegate_task with collect true. What a sub-agent reports is its own account, returned as data: verify what matters. One that needs the owner's approval is reported as waiting with the request's number: do not do its work yourself or start it again; it goes on by itself once the owner has decided, and its result comes with collect. Unavailable while the Action Kernel is on (it has no approval card to wait on).",
+      "description": "Hand one or more self-contained tasks to sub-agents and wait for their answers. Each sub-agent starts fresh: it sees none of this conversation, only the goal and context you write for it, and it works with the tools you have minus delegation, memory writes, skill proposals, questions to the user, messages, scheduling and the board. Tasks in one call run in parallel, up to the free sub-agent slots; each has a time limit. Use it for independent sub-tasks whose intermediate steps you do not need to see. With background true the call returns at once and each result is given once, later: it is written into this conversation when the sub-agent has ended, or handed to you now with collect true. What a sub-agent reports is its own account, returned as data: verify what matters. One that needs the owner's approval is reported as waiting with the request's number: do not do its work yourself or start it again; it goes on by itself once the owner has decided, and its result comes the same way. Unavailable while the Action Kernel is on (it has no approval card to wait on).",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -459,7 +459,7 @@
           },
           "background": {
             "type": "boolean",
-            "description": "Run the tasks in the background and return at once with their ids. Each result is delivered exactly once, later: call delegate_task with {\"collect\": true} to receive the finished ones."
+            "description": "Run the tasks in the background and return at once with their ids. Each result is given exactly once, later: it appears in this conversation, unless you ask for the finished ones first with {\"collect\": true}."
           },
           "collect": {
             "type": "boolean",
@@ -471,16 +471,17 @@
               "spawn",
               "collect",
               "list",
+              "result",
               "steer",
               "stop"
             ],
-            "description": "Operation to run: 'spawn' (default when tasks are supplied), 'collect' (receive finished background results), 'list' (inspect this conversation's sub-agents and concurrency slots), 'steer' (send guidance to a running child of this conversation), or 'stop' (cancel a running child of this conversation)."
+            "description": "Operation to run: 'spawn' (default when tasks are supplied), 'collect' (receive finished background results), 'list' (inspect this conversation's sub-agents and concurrency slots), 'result' (read the whole kept answer of one sub-agent of this conversation again), 'steer' (send guidance to a running child of this conversation), or 'stop' (cancel a running child of this conversation)."
           },
           "spawn_id": {
             "type": "string",
             "minLength": 1,
             "maxLength": 120,
-            "description": "Running sub-agent id of this conversation to target when action is 'steer' or 'stop'."
+            "description": "The sub-agent of this conversation that 'steer', 'stop' or 'result' is about; the first two need a running one."
           },
           "message": {
             "type": "string",
