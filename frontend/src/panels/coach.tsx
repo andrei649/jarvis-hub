@@ -42,6 +42,7 @@
      * The LIVE chip only appears once a POST has actually returned a payload that is
        still on screen. Locally computed deck state is not backend data. */
 import React, { useState, useEffect, useRef } from 'react';
+import { opensWith } from '../romanian/words';
 import { arr, mono, note, asLive, Card, Row, Tag, act, inpS, Json } from '../panel-kit';
 import { IDENT, LABEL } from '../theme/type';
 
@@ -501,7 +502,7 @@ export function CoachPanel() {
         </label>
       </div>
       {deckMsg && (
-        deckMsg.startsWith('not ')
+        opensWith(deckMsg, 'not ')
           ? <Amber>{deckMsg}</Amber>
           : <Note>{deckMsg}</Note>
       )}

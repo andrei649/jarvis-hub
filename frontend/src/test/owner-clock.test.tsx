@@ -143,7 +143,7 @@ describe('a page in Romanian on the morning after the change', () => {
     fireEvent.click(await screen.findByTitle('rulări'));
     fireEvent.click(screen.getByText('livrări'));
     fireEvent.click(screen.getByText(/rezultate necitite/));
-    fireEvent.change(screen.getByLabelText('blueprint'), { target: { value: 'reminder' } });
+    fireEvent.change(screen.getByLabelText('automatizare'), { target: { value: 'reminder' } });
     await waitFor(() => expect(document.body.textContent).toContain('#4 · reușită · 25.10.2026, 09:00:00 → 25.10.2026, 09:00:02 · memento trimis pe telegram'));
     await screen.findByText(/25\.10\.2026, 09:00:00 · 1 încercări/);
     await screen.findByText('necitit');
@@ -213,7 +213,7 @@ const CUT = /(?:_at|\bat|\bts|timestamp)\b[^;{}]{0,24}\.(?:slice\((?:0|5|11),|re
 const STAMP = /\.(?:\w*_at|timestamp|slot)\b(?!\s*(?:[=!<>&?:]|\)?\s*(?:&&|\?|[=!]==|[<>])))/;
 function printsAStamp(line: string): boolean {
   if (/^\s*(?:\/\/|\*|\/\*)/.test(line)) return false;
-  if (CUT.test(line)) return true;
+  if (CUT.test(line.replace(/\.sort\(\([^)]*\) => [^)]*\)/g, ''))) return true;      // a place in a text, not a moment
   return [...line.replace(HANDED_ON, '').replace(TELLS, '').matchAll(/\{([^{}]*)\}/g)]
     .some(([, inside]) => STAMP.test(inside) && !/^\s*['"\w]+\??\s*:/.test(inside) && !/=>|;/.test(inside));
 }

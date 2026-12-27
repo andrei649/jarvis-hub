@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { say } from '../romanian/words';
 import { apiDelete, apiGet, apiPost, apiPut } from '../api/client';
 import { Card } from '../panel-kit';
 import { LABEL } from '../theme/type';
@@ -595,7 +596,7 @@ export function PetsPanel() {
             >
               {(['idle', 'thinking', 'tool', 'finishing', 'failing'] as AgentPetState[]).map((st) => (
                 <option key={st} value={st}>
-                  {st}
+                  {say(st)}
                 </option>
               ))}
             </select>

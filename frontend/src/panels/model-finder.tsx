@@ -6,6 +6,7 @@
    leaves the list as it was. Picking a row opens that provider with the exact model filled in;
    choosing it stays there, with its key and its questions. */
 import React, { useState } from 'react';
+import { opensWith } from '../romanian/words';
 import { apiGet, apiPost } from '../api/client';
 import { Card, Tag, inpS, mono, note } from '../panel-kit';
 import { longPriceWords, type LongPrice } from '../model-facts';
@@ -66,7 +67,7 @@ export function ModelFinder({ onPick }: { onPick: (provider: string, model: stri
           {listed.automatic ? ' The hub reads it again once a day.' : ''}
           {listed.problem ? ` ${listed.problem}.` : ''}</> : 'Searching asks no provider. Updating reads one public list and sends nothing of yours.'}
       </div>
-      {said && <div role="status" style={{ ...small, marginTop: 4, color: said.startsWith('not ') ? 'var(--amber)' : 'var(--ink-2)' }}>{said}</div>}
+      {said && <div role="status" style={{ ...small, marginTop: 4, color: opensWith(said, 'not ') ? 'var(--amber)' : 'var(--ink-2)' }}>{said}</div>}
       {found && <ul aria-label="models found" style={{ listStyle: 'none', margin: '6px 0 0', padding: 0 }}>
         {found.models.map((m) => (
           <li key={m.model} style={{ padding: '4px 0', borderBottom: '1px solid var(--panel-line)' }}>

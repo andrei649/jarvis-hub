@@ -19,6 +19,7 @@
    · A refused revoke renders as a refusal carrying the backend's own reason (onErr is
      mandatory for a governance control — panel-kit.tsx explains why). */
 import React, { useState } from 'react';
+import { opensWith } from '../romanian/words';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, act } from '../panel-kit';
 import { LABEL } from '../theme/type';
@@ -139,7 +140,7 @@ export function PermissionsPanel() {
         </Row>
       ))}
       {note && (
-        <div role="alert" style={{ fontSize: 'var(--n-fs-meta)', color: note.startsWith('refused') ? 'var(--amber)' : 'var(--ink-2)', marginTop: 6 }}>
+        <div role="alert" style={{ fontSize: 'var(--n-fs-meta)', color: opensWith(note, 'refused') ? 'var(--amber)' : 'var(--ink-2)', marginTop: 6 }}>
           {note}
         </div>
       )}

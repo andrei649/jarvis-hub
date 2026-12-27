@@ -9,6 +9,7 @@
    or label names one is refused when the registry is built, so a key can never approve,
    reject or decide anything — those stay a deliberate click on the card. */
 
+import { say } from './romanian/words';
 import { useCallback, useState } from 'react';
 
 export type Scope = 'global' | 'cinema';
@@ -53,7 +54,7 @@ export function defineActions(actions: ShortcutAction[]): ShortcutAction[] {
 }
 
 const modeActions = (modes: [string, string, string][]): ShortcutAction[] => modes.map(([key, mode, label]) => ({
-  id: `mode.${mode}`, category: 'Navigation' as Category, label: `Go to ${label}`, chord: key, scope: 'global' as Scope,
+  id: `mode.${mode}`, category: 'Navigation' as Category, get label() { return `Go to ${say(label)}`; }, chord: key, scope: 'global' as Scope,
 }));
 
 const SHARED_ACTIONS: ShortcutAction[] = [

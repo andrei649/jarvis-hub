@@ -3,6 +3,7 @@
    closed goes on where it stopped. Nothing is asked of the portal before the owner agreed to the text shown here,
    and no key or token passes through the page. */
 import React, { useEffect, useRef, useState } from 'react';
+import { counted } from '../romanian/words';
 import { apiGet, apiPost } from '../api/client';
 import { showDateTime } from '../clock';
 import { ConfirmAction, RISK_TIER } from '../confirm';
@@ -40,8 +41,7 @@ function link(value: unknown): string | null {
 }
 
 function usedIn(p: Places): string {
-  const many = (rows: string[], one: string, more: string) => rows.length ? `${rows.length} ${rows.length === 1 ? one : more}` : '';
-  return [many(p.conversations, 'conversation', 'conversations'), many(p.next_messages, 'next message', 'next messages'),
+  return [p.conversations.length ? counted(p.conversations.length, 'conversation') : '', p.next_messages.length ? counted(p.next_messages.length, 'next message') : '',
     p.channels.length ? `channels: ${p.channels.join(', ')}` : '', p.agents.length ? `agents: ${p.agents.join(', ')}` : '',
     p.fallback ? 'the fallback list' : '', p.pictures ? 'pictures' : ''].filter(Boolean).join(' · ') || 'nothing yet';
 }

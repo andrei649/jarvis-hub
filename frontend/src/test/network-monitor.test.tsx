@@ -5,6 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
+import { showDate } from '../clock';
 import { NetworkMonitorPanel } from '../gap';
 
 beforeEach(() => { try { localStorage.clear(); } catch { /* ignore */ } });
@@ -156,7 +157,7 @@ describe('NetworkMonitorPanel (H381) — persisted + live egress rows', () => {
   it('shows since when the proof is kept and the restored + live model rows by host', async () => {
     mockFetch(persisted());
     render(<NetworkMonitorPanel />);
-    await waitFor(() => expect(screen.getByText('saved since 2026-10-30')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(`saved since ${showDate('2026-10-30T08:00:00+00:00')}`)).toBeTruthy());
     expect(screen.getByText('2 restored')).toBeTruthy();
     expect(screen.getByText('1 live')).toBeTruthy();
     expect(screen.getByText('requested model destinations')).toBeTruthy();

@@ -855,7 +855,7 @@ it('guards duplicate page requests and uses concise Romanian history controls', 
   try {
     render(<JobsPanel />);
     fireEvent.click(await screen.findByTitle('rulări'));
-    const region = await screen.findByRole('region', {name: 'job attempts abc123abc123'});
+    const region = await screen.findByRole('region', {name: 'rulările sarcinii abc123abc123'});
     await waitFor(() => expect(region.textContent).toContain('#8'));
     const older = screen.getByRole('button', {name: 'Rulări mai vechi'});
     expect(older.textContent).toBe('Rulări mai vechi');

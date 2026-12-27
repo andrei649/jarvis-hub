@@ -2,6 +2,7 @@
    rebindable by clicking its chord and pressing the new one, with per-binding and
    reset-all, and an "Also bound to" note when two actions share a chord. */
 import React, { useEffect, useMemo, useState } from 'react';
+import { say } from './romanian/words';
 import {
   CATEGORIES, type Overrides, acceptsChord, bindings, chordFromEvent, conflictsFor, displayChord, rebind, resetBinding,
   searchBindings,
@@ -52,8 +53,8 @@ export function ShortcutsPanel({ overrides, onChange, onClose }: {
           const rows = shown.filter((b) => b.category === category);
           if (!rows.length) return null;
           return (
-            <section key={category} aria-label={category} style={{ marginBottom: 12 }}>
-              <h3 style={{ ...LABEL_STRONG, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', margin: '6px 0' }}>{category.toUpperCase()}</h3>
+            <section key={category} aria-label={say(category)} style={{ marginBottom: 12 }}>
+              <h3 style={{ ...LABEL_STRONG, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', margin: '6px 0' }}>{say(category).toUpperCase()}</h3>
               {rows.map((b) => {
                 const also = conflictsFor(b.id, b.current, list);
                 return (

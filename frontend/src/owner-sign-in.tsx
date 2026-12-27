@@ -18,6 +18,7 @@
    On loopback, a hub that asks for a user token and refused the one this page had (or got none)
    is asked again here: the first question was a browser prompt, and that comes once. */
 import React, { useEffect, useState } from 'react';
+import { useRomanian } from './page-lang';
 import {
   dismissSignIn, isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession, signIn, signInWanted,
   outsideProvider, requireSignIn, signInAtProvider, signOut, signOutEverywhere, type OwnerSession,
@@ -101,6 +102,7 @@ export function OwnerSignIn() {
     return () => { shown = false; off(); };
   }, [networked]);
 
+  useRomanian();   // drawn beside the pages: it follows their language by itself
   const asking = networked && needsSignIn(session, wanted, tokenWorks) && !session?.reason;
   useEffect(() => {
     if (!asking) return undefined;

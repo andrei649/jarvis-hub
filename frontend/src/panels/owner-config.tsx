@@ -16,6 +16,7 @@
      names in a .env file this build does not declare, and which file each agent is given when. Locations are
      names (<data root>), secrets are "set". */
 import React, { useState } from 'react';
+import { counted } from '../romanian/words';
 import { apiPost, apiPut } from '../api/client';
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { Card, State, arr, asLive, inpS, mono, note as noteS, refusalReason, useApi } from '../panel-kit';
@@ -33,7 +34,6 @@ type NameRow = { name: string; secret: boolean; set: boolean; value?: string | n
 type Refusal = { text: string; needs: string[]; closest: string };
 
 const small = { ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' };
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** The hub's sentence, not its code; the reasons of a refused setting; else the status. */
 export function refusalOf(err: any): Refusal {
@@ -87,7 +87,7 @@ export function OwnerConfig() {
   const rereadFiles = () => apiPost(RELOAD_PATH, {}, { admin: true })
     .then((r: any) => {
       setRefused(null);
-      setDone([`${plural(Number(r?.count) || 0, 'value')} reloaded`,
+      setDone([`${counted(Number(r?.count) || 0, 'value')} reloaded`,
         arr(r, 'changed').length ? `changed: ${arr(r, 'changed').join(', ')}` : '',
         arr(r, 'removed').length ? `removed: ${arr(r, 'removed').join(', ')}` : '',
         arr(r, 'unread').length ? `not read again (a link, a pipe or unreadable): ${arr(r, 'unread').join(', ')}` : '',

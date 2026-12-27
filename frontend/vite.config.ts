@@ -8,6 +8,7 @@
 //   error TS2769 ... 'test' does not exist in type 'UserConfigExport'
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
+import { romanianPages } from './scripts/romanian-pages.mjs';
 import { fileURLToPath } from 'node:url';
 
 // HUD v2 is served by FastAPI at /v2; the built bundle is committed to
@@ -23,7 +24,7 @@ export default defineConfig({
   base: './',
   // Shared mobile sources use the HUD compiler options when bundled for the browser.
   tsconfig: './tsconfig.json',
-  plugins: [react()],
+  plugins: [romanianPages(), react()],
   build: {
     outDir: fileURLToPath(new URL('../agents/web/v2', import.meta.url)),
     emptyOutDir: true,
@@ -37,6 +38,7 @@ export default defineConfig({
             }
             return 'vendor';
           }
+          if (norm.includes('/src/romanian/words') || norm.endsWith('/src/page-lang.ts')) return 'hud-words';
           if (norm.includes('/src/panels/kanban/')) return 'panels-kanban';
           if (norm.includes('/src/panels/')) {
             const file = norm.split('/src/panels/')[1] || '';

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { counted } from '../romanian/words';
 import { apiDelete, apiGet, apiPost, apiPut } from '../api/client';
 import { Card } from '../panel-kit';
 import { OrgMirror, SkillOffers, type OrgStatus } from './skill-offers';
@@ -47,7 +48,6 @@ function offersReceipt(res: any): string {
 }
 
 function pullReceipt(res: any): string {
-  const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
   if (res?.enabled === false) return `Sync disabled (${res?.reason || 'off'}).`;
   if (res?.inbound_mode === 'stage_only') {
     const configs = Array.isArray(res.config_pending_import) ? res.config_pending_import.length : 0;
@@ -55,15 +55,15 @@ function pullReceipt(res: any): string {
     const errors = Array.isArray(res.staging_errors) ? res.staging_errors.length : 0;
     const invalidConfig = Array.isArray(res.config_errors) ? res.config_errors.length : 0;
     const quarantined = Array.isArray(res.skills_quarantined) ? res.skills_quarantined.length : 0;
-    return `${count(configs, 'configuration candidate')} and ${count(skills, 'skill candidate')} staged for review. `
+    return `${counted(configs, 'configuration candidate')} and ${counted(skills, 'skill candidate')} staged for review. `
       + (configs + skills ? 'Import and installation are pending.' : 'No candidates are pending from this pull.')
-      + (errors ? ` ${count(errors, 'candidate')} could not be staged.` : '')
-      + (invalidConfig ? ` ${count(invalidConfig, 'configuration validation issue')}.` : '')
-      + (quarantined ? ` ${count(quarantined, 'skill')} quarantined.` : '');
+      + (errors ? ` ${counted(errors, 'candidate')} could not be staged.` : '')
+      + (invalidConfig ? ` ${counted(invalidConfig, 'configuration validation issue')}.` : '')
+      + (quarantined ? ` ${counted(quarantined, 'skill')} quarantined.` : '');
   }
   if (!res?.ok) return `Pull did not finish (${res?.reason || 'no receipt'}).`;
-  return `Server reported ${count(res.config_applied ?? 0, 'configuration change')} and `
-    + `${count(Array.isArray(res.skills_applied) ? res.skills_applied.length : 0, 'skill transfer')}; `
+  return `Server reported ${counted(res.config_applied ?? 0, 'configuration change')} and `
+    + `${counted(Array.isArray(res.skills_applied) ? res.skills_applied.length : 0, 'skill transfer')}; `
     + 'installation status is unverified.';
 }
 

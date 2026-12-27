@@ -1,4 +1,5 @@
 import { galleryItemKey, useMediaGallery } from './media-gallery';
+import { opensWith, say as inWords } from './romanian/words';
 import { internalLink } from './base-path';
 /* HUD v2 · P4c — the net-new gap surfaces from the §5b/§5c audit (mirrors v1 tools.js), each one
    a page of its area since Phase B (/v2/console/<id>, frame/PanelPage.tsx → ConsolePanel below).
@@ -1479,7 +1480,7 @@ export function AuditAnchorsPanel() {
                 (err) => setNote(`refused · ${err?.message || 'anchor failed'}`))}
             >anchor now</button>
           </Row>
-          {note && <div role="alert" style={{ ...noteS, marginTop: 6, color: note.startsWith('refused') ? 'var(--red)' : 'var(--green)' }}>{note}</div>}
+          {note && <div role="alert" style={{ ...noteS, marginTop: 6, color: opensWith(note, 'refused') ? 'var(--red)' : 'var(--green)' }}>{note}</div>}
           <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
             Receipts are hash-linked, so a rewritten anchor log is detectable — but the log is
             local: anchoring pins ordering, it does not publish to a third party (H17.4).
@@ -2446,7 +2447,7 @@ export function SubAgentsPanel() {
             <div role="alert" style={{ ...noteS, marginTop: 6, fontSize: 'var(--n-fs-meta)', color: 'var(--red)' }}>{batchOut.notice.message}</div>
           )}
           {pending && <div role="status" style={{ ...noteS, marginTop: 6, color: 'var(--amber)' }}>spawning… the connection is held for the whole turn</div>}
-          {note && <div role="alert" style={{ ...noteS, marginTop: 6, color: /^(refused|failed)/.test(note) ? 'var(--red)' : 'var(--green)' }}>{note}</div>}
+          {note && <div role="alert" style={{ ...noteS, marginTop: 6, color: opensWith(note, 'refused', 'failed') ? 'var(--red)' : 'var(--green)' }}>{note}</div>}
           {guard && (
             <button className="tool-btn" style={{ marginTop: 6 }} disabled={pending}
               title="confirm this model and send the same request again" onClick={confirmGuard}
@@ -2803,7 +2804,7 @@ export function A2AInboxPanel() {
             <button className="tool-btn" style={{ marginLeft: 'auto' }} disabled={!peerId.trim() || !peerUrl.trim()} onClick={saveOutbound}>save outbound</button>
           </Row>
         </div>
-        {peerNote && <div role="alert" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginTop: 4, color: peerNote.startsWith('refused') ? 'var(--red)' : 'var(--green)' }}>{peerNote}</div>}
+        {peerNote && <div role="alert" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginTop: 4, color: opensWith(peerNote, 'refused') ? 'var(--red)' : 'var(--green)' }}>{peerNote}</div>}
       </div>
     )}
   </Card>;
@@ -3123,7 +3124,7 @@ export function WorkflowBuilderPanel() {
     <button className="tool-btn" style={{ marginTop: 6 }} type="button" onClick={save} aria-label="save workflow">
       {existing ? 'save workflow (update)' : 'save workflow'}
     </button>
-    {note && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: note.startsWith('refused') || note.startsWith('steps must') ? 'var(--red)' : 'var(--accent-light)', marginTop: 6 }}>{note}</div>}
+    {note && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: opensWith(note, 'refused', 'steps must') ? 'var(--red)' : 'var(--accent-light)', marginTop: 6 }}>{note}</div>}
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>generate → add to draft → save (admin) · the steps JSON is the editor of record for router/critic/loop/subflow configs (H10.7)</div>
   </Card>;
 }
@@ -3351,7 +3352,7 @@ export function ScreenReflexPanel() {
     {out && !generated && (
       <div role="alert" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 8 }}>{typeof out.reason === 'string' && out.reason.trim() ? out.reason.slice(0, 500) : 'no answer'}</div>
     )}
-    {note && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: note.startsWith('refused') ? 'var(--red)' : 'var(--amber)', marginTop: 6 }}>{note}</div>}
+    {note && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: opensWith(note, 'refused') ? 'var(--red)' : 'var(--amber)', marginTop: 6 }}>{note}</div>}
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
       screen bytes are held in memory and sent to the local VLM on the Nerva server · {displayChord(chordOf(loadOverrides(), 'session.screen'))} captures
       and answers over any HUD page (change it under Keyboard shortcuts) · a global hotkey from other programs + the OS-level grab stay host-gated
@@ -3395,7 +3396,7 @@ export function LearningPanel() {
         }}
       >propose prompt optimizations</button>
       {note && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--green)' }}>{note}</span>}
-      {evolveNote && <span role="status" style={{ fontSize: 'var(--n-fs-meta)', color: evolveNote.startsWith('refused') ? 'var(--red)' : 'var(--ink-2)' }}>{evolveNote}</span>}
+      {evolveNote && <span role="status" style={{ fontSize: 'var(--n-fs-meta)', color: opensWith(evolveNote, 'refused') ? 'var(--red)' : 'var(--ink-2)' }}>{evolveNote}</span>}
     </div>
   </Card>;
 }
@@ -3665,7 +3666,7 @@ export function VlmDescribePanel() {
         <div style={{ ...mono, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>model · {out.model || 'unnamed'}</div>
       </>
     )}
-    {note && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: /^(refused|describe failed)/.test(note) ? 'var(--red)' : 'var(--amber)', marginTop: 6 }}>{note}</div>}
+    {note && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: opensWith(note, 'refused', 'describe failed') ? 'var(--red)' : 'var(--amber)', marginTop: 6 }}>{note}</div>}
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
       images are read in the browser into data: URIs — the backend rejects file paths, so no host file can be smuggled through this control
     </div>
@@ -3739,7 +3740,7 @@ export function OAuthPanel() {
           : arr(s, 'needs').length ? <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>set <span style={mono}>{s.needs.join(', ')}</span> first</span> : null}
         {s.configured && <AccountConnect service={s.service || s.key} name={s.service || s.key} connected={!!s.connected} progress={s.sign_in} poll={reload} onChanged={() => {}} />}
       </span></Row>)}
-    {renewed && <div role="alert" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginTop: 4, color: renewed.startsWith('refused') ? 'var(--red)' : 'var(--ink-2)' }}>{renewed}</div>}
+    {renewed && <div role="alert" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginTop: 4, color: opensWith(renewed, 'refused') ? 'var(--red)' : 'var(--ink-2)' }}>{renewed}</div>}
     <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid var(--panel-line)' }}>
       <Row>
         <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>Nous Portal</span>
@@ -3762,7 +3763,7 @@ export function OAuthPanel() {
           <button className="tool-btn" style={{ marginLeft: 8 }} onClick={pollNous}>poll Nous</button>
         </div>
       )}
-      {nousNote && <div role="alert" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginTop: 4, color: nousNote.startsWith('refused') ? 'var(--red)' : 'var(--ink-2)' }}>{nousNote}</div>}
+      {nousNote && <div role="alert" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginTop: 4, color: opensWith(nousNote, 'refused') ? 'var(--red)' : 'var(--ink-2)' }}>{nousNote}</div>}
     </div>
   </Card>;
 }
@@ -3938,7 +3939,7 @@ export function SettingsPanel() {
       {shownCats.map(([cat, items]) => (
         <div key={cat} style={{ marginBottom: 6 }}>
           <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', margin: '6px 0 2px', display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span>{String(cat).toUpperCase()}</span>
+            <span>{inWords(String(cat).toUpperCase())}</span>
             {(cats[cat] || []).some((it) => it.source !== 'undeclared') && (
               <span style={{ marginLeft: 'auto' }}><ResetCategory cat={cat} count={(cats[cat] || []).length} onDone={(c) => afterReset([c])} /></span>
             )}
@@ -3950,7 +3951,7 @@ export function SettingsPanel() {
               style={linked === `${cat}.${it.key}` ? { outline: '1px solid var(--cyan)', outlineOffset: 2 } : undefined}>
             <Row>
               <a href={settingHref(`${cat}.${it.key}`)} title={`${cat}.${it.key}`}
-                style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', flex: '0 0 46%', textDecoration: 'none' }}>{it.label || it.key}</a>
+                style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', flex: '0 0 46%', textDecoration: 'none' }}>{inWords(String(it.label || it.key))}</a>
               {costs[`${cat}.${it.key}`] && (
                 <a href={docHref('flags', costs[`${cat}.${it.key}`])} target="_blank" rel="noopener noreferrer"
                   style={{ ...noteS, fontSize: 'var(--n-fs-meta)' }} title="what flipping this costs (FLAGS.md)">cost ↗</a>
@@ -5439,7 +5440,7 @@ export function TodayPanel() {
           </React.Fragment>
         );
       })}
-      {msg && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: msg.startsWith('refused') ? 'var(--red)' : 'var(--accent-light)', marginTop: 6 }}>{msg}</div>}
+      {msg && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: opensWith(msg, 'refused') ? 'var(--red)' : 'var(--accent-light)', marginTop: 6 }}>{msg}</div>}
       {refs.length > 0 && <div data-testid="today-archive-references">
         <BatchReferences refs={refs} />
       </div>}
@@ -5975,7 +5976,7 @@ export function AcquisitionPanel() {
               phrase={PURGE_PHRASE} armedLabel="purge detail" onConfirm={purgeLedger} />
           </div>
         </section>
-        {outcome && <div role="status" style={{ ...noteS, color: outcome.startsWith('refused') ? 'var(--red)' : 'var(--amber)', marginTop: 7 }}>{outcome}</div>}
+        {outcome && <div role="status" style={{ ...noteS, color: opensWith(outcome, 'refused') ? 'var(--red)' : 'var(--amber)', marginTop: 7 }}>{outcome}</div>}
       </>}
     </Card>
   );
@@ -6298,7 +6299,7 @@ export function PublishReadinessPanel() {
       <div style={{ display: 'flex', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
         {['disclosure', 'rights', 'preview'].map((k) => (
           <label key={k} style={{ ...small, display: 'flex', alignItems: 'center', gap: 4 }}>
-            <input type="checkbox" checked={confirm[k]} onChange={() => toggle(k)} />{k}
+            <input type="checkbox" checked={confirm[k]} onChange={() => toggle(k)} />{inWords(k)}
           </label>
         ))}
       </div>
@@ -6870,7 +6871,7 @@ export function ActionFailureBanner() {
       </div>
       {fails.slice(0, 5).map((f, i) => (
         <div key={i} style={{ ...mono, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
-          {f.method} {f.path} → <span style={{ color: 'var(--red)' }}>{f.status || 'no answer'}</span> · {failureWords(f, 'en')}
+          {f.method} {f.path} → <span style={{ color: 'var(--red)' }}>{f.status || 'no answer'}</span> · {failureWords(f, document.documentElement.lang)}
         </div>
       ))}
     </div>

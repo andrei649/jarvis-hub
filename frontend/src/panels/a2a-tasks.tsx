@@ -2,6 +2,7 @@
    (agents/core/a2a_tasks.py, a2a_sent.py). A yes lets an agent answer as a guest; "answer it myself" puts the task
    into a chat, and nothing goes back before the owner sends an answer from here. */
 import React, { useState } from 'react';
+import { opensWith } from '../romanian/words';
 import { apiDelete, apiPost, apiPut } from '../api/client';
 import { showDateTime } from '../clock';
 import { inpS, mono, note as noteS, refusalReason, useApi } from '../panel-kit';
@@ -60,7 +61,7 @@ function TaskRow({ task, reload }: { task: PeerTask; reload: () => void }) {
       <textarea aria-label={`Answer to ${task.peer_id}`} rows={3} value={shown} onChange={(ev) => setAnswer(ev.target.value)} style={{ ...inpS, width: '100%' }} />
       <button className="tool-btn" style={{ alignSelf: 'flex-end' }} disabled={!shown.trim()} onClick={() => act('answer', { text: shown }, 'sent when the peer asks')}>send this answer</button>
     </div>}
-    {note && <div role="status" style={{ ...small, color: note.startsWith('refused') ? 'var(--red)' : 'var(--ink-2)' }}>{note}</div>}
+    {note && <div role="status" style={{ ...small, color: opensWith(note, 'refused') ? 'var(--red)' : 'var(--ink-2)' }}>{note}</div>}
   </li>;
 }
 

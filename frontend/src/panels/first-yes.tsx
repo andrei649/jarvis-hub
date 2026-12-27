@@ -4,6 +4,7 @@
    Reads GET /api/onboarding/first-yes and answers with POST to the same address; both are the
    owner's. The offer is the suggested Morning brief of the Jobs page: one answer settles both. */
 import React, { useEffect, useRef, useState } from 'react';
+import { counted } from '../romanian/words';
 import { apiPost } from '../api/client';
 import { showDateTime } from '../clock';
 import { navigatePage, pageHref } from '../hud-routing';
@@ -29,10 +30,10 @@ const LOOKS = 20;
 
 /** "9 minutes", for a number of seconds a person waited. */
 export function waited(seconds: number): string {
-  const [size, unit] = ([[86400, 'day'], [3600, 'hour'], [60, 'minute'], [1, 'second']] as const)
-    .find(([length]) => seconds >= length) || [1, 'second'];
-  const count = Math.floor(seconds / size);
-  return `${count} ${unit}${count === 1 ? '' : 's'}`;
+  const whole = (size: number) => Math.floor(seconds / size);
+  if (seconds >= 86400) return counted(whole(86400), 'day');
+  if (seconds >= 3600) return counted(whole(3600), 'hour');
+  return seconds >= 60 ? counted(whole(60), 'minute') : counted(whole(1), 'second');
 }
 
 function JobsLink({ children, onLeave }: { children: React.ReactNode; onLeave?: () => void }) {

@@ -36,6 +36,7 @@
    pane, with what it turned away. The filter is the safe stand-in for Hermes' --script
    transform, which ran owner code over attacker-controlled text and was not copied. */
 import React, { useEffect, useRef, useState } from 'react';
+import { say } from '../romanian/words';
 import { appUrl } from '../base-path';
 import { apiDelete, apiPatch, apiPost, apiPut } from '../api/client';
 import type { components } from '../api/schema.gen';
@@ -169,7 +170,7 @@ function Subscription({ hook, label, held, onSave, onProblem }: {
         style={{ ...codeS, minHeight: 40 }} />
       <span style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
         <select aria-label={`deliver ${label} to`} value={deliver} onChange={(e) => setDeliver(e.target.value)} style={inpS}>
-          {DESTINATIONS.map((d) => <option key={d} value={d}>{d}</option>)}
+          {DESTINATIONS.map((d) => <option key={d} value={d}>{say(d)}</option>)}
         </select>
         {deliver === REVIEW && (
           <input aria-label={`repository of ${label}`} placeholder="owner/name" value={repo} maxLength={140}
@@ -531,7 +532,7 @@ export function WebhooksPanel() {
         <span style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
           <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>deliver to{' '}
             <select aria-label="deliver to" value={deliver} onChange={(e) => setDeliver(e.target.value)} style={inpS}>
-              {DESTINATIONS.map((d) => <option key={d} value={d}>{d}</option>)}
+              {DESTINATIONS.map((d) => <option key={d} value={d}>{say(d)}</option>)}
             </select>
           </label>
           {deliver === REVIEW && (

@@ -25,6 +25,7 @@
    chatgpt-plan.tsx); local servers and your own endpoints follow (local-endpoints.tsx); the
    rarely needed panels are under Advanced. */
 import React, { useMemo, useRef, useState } from 'react';
+import { opensWith, say } from '../romanian/words';
 import { readDemoMode } from '../demo-mode';
 import { apiDelete, apiPost, apiPut } from '../api/client';
 import { navigateHud } from '../hud-routing';
@@ -279,7 +280,7 @@ export function IntegrationDetail({ item, route, wanted, onChanged }: { item: In
         <ProveRoute route={route} onDone={onChanged} />
       </div>}
       {testMsg && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', marginTop: 4 }}>{testMsg}</div>}
-      {msg && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', marginTop: 4, color: msg.startsWith('not ') ? 'var(--amber)' : 'var(--ink-2)' }}>{msg}</div>}
+      {msg && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', marginTop: 4, color: opensWith(msg, 'not ') ? 'var(--amber)' : 'var(--ink-2)' }}>{msg}</div>}
       {consent && <ConsentCard item={item} refusal={consent.refusal} onCancel={drop}
         onConfirm={(flags) => (consent.forKey
           ? saveKey({ ...sameKeyFlags.current, ...(flags.acknowledge_training ? { acknowledge_training: true as const } : {}) })
@@ -426,7 +427,7 @@ export function IntegrationsPanel() {
       )}
       <div role="group" aria-label="filter integrations" style={{ display: 'flex', gap: 6, alignItems: 'center', margin: '6px 0' }}>
         {KINDS.map(([k, label]) => (
-          <button key={k} className="tool-btn" aria-pressed={kind === k} onClick={() => setKind(k as any)}>{label}</button>
+          <button key={k} className="tool-btn" aria-pressed={kind === k} onClick={() => setKind(k as any)}>{say(label)}</button>
         ))}
         <label htmlFor="integrations-filter" style={{ fontSize: 'var(--n-fs-meta)', marginLeft: 6 }}>Find</label>
         <input id="integrations-filter" value={q} onChange={(ev) => setQ(ev.target.value)} style={{ ...inpS, minWidth: 120 }} />

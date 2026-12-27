@@ -25,6 +25,7 @@
    result name it as kept (it needs approval). An import that would do it is refused
    whole by the hub; the preview names those settings and offers no apply step. */
 import React, { useEffect, useRef, useState } from 'react';
+import { opensWith, counted, say } from '../romanian/words';
 import { apiGet, apiPost } from '../api/client';
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { pageHref } from '../hud-routing';
@@ -43,9 +44,10 @@ export const UNDO_PATH = '/api/admin/settings/undo';
 
 const folded = (text: string) => text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
-/** Whether a setting matches the search text: each of its words is in the category.key or the label. */
+/** Whether a setting matches the search text: each of its words is in the category.key or the label, in the page's
+    language or in the hub's. */
 export function settingMatches(cat: string, it: any, query: string): boolean {
-  const text = folded(`${cat}.${it?.key ?? ''} ${it?.label ?? ''}`);
+  const text = folded(`${cat}.${it?.key ?? ''} ${it?.label ?? ''} ${say(String(it?.label ?? ''))}`);
   return folded(query).split(/\s+/).every((word) => text.includes(word));
 }
 
@@ -79,7 +81,6 @@ export const shown = (v: any): string => {
 };
 
 const PREVIEW_LINES = 8;
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** H262 — " · a, b kept (needs approval)": the retention settings a reset left as stored. */
 const retentionKept = (r: any): string =>
   Array.isArray(r?.retention_kept) && r.retention_kept.length ? ` · ${r.retention_kept.join(', ')} kept (needs approval)` : '';
@@ -116,8 +117,8 @@ function ResetPreview({ plan }: { plan: any }) {
      case and tracking of any label it sits in. ResetCategory renders inside the settings
      card's category head, where Classic's label voice would uppercase and track it. */
   return <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', margin: '4px 0' }}>
-    <div>{changes.length ? `${plural(changes.length, 'setting')} would change` : 'nothing to change: already the defaults'}
-      {kept ? ` · ${plural(kept, 'secret')} kept` : ''}</div>
+    <div>{changes.length ? `${counted(changes.length, 'setting')} would change` : 'nothing to change: already the defaults'}
+      {kept ? ` · ${counted(kept, 'secret')} kept` : ''}</div>
     {changes.slice(0, PREVIEW_LINES).map((c: any) => <div key={c.setting} style={IDENT}>{`${c.setting}: ${shown(c.from)} → ${shown(c.to)}`}</div>)}
     {changes.length > PREVIEW_LINES && <div>…and {changes.length - PREVIEW_LINES} more</div>}
     {forced.length > 0 && <div>{forced.join(', ')} still set by the posture</div>}
@@ -155,7 +156,7 @@ export function ResetCategory({ cat, count, onDone }: { cat: string; count?: num
     <ConfirmAction tier={RISK_TIER.REVERSIBLE} label="reset" ariaLabel={`reset ${cat}`} style={{ padding: '0 5px', fontSize: 'var(--n-fs-meta)' }}
       onArm={() => { setNote(''); ask(); }} extra={<ResetPreview plan={plan} />} onConfirm={run}
       armedLabel={<>reset {all}{cat} settings to defaults? (secrets kept)</>} confirmAriaLabel={`confirm reset ${cat}`} />
-    {note && <span style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: note.startsWith('not') ? 'var(--red)' : 'var(--green)' }}>{note}</span>}
+    {note && <span style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: opensWith(note, 'not') ? 'var(--red)' : 'var(--green)' }}>{note}</span>}
   </span>;
 }
 
@@ -166,7 +167,7 @@ export function ResetAll({ onDone }: { onDone?: () => void }) {
   const run = () => apiPost(RESEED_PATH, {}, { admin: true })
     .then((r: any) => {
       const moved = Array.isArray(r?.reset) ? r.reset.length : 0;
-      setNote((moved ? `reset ${plural(moved, 'setting')}${r?.undo != null ? ' · can be undone' : ''}` : 'already the defaults') + retentionKept(r) + atRestart(r));
+      setNote((moved ? `reset ${counted(moved, 'setting')}${r?.undo != null ? ' · can be undone' : ''}` : 'already the defaults') + retentionKept(r) + atRestart(r));
       if (onDone) onDone();
       return true;
     })
@@ -174,7 +175,7 @@ export function ResetAll({ onDone }: { onDone?: () => void }) {
   return <div style={{ marginTop: 6 }}>
     <ConfirmAction tier={RISK_TIER.REVERSIBLE} block label="reset every category…" onArm={() => { setNote(''); ask(); }}
       extra={<ResetPreview plan={plan} />} armedLabel="reset them to defaults" onConfirm={run} />
-    {note && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: note.startsWith('not') ? 'var(--red)' : 'var(--green)' }}>{note}</div>}
+    {note && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: opensWith(note, 'not') ? 'var(--red)' : 'var(--green)' }}>{note}</div>}
   </div>;
 }
 
@@ -205,7 +206,7 @@ export function UndoReset({ refresh = 0, onDone }: { refresh?: number; onDone?: 
   const scope = last?.scope === 'all' ? 'every category' : last?.scope;
   return <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginTop: 6, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
     {open && <>
-      <span style={{ color: 'var(--ink-2)' }}>last reset: {scope} · {plural(count, 'setting')}
+      <span style={{ color: 'var(--ink-2)' }}>last reset: {scope} · {counted(count, 'setting')}
         {last.at ? ` · ${showDateTime(last.at * 1000)}` : ''}</span>
       <ConfirmAction tier={RISK_TIER.REVERSIBLE} label="undo…" armedLabel="undo the reset" onConfirm={run}
         style={{ padding: '0 5px', fontSize: 'var(--n-fs-meta)' }} />
@@ -251,7 +252,7 @@ function ExportSelection({ doc, categories, save, cancel }: {
   const [onlySelected, setOnlySelected] = useState(false);
   const review = useRef<HTMLInputElement>(null);
   const rows = Object.entries(doc.settings).flatMap(([category, values]) => {
-    const labels = new Map((categories[category] || []).map(item => [item.key, item.label]));
+    const labels = new Map((categories[category] || []).map(item => [item.key, item.label && say(item.label)]));
     return Object.entries(values).map(([key, value]) => ({
       category, key, name: `${category}.${key}`, label: labels.get(key), value,
     }));
@@ -285,7 +286,7 @@ function ExportSelection({ doc, categories, save, cancel }: {
       </label>)}
     </div>
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-      <button className="tool-btn" disabled={!selected.size} onClick={submit}>download {plural(selected.size, 'setting')}</button>
+      <button className="tool-btn" disabled={!selected.size} onClick={submit}>download {counted(selected.size, 'setting')}</button>
       <button className="tool-btn" onClick={cancel}>cancel selection</button>
     </div>
   </fieldset>;
@@ -311,7 +312,7 @@ export function SettingsTransfer({ categories = {}, onDone }: { categories?: Set
     }
     const count = Object.values(doc.settings).reduce((n, values) => n + Object.keys(values).length, 0);
     const excluded = doc.excluded?.map(x => `${x.setting} (${x.reason})`).join(', ');
-    setExported(`Started download of ${plural(count, 'setting')}${excluded ? ' · left out: ' + excluded : ''}`);
+    setExported(`Started download of ${counted(count, 'setting')}${excluded ? ' · left out: ' + excluded : ''}`);
     setSelection(null);
   };
   const doExport = async (choose: boolean) => {

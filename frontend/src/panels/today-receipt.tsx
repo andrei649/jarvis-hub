@@ -20,6 +20,7 @@
    NOTE: never spell a route path in this comment unless the panel calls it —
    tests/test_hud_v2_parity.py:_has_caller matches comment text as a caller. */
 import React, { useState } from 'react';
+import { opensWith } from '../romanian/words';
 import { apiGet } from '../api/client';
 import { useApi, arr, mono, asLive, Card, State, Row, Tag, act, inpS } from '../panel-kit';
 import { LABEL } from '../theme/type';
@@ -143,7 +144,7 @@ export function TodayReceiptPanel() {
         {rep && rep.fingerprint && <Tag>{String(rep.fingerprint).slice(0, 12)}</Tag>}
       </div>
       {exportNote && (
-        <Note c={exportNote.startsWith('refused') ? 'var(--amber)' : 'var(--ink-2)'}>{exportNote}</Note>
+        <Note c={opensWith(exportNote, 'refused') ? 'var(--amber)' : 'var(--ink-2)'}>{exportNote}</Note>
       )}
       <Note>
         Exports land under the local data root (reports/), never leave the machine, and cross the Action

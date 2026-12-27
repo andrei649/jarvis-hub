@@ -7,6 +7,8 @@ import { chooseGateway, gatewayUndecided } from './gateway';
 import { GatewayBar } from './gateway-bar';
 import { OwnerSignIn } from './owner-sign-in';
 import { applyInitialAppearance } from './theme/apply';
+import { readCachedAppearance } from './appearance';
+import { loadRomanian } from './romanian/words';
 import './styles.css';
 import './theme/index.css';
 
@@ -26,5 +28,11 @@ function start() {
   );
 }
 
-if (gatewayUndecided()) void chooseGateway().then((elsewhere) => (elsewhere ? window.location.reload() : start()));
-else start();
+/** In Romanian the first page waits for its words, instead of being drawn in English and then again. */
+function begin() {
+  if (readCachedAppearance().lang === 'ro') void loadRomanian().then(start);
+  else start();
+}
+
+if (gatewayUndecided()) void chooseGateway().then((elsewhere) => (elsewhere ? window.location.reload() : begin()));
+else begin();

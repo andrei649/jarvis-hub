@@ -345,7 +345,7 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
         );
       })}
       {thinking && !workingIndexes.length && <PendingReply lang={lang} onStop={onStop} inFlight={Math.max(1, flying.length)}
-        {...(thinking.label === 'Vision analysis' ? { who: s.visionWho, whoTitle: s.vision }
+        {...(thinking.vision ? { who: s.visionWho, whoTitle: s.vision }
           : { who: Array.isArray(thinking.route) && thinking.route[0] ? agentDisplayName(String(thinking.route[0]).toLowerCase(), agents) : '' })} />}
     </div>
   );

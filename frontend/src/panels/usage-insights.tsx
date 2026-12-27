@@ -3,6 +3,7 @@
    skills used and what was learned. Every figure is the hub's own record. A store that could not
    be read is named and its part left out: nothing is shown as zero that nobody counted. */
 import React, { useState } from 'react';
+import { counted as inWords, say } from '../romanian/words';
 import { asLive, Card, Row, State, inpS, note, useApi } from '../panel-kit';
 import { showDateTime } from '../clock';
 import { MONO } from '../theme/type';
@@ -16,7 +17,7 @@ const PARTS: Record<string, string> = {
 };
 
 const n = (value: number) => value.toLocaleString('en-US');
-const some = (value: number, word: string) => `${n(value)} ${word}${value === 1 ? '' : 's'}`;
+const counted = (value: number, one: string) => inWords(value, one, `${one}s`, n(value));
 const usd = (value: number) => `$${value.toFixed(value > 0 && value < 0.01 ? 6 : 2)}`;
 const least = (whole: boolean) => (whole ? '' : 'at least ');
 
@@ -67,21 +68,21 @@ export function UsageInsights() {
         <Row><span>calls</span><span style={{ ...MONO, marginLeft: 'auto' }}>{n(usage.calls)}</span></Row>
         <Row><span>tokens</span><span style={{ ...MONO, marginLeft: 'auto' }}>{n(usage.input_tokens)} in · {n(usage.output_tokens)} out</span></Row>
         <Row><span>estimated cost</span><span style={{ ...MONO, marginLeft: 'auto' }}>{usd(usage.cost_usd)}</span></Row>
-        {usage.unpriced_calls > 0 && <p style={QUIET}>{some(usage.unpriced_calls, 'call')} ran on a model without a known price; the cost does not cover them.</p>}
-        {usage.unmeasured_calls > 0 && <p style={QUIET}>{some(usage.unmeasured_calls, 'call')} ended before the provider said what they used.</p>}
+        {usage.unpriced_calls > 0 && <p style={QUIET}>{counted(usage.unpriced_calls, 'call')} ran on a model without a known price; the cost does not cover them.</p>}
+        {usage.unmeasured_calls > 0 && <p style={QUIET}>{counted(usage.unmeasured_calls, 'call')} ended before the provider said what they used.</p>}
         {usage.calls > 0 && spent.length > 1 && <Columns name="Tokens by day" bars={spent.map((row: any) => ({
           label: row.day, value: row.input_tokens + row.output_tokens, words: `${n(row.input_tokens + row.output_tokens)} tokens` }))} />}
         {shown.by_model.slice(0, 8).map((row: any) => <Bar key={`${row.route}|${row.model}|${row.locality}`} ident value={row.calls} most={shown.by_model[0].calls}
-          label={row.model} words={`${some(row.calls, 'call')} · ${row.locality} · ${usd(row.cost_usd)}`} />)}
+          label={row.model} words={`${counted(row.calls, 'call')} · ${row.locality} · ${usd(row.cost_usd)}`} />)}
         {shown.by_model.length > 8 && <p style={QUIET}>and {shown.by_model.length - 8} more models</p>}
       </section>}
 
       {chats && tools && <section aria-label="Chats and tools">
         <h3>Chats and tools</h3>
-        <p>{least(chats.complete)}{some(chats.chats, 'chat')} with {some(chats.messages, 'message')}. {n(tools.replies_with_tools)} of {n(chats.replies)} replies used a tool, {least(tools.complete)}{some(tools.calls, 'call')} in all.</p>
+        <p>{least(chats.complete)}{counted(chats.chats, 'chat')} with {counted(chats.messages, 'message')}. {n(tools.replies_with_tools)} of {n(chats.replies)} replies used a tool, {least(tools.complete)}{counted(tools.calls, 'call')} in all.</p>
         {!chats.complete && <p style={QUIET}>{n(chats.unread + chats.skipped)} saved chats were not read, so the figures are a lower bound.</p>}
         {tools.top.map((row: any) => <Bar key={row.tool} ident label={row.tool} value={row.calls} most={tools.top[0].calls}
-          words={`${some(row.calls, 'call')} in ${some(row.chats, 'chat')}`} />)}
+          words={`${counted(row.calls, 'call')} in ${counted(row.chats, 'chat')}`} />)}
         {tools.one_after_another.length > 0 && <>
           <p>Often one after the other:</p>
           <ul>{tools.one_after_another.map((row: any) => <li key={`${row.first}|${row.then}`}><span style={MONO}>{row.first}</span>, then <span style={MONO}>{row.then}</span>: {n(row.times)} times</li>)}</ul>
@@ -92,11 +93,11 @@ export function UsageInsights() {
       {activity && <section aria-label="Activity">
         <h3>When messages came in</h3>
         {messages === 0 ? <p>No messages in this period.</p> : <>
-          <p>On {some(activity.active_days, 'day')}. Times are {activity.timezone}; messages of scheduled work are among them.</p>
+          <p>On {counted(activity.active_days, 'day')}. Times are {activity.timezone}; messages of scheduled work are among them.</p>
           <Columns name="Messages by hour" bars={activity.by_hour.map((value: number, hour: number) => ({
-            label: `${String(hour).padStart(2, '0')}:00`, value, words: some(value, 'message') }))} />
+            label: `${String(hour).padStart(2, '0')}:00`, value, words: counted(value, 'message') }))} />
           <div aria-hidden="true" style={{ display: 'flex', justifyContent: 'space-between', ...QUIET }}><span>00:00</span><span>12:00</span><span>23:00</span></div>
-          {activity.by_weekday.map((value: number, day: number) => <Bar key={WEEKDAYS[day]} label={WEEKDAYS[day]} value={value}
+          {activity.by_weekday.map((value: number, day: number) => <Bar key={WEEKDAYS[day]} label={say(WEEKDAYS[day])} value={value}
             most={Math.max(...activity.by_weekday)} words={n(value)} />)}
         </>}
       </section>}
@@ -104,19 +105,19 @@ export function UsageInsights() {
       {shown.agents?.length > 0 && <section aria-label="Agents">
         <h3>Agents</h3>
         {shown.agents.map((row: any) => <Bar key={row.agent_id} ident label={row.agent_id} value={row.runs} most={shown.agents[0].runs}
-          words={`${least(row.complete)}${some(row.runs, 'run')} · ${Math.round(100 * row.ok_rate)}% without an error · ${(row.avg_latency_ms / 1000).toFixed(1)} s`} />)}
+          words={`${least(row.complete)}${counted(row.runs, 'run')} · ${Math.round(100 * row.ok_rate)}% without an error · ${(row.avg_latency_ms / 1000).toFixed(1)} s`} />)}
       </section>}
 
       {shown.skills?.length > 0 && <section aria-label="Skills used">
         <h3>Skills used</h3>
         {shown.skills.map((row: any) => <Row key={row.skill}><span>{row.skill}</span>
-          <span style={{ ...MONO, marginLeft: 'auto' }}>{some(row.uses, 'use')} · {some(row.views, 'view')} · last used {showDateTime(row.last_used_at)}</span></Row>)}
+          <span style={{ ...MONO, marginLeft: 'auto' }}>{counted(row.uses, 'use')} · {counted(row.views, 'view')} · last used {showDateTime(row.last_used_at)}</span></Row>)}
         <p style={QUIET}>Uses and views are counted since the skill was installed. Being read is not being used.</p>
       </section>}
 
       {learned && <section aria-label="Learned">
         <h3>Learned</h3>
-        <p>{some(learned.memory + learned.user + learned.facts, 'fact')} and {some(learned.skill, 'skill')} in this period.
+        <p>{counted(learned.memory + learned.user + learned.facts, 'fact')} and {counted(learned.skill, 'skill')} in this period.
           {learned.undated > 0 && ` ${n(learned.undated)} more have no known time.`}</p>
       </section>}
     </div>}

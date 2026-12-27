@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { say } from '../romanian/words';
 import { apiDelete, apiDeleteBody, apiGet, apiPost, apiPut } from '../api/client';
 import { Card } from '../panel-kit';
 
@@ -130,7 +131,7 @@ export function CustomEndpointsPanel({ onChanged }: { onChanged?: () => void } =
       }, 'Endpoint added; no validation request sent'); }}>
       <h4>Add endpoint</h4>
       {(['key', 'name', 'base_url', 'model'] as const).map((field) => <label key={field}>
-        {field.replace('_', ' ')} <input aria-label={field} value={form[field]}
+        {say(field.replace('_', ' '))} <input aria-label={say(field)} value={form[field]}
           onChange={(event) => setForm({ ...form, [field]: event.target.value })} required />
       </label>)}
       <label>Authentication <select aria-label="auth type" value={form.auth_type}

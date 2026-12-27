@@ -35,7 +35,7 @@ function hub({ targets = TARGETS as unknown, jobs = [] as unknown[], routes = []
   return calls;
 }
 const box = (name: string) => screen.getByRole('checkbox', { name }) as HTMLInputElement;
-const mode = (value: string) => fireEvent.change(screen.getByLabelText('delivery mode'), { target: { value } });
+const mode = (value: string) => fireEvent.change(screen.getByLabelText(/^(?:delivery mode|modul livrării)$/), { target: { value } });
 const saved = async (calls: Call[], method: string) => {
   await waitFor(() => expect(calls.some(c => c.method === method)).toBe(true));
   return calls.find(c => c.method === method)!.body.options;
@@ -44,8 +44,8 @@ async function customJob() {
   render(<JobsPanel />);
   await screen.findByText(/^(?:Reminder|Memento)$/);
   fireEvent.click(screen.getByText(/^(?:custom job|sarcină proprie)$/));
-  fireEvent.change(screen.getByLabelText('job name'), { target: { value: 'Stretch' } });
-  fireEvent.change(screen.getByLabelText('job message'), { target: { value: 'Walk' } });
+  fireEvent.change(screen.getByLabelText(/^(?:job name|numele sarcinii)$/), { target: { value: 'Stretch' } });
+  fireEvent.change(screen.getByLabelText(/^(?:job message|mesajul sarcinii)$/), { target: { value: 'Walk' } });
 }
 
 let lang = '';

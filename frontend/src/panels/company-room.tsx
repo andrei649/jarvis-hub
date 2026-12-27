@@ -46,6 +46,7 @@
    NOTE: never spell a route path in this comment unless the panel calls it —
    tests/test_hud_v2_parity.py:_has_caller matches comment text as a caller. */
 import React, { useState } from 'react';
+import { opensWith } from '../romanian/words';
 import { apiDelete, apiGet, apiPost } from '../api/client';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, act, actA, inpS, taS } from '../panel-kit';
@@ -473,7 +474,7 @@ export function CompanyRoomPanel() {
         </>
       )}
       {note && (
-        <div role="alert" style={{ ...noteS, marginTop: 6, color: note.startsWith('refused') ? 'var(--red)' : 'var(--green)' }}>
+        <div role="alert" style={{ ...noteS, marginTop: 6, color: opensWith(note, 'refused') ? 'var(--red)' : 'var(--green)' }}>
           {note}
         </div>
       )}

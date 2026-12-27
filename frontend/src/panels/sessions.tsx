@@ -23,6 +23,7 @@
    the list follows what other windows, channels and processes do: it reads its first page
    again every few seconds while nothing on it is being used, and redraws only on a change. */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { counted } from '../romanian/words';
 import { apiDelete, apiDownload, apiGet, apiPatch, apiPost, apiPut } from '../api/client';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { Card, Row, State, arr, asLive, mono, note as noteS, refusalReason } from '../panel-kit';
@@ -94,7 +95,6 @@ export function RecapView({ recap, session }: { recap: any; session: string }) {
   </div>;
 }
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 function searchableSessionFields(session: any): string[] {
   if (typeof session === 'string') return [session];
@@ -256,8 +256,8 @@ export function partDeleted(err: any): string {
   const gone = arr(err?.body, 'deleted').filter(Boolean);
   if (!gone.length) return '';
   const backups = arr(err?.body, 'backups').filter(Boolean).length;
-  return `stopped part way · ${refusalReason(err, 'refused')} · ${plural(gone.length, 'session')} deleted`
-    + ` (${plural(backups, 'backup')} written) · the rest of the conversation is still here`;
+  return `stopped part way · ${refusalReason(err, 'refused')} · ${counted(gone.length, 'session')} deleted`
+    + ` (${counted(backups, 'backup')} written) · the rest of the conversation is still here`;
 }
 
 export function SessionsPanel() {
@@ -672,7 +672,7 @@ export function SessionsPanel() {
   const unarchive = (sid: string) => act(sid, () => apiPost(unarchivePath(sid)), () => `back in the list: ${sid}`, 'unarchived');
   const remove = (sid: string, more = 0) => act(sid, () => apiDelete(deletePath(sid, more > 0), { admin: true }),
     (r) => (more > 0
-      ? `deleted the whole conversation · ${plural(r?.deleted?.length ?? more + 1, 'session')} · ${plural(arr(r, 'backups').filter(Boolean).length, 'backup')}`
+      ? `deleted the whole conversation · ${counted(r?.deleted?.length ?? more + 1, 'session')} · ${counted(arr(r, 'backups').filter(Boolean).length, 'backup')}`
       : `deleted ${sid}${r?.backup ? ` · backup at ${r.backup}` : ''}`), 'deleted', partDeleted);
   const pin = (sid: string) => act(sid, () => apiPost(pinPath(sid)),
     () => `pinned ${sid} · never archived or deleted by retention`, 'pinned');
@@ -916,7 +916,7 @@ export function SessionsPanel() {
           title={`${s.holder.answering === true ? 'a turn is running' : 'a chat is open'} on this session in the hub process ${s.holder.pid}`}
           style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>{s.holder.answering === true ? 'answering' : 'open'} · process {s.holder.pid}</span>}
         {more > 0 && <span data-testid="lineage-badge"
-          title={`${plural(more, 'other session')} in this conversation (earlier parts, other branches)`}
+          title={`${counted(more, 'other session')} in this conversation (earlier parts, other branches)`}
           style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>+{more}</span>}
         {s?.earlier_part === true && <span data-testid="earlier-part-badge"
           title="an earlier part of this conversation, used again after it was continued — its later turns are only here"
@@ -953,7 +953,7 @@ export function SessionsPanel() {
           <button className="tool-btn" disabled={!!busy} aria-label={`unarchive ${sid}`} onClick={() => unarchive(sid)}>unarchive</button>
           {confirming === sid
             ? <button className="tool-btn" disabled={!!busy} aria-label={`confirm delete ${sid}`} style={{ color: 'var(--red)' }}
-                onClick={() => remove(sid, more)}>{more > 0 ? `confirm: delete the whole conversation (${plural(more + 1, 'session')})` : 'confirm: delete for good'}</button>
+                onClick={() => remove(sid, more)}>{more > 0 ? `confirm: delete the whole conversation (${counted(more + 1, 'session')})` : 'confirm: delete for good'}</button>
             : <button className="tool-btn" disabled={!!busy} aria-label={`delete ${sid} permanently`}
                 onClick={() => setConfirming(sid)}>delete permanently</button>}
         </>}
@@ -986,11 +986,11 @@ export function SessionsPanel() {
               onClick={() => void markRead(sid, false)}>mark unread</button>
           </div>}
         {preview.data && <>
-          <div style={{ fontSize: 'var(--n-fs-meta)' }}>{plural(preview.data.turn_count, 'retained text turn')} · redacted</div>
+          <div style={{ fontSize: 'var(--n-fs-meta)' }}>{counted(preview.data.turn_count, 'retained text turn')} · redacted</div>
           {(earlierPage(preview.data) !== null || preview.data.next_turn !== undefined) && <div
             style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 'var(--n-fs-meta)' }}>
             {earlierPage(preview.data) !== null && <>
-              <span>{plural(preview.data.earlier_turns!, 'earlier message')} not shown</span>
+              <span>{counted(preview.data.earlier_turns!, 'earlier message')} not shown</span>
               <button className="tool-btn" aria-label={`earlier messages of ${sid}`}
                 onClick={() => void openPreview(sid, earlierPage(preview.data!)!)}>earlier</button></>}
             {preview.data.next_turn !== undefined && <button className="tool-btn" aria-label={`later messages of ${sid}`}

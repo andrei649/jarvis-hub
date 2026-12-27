@@ -2,6 +2,7 @@ import { SAFE_MODE_OFF } from './safe-mode-banner';
 import { usePower } from './power-chip';
 import { usePressure } from './pressure-banner';
 import {describeImages,descriptionFor,isSavedQuestion,keptVisionAnswer,restoreVisionTurn,visionRequest} from './vision-turn';
+import { say, usePageLanguage } from './romanian/words';
 import type {VisionDraft} from './composer-images';
 import type {FileReference} from './composer-files';
 import type { components } from './api/schema.gen';
@@ -233,7 +234,8 @@ function App({ floating = false }: {
   const setAccent = useCallback((value: string) => appearance.setPreference('accent', value), [appearance.setPreference]);
   // H221 — the language is an appearance preference (cached + synced like the others); the
   // masthead's EN | RO radio group and the sheet's Language rows both set it by code.
-  const lang = appearance.preferences.lang;
+  const chosenLang = appearance.preferences.lang;
+  const lang = usePageLanguage(chosenLang);   // the chosen one, once its words are here
   const setLang = useCallback((value: string) => appearance.setPreference('lang', value), [appearance.setPreference]);
   // DEMO mode (opt-in, watermarked): OFF by default → the HUD shows ONLY real
   // backend data + honest empty states; ON → fills the seeded demo corpus.
@@ -662,23 +664,22 @@ function App({ floating = false }: {
   // (appearance.ts journals that choice, so `lang` already holds it, but the write can wait).
   useEffect(() => {
     const entry = V2.LANGUAGES.find(l => l.code === lang);
-    document.documentElement.lang = lang;
     document.documentElement.dir = entry?.dir || 'ltr';
     if (appearance.status === 'loading') return;
-    try { localStorage.setItem('hud.lang', lang); } catch { /* ignore */ }
-  }, [lang, appearance.status]);
+    try { localStorage.setItem('hud.lang', chosenLang); } catch { /* ignore */ }
+  }, [lang, chosenLang, appearance.status]);
   // v1 ↔ v2 coherence: the v1 shell's setLocale() (agents/web/static/i18n.js) writes hud.lang and
   // fires `jarvis:locale_changed`; the same write reaches other tabs as a `storage` event.
   useEffect(() => {
     const adopt = (code: unknown) => {
-      if (typeof code === 'string' && code !== lang && V2.LANGUAGES.some(l => l.code === code)) setLang(code);
+      if (typeof code === 'string' && code !== chosenLang && V2.LANGUAGES.some(l => l.code === code)) setLang(code);
     };
     const onLocale = (e: Event) => adopt((e as CustomEvent).detail);
     const onStorage = (e: StorageEvent) => { if (e.key === 'hud.lang') adopt(e.newValue); };
     window.addEventListener('jarvis:locale_changed', onLocale);
     window.addEventListener('storage', onStorage);
     return () => { window.removeEventListener('jarvis:locale_changed', onLocale); window.removeEventListener('storage', onStorage); };
-  }, [lang, setLang]);
+  }, [chosenLang, setLang]);
   useEffect(() => { try { localStorage.setItem('hud.voice', JSON.stringify(voiceCfg)); } catch { /* ignore */ } }, [voiceCfg]);
   // Re-seed (or clear) the demo-only cockpit corpus when DEMO toggles at runtime.
   // Demo ON also restores the pristine ADMIN/OBSERVE fiction — the live cycles in
@@ -943,7 +944,7 @@ function App({ floating = false }: {
       ...(drawn ? [] : [{ role: 'user', text, ...(saved ? { ...saved, interruptedReply: undefined } : {}), ts: saved?.ts ?? fmtTimeShort(new Date()), ...(cardSource ? { workshopCard: cardSource } : {}), _draftTurnId: id, ...(board ? { _boardTurnId: id } : {}), ...(history ? { _historyTurnId: id, attachmentNames: [historySourceLabel({ ...history.reference, role: history.role })].filter(Boolean) } : vision ? { imageNames: [...vision.names] } : excerpts?.length ? { attachmentNames: excerpts.map(item => item.name) } : {}) }]),
       { role: 'agent', who: turnAgent, role_label: '', ts: fmtTimeShort(new Date()), text: '', _turnId:id, _askedAt:askedAt, ...(cardSource ? { workshopCard: cardSource } : {}) },
     ]);
-    setThinking({ label: vision ? 'Vision analysis' : t.think + ' · routing', route: null });
+    setThinking({ label: vision ? 'Vision analysis' : t.think + ' · routing', vision: !!vision, route: null });
     const updateBubble=(change:(message:any)=>any)=>setMessages((messages)=>messages.map(message=>message._turnId===id?change(message):message));
     let receivedFrame=false;
     const incomplete=(reason?: ReconnectEnd)=>{
@@ -1387,7 +1388,7 @@ function App({ floating = false }: {
     setCurrentOutcome(null);
     const epoch=++turnEpoch.current,controller=new AbortController();abortRef.current=controller;
     setMessages(messages=>[...messages,{role:'user',text,imageNames:[...draft.names],ts:fmtTimeShort(new Date())}]);
-    setThinking({label:'Vision analysis',route:null});
+    setThinking({label:'Vision analysis',vision:true,route:null});
     try {
       const answer=await describeImages(text,draft,controller.signal);
       if(epoch!==turnEpoch.current||controller.signal.aborted)return;
@@ -1855,7 +1856,7 @@ function App({ floating = false }: {
   // retry) is the one live region that announces an appearance sync failure; the shell keeps quiet.
   const personalisationOpen = route.mode === 'console' && route.panel === 'appearance';
   const appearanceNotice = appearance.error && !personalisationOpen && <div role="status" style={{fontSize:'var(--n-fs-meta)', color:'var(--amber)', padding:'4px 8px'}}>
-    {appearance.error} <button className="tool-btn" onClick={appearance.retry}>Retry sync</button>
+    {say(appearance.error)} <button className="tool-btn" onClick={appearance.retry}>Retry sync</button>
   </div>;
   const questionPanel=question && <PendingQuestion key={question.id} question={question} onAnswer={answerQuestion} lang={lang}/>;
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { opensWith } from '../romanian/words';
 import { apiDelete, apiGet, apiPost, apiPut } from '../api/client';
 import { Card, Tag } from '../panel-kit';
 import { LABEL } from '../theme/type';
@@ -284,7 +285,7 @@ export function MoaPresetsPanel({ seed = null }: { seed?: MoaSeed | null } = {})
           they inherit the interface face (contract §5). The model id, the quorum telemetry and
           the run history (figures and log records) keep mono. */}
       {note && (
-        <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: note.startsWith('refused') ? 'var(--red)' : 'var(--amber)', marginBottom: 8 }}>
+        <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: opensWith(note, 'refused') ? 'var(--red)' : 'var(--amber)', marginBottom: 8 }}>
           {note}
         </div>
       )}

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { say } from './romanian/words';
 
 import { apiGet, apiPost } from './api/client';
 import { appUrl } from './base-path';
@@ -926,7 +927,7 @@ export function OperatorPanel() {
               onChange={(event) => { setBrowserAction(event.target.value as BrowserAction); setBrowserPrimary(''); setBrowserTypeText(''); }}
               style={inputStyle}
             >
-              {(['navigate', 'extract', 'click', 'type', 'submit'] as BrowserAction[]).map((action) => <option key={action}>{action}</option>)}
+              {(['navigate', 'extract', 'click', 'type', 'submit'] as BrowserAction[]).map((action) => <option key={action} value={action}>{say(action)}</option>)}
             </select>
             <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }} htmlFor="operator-browser-primary">{browserPrimaryLabel}</label>
             <input
@@ -1037,7 +1038,7 @@ export function OperatorPanel() {
             <select id="operator-browser-session-action" value={browserSessionAction}
               onChange={(event) => setBrowserSessionAction(event.target.value as typeof browserSessionAction)}>
               {(['snapshot', 'console', 'get_images', 'click', 'scroll', 'back', 'press'] as const).map((action) =>
-                <option key={action} value={action}>{action}</option>)}
+                <option key={action} value={action}>{say(action)}</option>)}
             </select>
             {!['snapshot', 'console', 'get_images', 'back'].includes(browserSessionAction) && <>
               <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }} htmlFor="operator-browser-session-ref">Observed element</label>
@@ -1088,7 +1089,7 @@ export function OperatorPanel() {
               onChange={(event) => { setDesktopAction(event.target.value as CanonicalDesktopAction); setDesktopPrimary(''); setDesktopTypeText(''); }}
               style={inputStyle}
             >
-              {(['read', 'locate', 'click', 'type', 'launch'] as CanonicalDesktopAction[]).map((action) => <option key={action}>{action}</option>)}
+              {(['read', 'locate', 'click', 'type', 'launch'] as CanonicalDesktopAction[]).map((action) => <option key={action} value={action}>{say(action)}</option>)}
             </select>
             <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }} htmlFor="operator-desktop-primary">{desktopPrimaryLabel}</label>
             <input

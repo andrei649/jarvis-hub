@@ -116,7 +116,7 @@ describe('TodayReceiptPanel — the day report is live', () => {
     try {
       render(<TodayReceiptPanel />);
       await waitFor(() => expect(screen.getByText('renamed the invoices folder')).toBeTruthy());
-      fireEvent.click(screen.getByText('export card'));
+      fireEvent.click(screen.getByText('exportă cardul'));
       await waitFor(() => {
         const post = fn.mock.calls.find((c) => String(c[0]).includes('/api/report/today/export') && c[1]?.method === 'POST');
         expect(JSON.parse(post![1].body)).toEqual({ format: 'html', lang: 'ro' });
