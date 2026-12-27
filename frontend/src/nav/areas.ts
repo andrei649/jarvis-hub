@@ -359,7 +359,7 @@ const SPEC: readonly AreaSpec[] = [
     landing: mode('admin', OVERVIEW[0], OVERVIEW[1], { aliases: ['Admin', 'Settings', 'Setări'] }),
     lead: [
       panel('appearance', 'Personalisation', 'Personalizare', {
-        aliases: ['Appearance', 'Aspect', 'Theme', 'Temă'],
+        aliases: ['Appearance', 'Aspect', 'Theme', 'Temă', 'Notifications', 'Notificări'],
         optional: 'Phase A adds this panel (theme contract §8); without it in CONSOLE_PANELS the entry has no page to open.',
       }),
     ],

@@ -103,6 +103,12 @@ export function closeHudOverlay(): void {
   const state = { ...historyRecord(), [HISTORY_ROUTE]: validReturn ? origin.parent : null };
   writeNavigation(validReturn ? target.path : '/v2/cockpit', false, state);
 }
+/** Opens a ready href as one history entry; already there, nothing is pushed. */
+export function openHudHref(href: string): void {
+  if (href === snapshot()) return;
+  window.history.pushState(window.history.state, '', href);
+  notifyHudRouteChange();
+}
 /** Renames the current history entry: same page, same state. */
 export function replaceHudHref(href: string): void {
   if (href === snapshot()) return;

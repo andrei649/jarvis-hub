@@ -258,7 +258,7 @@ describe('Personalisation — Classic themes', () => {
     renderPanel({ look: 'presence' });
     expect(screen.queryByRole('radiogroup', { name: 'Accent' })).toBeNull();
     expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent))
-      .toEqual(['Theme', 'Colour scheme', 'Density', 'Motion', 'Typeface', 'Language']);
+      .toEqual(['Theme', 'Colour scheme', 'Density', 'Motion', 'Typeface', 'Language', 'Notifications in this browser']);
   });
 });
 
@@ -297,7 +297,7 @@ describe('Personalisation — Romanian', () => {
   it('renders every heading, option and tagline in Romanian when lang is ro', () => {
     renderPanel({ lang: 'ro', look: 'graphite' });
     expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent))
-      .toEqual(['Temă', 'Schemă de culori', 'Densitate', 'Mișcare', 'Font', 'Limbă', 'Accent']);
+      .toEqual(['Temă', 'Schemă de culori', 'Densitate', 'Mișcare', 'Font', 'Limbă', 'Accent', 'Notificări în acest browser']);
     const cards = within(screen.getByRole('list', { name: 'Temă' })).getAllByRole('button');
     expect(cards).toHaveLength(ORDER.length);
     cards.forEach((c, i) => expect(describedBy(c)[0]).toBe(ORDER[i].tagline.ro));

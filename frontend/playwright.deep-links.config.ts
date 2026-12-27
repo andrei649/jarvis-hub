@@ -1,6 +1,7 @@
-/* Every page and one conversation opened from their own address (H129), on the real hub: the smoke
-   lane's hub, with a new empty home and a loopback model (support/smoke_hub.py). It serves the
-   BUILT page (agents/web/v2): run `npm run build` first to check a change in src/.
+/* Every page and one conversation opened from their own address (H129), and the press on a
+   notification that comes back to one (H181), on the real hub: the smoke lane's hub, with a new
+   empty home and a loopback model (support/smoke_hub.py). It serves the BUILT page
+   (agents/web/v2): run `npm run build` first to check a change in src/.
 
    Run: npx playwright test -c playwright.deep-links.config.ts */
 import { defineConfig } from '@playwright/test';
@@ -14,7 +15,7 @@ export default defineConfig({
   ...smoke,
   grep: undefined,
   repeatEach: 1,
-  testMatch: ['deep-links.spec.ts'],
+  testMatch: ['deep-links.spec.ts', 'notifications.spec.ts'],
   outputDir: './e2e/.results/deep-links',
   use: { ...smoke.use, baseURL: BASE },
   projects: [{ name: 'deep-links' }],

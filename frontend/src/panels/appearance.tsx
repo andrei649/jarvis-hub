@@ -25,6 +25,7 @@ import {
   DEFAULT_SCHEME_PREFERENCE, SCHEME_PREFERENCES, THEMES, resolveScheme, themeById,
   type Scheme, type SchemePreference, type ThemeId, type ThemeInfo,
 } from '../theme/registry';
+import { NotificationSettings } from './notification-settings';
 import './appearance.css';
 
 type Lang = 'en' | 'ro';
@@ -542,5 +543,5 @@ function OutsideNotice() {
 /** Console panel `appearance` — Personalisation / Personalizare. */
 export function AppearancePanel() {
   const api = useAppearanceContext();
-  return api ? <Personalisation api={api} /> : <OutsideNotice />;
+  return api ? <><Personalisation api={api} /><div className="ap-panel ap-after"><NotificationSettings lang={asLang(api.preferences?.lang)} /></div></> : <OutsideNotice />;
 }

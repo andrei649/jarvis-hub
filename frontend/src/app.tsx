@@ -65,8 +65,10 @@ import { selectableChatAgents } from './chat-routing-policy';
 import { isLocalOnlyAgent } from './signals/agents-policy';
 
 import { shouldShowFirstRun, FIRST_RUN_DISMISS_KEY } from './onboarding-state';
+import { closeNotes, followNotes, lookingAway, notifyOwner, thisPage, type NoteKind } from './notifications';
+import { DECISIONS_PATH, openDecisionsCard } from './docket/links';
 import { chatHref, readChatAddress, type ChatAddressProblem } from './chat-address';
-import { useCinemaAddress, replaceHudHref, useHudRoute, navigateHud, navigatePage, closeHudOverlay, type HudRoute } from './hud-routing';
+import { useCinemaAddress, openHudHref, pageHref, replaceHudHref, useHudRoute, navigateHud, navigatePage, closeHudOverlay, type HudRoute } from './hud-routing';
 import type { HudMode } from './hud-modes';
 import { RouteBoundary } from './route-boundary';
 import { keepUnsent, type Unsent } from './crash-recovery';
@@ -461,6 +463,7 @@ function App({ floating = false }: {
       credential = next;
       updateHeld(() => []);
       setHeldIdentity(value => value + 1);
+      void closeNotes(() => true);   // another sign-in: they were for the one before (H181)
       setHeldProblem(null);
       holdAfterStop.current = false;
       recoveryAttempt.current++;
@@ -956,7 +959,14 @@ function App({ floating = false }: {
     setThinking({ label: vision ? 'Vision analysis' : t.think + ' · routing', vision: !!vision, route: null });
     const updateBubble=(change:(message:any)=>any)=>setMessages((messages)=>messages.map(message=>message._turnId===id?change(message):message));
     let receivedFrame=false;
+    // H181: said while the owner looks elsewhere, once for this turn in this browser.
+    const tellAway = (kind: NoteKind, about = '', cards: number[] = []) => {
+      if (demo || textTurns.current.get(id)?.stopping) return;   // the owner stopped it here
+      const at = { session: guidance.session, instance: guidance.instance };
+      void notifyOwner(cards.length ? cards.map(card => ({ kind, key: String(card), card, ...at })) : { kind, key: wireTurnId + about, ...at }, lang);
+    };
     const incomplete=(reason?: ReconnectEnd)=>{
+      tellAway('failed');
       if (holdEnabledNow.current) holdAfterStop.current = true;
       settle('');
       const cause = reason === 'restarted'
@@ -1048,7 +1058,7 @@ function App({ floating = false }: {
         updateBubble(message=>({...message,who:evt.agent||turnAgent,_startedAt:message._startedAt??startedAt}));
       } else if (evt.type === 'clarify') {
         const prompt=pendingQuestion(evt);
-        if(prompt){questionTurn.current=id;setQuestion(prompt);}
+        if(prompt){questionTurn.current=id;setQuestion(prompt);tellAway('input',':'+prompt.id);}
       } else if (evt.type === 'token') {
         streamed += evt.text || '';
         // H5.16: forward the delta to the voice loop's streaming-speak session so
@@ -1078,6 +1088,7 @@ function App({ floating = false }: {
         try { shown = { role: 'vision', ...keptVisionAnswer(evt), ts }; }
         catch (error) { shown = { role: 'agent', who: 'system', text: `Vision analysis failed: ${(error as Error).message}`, ts }; }
         updateBubble(() => ({ ...shown, _turnId: id }));
+        tellAway(shown.role === 'vision' ? 'finished' : 'failed');
         settle(shown.role === 'vision' ? shown.text : '');
       } else if (evt.type === 'end') {
         const problem = historyProblem(evt);
@@ -1166,6 +1177,9 @@ function App({ floating = false }: {
             toolActivity:activity,_complete:!incomplete,_stopPending:false,...receipt}));
         }
         if (notes.length) setMessages((m) => [...m, ...notes]);
+        const cards = approvalIds(evt.pending_approvals);
+        if (cards.length) tellAway('approval', '', cards);
+        else tellAway(incomplete || ['failed','unavailable','timeout'].includes(evt.outcome?.completion?.kind) ? 'failed' : 'finished');
         settle(finalText);
       }
     };
@@ -1277,6 +1291,7 @@ function App({ floating = false }: {
       if (demo && textTurns.current.size===1) {
         settle('');setMessages(messages=>messages.filter(message=>message._turnId!==id));runMock(activeId);return;
       }
+      tellAway('failed');
       // In the owner's language, and naming controls the Ledger frame has (the classic ◐ DEMO badge is gone)
       setMessages((m) => [...m, { role: 'agent', who: 'system', role_label: '', ts: fmtTimeShort(new Date()), text: lang === 'ro'
         ? '⚠ Niciun răspuns — backendul de model nu poate fi accesat sau niciun model nu este încărcat. Încarcă un model (Setări › Configurarea modelului) sau, pentru a previzualiza interfața, activează exemplul demo din căutare (Ctrl K).'
@@ -2042,6 +2057,33 @@ function App({ floating = false }: {
     replaceHudHref(chatHref({ session: activeSessionId, instance: activeInstance }));
     if (addressProblem.current) { setWindowNotice(addressProblem.current); addressProblem.current = null; }
   }, [demo, floating, route.mode, search, activeSessionId, activeInstance]);
+  // H181: a click on a notification comes to the window that shows its conversation, or, for a decision,
+  // to one on the Decisions page or the one that raised it. Nothing is decided or sent by it.
+  const noteRank = useRef<Parameters<typeof followNotes>[0]>(() => 0);
+  noteRank.current = target => {
+    if (demo || floating) return 0;
+    if (target.open === 'settings') return target.from === thisPage() ? 2 : 0;
+    if (target.open === 'decisions') return route.panel === 'decision-inbox' ? 2
+      : target.from === thisPage() && canLeaveChat() ? 1 : 0;
+    if (!target.session) return target.from === thisPage() ? 2 : 0;
+    return target.session === sessionId.current && (!target.instance || target.instance === sessionInstance.current) ? 2 : 0;
+  };
+  useEffect(() => followNotes(target => noteRank.current(target), target => {
+    if (target.open === 'settings') navigatePage(PERSONALISATION_PATH);
+    else if (target.open === 'chat') openHudHref(target.session
+      ? chatHref({ session: target.session, instance: target.instance ?? null }, window.location.origin + pageHref('/v2/chat')) : pageHref('/v2/chat'));
+    else if (target.card) openDecisionsCard(target.card);
+    else navigatePage(DECISIONS_PATH);
+  }), []);
+  // Seen here: the notification about this conversation has said what it had to.
+  useEffect(() => {
+    if (demo || floating || !activeSessionId || !['chat', 'cockpit'].includes(route.mode)) return;
+    const seen = () => { if (!lookingAway()) void closeNotes(note => note.open === 'chat' && note.session === activeSessionId); };
+    seen();
+    window.addEventListener('focus', seen);
+    document.addEventListener('visibilitychange', seen);
+    return () => { window.removeEventListener('focus', seen); document.removeEventListener('visibilitychange', seen); };
+  }, [demo, floating, route.mode, activeSessionId]);
   refreshPeer.current = async () => {
     const id = sessionId.current;
     if (!id || ownershipNow.current !== 'peer' || textTurns.current.size) return;

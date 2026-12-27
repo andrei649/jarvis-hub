@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { apiGet } from './api/client';
 import { readChatView } from './chat-window';
 import { gatewayChannel } from './gateway';
@@ -7,6 +7,7 @@ import { TALK_STRINGS } from './home/talk/strings';
 import { fmtTimeShort } from './primitives';
 import { boardSources } from './board-sources';
 import { cutOffReply, savedToolOutcomes } from './home/talk/tool-outcomes';
+import { closeNotes, notifyOwner, noteWanted, onNotePrefs } from './notifications';
 import type { SessionRecovery } from './session-recovery';
 import { useAppearanceContext } from './theme/appearance-context';
 
@@ -168,7 +169,8 @@ export function useQuickEntryFocus() {
   }, []);
 }
 // H181: the main HUD window watches the pending approvals it can already read and asks
-// the shell for a native notification for each new one. The shell only says so; its
+// the shell for a native notification for each new one. In a browser it asks the browser
+// instead, once the owner turned that on (notifications.ts). Either only says so; its
 // click opens the Decision Inbox, where the owner decides on the normal card. Without
 // an admin session (401/403) the watch stops: no credential, no notifications.
 export const DECISION_POLL_MS = 20000;
@@ -176,8 +178,12 @@ export function useDesktopDecisionNotifications(enabled: boolean) {
   const appearance = useAppearanceContext();
   const titleRef = useRef(pick(DESKTOP_STRINGS, appearance?.preferences.lang).decisionTitle);
   titleRef.current = pick(DESKTOP_STRINGS, appearance?.preferences.lang).decisionTitle;
+  const language = useRef(appearance?.preferences.lang ?? 'en');
+  language.current = appearance?.preferences.lang ?? 'en';
+  const inBrowser = useSyncExternalStore(onNotePrefs, () => noteWanted('approval'));
   useEffect(() => {
-    if (!enabled || !bridge() || isFloatingDesktop()) return;
+    const native = !!bridge();
+    if (!enabled || !(native || inBrowser) || isFloatingDesktop()) return;
     let stopped = false;
     let seen: Set<string> | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -189,6 +195,13 @@ export function useDesktopDecisionNotifications(enabled: boolean) {
         if (seen === null) {
           // What was already waiting when the HUD opened is on the wall in front of the owner.
           seen = new Set(pending.map((task) => String(task?.id ?? '')));
+        } else if (!native) {
+          const waiting = new Set(pending.map((task) => Number(task?.id)));
+          const fresh = pending.filter((task) => Number.isSafeInteger(task?.id) && task.id > 0 && !seen!.has(String(task.id)));
+          for (const task of fresh) seen.add(String(task.id));
+          void notifyOwner(fresh.map((task) => ({ kind: 'approval' as const, key: String(task.id), card: task.id })), language.current);
+          // decided meanwhile, here or elsewhere: nothing waits behind that notification any more
+          void closeNotes((note) => note.open === 'decisions' && (note.card ? !waiting.has(note.card) : !waiting.size));
         } else {
           for (const task of pending) {
             const id = String(task?.id ?? '');
@@ -206,5 +219,5 @@ export function useDesktopDecisionNotifications(enabled: boolean) {
     };
     void poll();
     return () => { stopped = true; if (timer) clearTimeout(timer); };
-  }, [enabled]);
+  }, [enabled, inBrowser]);
 }

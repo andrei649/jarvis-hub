@@ -489,3 +489,7 @@
   .ap-opt input:is(:disabled, [aria-disabled="true"]) + .ap-opt-text { border-bottom-style: dashed; padding-bottom: 0; }
   .ap-card[aria-pressed="true"] .ap-frame { border-width: 3px; }
 }
+
+/* ---------- notifications (notification-settings.tsx): this browser's own choice ------- */
+.ap-after { margin-top: var(--n-s-6); }
+.ap-tick { display: flex; align-items: baseline; gap: var(--n-s-2); min-height: var(--n-control-h-sm); }

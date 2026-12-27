@@ -159,6 +159,32 @@ one of [another hub](GATEWAYS.md), shows the current chat with a line that says 
 Whoever reads the address learns only the conversation's identifier. The messages still need your
 sign-in. The hub's own page count leaves the identifier out.
 
+### Be told when a reply is ready
+
+A browser that has Nerva open can tell you when you look at another page or application: a reply is
+ready or did not finish, Nerva asks you a question, or an action waits for your decision. Turn it on under
+**Settings → Personalisation → Notifications in this browser**. It is off until then. The browser asks for
+its own permission at that moment, and **Send a test** shows one at once.
+
+A click, or the button **Open the conversation**, returns to the conversation it is about: in the tab that shows it, or
+in a new one if none does. Other tabs stay on their own conversation. A decision leads to its card
+through **Review in Nerva**. A notification never approves, denies or sends anything, and its text names
+no conversation, request or message, because a lock screen shows it to anyone.
+
+Each reply, question or decision is announced once in a browser, also when several tabs are open. A
+new announcement about a conversation takes the place of the earlier one. It goes away
+when you open the conversation yourself, when every decision it stood for was made, or when you sign in as
+somebody else.
+
+- A Nerva page must stay open. With none open, nothing is shown, although the hub goes on with the reply.
+- Browsers allow this over `https` or on the computer that runs Nerva (`localhost`). Over plain `http` on
+  your local network they do not, and the settings say so.
+- Safari and Firefox may show no buttons on the notification. A click on it does the same.
+- A decision on [another hub](GATEWAYS.md), after its page was closed, leads to the Gateways page, where you choose
+  that hub first.
+- The desktop application shows its own notifications, for decisions only.
+  A click there opens the list of decisions on Linux; on macOS and Windows it does nothing yet.
+
 ### Open the same chat in another window
 
 In a saved conversation, choose **Options → Open chat in a new window**.
