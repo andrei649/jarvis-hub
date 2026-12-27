@@ -557,7 +557,7 @@ async def test_a_calendar_event_is_made_and_read_in_that_zone(abroad, monkeypatc
 def _done(number: int, moment: float) -> SimpleNamespace:
     stamp = datetime.fromtimestamp(moment, UTC).isoformat()
     return SimpleNamespace(id=number, agent="ops", kind="fs.rename", title=f"task {number}", payload={}, risk_tier=1, status="done",
-                           autonomy_level="ask", origin="generated", attempts=1, result={}, decided_by="owner", decision="approve",
+                           autonomy_level="ask", origin="generated", attempts=1, result={"status": "ok"}, decided_by="owner", decision="approve",
                            pushed=0, created_at=stamp, updated_at=stamp)
 
 

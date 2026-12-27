@@ -68,6 +68,16 @@ describe('TodayReceiptPanel — the day report is live', () => {
     expect(screen.getByText('REJECTED').previousSibling.textContent).toBe('0');
   });
 
+  it('shows a notice as not counted, never as done', async () => {
+    const notice = { task_id: 13, title: 'Down: service.ollama', kind: 'monitor.alert', status: 'not_counted', night: true };
+    mockFetch({ '/api/report/today': { ...REPORT, counts: { ...REPORT.counts, accepted: 0, night_shift: 0 }, actions: [notice] } });
+    render(<TodayReceiptPanel />);
+    expect(await screen.findByText('not counted')).toBeTruthy();
+    expect(screen.getByText(/a notice that was only recorded/)).toBeTruthy();
+    expect(screen.queryByText('done')).toBeNull();
+    expect(screen.getByText('WHILE YOU SLEPT').previousSibling.textContent).toBe('0');
+  });
+
   it('GETs /api/report/today and renders counts, titles and the model', async () => {
     const fn = mockFetch({ '/api/report/today': REPORT });
     render(<TodayReceiptPanel />);

@@ -4,7 +4,7 @@ MOONSHOT §6 defines the north-star as **weekly autonomous actions *accepted* pe
 active user**, guarded by four counter-metrics: interrupt rate (urgent push/day,
 budget ≤4), reject rate, % tasks served locally vs cloud, and p95 per-turn
 non-LLM latency. Those primitives already live in separate stores — the autonomy
-TaskQueue (accepted=`done`, `rejected`, `pushed`), RunHistory.locality(), the
+TaskQueue (accepted=`done` and it did its work, `rejected`, `pushed`), RunHistory.locality(), the
 Tracer's per-turn `total_ms`. This module is the *aggregator* that folds them into
 one dashboard dict so the meter reads from a single, testable function instead of
 five scattered call-sites.
@@ -126,6 +126,16 @@ def _by_guardian(task) -> bool:
     return str(getattr(task, "decided_by", "") or "").strip().lower() == "smart_approval"
 
 
+def _did_its_work(task) -> bool:
+    """The worker ends a task as ``done`` when its handler answered, whatever the answer was: a
+    notice that is only recorded, a refusal and a failure are ``done`` too. None of them is work."""
+    from agents.core.autonomy.worker import (
+        AutonomyWorker,  # lazy: no autonomy import at module load
+    )
+
+    return AutonomyWorker.task_succeeded(task)
+
+
 def _taken_back(task) -> bool:
     """H073 — the hub withdrew *task* before anybody answered it (its goal's run had ended), so
     nobody refused it."""
@@ -141,13 +151,13 @@ def _proposal_funnel(
 ):
     """P1 diagnostic — where proactive proposals drop off. A *cohort* funnel over the
     proposals **created** in the window: of those, how many surfaced (a decision card
-    reached the inbox), were accepted (``done``), rejected, or are still pending.
+    reached the inbox), were accepted (and did their work), rejected, or are still pending.
     ``surface_rate``/``accept_rate`` localize the drop-off, so a low north-star is
     diagnosable: not enough proposed? proposed but never surfaced? surfaced but rejected?
     Returns ``None`` with no queue."""
     if queue is None:
         return None
-    proposed = surfaced = accepted = rejected = guardian_denied = 0
+    proposed = surfaced = accepted = rejected = guardian_denied = not_counted = 0
     for t in queue.list(limit=fetch_limit):
         if not _in_window_iso(getattr(t, "created_at", None), cutoff):
             continue
@@ -158,8 +168,10 @@ def _proposal_funnel(
         ):
             surfaced += 1
         st = str(getattr(t, "status", "")).lower()
-        if st == "done":
+        if st == "done" and _did_its_work(t):
             accepted += 1
+        elif st == "done":
+            not_counted += 1
         elif st == "rejected" and _by_guardian(t):
             guardian_denied += 1
         elif st == "rejected" and not _taken_back(t):
@@ -171,8 +183,10 @@ def _proposal_funnel(
         "accepted": accepted,
         "rejected": rejected,
         "guardian_denied": guardian_denied,
+        # ended without doing work: a notice, a refusal, a failure the handler reported
+        "not_counted": not_counted,
         # still open, or closed without an answer: failed, expired, withdrawn
-        "pending": proposed - accepted - rejected - guardian_denied,
+        "pending": proposed - accepted - rejected - guardian_denied - not_counted,
         "surface_rate": round(surfaced / proposed, 4) if proposed else None,
         "accept_rate": round(accepted / resolved, 4) if resolved else None,
     }
@@ -200,8 +214,8 @@ def compute_north_star(
     Parameters
     ----------
     queue:
-        An autonomy ``TaskQueue`` (or None). Source of accepted (`done`),
-        `rejected`, and interrupt (`pushed`) counts.
+        An autonomy ``TaskQueue`` (or None). Source of accepted (`done`, and it did
+        its work), `rejected`, and interrupt (`pushed`) counts.
     run_history:
         A ``RunHistory`` exposing ``locality()`` (or None) for % local vs cloud.
     tracer:
@@ -234,7 +248,7 @@ def compute_north_star(
     if queue is not None:
         zone = owner_clock.zone()
         for t in queue.list(status="done", limit=fetch_limit):
-            if not _in_window_iso(t.updated_at, cutoff):
+            if not _in_window_iso(t.updated_at, cutoff) or not _did_its_work(t):
                 continue
             done += 1
             guardian_approved += _by_guardian(t)

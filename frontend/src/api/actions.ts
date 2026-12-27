@@ -32,7 +32,7 @@ export interface NorthStarMetrics {
   };
   night_shift?: { done: number; pct: number | null; window: [number, number] };
   proposal_funnel?: { proposed: number; surfaced: number; accepted: number; rejected: number;
-                      pending: number; surface_rate: number | null; accept_rate: number | null } | null;
+                      not_counted?: number; pending: number; surface_rate: number | null; accept_rate: number | null } | null;
   interrupt_budget?: { per_day: number; remaining: number } | null;
   guardian?: { approved: number; denied: number };
   activation?: { installed: boolean; activated: boolean; seconds: number | null; waiting_seconds?: number | null;

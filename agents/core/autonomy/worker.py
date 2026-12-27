@@ -530,9 +530,10 @@ REFUSAL_STATUSES = frozenset({"refused", "blocked"})
 # writeback, channel.reply, permission.grant, goal.approve, settings.voice_command,
 # tool.rpc, plugin.egress — the URL monitor and the cloud image completion; the
 # executor's own wrapping of a non-dict result), ``redirect`` (the URL monitor's hop
-# answered with a redirect for the job to follow), ``verified`` (house) and
-# ``installed`` (skill.install). Every other status is a failure.
-SUCCESS_STATUSES = frozenset({"ok", "redirect", "verified", "installed"})
+# answered with a redirect for the job to follow), ``verified`` (house),
+# ``installed`` (skill.install) and ``started`` (a2a.task: an agent began to answer).
+# Every other status is a failure.
+SUCCESS_STATUSES = frozenset({"ok", "redirect", "verified", "installed", "started"})
 
 
 def _vocabulary_kind(kind: object) -> str | None:
@@ -3195,6 +3196,8 @@ class AutonomyWorker:
         """A finished handler can still report refusal, failure or no work."""
         if task.status != TaskStatus.DONE or not isinstance(task.result, dict):
             return False
+        if task.result.get("disposition") == "completed" and "status" not in task.result:
+            return True     # what the Hermes runtime stores for a tool that ran (hermes_runtime.approvals)
         if task.result.get("ok", True) is not True:
             return False
         return cls._attempt_outcome(task, success=True, result=task.result, error=None) is True

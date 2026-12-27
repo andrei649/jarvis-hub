@@ -52,6 +52,8 @@ const STATUS_COLOR: Record<string, string> = {
   rejected: 'var(--amber)',
   failed: 'var(--red)',
 };
+// The hub's word for a task that ended without doing work (NOT_COUNTED in agents/core/day_report.py).
+const NOT_COUNTED = 'not_counted';
 
 const refusalText = (err: any) => {
   const reason = err?.body?.reason || err?.body?.error;
@@ -134,9 +136,12 @@ export function TodayReceiptPanel() {
           <span style={{ color: 'var(--accent-light)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.title}</span>
           <Tag>{a.kind}</Tag>
           {a.night ? <Tag c="var(--violet)">night</Tag> : null}
-          <Tag c={STATUS_COLOR[a.status] || undefined}>{a.status}</Tag>
+          <Tag c={STATUS_COLOR[a.status] || undefined}>{a.status === NOT_COUNTED ? 'not counted' : a.status}</Tag>
         </Row>
       ))}
+      {actions.slice(0, 12).some((a) => a.status === NOT_COUNTED) && (
+        <Note>Not counted: a notice that was only recorded, or a task that ended without doing its work.</Note>
+      )}
 
       <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
         <button className="tool-btn" onClick={() => doExport('json')} disabled={!rep}>export json</button>

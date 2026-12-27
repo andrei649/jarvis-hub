@@ -45,6 +45,7 @@ import time
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from agents.core import owner_clock
@@ -93,6 +94,10 @@ RECEIPT_KEYS = frozenset({
 DECISION_KEYS = ("verdict", "tier", "scope", "agent")
 # Fields that never leave a task row, listed so the leakage test can name them.
 FORBIDDEN_ACTION_FIELDS = ("payload", "result", "mediation_receipt", "kernel_intake_evidence")
+
+#: How the report shows a finished task that did no work: a notice that is only recorded, a refusal.
+#: One whose handler reported a failure is shown as ``failed``.
+NOT_COUNTED = "not_counted"
 
 # statuses folded into the counts block
 _ACCEPTED = {"done"}
@@ -199,6 +204,20 @@ def _clean_number(value: object) -> float | int | None:
 
 # ── the day report ───────────────────────────────────────────────────────────
 
+def _shown_status(get: Callable[[str], Any]) -> str:
+    """The task's status, except that a ``done`` whose result is not a success does not read as done:
+    the worker ends every task as ``done`` whose handler answered. Only the outcome is read here."""
+    status = str(get("status") or "").lower()
+    if status not in _ACCEPTED:
+        return status
+    from agents.core.autonomy.worker import AutonomyWorker
+
+    result = get("result")
+    if AutonomyWorker.task_succeeded(SimpleNamespace(kind=get("kind"), status=status, result=result)):
+        return status
+    return "failed" if isinstance(result, Mapping) and result.get("status") == "failed" else NOT_COUNTED
+
+
 def _project_action(task: Any, redact: Callable[..., str], night_window: tuple[int, int], zone=None) -> dict:
     """One allow-listed, payload-free action row. Reads attributes by name so a
     ``Task`` dataclass, a SimpleNamespace fake or a dict all project the same."""
@@ -215,7 +234,7 @@ def _project_action(task: Any, redact: Callable[..., str], night_window: tuple[i
         "title": redact(get("title"), limit=MAX_TITLE_CHARS),
         "kind": redact(get("kind"), limit=64),
         "agent": redact(get("agent"), limit=64),
-        "status": str(get("status") or "").lower()[:32],
+        "status": _shown_status(get)[:32],
         "tier": _clean_int(get("risk_tier")),
         "decided_by": redact(get("decided_by"), limit=32) or None,
         "at": at[:40],
@@ -297,7 +316,7 @@ def build_day_report(
                 counts["pending"] += 1
             if get("pushed"):
                 counts["interrupts"] += 1
-            if st in _ACCEPTED | _REJECTED | _FAILED:
+            if st in _ACCEPTED | _REJECTED | _FAILED or st == NOT_COUNTED:
                 actions.append(row)
     actions.sort(key=lambda r: r["at"], reverse=True)
     actions = actions[:MAX_ACTIONS]
@@ -360,14 +379,14 @@ def _esc(value: object) -> str:
 WORDS: dict[str, dict[str, Any]] = {
     "en": {"today": "NERVA · TODAY", "accepted": "ACCEPTED", "rejected": "REJECTED", "guardian": "DENIED BY GUARDIAN",
            "asleep": "WHILE YOU SLEPT", "night": "night", "local": "local", "model": "model", "fingerprint": "fingerprint",
-           "unmeasured": "not measured", "unreported": "not reported", "status": {}, "reason": {},
+           "unmeasured": "not measured", "unreported": "not reported", "status": {NOT_COUNTED: "not counted"}, "reason": {},
            "days": ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"),
            "months": ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
                       "November", "December")},
     "ro": {"today": "NERVA · ASTĂZI", "accepted": "ACCEPTATE", "rejected": "REFUZATE", "guardian": "REFUZATE DE GARDIAN",
            "asleep": "CÂT AI DORMIT", "night": "noaptea", "local": "local", "model": "model", "fingerprint": "amprentă",
            "unmeasured": "nemăsurat", "unreported": "neraportat",
-           "status": {"done": "făcut", "rejected": "refuzat", "failed": "eșuat"},
+           "status": {"done": "făcut", "rejected": "refuzat", "failed": "eșuat", NOT_COUNTED: "nu s-a numărat"},
            "reason": {QUEUE_UNREAD: "coada de autonomie nu e disponibilă, așa că nu se poate număra nimic",
                       NOTHING_DECIDED: "nicio decizie de autonomie înregistrată în această zi"},
            "days": ("luni", "marți", "miercuri", "joi", "vineri", "sâmbătă", "duminică"),

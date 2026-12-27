@@ -44,7 +44,7 @@ def _task(i, status="done", title="cleaned the downloads folder"):
     return SimpleNamespace(
         id=i, agent="ops", kind="fs.clean", title=title, payload={"token": SECRET}, risk_tier=1,
         status=status, autonomy_level="ask", origin="generated", attempts=1,
-        result={"echo": SECRET}, decided_by="owner", decision=None, pushed=0,
+        result={"status": "ok", "echo": SECRET}, decided_by="owner", decision=None, pushed=0,
         created_at=when, updated_at=when,
     )
 

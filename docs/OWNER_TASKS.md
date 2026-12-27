@@ -1016,7 +1016,7 @@ Unblocks: A1, TASK-4 and the last part (Owned) of the `0.90–1.0 gates` row.
 <a id="step-two-weeks"></a>
 ### Two measured weeks - the numbers that say if Nerva is useful to you
 
-Two weeks of normal use, 5 minutes at the end of each. They can be the first weeks of [the kernel step](#step-kernel). Start after one correction by an agent: today the hub's own notices, such as a service that stopped or a log spike, are counted as accepted work and as night work. Why this is yours: the numbers have to come from your own days.
+Two weeks of normal use, 5 minutes at the end of each. They can be the first weeks of [the kernel step](#step-kernel). Only work that was done counts: the hub's own notices, such as a service that stopped or a log spike, are left out, and so is a task that refused or failed. Update the hub first, because an older one counted them. Why this is yours: the numbers have to come from your own days.
 
 1. Open **Settings**, then **All settings**. Type `autonomy.night_shift` in the search field, tick **Night shift enabled** and press **save 1 change**. With it on, only work that can be undone or that only reads runs between 23 and 6.
 2. Use Nerva normally and leave it on at night. In the evening approve or reject what waits in **Work**, **Decisions**.
@@ -1025,7 +1025,7 @@ Two weeks of normal use, 5 minutes at the end of each. They can be the first wee
    Invoke-RestMethod "http://127.0.0.1:8080/api/metrics/north-star?days=7" | ConvertTo-Json -Depth 8 | Set-Content C:\dev\north-star-week-1.json
    ```
    If the hub asks for a key, add `-Headers @{"X-User-Token" = "<your user key>"}`.
-4. Open **Today's receipt** (press Ctrl K and type its name), read the part WHILE YOU SLEPT and judge if it helped you.
+4. Open **Today's receipt** (press Ctrl K and type its name), read the part WHILE YOU SLEPT and judge if it helped you. A line that says `not counted` is a notice or a task that did nothing.
 
 It worked if in both files `night_shift.done` is at least 1, `interrupt_rate_per_day` is at most 4 and `reject_rate` is at most 0.5, and if `total_accepted` is higher in the second week.
 

@@ -431,7 +431,7 @@ async def _probe_proactive_proposal_night_shift() -> dict:
 
     async def handler(task) -> dict:
         ran.append(task.id)
-        return {"status": "done"}
+        return {"status": "ok"}
 
     async def notifier(task) -> bool:
         cards.append(task.id)

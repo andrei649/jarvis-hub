@@ -17,8 +17,14 @@ sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
 
 from agents.core import owner_clock
+from agents.core.autonomy.executor import TaskExecutor
+from agents.core.autonomy.observer import ProactiveObserver, Severity, Signal
+from agents.core.autonomy.policy import AutonomyPolicy
 from agents.core.autonomy.queue import TaskQueue, TaskStatus
+from agents.core.autonomy.worker import AutonomyWorker
+from agents.core.autonomy_coordinator import NOTICE_KINDS, record_notice
 from agents.core.observability.north_star import _percentile, compute_north_star
+from agents.core.scheduler_service import SchedulerService
 
 # ── fixtures / helpers ──────────────────────────────────────────────────────
 
@@ -236,7 +242,7 @@ def test_proposal_funnel(q):
 def test_proposal_funnel_empty(q):
     f = compute_north_star(q, None, None, days=7)["proposal_funnel"]
     assert f == {"proposed": 0, "surfaced": 0, "accepted": 0, "rejected": 0, "guardian_denied": 0,
-                 "pending": 0, "surface_rate": None, "accept_rate": None}
+                 "not_counted": 0, "pending": 0, "surface_rate": None, "accept_rate": None}
 
 
 def test_proposal_funnel_none_queue():
@@ -267,3 +273,111 @@ def test_night_shift_custom_window(q):
 def test_night_shift_empty_no_fabrication(q):
     out = compute_north_star(q, None, None, days=7)
     assert out["night_shift"] == {"done": 0, "pct": None, "window": [23, 6]}
+
+
+# ── only what did something is counted ───────────────────────────────────────
+
+_REFUSED = {"status": "refused", "reason": "not_allowed"}
+
+
+@pytest.fixture
+def hub(q):
+    """The hub's own queue, policy (default mode) and worker. ``answers[kind]`` is what a handler says."""
+    answers: dict = {}
+    executor = TaskExecutor()
+    for kind in NOTICE_KINDS:
+        executor.register(kind, record_notice)
+
+    async def handler(task):
+        return dict(answers[task.kind])
+
+    executor.register("files.delete", handler)
+    return SimpleNamespace(queue=q, answers=answers,
+                           worker=AutonomyWorker(q, policy=AutonomyPolicy(), executor=executor.execute))
+
+
+async def _notices(hub):
+    """A service stops, comes back, and the log has a spike: filed by the code that files them."""
+    up = {"ollama": False}
+    observer = ProactiveObserver(hub.worker, probes=[lambda: [Signal(
+        key="service.ollama", healthy=up["ollama"], severity=Severity.WARN, detail="ollama is down")]])
+    await observer.observe()
+    up["ollama"] = True
+    await observer.observe()
+    spike = SimpleNamespace(healthy=False, spike_detected=True, new_codes=[], total_errors=9,
+                            top_issues=[{"code": "NET-1", "count": 9}])
+    await SchedulerService(SimpleNamespace(
+        autonomy=hub.worker, get_setting=lambda _key, default=None: default,
+        log_scanner=SimpleNamespace(quick_scan=lambda _path: spike))).run_log_quick_scan()
+    await hub.worker.tick(limit=20)
+
+
+async def _decide(hub, answer, decision="accept"):
+    """A card that waited, decided by the owner; its handler answers *answer*."""
+    hub.answers["files.delete"] = answer
+    tid = hub.queue.enqueue("owner", "files.delete", "Delete a file", {"risk_tier": 3}, risk_tier=3)
+    hub.queue.transition(tid, TaskStatus.BLOCKED)
+    await hub.worker.apply_decision(tid, decision, decided_by="admin")
+    await hub.worker.tick(limit=20)
+    return tid
+
+
+def _tonight(queue):
+    hour = owner_clock.at().hour
+    return compute_north_star(queue, night_window=(hour, (hour + 2) % 24), activation_state={})
+
+
+async def test_the_hubs_own_notices_are_not_counted_as_work(hub):
+    await _decide(hub, {"status": "ok"})
+    await _decide(hub, {"status": "ok"}, "reject")
+    before = _tonight(hub.queue)
+    assert (before["north_star"]["total_accepted"], before["night_shift"]["done"]) == (1, 1)
+    assert before["counter_metrics"]["reject_rate"] == 0.5
+
+    await _notices(hub)
+    done = [t.kind for t in hub.queue.list(status="done") if t.kind in NOTICE_KINDS]
+    assert sorted(done) == ["monitor.alert", "monitor.log_spike", "monitor.recovery"]
+    after = _tonight(hub.queue)
+    for block in ("north_star", "night_shift", "counter_metrics", "raw"):
+        assert after[block] == before[block]
+    funnel = after["proposal_funnel"]
+    assert (funnel["proposed"], funnel["accepted"], funnel["not_counted"], funnel["pending"]) == (5, 1, 3, 0)
+    assert funnel["accept_rate"] == 0.5
+
+
+async def test_a_night_with_notices_alone_is_a_night_without_work(hub):
+    await _notices(hub)
+    seen = _tonight(hub.queue)
+    assert seen["north_star"] == {"accepted_per_active_user": 0.0, "total_accepted": 0, "active_users": 0}
+    assert seen["night_shift"]["done"] == 0 and seen["night_shift"]["pct"] is None
+    assert seen["counter_metrics"]["reject_rate"] is None
+
+
+@pytest.mark.parametrize("answer, counted", [
+    ({"status": "ok"}, 1),
+    ({"ok": True}, 1),
+    ({"ok": True, "status": "started"}, 1),                       # an agent began to answer (a2a.task)
+    ({"disposition": "completed", "value": {"ok": True}}, 1),     # what the Hermes runtime stores
+    (_REFUSED, 0),
+    ({"status": "failed", "reason": "client_error"}, 0),
+    ({"ok": False, "status": "ok"}, 0),
+    ({"status": "noop", "note": "websearch unavailable"}, 0),
+    ({"status": "ok", "social": {"status": "deferred", "_degraded": {"reason": "credential_not_configured"}}}, 0),
+])
+async def test_an_approved_task_counts_when_it_did_its_work(hub, answer, counted):
+    await _decide(hub, answer)
+    await _decide(hub, {"status": "ok"}, "reject")
+    assert [t.status for t in hub.queue.list()].count("done") == 1     # the worker ends it as done either way
+    seen = _tonight(hub.queue)
+    assert seen["north_star"]["total_accepted"] == seen["night_shift"]["done"] == counted
+    assert seen["counter_metrics"]["reject_rate"] == (0.5 if counted else 1.0)
+    funnel = seen["proposal_funnel"]
+    assert (funnel["accepted"], funnel["not_counted"], funnel["pending"]) == (counted, 1 - counted, 0)
+
+
+async def test_what_the_guardian_approved_counts_when_it_did_its_work(hub):
+    for answer in (_REFUSED, {"status": "ok"}):
+        tid = await _decide(hub, answer)
+        hub.queue._conn.execute("UPDATE tasks SET decided_by='smart_approval' WHERE id=?", (tid,))
+        hub.queue._conn.commit()
+    assert _tonight(hub.queue)["guardian"] == {"approved": 1, "denied": 0}

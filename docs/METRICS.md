@@ -21,7 +21,7 @@ the thing that turns "prove value to a user" from a slogan into a number.
   "days": 7,
   "north_star": {
     "accepted_per_active_user": 4.0, // total_accepted / active_users (the north-star)
-    "total_accepted": 4,             // autonomy tasks that reached `done` in the window
+    "total_accepted": 4,             // autonomy tasks that ended in the window and did their work
     "active_users": 1                // see the n=1 caveat below
   },
   "night_shift": {                   // P1 — "works while you sleep" as a number
@@ -31,7 +31,7 @@ the thing that turns "prove value to a user" from a slogan into a number.
   },
   "counter_metrics": {
     "interrupt_rate_per_day": 0.286, // tasks pushed to the inbox / days  (budget ≤4/day)
-    "reject_rate": 0.2,              // rejected / (done + rejected); null if no decisions
+    "reject_rate": 0.2,              // rejected / (accepted + rejected); null if no decisions
     "local_pct": 80,                 // RunHistory.locality(since=cutoff) — % served on-device IN THE WINDOW; null if no routed runs
     "p95_latency_ms": 48.0           // 95th pct of per-turn non-LLM total_ms; null if no traces
   },
@@ -40,6 +40,7 @@ the thing that turns "prove value to a user" from a slogan into a number.
     "proposed": 4, "surfaced": 2,       // surfaced = a decision card reached the inbox (pushed)
     "accepted": 2, "rejected": 1, "pending": 1,
     "guardian_denied": 0,               // refused by the opt-in model reviewer, not by the owner
+    "not_counted": 0,                   // ended without doing work: a notice, a refusal, a failure
     "surface_rate": 0.5,                // surfaced / proposed  (null if none proposed)
     "accept_rate": 0.6667               // accepted / (accepted + rejected)  (null if none resolved)
   },                                     // null if no queue
@@ -55,6 +56,15 @@ the thing that turns "prove value to a user" from a slogan into a number.
 }
 ```
 
+> **Only a task that did its work is accepted.** The hub ends a task as `done` when its handler answered,
+> whatever the answer was. A notice of the hub itself (a service that stopped or came back, a log spike)
+> is only recorded, and a task can answer that it refused, failed or had nothing to do. None of these is in
+> `total_accepted`, `night_shift`, `raw.accepted`, `guardian.approved` or `accept_rate`, and none changes
+> `reject_rate`. The funnel has them as `not_counted`; Today's receipt lists them as "not counted", or as
+> "failed" when the task said so. The rule is `AutonomyWorker.task_succeeded`: the task answered with a
+> success. A task that starts longer work, such as an agent that begins to answer another hub, counts when
+> the work starts. Files saved before this rule count notices too, so do not compare them with newer ones.
+
 > **`proposal_funnel` localizes a low north-star.** The north-star counts *accepted* actions; the
 > funnel says **where proposals drop off** — too few proposed (watchers quiet), proposed-but-never-
 > surfaced (policy auto-handling / not pushed), or surfaced-but-rejected (proposals not useful). It is
@@ -69,7 +79,7 @@ the thing that turns "prove value to a user" from a slogan into a number.
 
 > **`night_shift` makes "works while you sleep" a reported number.** Of the accepted actions, how many
 > *completed* during the local night window — the headline P1 claim, now backed by a count and a share
-> instead of a slogan. It buckets each `done` task by the **local** hour of its `updated_at` (the
+> instead of a slogan. It buckets each accepted task by the **local** hour of its `updated_at` (the
 > stored UTC stamp converted to the server's zone — the user's clock on a single-user box), reusing the
 > worker's `is_night_window()` so the split matches the same window that gated the overnight tier caps.
 > `window` echoes the `[start, end]` applied (from `autonomy.night_start`/`night_end`, default 23→6).
@@ -118,7 +128,7 @@ called onboarding complete after one of them.
 
 | Metric | Source | File |
 |---|---|---|
-| accepted / rejected / interrupts | autonomy `TaskQueue` (`status`, `pushed`, `updated_at`) | `agents/core/autonomy/queue.py` |
+| accepted / rejected / interrupts | autonomy `TaskQueue` (`status`, `result`, `pushed`, `updated_at`) | `agents/core/autonomy/queue.py` |
 | % local vs cloud | `RunHistory.locality()` | `agents/core/run_history.py` |
 | p95 per-turn latency | `Tracer.list()` → `timings.total_ms` | `agents/core/observability/tracer.py` |
 | interrupt budget | `InterruptBudget` (≤4/day) | `agents/core/autonomy/worker.py` |

@@ -26,6 +26,7 @@ from agents.core.checkpoint import CheckpointManager
 from agents.core.http_client import PluginHTTPClient
 from agents.core.memory import conversation, persistence
 from agents.core.memory.manager import MemoryManager
+from agents.core.observability.north_star import compute_north_star
 from agents.core.orchestrator import Orchestrator
 from agents.core.resilience import CircuitBreaker
 from agents.core.security.secret_broker import SecretBroker
@@ -195,6 +196,8 @@ async def test_what_the_owner_changed_on_the_card_is_what_the_agent_reads(two):
     await two.home.autonomy.apply_decision(card.id, "accept", decided_by="admin")
     await two.home.worked()
     assert [(turn.text, turn.agent) for turn in two.home.turns] == [("Say hello.", "athena")]
+    # The approval gave an agent work, so it is one of the actions that the north star counts.
+    assert compute_north_star(two.home.autonomy_queue, activation_state={})["north_star"]["total_accepted"] == 1
     # An agent that is not here is not asked.
     await ask(two, "Hello?", remote_agent="nobody")
     assert two.home.autonomy_queue.get(two.home.a2a_tasks.inbox()[0]["card"]).payload["agent"] == "jarvis"
