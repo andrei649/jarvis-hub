@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- **Find any command or skill from Telegram by its name (H682).** Type the bot's name and a word in any chat, `@your_bot plan migrate auth`, and Telegram lists everything you may use that fits, also the skills its menu of 100 has no room for; what you typed after the first word stays as it is. A guest you let in finds only their own commands, anybody else an empty list. Switch it on once with `/setinline` at @BotFather and connect the bot again. `/commands <words>` searches the same list without it.
 - On a Mac, the timer that starts Nerva for its next scheduled job is kept when the time changes shortly after it was set. macOS was still ending the timer of the earlier time and took the new one out with it.
 - **You can name the folders of documents that Nerva reads.** Memory → Local documents has a form for it now: a name, the full path of a folder on the hub's computer, and **index**. The page asked for a setting that nobody could store. A folder that holds Nerva's own data is refused, and so is a file that a link brings in from outside the folder.
 - Thirty-one settings that the hub reads could not be set: the hub dropped the write and answered that all was well. Each has its place in Settings and in `nerva config set` now, among them the channels that may get a request for your decision while you are away (`autonomy.escalation_channels`), one conversation for the app and your direct chats (`memory.cross_channel_sessions`), and how many sub-agents may run at once (`autonomy.max_subagents`).
