@@ -688,6 +688,7 @@
 .n-composer__staged[data-staged="held-followups"] { max-height: 32vh; overflow: auto; }
 .n-composer__held-item { padding: var(--n-s-1) 0; border-top: var(--n-hair) solid var(--n-rule-2); }
 .n-composer__held-actions { display: flex; flex-wrap: wrap; gap: var(--n-s-2); }
+.n-composer__held-edit textarea { box-sizing: border-box; display: block; width: 100%; margin: var(--n-s-1) 0; padding: var(--n-s-2); font: inherit; color: var(--n-text); background: var(--n-bg); border: var(--n-hair) solid var(--n-rule); resize: vertical; }
 .n-composer__held-item small { display: block; overflow-wrap: anywhere; }
 .n-composer__staged[data-staged="missing-chat"] { max-height: 32vh; overflow: auto; }
 .n-composer__staged pre {

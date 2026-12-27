@@ -21,6 +21,9 @@ export interface HubHeld {
   hold(text: string, agent: string): Promise<boolean | null>;
   resume(): Promise<boolean>;
   drop(id: string): Promise<boolean>;
+  /** H193: new words for one that waits. `changed` when it no longer holds *was*: the list then
+      shows what it holds, or that it is gone. */
+  edit(id: string, was: string, text: string): Promise<'saved' | 'changed' | 'failed'>;
 }
 
 const EVERY = 10_000;
@@ -64,7 +67,8 @@ export function useHeldOnHub(session: string | null, instance: string | null, en
     const value = await answer.json().catch(() => null);
     const shown = take(value, from, turn);
     if (!shown) refresh();
-    return { status: answer.status, ok: answer.ok && value?.ok === true && !!heldList(value, from || '') };
+    return { status: answer.status, ok: answer.ok && value?.ok === true && !!heldList(value, from || ''),
+      state: typeof value?.held?.state === 'string' ? value.held.state as string : '' };
   }, [take, refresh]);
   const hold = useCallback(async (text: string, agent: string) => {
     const { session: from, instance: bound, enabled: on } = at.current;
@@ -82,6 +86,10 @@ export function useHeldOnHub(session: string | null, instance: string | null, en
   const resume = useCallback(() => change('/chat/held/resume', {}).then(done => done.ok, () => false), [change]);
   const drop = useCallback((id: string) => change(`/chat/held/${id}/drop`, {}).then(done => done.ok, () => false), [change]);
 
+  const edit = useCallback((id: string, was: string, text: string) => change(`/chat/held/${id}/edit`, { was, text }).then(
+    (done): 'saved' | 'changed' | 'failed' => done.ok ? 'saved' : done.status === 409 && done.state !== 'refused' ? 'changed' : 'failed',
+    () => 'failed' as const), [change]);
+
   useEffect(() => { setList(null); refresh(); }, [session, instance, enabled, identity, refresh]);
   const shown = list && list.session === session && enabled ? list : null;
   const busy = !!shown && (shown.paused || shown.items.length > 0);
@@ -94,5 +102,5 @@ export function useHeldOnHub(session: string | null, instance: string | null, en
     const timer = busy ? window.setInterval(look, EVERY) : undefined;
     return () => { window.removeEventListener('focus', look); document.removeEventListener('visibilitychange', look); window.clearInterval(timer); };
   }, [enabled, session, busy, refresh]);
-  return { list: shown, refresh, hold, resume, drop };
+  return { list: shown, refresh, hold, resume, drop, edit };
 }

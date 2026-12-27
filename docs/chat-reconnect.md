@@ -423,11 +423,11 @@ window is told that it was already sent. A message goes to the agent it was
 written for, with the words you saw. If you chose another recipient meanwhile,
 the page asks you to choose that agent again first.
 
-| Where | Stop and pause | List | Send one | Drop one | Resume |
-| --- | --- | --- | --- | --- | --- |
-| Desktop Chat | **Stop** | above the message box | **Send this message** | **Discard** | **Resume chat** |
-| `nerva chat -i` | `Ctrl+C` | `/queue` | `/queue send 1` | `/queue drop #1` | `/queue resume` |
-| Telegram, or typed in Chat | `/stop` | `/queue` | `/queue send 1` | `/queue drop 1` | `/queue resume` |
+| Where | Stop and pause | List | Send one | Change one | Drop one | Resume |
+| --- | --- | --- | --- | --- | --- | --- |
+| Desktop Chat | **Stop** | above the message box | **Send this message** | **Edit** | **Discard** | **Resume chat** |
+| `nerva chat -i` | `Ctrl+C` | `/queue` | `/queue send 1` | `/queue edit #1 new words` | `/queue drop #1` | `/queue resume` |
+| Telegram, or typed in Chat | `/stop` | `/queue` | `/queue send 1` | `/queue edit 1 new words` | `/queue drop 1` | `/queue resume` |
 
 `/stop` also engages the emergency stop for autonomous work, and it does not
 wait for the reply it is meant to stop. `/resume` lifts that and the pause
@@ -474,10 +474,35 @@ A few things to know:
 To go back to a Stop that only stops, turn off **After Stop, keep new messages
 in that chat waiting** in the channel settings (`channels.hold_after_stop`).
 
-Stop, send, discard and resume are written to the signed intent log with the
+Stop, send, edit, discard and resume are written to the signed intent log with the
 conversation and the door they came from, without the words of any message.
 
-### Hold follow-ups while a reply runs
+### Queue, change and steer while a reply runs
+
+While a reply is being written, type the next message and choose what happens
+to it:
+
+- **Send** (**Trimite**) sends it to the hub now. It runs after the current reply and cannot be
+  changed any more.
+- **Hold** (**Păstrează**) keeps it unsent. It waits above the message box until
+  you choose **Send this message**. Nothing sends it by itself.
+- **Steer** (**Ghidează**) gives it to the reply that is running. See
+  [Correct a running local reply](#correct-a-running-local-reply).
+
+A held message offers **Edit** (**Editează**), also while the reply runs. It
+keeps its number, its agent and its place. If it was sent, removed or changed in
+another window before you saved, the page says so and your new words stay on
+screen. **Steer with this** (**Ghidează cu acesta**) gives a held message to the running reply and removes it
+from the list once the hub accepted it. Only plain text can be held, and an
+edit follows the same rule: no command and no `@file:` or `@url:` reference.
+
+In Telegram and in Chat, `/queue hold <message>` and `/queue edit 1 <new words>`
+do the same and answer while the reply runs. In `nerva chat -i`, a message typed
+during a reply waits in the terminal and is sent when the reply ends;
+`/queue edit 1` takes it back into your draft. `/queue edit #1 <new words>`
+changes one that waits on the hub.
+
+### Hold every follow-up while a reply runs
 
 In **Options**, enable **Hold follow-ups** before typing a second question.
 Then a message typed while a reply runs is not sent after it; it waits in the
@@ -505,6 +530,7 @@ same text with the same `X-Nerva-Turn-Id` again returns the first receipt.
 | `GET /chat/held?session_id=` | Your own waiting messages in this conversation, and whether it is `paused`. |
 | `POST /chat/held` | Keeps `text` for `agent` unsent. The same `request_id` keeps it once. |
 | `POST /chat/stream` or `/chat` with `held_id` | Sends that message. `message` and `agent` must be the ones listed, else 409 `held_message_changed`. |
+| `POST /chat/held/{id}/edit` | New words (`text`) for a message that still reads `was`. Else 409, with `held.state` `changed`, or what became of it. |
 | `POST /chat/held/{id}/drop` | Removes one. A message being answered is not touched. |
 | `POST /chat/held/resume` | New messages run again. |
 

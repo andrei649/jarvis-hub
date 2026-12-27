@@ -29,7 +29,7 @@ paste                  bracketed paste: a multi-line paste is one draft, not N t
 Client commands (never sent to the hub): ``/edit``, ``/image PATH``, ``/paste-image``,
 ``/switch [N|id|new]`` (your sessions, ``GET /sessions``), ``/model [N|id]`` (the hub's
 local models; switching is the owner's admin route and is refused otherwise),
-``/queue [clear|drop N|send N|hold TEXT|resume]``, ``/copy`` (the last answer, OSC 52), ``/where`` (directory, git
+``/queue [clear|drop N|edit N|send N|hold TEXT|resume]``, ``/copy`` (the last answer, OSC 52), ``/where`` (directory, git
 branch, battery), ``/keys``, ``/exit``. Everything else — ``/help``, ``/recap``,
 any hub command — goes to the hub as a message, where the command plane judges it.
 
@@ -81,7 +81,7 @@ LOCAL_COMMANDS: dict[str, str] = {
     "/model": "list the hub's local models; /model N or /model <id> switches the hub (owner only); "
               "/model status, default, --once or <provider>:<model> are this conversation's",
     "/queue": "messages waiting here for the running turn (/queue clear, drop N, edit N) and unsent on the hub "
-              "(/queue send N, drop #N, hold <message>, resume)",
+              "(/queue send N, edit #N <new words>, drop #N, hold <message>, resume)",
     "/attached": "files the replies here handed over; /attached N saves one in this folder, /attached N PATH elsewhere",
     "/copy": "copy the last answer to the clipboard (OSC 52; the terminal must allow it)",
     "/where": "this terminal: working directory, git branch and battery",
@@ -920,6 +920,9 @@ class Repl:
         if verb == "drop" and (words.startswith("#") or (words.isdigit() and int(words) > len(self.queue))):
             self.submit(f"/queue drop {words}")
             return
+        if verb == "edit" and words.startswith("#"):
+            self.edit_on_hub(words)
+            return
         if not rest:
             self.waiting_lines()
             return
@@ -942,7 +945,7 @@ class Repl:
                     self.say(f"queued message {arg} is back in your draft" if self._rl is not None else
                              f"queued message {arg} was taken out of the queue: {_plain(item.message, 300)}")
                 else:
-                    self.say("usage: /queue edit N")
+                    self.say("usage: /queue edit N, or /queue edit #N <new words> for one on the hub")
                 return
             if rest.startswith("drop"):
                 arg = rest[4:].strip()
@@ -952,7 +955,35 @@ class Repl:
                 else:
                     self.say("usage: /queue drop N")
                 return
-        self.say("usage: /queue [clear|drop N|edit N|send N|hold <message>|resume]")
+        self.say("usage: /queue [clear|drop N|edit N|edit #N <new words>|send N|hold <message>|resume]")
+
+    def edit_on_hub(self, words: str) -> None:
+        """H193: change a message that waits on the hub, at once: the reply that runs is not waited for."""
+        from .client import HubError, HubUnavailable
+
+        mark, _, text = words.partition(" ")
+        number, session = mark[1:], self.session_id
+        if not (number.isascii() and number.isdigit()) or not text.strip():
+            self.say("usage: /queue edit #N <new words>")
+            return
+        client = self.ctx.client()
+        try:
+            listed = client.get(f"/chat/held?session_id={quote(session, safe='')}") if session else {}
+            item = next((item for item in listed.get("items") or [] if item.get("number") == int(number)
+                         and item.get("state") == "held"), None)
+            if item is None:
+                self.say(f"no message #{int(number)} waits on the hub in this conversation; /queue lists them")
+                return
+            client.post(f"/chat/held/{item['id']}/edit",
+                        {"session_id": session, "was": item["text"], "text": text.strip()})
+        except HubUnavailable:
+            self.say(f"! the hub did not confirm the change of message #{int(number)}; /queue shows what it holds")
+            return
+        except HubError as exc:
+            self.say(f"! message #{int(number)} was not changed (HTTP {exc.status}): a command cannot wait, and one that was "
+                     "sent, dropped or changed meanwhile stays as it is. /queue lists what waits")
+            return
+        self.say(f"changed message #{int(number)} on the hub; it still waits: /queue send {int(number)} sends it")
 
     def waiting_lines(self) -> None:
         """What waits in this terminal for the running turn, then what waits unsent on the hub."""
@@ -976,7 +1007,7 @@ class Repl:
                 if item.get("state") == "unconfirmed" else ""
             self.say(f"  #{_plain(item.get('number'), 10)} on the hub{cut}: {_plain(item.get('text'), 100)}")
         if items:
-            self.say("/queue send N sends one, /queue drop #N removes it")
+            self.say("/queue send N sends one, /queue edit #N <new words> changes it, /queue drop #N removes it")
         elif not here:
             self.say("nothing queued")
 

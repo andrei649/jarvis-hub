@@ -33,7 +33,7 @@ that the model answers is an exchange.
 | `/usage`, `/insights [days]` | What this conversation used; totals for the last days (7 unless you say, at most 30). No model is called. |
 | `/rollback`, `/rollback ID` | List checkpoints, preview a restore. `--execute` asks for an approval; nothing is restored before you approve it. |
 | `/stop [reason]` | Engages the emergency stop, ends the reply being written in this conversation and pauses it: [what you write next waits](chat-reconnect.md#after-stop-new-messages-wait). It does not wait for that reply. `/pause` engages the emergency stop only. |
-| `/queue` | The messages that wait unsent here. `/queue send N` sends one, once; `/queue drop N` removes it; `/queue hold <message>` keeps one unsent; `/queue resume` lets new messages run again. |
+| `/queue` | The messages that wait unsent here. `/queue send N` sends one, once; `/queue edit N <new words>` changes it; `/queue drop N` removes it; `/queue hold <message>` keeps one unsent; `/queue resume` lets new messages run again. |
 | `/resume` | Lifts the emergency stop and the pause of this conversation. It sends nothing that waits. It does not switch conversations: use `/open`. |
 
 - **Nothing is edited in place.** `/undo N`, `/retry`, `/branch` and `/compress` write what

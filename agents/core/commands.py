@@ -880,8 +880,8 @@ def _resume(ctx: CommandContext) -> str:
 RECOVERY_HANDLERS = (_pause, _resume_hub)
 
 
-_QUEUE_USAGE = ("Use /queue to list what waits, /queue send N or /queue drop N for one message, /queue hold <message> "
-                "to keep one unsent, and /queue resume to let new messages run again.")
+_QUEUE_USAGE = ("Use /queue to list what waits, /queue send N or /queue drop N for one message, /queue edit N <new words> "
+                "to change it, /queue hold <message> to keep one unsent, and /queue resume to let new messages run again.")
 
 
 async def _queue(ctx: CommandContext) -> str:
@@ -907,6 +907,21 @@ async def _queue(ctx: CommandContext) -> str:
         if not held_input.waits(ctx.orch, typed.group(1)):
             return "A command does not wait; send it on its own. Nothing was kept."
         return held_input.hold(ctx.orch, session, scope, typed.group(1), agent=ctx.agent, surface=surface).text
+    if verb == "edit":
+        typed = re.fullmatch(r"/(?:nerva\s+)?\S+\s+edit\s+(#?\d+)\s+(.+)", ctx.raw_text.strip(), re.DOTALL | re.IGNORECASE)
+        number = held_input.number_in(typed.group(1)) if typed else None
+        if number is None:
+            return _QUEUE_USAGE
+        found = held_input.find(ctx.orch, session, scope, number=number)
+        if found is None:
+            return f"No message #{number} waits in this chat. Nothing was changed. /queue lists them."
+        if held_input.private_to_hub(found["agent"], surface):
+            return (f"Message #{number} is for {found['agent']}: it is changed only in Nerva's own window or terminal. "
+                    "Nothing was changed.")
+        receipt = held_input.edit(ctx.orch, session, scope, found["id"], typed.group(2), was=found["text"])
+        if receipt.state == "edited":
+            await held_input.record(ctx.orch, "chat.held.edit", session=session, surface=surface, number=number)
+        return receipt.text
     if verb in {"send", "drop"}:
         number = held_input.number_in(rest)
         if number is None:
@@ -937,7 +952,7 @@ async def _queue(ctx: CommandContext) -> str:
     if not shown["items"]:
         lines.append("Nothing waits in this chat.")
     else:
-        lines.append("/queue send N sends one, /queue drop N removes it.")
+        lines.append("/queue send N sends one, /queue edit N <new words> changes it, /queue drop N removes it.")
     for other, count in held_input.elsewhere(ctx.orch, session, scope):
         lines.append(f"{count} more in another conversation, {other}: open that one to send it.")
     return "\n".join(lines)
@@ -2005,8 +2020,8 @@ def build_default_registry() -> CommandRegistry:
     registry.register(SlashCommand("pause", "engage the emergency stop", _pause, tier=ADMIN, usage="[reason|off]"))
     registry.register(SlashCommand("stop", "engage the emergency stop and stop the reply being written in this chat", _pause,
                                    tier=ADMIN, usage="[reason]"))
-    registry.register(SlashCommand("queue", "messages that wait unsent in this chat; send or drop one", _queue,
-                                   tier=ADMIN, usage="[send N|drop N|hold <message>|resume]", literal=True))
+    registry.register(SlashCommand("queue", "messages that wait unsent in this chat; send, change or drop one", _queue,
+                                   tier=ADMIN, usage="[send N|edit N <new words>|drop N|hold <message>|resume]", literal=True))
     registry.register(SlashCommand("resume", "lift the emergency stop", _resume_hub, tier=ADMIN))
     registry.register(SlashCommand("restart", "request a human-approved hub restart", restart_command,
                                    tier=ADMIN))

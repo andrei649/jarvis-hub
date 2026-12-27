@@ -48,7 +48,7 @@ RUN = uuid.uuid4().hex
 
 #: Hub commands that hand the model an instruction: they wait like any message.
 _ASK_THE_MODEL = frozenset({"plan", "bundle", "moa"})
-_VERBS = frozenset({"send", "drop", "hold", "resume"})
+_VERBS = frozenset({"send", "edit", "drop", "hold", "resume"})
 
 #: Pauses that could not be written. This process still honours them.
 _unsaved: set[tuple[str, str]] = set()
@@ -495,6 +495,45 @@ def drop(orch: Any, session: str | None, scope: str | None, ident: str) -> Recei
                    if row[5] else f"Dropped message #{found.number}. It was not sent.", ident, found.number, found.waiting)
 
 
+def edit(orch: Any, session: str | None, scope: str | None, ident: str, text: str, *, was: str) -> Receipt:
+    """H193: new words for a message that still waits. *was* is what the person saw when they
+    changed it: a message that reads otherwise by now, or that was sent or dropped, keeps its own.
+    Its number, agent and options stay; a send that names the old words is then refused."""
+    session = str(session or "")
+    cp = _store(orch)
+    gone = Receipt("unknown", "There is no such waiting message in this chat. Nothing was changed.")
+    if cp is None or not scope:
+        return gone
+    if not text.strip() or not waits(orch, text):
+        return Receipt("refused", "A command does not wait; send it on its own. Nothing was changed." if text.strip()
+                       else "A message needs words. Nothing was changed.")
+    if len(text.encode("utf-8", "surrogatepass")) > MAX_BYTES:
+        return Receipt("refused", f"Nothing was changed: a message that waits can hold {MAX_BYTES // 1024} KB.")
+    try:
+        with cp._lock, cp._conn as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(f"SELECT {_ROW},text FROM held_inputs WHERE id=? AND session_id=? AND scope=?",  # nosec B608 - fixed columns
+                             (ident, session, scope)).fetchone()
+            if row is None:
+                return gone
+            if row[4] != "held":
+                return _receipt(db, row[:6])
+            number, waiting = row[3], _waiting(db, session, scope)
+            if row[6] not in (was, text):
+                return Receipt("changed", f"Message #{number} was changed somewhere else meanwhile, so it was left as it "
+                               "is. Look at it (/queue), then change it again.", ident, number, waiting)
+            db.execute("UPDATE held_inputs SET text=?, changed_at=? WHERE id=?", (text, time.time(), ident))
+            return Receipt("edited", f"Changed message #{number}. It still waits: /queue send {number} sends it.",
+                           ident, number, waiting)
+    except SealUnavailable:
+        logger.warning("new words for a held message could not be encrypted, so they were not kept")
+        return Receipt("refused", "Nothing was changed: the new words hold a credential, and the hub could not encrypt it.")
+    except sqlite3.Error:
+        logger.warning("new words for a held message could not be saved", exc_info=True)
+        return Receipt("refused", "Nothing was changed: the hub could not save it. Copy your text, "
+                       "check the hub's disk, then try again.")
+
+
 def listing(orch: Any, session: str | None, scope: str | None) -> dict:
     """What a window shows: whether the chat is paused, and every message that waits or whose
     end is not known, in the order it was written."""
@@ -637,7 +676,7 @@ def stopped_now(session: str | None, arrived: float | None) -> None:
 
 
 async def record(orch: Any, action: str, *, session: str | None, surface: str, **details: Any) -> None:
-    """Write a stop, a resume, a send or a drop to the signed intent log: which door, with the
+    """Write a stop, a resume, a send, an edit or a drop to the signed intent log: which door, with the
     origin its actions carry, never what the message says. A log that cannot be written never
     keeps a turn from being stopped."""
     import asyncio

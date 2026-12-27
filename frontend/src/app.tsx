@@ -51,6 +51,7 @@ import { hasDesktopBridge, notifyDesktopConversation, showFloatingChat, useDeskt
 import { useListeningIndicator } from './listening';
 import { SessionRecovery } from './session-recovery';
 import { ChatSessionDialog, type ChatCommand } from './chat-session-dialog';
+import { plainWords } from './home/talk/HeldEdit';
 import { useHeldOnHub } from './home/talk/held-on-hub';
 import { HubRefusal, postStop, stopWhenBack } from './stop-turn';
 import { CHAT_RECIPIENT_KEY, CHAT_SESSION_KEY, endPopout, hadChat, isPopout, noteChatOwner, readChatView, savedCutOff, savedReconnect, saveCutOff, saveReconnect, saveSelection, sessionChange, startsNewChat, windowInstance, windowCommand } from './chat-window';
@@ -1545,7 +1546,7 @@ function App({ floating = false }: {
     const name = id === null ? undefined : knownNames.current.get(id);
     setRecipientSwitch(id === null ? null : { id, from: activeId, demo, at: Date.now(), ...(name ? { name } : {}) });
   }, [activeId, demo]);
-  const submit=useCallback((text:string,vision?:VisionDraft,excerpts?:ChatAttachment[],directReply=false,options?:HistorySend | { awaitAdmission: true; workshopCard?: WorkshopCardRef; allowWorkshopCloud?: boolean } | BoardSend | CloudHistorySend | { turnModel: TurnModel; awaitAdmission: true }, releasing?: HeldFollowup)=>{
+  const submit=useCallback((text:string,vision?:VisionDraft,excerpts?:ChatAttachment[],directReply=false,options?:HistorySend | { awaitAdmission: true; workshopCard?: WorkshopCardRef; allowWorkshopCloud?: boolean } | BoardSend | CloudHistorySend | { turnModel: TurnModel; awaitAdmission: true }, releasing?: HeldFollowup, holdNow=false)=>{
     const local = windowCommand(text);
     if (local && !demo) {
       if (vision || excerpts?.length || options || releasing || thinking || turnBusy.current || textTurns.current.size) return false;
@@ -1564,9 +1565,9 @@ function App({ floating = false }: {
       return false;
     }
     const forStop = !demo && [...unansweredStopsNow.current.values()].includes(sessionId.current) && !text.trim().startsWith('/');
-    if (!releasing && (forStop || (holdFollowups && (turnBusy.current || textTurns.current.size > 0 || thinking ||
+    if (!releasing && (forStop || holdNow || (holdFollowups && (turnBusy.current || textTurns.current.size > 0 || thinking ||
         reconnectingTurns.size || holdAfterStop.current || heldNow.current.some(item => !item.guidance))))) {
-      const ordinary = !vision && !excerpts?.length && !options && !directReply && !text.trim().startsWith('/') && !/@(?:file|url):/.test(text);
+      const ordinary = !vision && !excerpts?.length && !options && !directReply && plainWords(text);
       if (!ordinary) { setHeldProblem('unsupported'); return false; }
       if (text.trim()) {
         if (!activeId || recipientPrincipalAtChoice.current !== recipientPrincipal()) { setHeldProblem('stale'); return false; }
@@ -1650,6 +1651,16 @@ function App({ floating = false }: {
     }
     return true;
   },[runTurn,runVision,runDescribed,thinking,activeId,agents,demo,recipientReady,clearRecipient,holdFollowups,reconnectingTurns,updateHeld,warnReplacement]);
+  /** H193: this one message waits, whether or not the owner holds every follow-up. */
+  const holdNow = useCallback((text: string) => submit(text, undefined, undefined, false, undefined, undefined, true), [submit]);
+  /** H193: new words for a message that waits in this tab. One being sent, or that reads otherwise by
+      now, keeps its words. */
+  const editHeld = useCallback((id: number, was: string, text: string): boolean => {
+    const item = heldNow.current.find(entry => entry.id === id);
+    if (!item || item.guidance || item.text !== was || releasingHeld.current || !item.samePrincipal() || !text.trim() || !plainWords(text)) return false;
+    updateHeld(items => items.map(entry => entry === item ? { ...item, text } : entry));
+    return true;
+  }, [updateHeld]);
   const releaseHeld = useCallback(async (id: number): Promise<boolean> => {
     const item = heldNow.current.find(entry => entry.id === id);
     if (!item || item.guidance || releasingHeld.current) return false;
@@ -2071,6 +2082,7 @@ function App({ floating = false }: {
     heldBusy: !!thinking || textTurns.current.size > 0 || turnBusy.current || reconnectingTurns.size > 0,
     heldProblem, onHoldFollowupsChange: enabled => { holdEnabledNow.current = enabled; setHoldFollowups(enabled); if (!enabled) holdAfterStop.current = false; setHeldProblem(null); },
     hubHeld, onSendHubHeld: sendHubHeld, onReleaseHeld: releaseHeld, onDiscardHeld: id => { updateHeld(items => items.filter(item => item.id !== id)); setHeldProblem(null); },
+    onHoldNow: demo ? undefined : holdNow, onEditHeld: editHeld,
     motion, demo, agent: activeId, agents, recipientStatus, sessionId: activeSessionId || '', selectedTurn: !demo,
     outcome: currentOutcome, unanswered: unanswered && { turn: unanswered.turn, acted: unanswered.acted, resend: !!unanswered.question }, onAskAgain: askAgain, power, projectForChat, onProjectReviewed: () => setProjectForChat(null),
     workshopCard, onDismissWorkshopCard: () => setWorkshopCard(null),

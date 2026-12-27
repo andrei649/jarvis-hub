@@ -52,6 +52,7 @@ import type { TabTurn } from './signals/types';
 import { fmt, plural } from './frame/strings';
 import { TalkMenu } from './home/talk/TalkMenu';
 import { HeldOnHub } from './home/talk/HeldOnHub';
+import { HeldEdit, HeldEditLeft, heldEditWords, plainWords, type HeldDraft } from './home/talk/HeldEdit';
 import { RecipientPicker, agentDisplayName, recipientRefusalText } from './home/talk/RecipientPicker';
 import { openChatEditsForm } from './frame/ChatEdits';
 import { ComposerMode, type ApprovalModeInput } from './home/talk/ComposerMode';
@@ -448,7 +449,7 @@ function Seg({ cur, opts, on }) {
    `outcome` and `power` stay in the props (InputBarProps) and are not drawn here: the turn's
    outcome lines are its reply's "Turn details" (Conversation). */
 const keptTime = (seconds: number) => seconds < 60 ? `${Math.round(seconds)} s` : `${Math.floor(seconds / 60)} min`;
-function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, t, lang='en', demo=false, agent='jarvis', agents=[], recipientStatus='ready', sessionId='', selectedTurn=false, projectForChat, onProjectReviewed, workshopCard, onDismissWorkshopCard, boardResultForChat, onBoardResultReviewed, inspectBlend, turnActive=false, canContinue, onSteer, onSelectAgent, approvalMode, variant='home', openHistory, recipientSwitch, onRecipientSwitch, recipientRefusal = null, recipientHold = null, recipientSwitchDropped, onRecipientSwitchDropped, reconnectChat, reconnectingChat, reconnectKept, onReconnectChatChange, draftInstance, saveInterruptedText=false, onSaveInterruptedTextChange, holdFollowups=false, heldFollowups=[], heldBusy=false, holdAfterStop=false, stopUnanswered=false, heldProblem=null, onHoldFollowupsChange, onReleaseHeld, onDiscardHeld, hubHeld, onSendHubHeld }: { chatWindow?: import('./home/talk/types').InputBarProps['chatWindow']; composerDraft?: import('./home/talk/types').InputBarProps['composerDraft']; onReconnectNow?: () => void; missingChat?: import('./home/talk/types').InputBarProps['missingChat']; onSubmit?: any; mic?: any; setMic?: any; voice?: any; cfg?: any; onCfg?: any; micMuted?: any; motion?: any; t?: any; lang?: string; demo?: boolean; agent?: string; agents?: ChatAgent[]; recipientStatus?: 'ready' | 'checking' | 'choose'; sessionId?: string; selectedTurn?: boolean; outcome?: TurnOutcome | null; power?: PowerState; projectForChat?: WorkshopRef | null; onProjectReviewed?: () => void; workshopCard?: WorkshopCardRef | null; onDismissWorkshopCard?: () => void; boardResultForChat?: BoardResultRef | null; onBoardResultReviewed?: () => void; inspectBlend?: React.RefObject<((file: File) => boolean) | null>; turnActive?: boolean; canContinue?: () => boolean; onSteer?: (text: string, stillInComposer: () => boolean) => Promise<boolean>; onSelectAgent?: (id: string) => void; approvalMode?: ApprovalModeInput | null; variant?: TalkVariant; openHistory?: React.MutableRefObject<((opener: HTMLElement) => boolean) | null>; recipientSwitch?: RecipientSwitch | null; onRecipientSwitch?: (id: string | null) => void; recipientRefusal?: RecipientRefusal | null; recipientHold?: RecipientHold | null; recipientSwitchDropped?: RecipientSwitchDropped | null; onRecipientSwitchDropped?: () => void; reconnectChat?: boolean; reconnectingChat?: boolean; reconnectKept?: number | null; onReconnectChatChange?: (enabled: boolean) => void; draftInstance?: string | null; saveInterruptedText?: boolean; onSaveInterruptedTextChange?: (enabled: boolean) => void; holdFollowups?: boolean; heldFollowups?: import('./home/talk/types').InputBarProps['heldFollowups']; heldBusy?: boolean; holdAfterStop?: boolean; stopUnanswered?: boolean; heldProblem?: import('./home/talk/types').InputBarProps['heldProblem']; onHoldFollowupsChange?: (enabled: boolean) => void; onReleaseHeld?: (id: number) => Promise<boolean>; onDiscardHeld?: (id: number) => void; hubHeld?: import('./home/talk/types').InputBarProps['hubHeld']; onSendHubHeld?: import('./home/talk/types').InputBarProps['onSendHubHeld'] }) {
+function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, t, lang='en', demo=false, agent='jarvis', agents=[], recipientStatus='ready', sessionId='', selectedTurn=false, projectForChat, onProjectReviewed, workshopCard, onDismissWorkshopCard, boardResultForChat, onBoardResultReviewed, inspectBlend, turnActive=false, canContinue, onSteer, onSelectAgent, approvalMode, variant='home', openHistory, recipientSwitch, onRecipientSwitch, recipientRefusal = null, recipientHold = null, recipientSwitchDropped, onRecipientSwitchDropped, reconnectChat, reconnectingChat, reconnectKept, onReconnectChatChange, draftInstance, saveInterruptedText=false, onSaveInterruptedTextChange, holdFollowups=false, heldFollowups=[], heldBusy=false, holdAfterStop=false, stopUnanswered=false, heldProblem=null, onHoldFollowupsChange, onReleaseHeld, onDiscardHeld, onHoldNow, onEditHeld, hubHeld, onSendHubHeld }: { chatWindow?: import('./home/talk/types').InputBarProps['chatWindow']; composerDraft?: import('./home/talk/types').InputBarProps['composerDraft']; onReconnectNow?: () => void; missingChat?: import('./home/talk/types').InputBarProps['missingChat']; onSubmit?: any; mic?: any; setMic?: any; voice?: any; cfg?: any; onCfg?: any; micMuted?: any; motion?: any; t?: any; lang?: string; demo?: boolean; agent?: string; agents?: ChatAgent[]; recipientStatus?: 'ready' | 'checking' | 'choose'; sessionId?: string; selectedTurn?: boolean; outcome?: TurnOutcome | null; power?: PowerState; projectForChat?: WorkshopRef | null; onProjectReviewed?: () => void; workshopCard?: WorkshopCardRef | null; onDismissWorkshopCard?: () => void; boardResultForChat?: BoardResultRef | null; onBoardResultReviewed?: () => void; inspectBlend?: React.RefObject<((file: File) => boolean) | null>; turnActive?: boolean; canContinue?: () => boolean; onSteer?: (text: string, stillInComposer: () => boolean) => Promise<boolean>; onSelectAgent?: (id: string) => void; approvalMode?: ApprovalModeInput | null; variant?: TalkVariant; openHistory?: React.MutableRefObject<((opener: HTMLElement) => boolean) | null>; recipientSwitch?: RecipientSwitch | null; onRecipientSwitch?: (id: string | null) => void; recipientRefusal?: RecipientRefusal | null; recipientHold?: RecipientHold | null; recipientSwitchDropped?: RecipientSwitchDropped | null; onRecipientSwitchDropped?: () => void; reconnectChat?: boolean; reconnectingChat?: boolean; reconnectKept?: number | null; onReconnectChatChange?: (enabled: boolean) => void; draftInstance?: string | null; saveInterruptedText?: boolean; onSaveInterruptedTextChange?: (enabled: boolean) => void; holdFollowups?: boolean; heldFollowups?: import('./home/talk/types').InputBarProps['heldFollowups']; heldBusy?: boolean; holdAfterStop?: boolean; stopUnanswered?: boolean; heldProblem?: import('./home/talk/types').InputBarProps['heldProblem']; onHoldFollowupsChange?: (enabled: boolean) => void; onReleaseHeld?: (id: number) => Promise<boolean>; onDiscardHeld?: (id: number) => void; onHoldNow?: import('./home/talk/types').InputBarProps['onHoldNow']; onEditHeld?: import('./home/talk/types').InputBarProps['onEditHeld']; hubHeld?: import('./home/talk/types').InputBarProps['hubHeld']; onSendHubHeld?: import('./home/talk/types').InputBarProps['onSendHubHeld'] }) {
   const [val,setVal]=useState('');
   const draftEdit=useRef(0);
   const [blenderMode, setBlenderMode] = useState(false);
@@ -573,16 +574,17 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
     return () => { inspectBlend.current = null; };
   }, [inspectBlend, canStartAttachment, boardInUse, office.choose]);
   const nothingStaged = useRef(true);
+  const [heldEdit, setHeldEdit] = useState<HeldDraft | null>(null);   // H193: one message that waits, being edited
   useLayoutEffect(() => {
     if (!composerDraft) return;
     composerDraft.current = {
       read: () => val,
-      idle: () => nothingStaged.current && !val.trim(),
+      idle: () => nothingStaged.current && !val.trim() && !heldEdit,
       clear: text => setVal(current => current === text ? '' : current.endsWith(`\n${text}`) ? current.slice(0, -text.length - 1) : current),
       add: text => setVal(current => current.trim() ? `${current}\n${text}` : text),
     };
     return () => { composerDraft.current = null; };
-  }, [composerDraft, val]);
+  }, [composerDraft, val, heldEdit]);
   const directReply = selectedTurn && !draft.enabled && !val.trim().startsWith('/') && directReplyScope === `${agent}\u0000${sessionId}`;
   // H364: a model for the next message only. It belongs to one recipient, chat and owner.
   const [pickedModel, setPickedModel] = useState<{ model: TurnModel; scope: string } | null>(null);
@@ -985,6 +987,42 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
       setSteeringBusy(false);
     }
   };
+  // H193: keep this one message for later, or change the words of one that waits, while a reply runs.
+  const canHoldNow = !!onHoldNow && !willHold && turnActive && !chatWindow?.peer && !demo && recipientStatus === 'ready' && !switchPending
+    && !!val.trim() && plainWords(val) && !tooLong && !directReply && !turnModel && !workshopCard && !blenderMode && !draft.enabled && !officeActive
+    && !boardInUse && !vault.selected.length && !currentHistory && !visibleCloudReview;
+  const holdThis = async () => {
+    if (!canHoldNow || steeringBusy || !onHoldNow) return;
+    const edit = draftEdit.current;
+    setSteeringBusy(true);
+    try {
+      if (await onHoldNow(val.trim()) !== true || draftEdit.current !== edit) return;
+      setVal(current => current === val ? '' : current);
+      setSentCount(n => n + 1);
+    } finally { setSteeringBusy(false); }
+  };
+  const editedInTab = heldEdit?.where === 'tab' ? heldFollowups.find(item => item.id === heldEdit.id && !item.guidance) : undefined;
+  const editedOnHub = heldEdit?.where === 'hub' ? hubHeld?.list?.items.find(item => item.id === heldEdit.id && item.state === 'held') : undefined;
+  // An edit belongs to the conversation and the sign-in whose message it changes: it closes with them.
+  const editOver = !!heldEdit && (heldEdit.where === 'tab' ? !editedInTab : !hubHeld?.list);
+  useLayoutEffect(() => { if (editOver) setHeldEdit(null); }, [editOver]);
+  const [savingEdit, setSavingEdit] = useState(false);
+  /** *shown*: the words on screen above the box; after a change elsewhere the next save starts from them. */
+  const saveHeldEdit = async (shown: string) => {
+    if (!heldEdit || savingEdit) return;
+    const open = heldEdit, text = open.text.trim(), was = open.problem === 'changed' ? shown : open.was;
+    if (open.where === 'tab') {
+      setHeldEdit(onEditHeld?.(open.id as number, was, text) ? null : { ...open, problem: 'failed' });
+      return;
+    }
+    if (!hubHeld) return;
+    setSavingEdit(true);
+    const done = await hubHeld.edit(open.id as string, was, text);
+    setSavingEdit(false);
+    setHeldEdit(current => !current || current.id !== open.id ? current : done === 'saved' ? null : { ...current, problem: done });
+  };
+  const steerHeld = onSteer && turnActive && !chatWindow?.peer && !demo && recipientStatus === 'ready' && !switchPending
+    ? (text: string) => onSteer(text, () => true) : undefined;
   const closeOptions = () => { setOptionsOpen(false); optionsButton.current?.focus(); };
   const closeAttach = () => { setAttachOpen(false); attachButton.current?.focus(); };
   const chevron = <svg className="n-composer__chev-sm" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6l4.5 4.5L12.5 6" /></svg>;
@@ -1005,7 +1043,10 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
         {lang === 'ro' ? 'Instrucțiunea recurentă poate adăuga răspunsuri.' : 'The recurring instruction may add replies.'}{' '}
         <button type="button" disabled={turnActive} onClick={() => chatWindow.refresh()}>{lang === 'ro' ? 'Actualizează mesajele salvate' : 'Refresh saved messages'}</button>
       </div>}
-      {!demo && <HeldOnHub held={hubHeld} lang={lang} agent={agent} agents={agents} busy={heldBusy || recipientStatus !== 'ready'} onSend={onSendHubHeld}/>}
+      {!demo && <HeldOnHub held={hubHeld} lang={lang} agent={agent} agents={agents} busy={heldBusy || recipientStatus !== 'ready'} onSend={onSendHubHeld}
+        editing={heldEdit} onEdit={setHeldEdit} saving={savingEdit} onSaveEdit={shown => { void saveHeldEdit(shown); }} onSteer={steerHeld}/>}
+      {heldEdit?.where === 'hub' && !editOver && !editedOnHub && <HeldEditLeft draft={heldEdit} lang={lang} onDiscard={() => setHeldEdit(null)}
+        onTake={val ? undefined : text => { draftEdit.current++; setVal(text); setHeldEdit(null); composerInput.current?.focus(); }}/>}
       {!!heldFollowups?.length && <section className="n-composer__staged" data-staged="held-followups" aria-label={s.heldTitle}>
         {!!heldCount && <p role="status">{heldCount === 1 ? s.heldCountOne : fmt(s.heldCount, { n: heldCount })}</p>}
         {heldFollowups.some(item => item.guidance && !item.guidance.workshop) && <p role="status">{s.guidanceReview}</p>}
@@ -1013,6 +1054,8 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
           <details key={heldReviewEpoch} data-held-guidance={item.guidance ? '' : undefined}>
             <summary>{item.guidance?.workshop ? s.workshopCorrection : item.guidance ? s.guidanceCopy : s.heldReview} {item.id}</summary><pre>{item.text}</pre><small>{agentDisplayName(item.agent, agents)} · {item.session || s.heldNewSession}</small>
             {item.guidance && <p>{s.guidanceHint}</p>}
+            {editedInTab === item && heldEdit && <HeldEdit draft={heldEdit} lang={lang} saving={false} onChange={text => setHeldEdit({ ...heldEdit, text })}
+              onSave={() => { void saveHeldEdit(item.text); }} onClose={() => setHeldEdit(null)}/>}
             <div className="n-composer__held-actions">
               {item.guidance ? <button type="button" className="tool-btn" data-edit-guidance=""
                 disabled={heldBusy || !!val || recipientStatus !== 'ready' || item.agent !== agent || !item.session ||
@@ -1024,9 +1067,14 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
                   onDiscardHeld?.(item.id);
                   composerInput.current?.focus();
                 }}>{s.guidanceEdit}</button> :
-                <button type="button" className="tool-btn" disabled={heldBusy || releasingFollowup !== null || recipientStatus !== 'ready'}
+                <button type="button" className="tool-btn" disabled={heldBusy || releasingFollowup !== null || recipientStatus !== 'ready' || editedInTab === item}
                   onClick={() => { if (!onReleaseHeld) return; setReleasingFollowup(item.id); void onReleaseHeld(item.id).then(ok => { if (ok) setHeldReviewEpoch(n => n + 1); }).finally(() => setReleasingFollowup(null)); }}>{s.heldRelease}</button>}
-              <button type="button" className="tool-btn" disabled={releasingFollowup === item.id} onClick={() => onDiscardHeld?.(item.id)}>{item.guidance ? s.guidanceDiscard : s.heldDiscard}</button>
+              {!item.guidance && onEditHeld && <button type="button" className="tool-btn" data-held-edit-open="" disabled={releasingFollowup === item.id || !!heldEdit}
+                onClick={() => setHeldEdit({ where: 'tab', id: item.id, number: item.id, was: item.text, text: item.text })}>{heldEditWords(lang).edit}</button>}
+              {!item.guidance && steerHeld && <button type="button" className="tool-btn" data-held-steer=""
+                disabled={steeringBusy || editedInTab === item || item.agent !== agent || (item.session || '') !== (sessionId || '')}
+                onClick={() => { setSteeringBusy(true); void steerHeld(item.text).then(ok => { if (ok) onDiscardHeld?.(item.id); }).finally(() => setSteeringBusy(false)); }}>{s.heldSteer}</button>}
+              <button type="button" className="tool-btn" disabled={releasingFollowup === item.id || editedInTab === item} onClick={() => onDiscardHeld?.(item.id)}>{item.guidance ? s.guidanceDiscard : s.heldDiscard}</button>
             </div>
           </details>
         </div>)}
@@ -1360,6 +1408,10 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
           <span className="n-composer__keys" title={s.keysTitle}>
             <span><code>/</code> {s.keysCommands}</span><span><code>@</code> {s.keysFiles}</span>
           </span>
+          {canHoldNow && (
+            <button type="button" className="n-btn n-composer__steer" data-composer-hold="" disabled={steeringBusy} title={s.holdNowHelp}
+              onClick={() => { void holdThis(); }}>{s.holdSend}</button>
+          )}
           {canSteer && (
             <button type="button" className="n-btn n-composer__steer" data-composer-steer=""
               disabled={steeringBusy}

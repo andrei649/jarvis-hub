@@ -134,6 +134,10 @@ export interface InputBarProps {
   readonly onHoldFollowupsChange?: (enabled: boolean) => void;
   readonly onReleaseHeld?: (id: number) => Promise<boolean>;
   readonly onDiscardHeld?: (id: number) => void;
+  /** H193: keeps this one message unsent, whatever the hold setting says. */
+  readonly onHoldNow?: (text: string) => boolean | Promise<boolean>;
+  /** H193: new words for a message that waits in this tab; false when it no longer holds *was*. */
+  readonly onEditHeld?: (id: number, was: string, text: string) => boolean;
   /** H060: what the hub keeps unsent in this conversation, for every window alike. */
   readonly hubHeld?: import('./held-on-hub').HubHeld;
   readonly onSendHubHeld?: (id: string) => Promise<boolean>;

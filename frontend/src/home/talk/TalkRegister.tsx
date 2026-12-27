@@ -84,6 +84,7 @@ export function TalkRegister(props: TalkRegisterProps) {
       draftInstance={talk.draftInstance} saveInterruptedText={talk.saveInterruptedText} onSaveInterruptedTextChange={talk.onSaveInterruptedTextChange}
       holdFollowups={talk.holdFollowups} heldFollowups={talk.heldFollowups} heldBusy={talk.heldBusy} holdAfterStop={talk.holdAfterStop} stopUnanswered={talk.stopUnanswered} heldProblem={talk.heldProblem}
       onHoldFollowupsChange={talk.onHoldFollowupsChange} onReleaseHeld={talk.onReleaseHeld} onDiscardHeld={talk.onDiscardHeld}
+      onHoldNow={talk.onHoldNow} onEditHeld={talk.onEditHeld}
       hubHeld={talk.hubHeld} onSendHubHeld={talk.onSendHubHeld} />
   </>);
 

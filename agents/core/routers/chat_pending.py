@@ -356,6 +356,34 @@ async def drop_held(request: Request, body: HeldSession, held_id: str = Path(pat
                         ok=receipt.state == "dropped", held=receipt.public(), message=receipt.text)
 
 
+class EditHeld(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    session_id: str = Field(max_length=128)
+    was: str = Field(max_length=32768, description="The words shown when the change began; the edit is refused "
+                     "when the message holds others by now.")
+    text: str = Field(min_length=1, max_length=4096, description="The new words, as long as one chat message.")
+
+
+@router.post("/chat/held/{held_id}/edit", dependencies=[Depends(user_guard)])
+async def edit_held(request: Request, body: EditHeld, held_id: str = Path(pattern=r"^[0-9a-f]{32}$")):
+    """H193: change the words of a message that waits, also while a reply runs. It stays unsent,
+    with its number and its agent. One already sent, dropped or changed elsewhere is not touched."""
+    from .. import held_input
+
+    refused, scope = await _held_session(request, body.session_id)
+    if refused is not None:
+        return refused
+    receipt = held_input.edit(get_orch(), body.session_id, scope, held_id, body.text, was=body.was)
+    if receipt.state == "unknown":
+        return JSONResponse({"error": "not_found"}, status_code=404, headers={"Cache-Control": "no-store"})
+    done = receipt.state == "edited"
+    if done:
+        await held_input.record(get_orch(), "chat.held.edit", session=body.session_id, surface="web",
+                                number=receipt.number)
+    return _held_answer(body.session_id, scope, 200 if done else 409, ok=done, held=receipt.public(),
+                        message=receipt.text)
+
+
 class TurnSteer(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     message: str = Field(min_length=1, max_length=4000, description=
