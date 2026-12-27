@@ -55,6 +55,7 @@ _ORDER = (MISSING, UNREADABLE, EXPIRED, REVOKED, REFUSED, SET, WORKING)
 _AGAIN_SECONDS = 3600.0
 _SHORTEST = 8                       # a shorter value would be found in requests that do not carry it
 _BODY = 256 * 1024                  # a larger body is not searched: the key of such a request is in its headers
+_LAST_DATE = 1e11                   # beyond it (the year 5138) no page or terminal can show a date
 _LOCK = threading.Lock()
 _now = time.time
 
@@ -79,7 +80,7 @@ def _read(root: Path | None = None) -> tuple[str, dict[str, dict]]:
         salt, seen = held["salt"], held["seen"]
         if not isinstance(salt, str) or len(bytes.fromhex(salt)) != 32 or not isinstance(seen, dict):
             return "", {}
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return "", {}
     return salt, {key: row for key, row in seen.items() if _whole(row)}
 
@@ -88,7 +89,7 @@ def _whole(row: Any) -> bool:
     return (isinstance(row, dict) and row.get("state") in (WORKING, EXPIRED, REVOKED, REFUSED)
             and all(isinstance(row.get(field), str) and row[field].isascii() for field in ("mark", "held"))
             and all(isinstance(row.get(field), (int, float)) and not isinstance(row.get(field), bool)
-                    and 0 <= row[field] < 1e12              # a date: neither NaN nor one that no page can show
+                    and 0 <= row[field] < _LAST_DATE        # neither NaN nor a date that cannot be shown
                     for field in ("at", "first_at", "worked_at", "ends_at")))
 
 
@@ -308,9 +309,10 @@ def _named_end(row: Credential, headers: httpx.Headers) -> float:
     """When the key ends, as GitHub writes it on each answer ("2026-01-31 12:00:00 UTC")."""
     text = headers.get("github-authentication-token-expiration", "") if row.service == "github" else ""
     try:
-        return datetime.strptime(text.replace("UTC", "+0000"), "%Y-%m-%d %H:%M:%S %z").timestamp()
+        ends = datetime.strptime(text.replace("UTC", "+0000"), "%Y-%m-%d %H:%M:%S %z").timestamp()
     except ValueError:
         return 0.0
+    return ends if 0 < ends < _LAST_DATE else 0.0
 
 
 # ── the state ────────────────────────────────────────────────────────────────
@@ -396,8 +398,7 @@ def _own_end(value: str) -> float:
     except (ValueError, RecursionError):
         return 0.0
     ends = claims.get("exp") if isinstance(claims, dict) else None
-    # Beyond the last date a page can show it is no date.
-    return float(ends) if isinstance(ends, (int, float)) and not isinstance(ends, bool) and 0 < ends < 1e11 else 0.0
+    return float(ends) if isinstance(ends, (int, float)) and not isinstance(ends, bool) and 0 < ends < _LAST_DATE else 0.0
 
 
 def judge(row: Credential, name: str, *, value: str = "", held: str = "", root: Path | None = None) -> dict:

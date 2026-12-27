@@ -169,18 +169,19 @@ async def test_a_damaged_record_says_nothing_and_does_not_stop_the_tool(owner, n
     plugin = N8NPlugin(n8n.address)
     await plugin.list_workflows()
     record = next(p for p in (owner.root / "security").iterdir() if "credential" in p.name)
-    for damage in (b"{", b"[]", b'{"salt": 1, "seen": []}', b'{"salt": "00", "seen": {"plugin.n8n|N8N_API_KEY": 7}}', b"\xff"):
+    for damage in (b"{", b"[]", b'{"salt": 1, "seen": []}', b'{"salt": "00", "seen": {"plugin.n8n|N8N_API_KEY": 7}}', b"\xff",
+                   b"[" * 100_000):
         record.write_bytes(damage)
         assert owner.state("plugin.n8n") == "set"
-        assert owner.terminal(N8N_API_KEY=OLD)[0]["plugin.n8n"]["state"] == "set"
+        assert owner.terminal([], N8N_API_KEY=OLD)[0]["plugin.n8n"]["state"] == "set"
         assert (await plugin.list_workflows())["ok"]
         assert owner.state("plugin.n8n") == "working"
-    for field, damage in (("mark", "\u00e9"), ("held", "\u00e9"), ("at", float("nan")), ("worked_at", float("inf")), ("ends_at", 1e300)):
+    for field, damage in (("mark", "\u00e9"), ("held", "\u00e9"), ("at", float("nan")), ("at", 5e11), ("worked_at", float("inf")), ("ends_at", 1e300)):
         held = json.loads(record.read_text(encoding="utf-8"))
         held["seen"]["plugin.n8n|N8N_API_KEY"][field] = damage          # one line of it, and the rest is whole
         record.write_text(json.dumps(held), encoding="utf-8")
         assert owner.state("plugin.n8n") == "set"
-        assert owner.terminal(N8N_API_KEY=OLD)[0]["plugin.n8n"]["state"] == "set"
+        assert owner.terminal([], N8N_API_KEY=OLD)[0]["plugin.n8n"]["state"] == "set"
         assert (await plugin.list_workflows())["ok"]
         assert owner.state("plugin.n8n") == "working"
 
