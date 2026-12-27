@@ -382,13 +382,27 @@ async def broker_controller_poll(session_id: str, request: Request, body: PollCo
     if err is not None:
         return err
     token = _extract_ticket(request, "x-controller-token")
+    scheme = _effective_scheme(request)
+    client_host = (request.client.host if request.client else "") or ""
     try:
-        answer = broker.poll_commands(session_id, controller_token=token, limit=body.limit)
+        answer = broker.poll_commands(
+            session_id,
+            controller_token=token,
+            limit=body.limit,
+            scheme=scheme,
+            client_host=client_host,
+        )
         ends = time.monotonic() + body.wait_s
         while not answer["commands"] and time.monotonic() < ends and not await request.is_disconnected():
             await asyncio.sleep(POLL_EVERY_S)
             if broker.has_news(session_id, controller_token=token):
-                answer = broker.poll_commands(session_id, controller_token=token, limit=body.limit)
+                answer = broker.poll_commands(
+                    session_id,
+                    controller_token=token,
+                    limit=body.limit,
+                    scheme=scheme,
+                    client_host=client_host,
+                )
         return nocache_json(answer)
     except BrowserBrokerError as exc:
         return _broker_err(exc, request, "x-controller-token")
