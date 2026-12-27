@@ -13,7 +13,13 @@ from agents.cli import nerva
 from agents.core import settings_db
 from agents.core.llm import cloud_ledger
 from agents.core.llm.tool_protocol import ToolCall
-from agents.core.tool_search import TOOL_SEARCH_NAME, ToolSearchConfig, lookup, plan_disclosure
+from agents.core.tool_search import (
+    TOOL_SEARCH_NAME,
+    ToolCatalog,
+    ToolSearchConfig,
+    lookup,
+    plan_disclosure,
+)
 from tests.test_h076_runtime_control import hub, on_the_hub, running  # noqa: F401
 from tests.test_h364_message_model import OWNER, door  # noqa: F401
 from tests.test_h385_portal_account import address, terminal  # noqa: F401
@@ -208,6 +214,28 @@ def test_a_tool_that_sends_email_does_not_hide_the_one_that_writes_a_file():
     """Among a few tools "email" is the rare word, and only a tool that has it would be shown."""
     rows = [_mcp_row(server, tool, text) for server, tools in _MORE.items() for tool, text in tools.items()]
     few = plan_disclosure(rows, ToolSearchConfig.from_raw({"mode": "on"}), window_tokens=32_768)
-    for request_, first in (("write the email to a file", "files__write_file"), ("write an email to Ana", "gmail__send_message")):
+    for request_, first in (("write the email to a file", "files__write_file"), ("write the mail into a file", "files__write_file"),
+                            ("write an email to Ana", "gmail__send_message")):
         answer = lookup(ToolCall(id="1", name=TOOL_SEARCH_NAME, arguments={"query": request_}), few)
         assert answer["result"]["matches"][0]["name"] == f"mcp__{first}", (request_, answer["result"]["matches"])
+
+
+def test_a_built_in_tool_that_sends_does_not_hide_the_one_that_writes_a_file():
+    rows = [{"name": "post_out", "gated": True, "input_schema": {}, "description": "Send an email, with a file if there is one."},
+            _mcp_row("files", "write_file", "Write a file.")]
+    found = ToolCatalog(rows).search("write the email to a file")
+    assert "mcp__files__write_file" in [entry.name for entry in found]
+
+
+def test_a_tool_that_opens_what_it_describes_comes_before_the_one_that_lists_it():
+    """Its name says "app" and its description "application": "open applications" is still a request to open."""
+    rows = [_mcp_row("desktop", "list_apps", "List the applications of this computer."),
+            _mcp_row("desktop", "open_app", "Open an application of this computer."),
+            _mcp_row("desktop", "open_dashboard", "Open the dashboard, which shows applications, issues and pull requests."),
+            *(_mcp_row(server, tool, text) for server, tools in _MORE.items() for tool, text in tools.items())]
+    for more in ([], _catalog()):
+        offer = plan_disclosure(rows + more, ToolSearchConfig.from_raw({"mode": "on"}), window_tokens=32_768)
+        for request_, first in (("open applications", "desktop__open_app"), ("open three applications", "desktop__open_app"),
+                                ("list applications", "desktop__list_apps"), ("open pull requests", "github__list_pull_requests")):
+            answer = lookup(ToolCall(id="1", name=TOOL_SEARCH_NAME, arguments={"query": request_}), offer)
+            assert answer["result"]["matches"][0]["name"] == f"mcp__{first}", (request_, answer["result"]["matches"])

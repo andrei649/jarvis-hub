@@ -392,6 +392,15 @@ def _states_asked(text: str) -> dict[str, str]:
     return found
 
 
+def _opens(entry: CatalogEntry, state: str, noun: str) -> bool:
+    """Whether the tool is named for opening *noun* ("open_tabs"), or for opening and says that it opens
+    one ("open_app": "Open an application."). One that only mentions the noun further on does not count."""
+    if state not in entry.name_tokens:
+        return False
+    return noun in entry.name_tokens or any(
+        token == state and noun in entry.tokens[at + 1: at + 4] for at, token in enumerate(entry.tokens))
+
+
 def _query_terms(text: str) -> tuple[list[str], list[str]]:
     """``(content, small)``: the distinct stemmed terms of a query that say what is wanted,
     and its small words. A query of small words only is all content."""
@@ -541,8 +550,8 @@ class ToolCatalog:
         content, small = _query_terms(text)
         spellings = {term: {term} | _alternatives(term) for term in content}
         for state, noun in _states_asked(text).items():
-            # A tool that is named for it ("open_tabs") is asked to do it; else the plural is to be listed.
-            its_own_tool = noun and any({state, noun} <= entry.name_tokens for entry in self.entries)
+            # A tool that opens what the plural names is asked to do it; else the plural is to be listed.
+            its_own_tool = noun and any(_opens(entry, state, noun) for entry in self.entries)
             if state in spellings and not its_own_tool:
                 del spellings[state]
                 spellings["list"] = spellings.get("list", {"list"} | _alternatives("list")) | {state}
@@ -570,7 +579,7 @@ class ToolCatalog:
                         covered += sum(word in entry.name_tokens for word in small)
                     by_itself[entry.name] = covered - borrowed
                     matched.append((covered, not tokens.isdisjoint(spellings[gate]), entry))
-            own = max((covered for covered, _gated, entry in matched if entry.source == BUILT_IN), default=0)
+            own = max((by_itself[entry.name] for _covered, _gated, entry in matched if entry.source == BUILT_IN), default=0)
             matched = [item for item in matched if item[2].source == BUILT_IN or item[0] >= own]
             best = max((covered for covered, _gated, _entry in matched), default=0)
             if any(gated and by_itself[entry.name] == best for _covered, gated, entry in matched):

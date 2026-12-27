@@ -105,8 +105,7 @@ def _total(rows):
 
 def _settled(trail, client=PHONE_IP):  # noqa: F811
     """The rows once the minute is over and the counts are written."""
-    auth_audit.flush_pending()
-    trail.clock.now += auth_audit._DEDUP_WINDOW
+    trail.later()
     auth_audit.submit_auth_event("auth_failure", tier="user", reason="invalid", client="10.9.9.9")
     auth_audit.flush_pending()
     found = [(e.event_type.value, json.loads(e.content_preview)) for e in trail.audit.query(limit=2000)]
@@ -740,7 +739,7 @@ def test_a_wrong_secret_that_finds_the_queue_full_is_counted(trail, monkeypatch)
             auth_audit.submit_auth_event("auth_failure", tier="admin", reason="invalid",
                                          client=f"10.3.{i // 200}.{i % 200 + 1}")
     assert len(auth_audit._refusals) <= auth_audit._DEDUP_MAX + 1
-    trail.clock.now += auth_audit._DEDUP_WINDOW
+    trail.later()
     auth_audit.submit_auth_event("auth_failure", tier="user", reason="invalid", client="10.9.9.9")
     auth_audit.flush_pending()
     rows = [json.loads(e.content_preview) for e in trail.audit.query(limit=1000)]

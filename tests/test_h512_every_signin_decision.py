@@ -94,7 +94,13 @@ def trail(tmp_path, monkeypatch):
         found = [(row["event_type"], json.loads(row["summary"])) for row in answer.json()["rows"]]
         return [(kind, row) for kind, row in reversed(found) if row.get("client") == client]
 
-    yield SimpleNamespace(audit=audit, clock=clock, path=path, rows=rows)
+    def later():
+        """The window is over. The writer has nothing left to take when the clock moves: with a row
+        still queued it would write the counts before the test's next request, as rows of their own."""
+        auth_audit.flush_pending()
+        clock.now += auth_audit._DEDUP_WINDOW
+
+    yield SimpleNamespace(audit=audit, clock=clock, path=path, rows=rows, later=later)
     auth_audit.flush_pending()
 
 
@@ -277,7 +283,7 @@ def test_a_cookie_with_no_live_session_is_told_apart_from_no_credential(trail, e
     refused = _read(c)
     monkeypatch.setattr(web, "ADMIN_TOKEN", OWNER)   # the owner reads the trail again
     assert refused.status_code == 401
-    trail.clock.now += auth_audit._DEDUP_WINDOW
+    trail.later()
     assert c.get("/api/auth/session").json()["signed_in"] is False
     c.cookies.clear()
     assert _read(c).status_code == 401
@@ -340,7 +346,7 @@ def test_twenty_forged_sign_ins_are_two_rows_and_a_count(trail):
     c = _browser(LAN_HTTPS, app=web.app)
     for _ in range(20):
         assert REFUSED["another site"][2](c).status_code == 403
-    trail.clock.now += auth_audit._DEDUP_WINDOW
+    trail.later()
     assert REFUSED["another site"][2](c).status_code == 403
     rows = trail.rows()
     assert [row.get("repeated") for _kind, row in rows] == [None, 19]
@@ -351,7 +357,7 @@ def _refuse_again(trail, send, status, times):
     """*times* identical refusals inside one window, then one more after it."""
     for _ in range(times):
         assert send().status_code == status
-    trail.clock.now += auth_audit._DEDUP_WINDOW
+    trail.later()
     assert send().status_code == status
     return trail.rows()
 
@@ -390,11 +396,11 @@ def test_only_a_wrong_secret_is_a_row_each_time():
 
 def test_the_count_is_written_even_when_that_client_never_returns(trail):
     _forge(5)
-    trail.clock.now += auth_audit._DEDUP_WINDOW
+    trail.later()
     _forge(1, client="10.0.0.10")   # anyone's next event is enough
     assert _chain(trail) == [("origin", "10.0.0.9", 0), ("origin", "10.0.0.9", 3),
                              ("origin", "10.0.0.10", 0)]
-    trail.clock.now += auth_audit._DEDUP_WINDOW
+    trail.later()
     _forge(1, client="10.0.0.11")
     assert len(_chain(trail)) == 4          # written once
     assert set(auth_audit._refusals) == {k for k in auth_audit._refusals if k[2] == "10.0.0.11"}
@@ -413,7 +419,7 @@ def test_the_count_is_written_with_no_later_event_at_all(trail, monkeypatch):
     monkeypatch.setattr(auth_audit, "_SWEEP_SECONDS", 0.05)
     _forge(3)
     auth_audit.flush_pending()
-    trail.clock.now += auth_audit._DEDUP_WINDOW
+    trail.later()
     assert written.wait(timeout=5)
     assert _chain(trail) == [("origin", "10.0.0.9", 0), ("origin", "10.0.0.9", 1)]
 
@@ -430,10 +436,9 @@ def test_a_guessed_secret_is_never_merged_and_a_merged_refusal_hides_no_admissio
         ("origin", "10.0.0.9", 0), ("credential", "10.0.0.9", 0)]
 
 
-@pytest.mark.parametrize("wrong", ["guest", "owner"])
-def test_a_wrong_guest_token_beside_the_owners_right_one_is_counted_and_a_wrong_owner_one_is_a_row_each(
-        trail, monkeypatch, wrong):
-    """The one header secret whose refusals are merged although each differs: it gains nothing."""
+def _header_secrets(trail, monkeypatch, wrong):
+    """The failures on the trail after ten requests with *wrong* for one header secret beside the other,
+    right one, and an eleventh a window later."""
     guest = "synthetic-h512-guest-" + "g" * 24
     monkeypatch.setattr(web, "USER_TOKEN", guest)
     c, sent = _browser(LAN_HTTPS, app=web.app), itertools.count()
@@ -443,10 +448,32 @@ def test_a_wrong_guest_token_beside_the_owners_right_one_is_counted_and_a_wrong_
         return c.get("/api/toolrpc/tools", headers={**OWNER_HEADER, "X-User-Token": stale} if wrong == "guest"
                      else {"X-Admin-Token": stale, "X-User-Token": guest})
 
-    rows = _refuse_again(trail, send, 200, 10)
-    rows = [row for kind, row in rows if kind == "auth_failure"]
+    rows = [row for kind, row in _refuse_again(trail, send, 200, 10) if kind == "auth_failure"]
     assert {(row["tier"], row["reason"]) for row in rows} == {("user" if wrong == "guest" else "admin", "invalid")}
-    assert [row.get("repeated") for row in rows] == ([None, 9] if wrong == "guest" else [None] * 11)
+    return [row.get("repeated") for row in rows]
+
+
+def test_a_wrong_owner_secret_beside_the_right_guest_token_is_a_row_each_time(trail, monkeypatch):
+    assert _header_secrets(trail, monkeypatch, "owner") == [None] * 11
+
+
+@pytest.mark.parametrize("writer", ["as it comes", "first"])
+def test_a_wrong_guest_token_beside_the_right_owner_secret_is_counted(trail, monkeypatch, writer):
+    """The one header secret whose refusals are merged although each differs: it gains nothing.
+
+    The owner's own admission is a row just before the refusal in the same request. The writer that
+    takes it writes a count whose window is over at once, as a row of its own; when the refusal is
+    quicker, its row carries the count. Either way eleven refusals are counted, in at most three rows."""
+    if writer == "first":
+        submit = web.submit_auth_event
+
+        def written_at_once(*args, **fields):
+            submit(*args, **fields)
+            auth_audit.flush_pending()
+
+        monkeypatch.setattr(web, "submit_auth_event", written_at_once)
+    carried, on_its_own = [None, 9], [None, 8, None]
+    assert _header_secrets(trail, monkeypatch, "guest") in ([on_its_own] if writer == "first" else [carried, on_its_own])
 
 
 def test_racing_refusals_are_one_row_and_an_exact_count(trail):
@@ -461,7 +488,7 @@ def test_racing_refusals_are_one_row_and_an_exact_count(trail):
         thread.start()
     for thread in threads:
         thread.join(timeout=5)
-    trail.clock.now += auth_audit._DEDUP_WINDOW
+    trail.later()
     _forge(1)
     assert _chain(trail) == [("origin", "10.0.0.9", 0), ("origin", "10.0.0.9", 79)]
 
@@ -474,7 +501,7 @@ def test_a_full_table_costs_rows_and_never_loses_a_count(trail):
             auth_audit.flush_pending()
     assert len(auth_audit._refusals) == auth_audit._DEDUP_MAX
     assert CANARY not in repr(auth_audit._refusals)
-    trail.clock.now += auth_audit._DEDUP_WINDOW
+    trail.later()
     _forge(1, client="10.2.0.1")
     chain = _chain(trail)
     assert chain.count(("origin", "10.9.9.9", 1)) == 1
@@ -498,7 +525,7 @@ def test_a_count_waits_when_the_queue_is_full(trail, monkeypatch):
         _forge(1, client="10.0.0.7", reason="invalid")
         assert entered.wait(timeout=5)
         _forge(63, client="10.0.0.7", reason="invalid")
-        trail.clock.now += auth_audit._DEDUP_WINDOW
+        trail.clock.now += auth_audit._DEDUP_WINDOW   # the writer is held in slow()
         _forge(1)      # no slot: the refusal joins the count instead of being lost
     finally:
         release.set()
@@ -638,7 +665,7 @@ def test_reopening_the_workspace_with_a_dead_cookie_is_a_row(company, trail, end
     assert _short(trail.rows())[1:] == [("auth_failure", "user", "session_invalid", "workspace")]
     assert cookie.encode() not in _bytes(trail.path)
     c.cookies.clear()
-    trail.clock.now += auth_audit._DEDUP_WINDOW
+    trail.later()
     assert c.get(f"{WS}/session").json()["authenticated"] is False   # nobody claimed anything
     assert len(trail.rows()) == 2
 
