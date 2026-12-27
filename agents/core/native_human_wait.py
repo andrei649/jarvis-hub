@@ -142,6 +142,18 @@ def current_human_wait_scope() -> RuntimeHumanWaitScope | None:
     return scope if scope is not None and not scope._closed else None
 
 
+def wait_is_credited() -> bool:
+    """Whether this task waits inside a verified window: the turn then loses no time to it."""
+    scope = current_human_wait_scope()
+    if scope is None:
+        return False
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        return False
+    return any(window.task is task for window in tuple(scope._windows))
+
+
 @contextmanager
 def runtime_human_wait_scope() -> Iterator[RuntimeHumanWaitScope]:
     """Establish a fresh account, even inside or parallel to another run."""

@@ -87,6 +87,7 @@ from pathlib import Path
 from typing import Any
 
 from .env_config import env_flag
+from .iteration_budget import TurnBudget
 
 logger = logging.getLogger("jarvis.trajectory")
 
@@ -114,7 +115,7 @@ FORMATS = ("sharegpt", "messages")
 
 _active: ContextVar[TrajectoryRecorder | None] = ContextVar("nerva_trajectory", default=None)
 #: ``time.monotonic()`` at which the agent call running now is cancelled for running too long.
-_cancelled_at: ContextVar[float | None] = ContextVar("nerva_trajectory_time_limit", default=None)
+_limit: ContextVar[TurnBudget | None] = ContextVar("nerva_trajectory_time_limit", default=None)
 _write_lock = threading.Lock()
 _full_warned: set[str] = set()
 PRIVATE_DIR_MODE = 0o700
@@ -370,21 +371,21 @@ def note_exit(reason: Any) -> None:
 
 
 @contextmanager
-def time_limit(seconds: float | None) -> Iterator[None]:
-    """Around an agent call its caller cancels after *seconds*, so that a turn cut there is
+def time_limit(budget: TurnBudget | None) -> Iterator[None]:
+    """Around an agent call its caller cancels when *budget* is spent, so that a turn cut there is
     saved as ``deadline``, not as ``interrupted``. ``None``: no such limit."""
-    token = _cancelled_at.set(None if seconds is None else time.monotonic() + seconds)
+    token = _limit.set(budget)
     try:
         yield
     finally:
-        _cancelled_at.reset(token)
+        _limit.reset(token)
 
 
 def limit_passed() -> bool:
     """Whether the :func:`time_limit` around this code ran out."""
-    limit = _cancelled_at.get()
+    limit = _limit.get()
     # An event loop may fire a timer one clock step early (about 16 ms on Windows).
-    return limit is not None and time.monotonic() + time.get_clock_info("monotonic").resolution >= limit
+    return limit is not None and limit.remaining() <= time.get_clock_info("monotonic").resolution
 
 
 @contextmanager

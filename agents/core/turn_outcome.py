@@ -127,13 +127,15 @@ class TurnOutcomeCollector:
             if (self._closed or self._completion is not None
                     or type(agent_id) is not str or not agent_id or len(agent_id) > 128
                     or kind not in {'answered', 'timeout', 'unavailable', 'refused',
-                                    'failed', 'pending_approval'}):
+                                    'failed', 'pending_approval', 'partial'}):
                 return False
             if agent_id not in self._agent_results and len(self._agent_results) >= 32:
                 return False
             # A typed runtime observation takes precedence over the generic
             # process-return signal. A later failed synthesis is handled above it.
             self._agent_results.setdefault(agent_id, kind)
+            if kind == 'partial':          # H416: the last word took up what the tools had brought
+                self._pending_results.pop(agent_id, None)
             return True
 
     def settle_agents(self, synthesis: str = 'none') -> bool:
@@ -144,12 +146,12 @@ class TurnOutcomeCollector:
                 synthesis = self._synthesis
             results = tuple(self._agent_results.values())
             if synthesis == 'failed':
-                kind = 'partial' if 'answered' in results else 'failed'
+                kind = 'partial' if {'answered', 'partial'} & set(results) else 'failed'
             elif 'pending_approval' in results:
                 kind = 'pending_approval'
             elif all(item == 'answered' for item in results):
                 kind = 'answered'
-            elif 'answered' in results:
+            elif 'answered' in results or 'partial' in results:
                 kind = 'partial'
             elif all(item == 'timeout' for item in results):
                 kind = 'timeout'

@@ -77,6 +77,7 @@ class ChildMeter:
         self.spent_before = max(0.0, float(spent_before))
         self.turns = 0
         self.over: dict[str, Any] | None = None
+        self.last_word = False      #: its turns ran out, and its model still wrote what it has (H416)
         self.closed = False
         self._on_turn, self._on_over, self._on_spend = on_turn, on_over, on_spend
         self._lock = threading.Lock()
@@ -89,7 +90,8 @@ class ChildMeter:
         if self._on_turn is not None:
             self._on_turn(self.turns)
 
-    def turns_ran_out(self, limit: int) -> None:
+    def turns_ran_out(self, limit: int, *, last_word: bool = False) -> None:
+        self.last_word = last_word
         self.over = self.over or {
             "error": "budget_turns",
             "detail": f"it used the {limit} model turn{'' if limit == 1 else 's'} it was allowed and had not finished"}
@@ -185,11 +187,19 @@ def note_turn() -> None:
         meter.turn()
 
 
-def note_turns_ran_out(limit: int) -> None:
-    """The tool loop ended because its rounds were used up."""
+def may_have_last_word() -> bool:
+    """Whether a loop whose rounds are used up may ask its model once more, without tools (H416).
+    A sub-agent that was given ``max_turns`` makes no request beyond that number."""
+    meter = _mine()
+    return meter is None or meter.max_turns is None
+
+
+def note_turns_ran_out(limit: int, *, last_word: bool = False) -> None:
+    """The tool loop ended because its rounds were used up; *last_word*: its model still wrote
+    what it has."""
     meter = _mine()
     if meter is not None:
-        meter.turns_ran_out(meter.turns or limit)
+        meter.turns_ran_out(meter.turns or limit, last_word=last_word)
 
 
 def _count(request: Any, backend: str) -> tuple[list[ChildMeter], str | None]:
@@ -231,5 +241,5 @@ def admit_sync(request: Any, backend: str) -> str | None:
     return _count(request, backend)[1] if _METERS.get() else None
 
 
-__all__ = ["ChildMeter", "LIMITS", "MAX_TURNS", "admit", "admit_sync", "limits_of", "limits_problem", "meter_scope",
-           "note_turn", "note_turns_ran_out", "turn_limit"]
+__all__ = ["ChildMeter", "LIMITS", "MAX_TURNS", "admit", "admit_sync", "limits_of", "limits_problem", "may_have_last_word",
+           "meter_scope", "note_turn", "note_turns_ran_out", "turn_limit"]

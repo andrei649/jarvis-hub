@@ -1063,7 +1063,11 @@ class Agent:
         import asyncio
         from contextlib import nullcontext
 
-        deadline = asyncio.get_running_loop().time() + wall_seconds if wall_seconds is not None else None
+        from .iteration_budget import time_for
+
+        # H416: every clock below starts from what is left of the answer, not from its whole time.
+        deadline = (asyncio.get_running_loop().time() + time_for("model", wall_seconds)
+                    if wall_seconds is not None else None)
 
         from .channels.session_lifecycle import session_activity_callback
         from .conversation_clock import capture_clock, clock_scope

@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agents.core.environments.file_rpc import FileRPCStore
+from agents.core.iteration_budget import time_for
 from agents.core.live_changes import asking
 from agents.core.sandbox import Sandbox, SandboxResult
 from agents.core.sandbox_invocation import (
@@ -419,7 +420,7 @@ class ToolRPCSandboxRuntime:
         shim = sandbox_client_source(
             child_rpc_dir,
             max_tool_calls=self.max_tool_calls,
-            timeout_seconds=max(1.0, float(self.sandbox.timeout)),
+            timeout_seconds=time_for("script", max(1.0, float(self.sandbox.timeout))),
             poll_interval=self.poll_interval,
         )
         from .tool_rpc_stubs import tool_import_source
@@ -445,10 +446,13 @@ class ToolRPCSandboxRuntime:
         # has had a chance to kill the process — otherwise task.cancel() below
         # could orphan a still-running container/subprocess. Bind the monotonic
         # clock once (rather than re-reading it each iteration).
-        service_window = max(
+        # H416: only the answer this script belongs to may end it sooner; the backends then
+        # stop their process as for any cancelled run.
+        own_window = max(
             float(self.service_timeout or 0.0),
             float(self.sandbox.timeout) + 5.0,
         )
+        service_window = time_for("script", own_window)
         deadline = loop.time() + service_window
 
         try:
@@ -461,7 +465,8 @@ class ToolRPCSandboxRuntime:
                         await task
                     return ToolRPCSandboxRun(
                         SandboxResult(
-                            stderr="File-RPC runtime timed out",
+                            stderr=("File-RPC runtime timed out" if service_window >= own_window else
+                                    f"Stopped after {service_window:.1f}s: that was all this answer had left for it"),
                             exit_code=-1,
                         ),
                         tool_calls=tool_calls,

@@ -50,7 +50,7 @@ context window (an unusable one → `WINDOW_INVALID`), opens the provider-replay
 (a replay that cannot be honoured → `REPLAY_REFUSED`), and runs the loop as a child
 task in a copied context. The loop itself first checks the conversation clock it
 inherited (`agents/core/conversation_clock.py::clock_scope`): a clock whose owning turn
-has already ended → `TURN_REVOKED`, so work started late never runs on a finished turn. On the deadline it returns `DEADLINE`; a child that ignores
+has already ended → `TURN_REVOKED`, so work started late never runs on a finished turn. On the deadline it returns `DEADLINE`, with the tools that ran; a child that ignores
 cancellation is detached and blocks `can_run` until it ends, so orphans never pile up.
 Whatever untrusted-content taint the loop raised is carried back to the caller's
 context (`_carry_turn_taint`).
@@ -127,7 +127,13 @@ Then, **each iteration**:
    per-tool cap hit → `TOOL_CALL_LIMIT`; a stall halt →
    `REPEATED_CALL` / `FAILING_TOOL`.
 
-When the budget runs out: `ITERATION_LIMIT`, with a reply that says so.
+**Near and at the limit** (`agents/core/turn_wrap_up.py::WrapUp`). `_run_turn` opens one
+`agents/core/iteration_budget.py::TurnBudget`, which holds the deadline and the iterations; it ends a
+little before the answer it is part of. A tool call runs in a share of what is left, and code inside it
+asks `time_for(kind, default)` for its own limit. From 80 % of either on, the model is asked once to
+finish, with its tools. When the iterations are used up, or only the time that the tools had to leave is
+left, it gets one more request without tools. The exit is `ITERATION_LIMIT` or `DEADLINE`, with the
+model's last words, or, when there are none, a list of the tools that ran.
 
 ## 3. Everything the loop reports
 

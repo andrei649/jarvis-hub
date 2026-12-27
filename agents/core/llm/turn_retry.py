@@ -32,6 +32,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from ..iteration_budget import active_budget
 from .empty_replies import EmptyReplies
 from .provider_errors import ProviderFailure, forward_failures, is_local, provider_failure_scope
 
@@ -60,6 +61,8 @@ class TurnRetryState:
 
     def __init__(self, wall_seconds: float | None = None, *, sleep=None, rng: random.Random | None = None) -> None:
         self.deadline = None if wall_seconds is None else time.monotonic() + wall_seconds
+        #: H416: the answer's own budget, which a wait for the owner prolongs.
+        self._budget = None if wall_seconds is None else active_budget()
         self.waited = 0.0
         self._sleep, self._rng = sleep, rng or random.Random()  # nosec B311 - jitter, not a secret
         self._used: Counter[tuple] = Counter()
@@ -68,6 +71,8 @@ class TurnRetryState:
         self.empty = EmptyReplies(self.remaining)
 
     def remaining(self) -> float | None:
+        if self._budget is not None and not self._budget.closed:
+            return self._budget.remaining()
         return None if self.deadline is None else self.deadline - time.monotonic()
 
     def next_delay(self, failure: ProviderFailure) -> float | None:

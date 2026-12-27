@@ -55,6 +55,8 @@ With `autonomy.subagent_worktrees` on, a child works in a git worktree of its ow
 
 The cost limit holds before a request to a cloud model is sent: the most it can cost must fit beside what the child has spent and what is set aside for a request that is not billed yet. A model without a known price does not fit, a model on your computer costs nothing, so `max_cost_usd: 0` means local models only. It counts model requests, not what a paid tool charges.
 
+A child that uses up the hub's own number of rounds is asked once more, without tools, to write what it has; that text stays beside the error as `output`. One that was given `max_turns` makes no request beyond that number.
+
 The time and turn limits hold for each run. The cost limit holds for the task: a child that goes on, after your approval or an interruption, starts with what the earlier runs spent.
 
 `GET /api/subagents` has `limits` and `used` of each child (turns, model calls, tokens, cost, `spent_usd`; `complete` is false when a provider did not say what a request used). A child counts its own requests: two that run at the same time are not billed for each other, and the turn that delegated keeps all of them on its receipt. The same numbers stay on the durable row (`meter`).

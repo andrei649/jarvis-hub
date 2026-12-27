@@ -34,11 +34,14 @@ def data_home(monkeypatch, tmp_path):
 
 class _ScriptedBackend:
     supports_tools = True
+    then_silent = False
 
     def __init__(self, turns):
         self.turns = list(turns)
 
     async def generate_tool_turn(self, **kwargs):
+        if not self.turns and self.then_silent:
+            await asyncio.Event().wait()
         return self.turns.pop(0)
 
 
@@ -206,6 +209,12 @@ def _assert_echo_then_unanswered_wait(record):
     assert second["tool_calls"] == [{"id": "call-2", "name": "wait", "arguments": "{}", "unanswered": True}]
 
 
+def _assert_echo_then_a_wait_that_was_stopped(record):
+    """H416: the hanging tool is stopped while the answer still has time, and the model is told."""
+    assert [step["role"] for step in record["steps"][:4]] == ["assistant", "tool", "assistant", "tool"]
+    assert json.loads(record["steps"][3]["content"])["reason"] == "tool_timeout"
+
+
 def _hub(tmp_path, monkeypatch, server, turns):
     """The real orchestrator with one agent on the real tool loop and a scripted model."""
     from tests.test_h026_skill_bundles import _hub as hub
@@ -264,22 +273,27 @@ async def test_a_finished_and_a_stopped_turn_are_saved_with_their_outcome_and_to
 async def test_a_turn_cut_by_the_hubs_time_limit_says_deadline_not_interrupted(tmp_path, monkeypatch):
     from tests.test_h026_skill_bundles import _say
 
-    orch = _hub(tmp_path, monkeypatch, _slow_server(asyncio.Event()), _echo_then_wait())
+    orch = _hub(tmp_path, monkeypatch, _server(), [])
+
+    async def hangs(**_kwargs):                         # also where the tool loop cannot end by itself
+        await asyncio.Event().wait()
+
+    orch.agents["athena"].tool_runtime.run = hangs
     orch._agent_call_timeout = lambda **_: (0.5, "flat")
     reply, _ = await _say(orch, "echo, then wait")
     assert "timeout" in reply
     [record] = trajectory.load("s")
     assert record["completed"] is False and record["exit_reason"] == "deadline"
-    _assert_echo_then_unanswered_wait(record)
 
 
 async def test_a_turn_that_hits_the_loops_own_time_limit_keeps_its_steps():
     agent, backend = _agent(_echo_then_wait())
+    backend.then_silent = True
     agent.tool_runtime = AgentToolRuntime(_slow_server(asyncio.Event()), enabled=lambda: True, max_wall_seconds=0.3)
     reply = await _ask(agent, backend)
     [record] = trajectory.load("sess-1")
     assert record["completed"] is False and record["exit_reason"] == "deadline" and record["reply"] == reply
-    _assert_echo_then_unanswered_wait(record)
+    _assert_echo_then_a_wait_that_was_stopped(record)
     assert trajectory.export("sess-1", completed_only=True) == []
 
 
@@ -291,7 +305,8 @@ async def test_a_turn_that_hits_its_step_limit_keeps_every_answered_call():
     await _ask(agent, backend)
     [record] = trajectory.load("sess-1")
     assert record["completed"] is False and record["exit_reason"] == "iteration_limit"
-    assert [step["role"] for step in record["steps"]] == ["assistant", "tool"] * 2
+    # H416: then the note that asks for the last word, which this model answers with another call.
+    assert [step["role"] for step in record["steps"]] == ["assistant", "tool"] * 2 + ["user"]
     assert not any("unanswered" in call for step in record["steps"] for call in step.get("tool_calls", []))
     [row] = trajectory.export("sess-1")
     assert row["unanswered_tool_calls"] == []

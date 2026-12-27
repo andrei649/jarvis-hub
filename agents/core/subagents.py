@@ -88,7 +88,7 @@ from typing import Any, Awaitable, Callable, Optional
 from . import subagent_approvals, subagent_budget, subagent_delivery, subagent_files
 from .env_config import env_flag
 from .estop import SPAWN_PAUSE_SENTINEL
-from .iteration_budget import IterationBudget
+from .iteration_budget import IterationBudget, TurnBudget, budget_scope, time_for
 from .security.log_redaction import scrub_record
 from .security.store_scrub import scrub_stored_text
 from .subagent_delivery import was_interrupted
@@ -1490,7 +1490,11 @@ class SubAgentManager:
             return {"ok": False, "reason": "invalid_limits", "detail": problem}
         named = subagent_budget.limits_of(limits)
         allowance = self._limits_for(named)
-        timeout = runtime.seconds if runtime is not None else allowance["timeout_seconds"]
+        timeout = own_timeout = runtime.seconds if runtime is not None else allowance["timeout_seconds"]
+        if not background:
+            # H416: a child somebody waits for ends before the answer that waits does, so that
+            # there is time left to say what came of it. One in the background has its own time.
+            timeout = time_for("child", own_timeout)
         # Built before a slot is taken: nothing between the reservation and the child's
         # task can fail and strand the slot.
         prompt = build_child_prompt(task, context, answer_schema) if focused else task
@@ -1720,7 +1724,7 @@ class SubAgentManager:
                 # The wall clock ran out: cancel the child's work, not just the wait for it.
                 payload = dict(cut) if cut is not None else {
                     "error": "timeout", "timeout_seconds": timeout,
-                    "detail": f"the sub-agent did not finish within {timeout:g} s and was cancelled"}
+                    "detail": f"the sub-agent did not finish within {timeout:.4g} s and was cancelled"}
                 rec["stop_reason"] = payload["error"]
                 # G18 (H401): what the hung child was doing, written before it is cancelled.
                 dump = await self._timeout_dump(rec, child, transcript) if payload["error"] != "budget_cost" else None
@@ -2528,9 +2532,12 @@ class SubAgentManager:
                 self._set_status(rec, "waiting")
             return result
         if over is not None:
-            # H608: the loop's sentence about its own limit is not an answer.
+            # H608: the loop's sentence about its own limit is not an answer. What its model still
+            # wrote when it was asked for its last word (H416) is kept beside the reason.
             self._set_status(rec, "failed")
             rec["result"] = {**over, "max_turns": rec["limits"]["max_turns"]}
+            if meter.last_word and isinstance(result, dict) and isinstance(result.get("output"), str):
+                rec["result"]["output"] = result["output"]
             return result
         violations = (validate_output(result, output_schema)
                       if output_schema is not None else [])
@@ -2640,6 +2647,10 @@ class SubAgentManager:
         touched = subagent_files.bind(self._files.get(spawn_id) if spawn_id else None)
         try:
             with contextlib.ExitStack() as stack:
+                # H416: what the child's own turn may take, and no longer the time of the turn
+                # that started it.
+                seconds = (self._spawns.get(spawn_id) or {}).get("timeout_seconds") if spawn_id else None
+                stack.enter_context(budget_scope(TurnBudget(seconds if seconds else self.child_timeout())))
                 lease = self._admission_leases.get(spawn_id) if spawn_id else None
                 if lease is not None:
                     stack.enter_context(lease.bind())

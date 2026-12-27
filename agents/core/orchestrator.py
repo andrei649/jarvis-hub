@@ -53,6 +53,7 @@ from .checkpoint import CheckpointManager
 from .foreign_history import ForeignHistoryRefused
 from .turn_stops import record_runtime_stop
 from .heartbeat import HeartbeatScheduler
+from .iteration_budget import TurnBudget, budget_scope, spend, time_for
 from .scheduler_service import SchedulerService
 from .autonomy_coordinator import AutonomyCoordinator
 from .action_origin import (
@@ -528,7 +529,7 @@ def child_turn_scope(session_id: str):
         (turn_stops._CURRENT, turn_stops._CURRENT.set(None)),
         (turn_outcome._current, turn_outcome._current.set(None)),
         (trajectory._active, trajectory._active.set(None)),
-        (trajectory._cancelled_at, trajectory._cancelled_at.set(None)),
+        (trajectory._limit, trajectory._limit.set(None)),
         (turn_status._listener, turn_status._listener.set(None)),
     )
     try:
@@ -5589,7 +5590,8 @@ class Orchestrator:
                             model=model, route=route_name,
                             agent_id=getattr(agent, "id", None) or agent_id,
                             context_window=(effective_window.authoritative_tokens()
-                                            if effective_window is not None else None)):
+                                            if effective_window is not None else None)), \
+                            budget_scope(TurnBudget(wall_seconds)):         # H416
                         stream_observers.answering(agent_id, model)      # H414
                         try:
                             response = await agent.generate_response(
@@ -8857,6 +8859,9 @@ class Orchestrator:
                 # the reasoning floor while a flat route keeps the flat value.
                 route_name, model, timeout_backend = self._timeout_inputs_for(agent_id, enriched_text, prompt_context)
             seconds, floor = self._agent_call_timeout(route_name=route_name, model=model, backend=timeout_backend)
+            # H416: this agent's own budget, never more than what it is part of has left (a
+            # sub-agent's time, a tool that asks an agent).
+            seconds = time_for("answer", seconds)
             self._last_timeout_floor[agent_id] = {"floor": floor, "seconds": seconds}
             # The model the router bound, kept for the cost meter — but only when the
             # router actually answered. `_timeout_inputs_for` substitutes the agent's
@@ -8889,12 +8894,12 @@ class Orchestrator:
 
                     resp = None
                     try:
-                        with time_limit(seconds):
-                            resp = await asyncio.wait_for(
+                        with budget_scope(TurnBudget(seconds)) as budget, time_limit(budget):
+                            resp = await spend(
+                                budget,
                                 runtime_for(self).bind_child_operation(
                                     lambda: self.agents[agent_id].process(enriched_text, agent_context,
                                     **({"prepared": prepared} if prepared is not None else {}))),
-                                timeout=seconds,
                             )
                     finally:   # a turn that ran out of time or failed still used these models
                         if agent_id in alternatives:

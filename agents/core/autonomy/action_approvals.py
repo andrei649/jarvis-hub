@@ -44,7 +44,8 @@ from types import SimpleNamespace
 from typing import Optional
 
 from ..first_action import note_decision
-from ..native_human_wait import waiting_for_person
+from ..iteration_budget import active_budget
+from ..native_human_wait import wait_is_credited, waiting_for_person
 from ..persistence import JsonStore
 from .advisory_judgements import (
     JUDGE_MAX_CONCURRENT as JUDGE_MAX_CONCURRENT,
@@ -320,7 +321,14 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
 
     async def await_decision(self, action_id: str, timeout: Optional[float] = None) -> str:
         """Block until the action is decided; return its final status ('approved'/
-        'rejected'), or persist terminal 'expired' when its wait deadline wins."""
+        'rejected'), or persist terminal 'expired' when its wait deadline wins.
+
+        H416: a caller that waits inside a tool call waits no longer than that call may take, so
+        the card is closed with its caller and never approved for nobody. A wait that is given
+        back to the turn (``native_human_wait``) keeps its whole time."""
+        budget = None if wait_is_credited() else active_budget()
+        if budget is not None:
+            timeout = budget.within("approval", float("inf") if timeout is None else float(timeout))
         with self._lock:
             item = self._items.get(action_id)
             if item is None:

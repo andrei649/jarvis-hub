@@ -785,9 +785,11 @@ async def test_repeating_calls_stop_at_iteration_cap_and_emit_exhaustion():
     answer = await _run(runtime, backend, event_sink=events.append)
 
     assert answer == (
-        "I stopped the tool loop after 2 model turns because it reached the safety limit."
+        "I stopped the tool loop after 2 model turns because it reached the safety limit. "
+        "No answer was written. This is what ran until then:\n- echo: 2 done"
     )
-    assert len(backend.calls) == 2
+    # H416: the model is asked once more, without tools, and what it calls then is not run.
+    assert [bool(call["tools"]) for call in backend.calls] == [True, True, False]
     assert len(handled) == 2
     assert events[-1]["event"] == "tool_loop_exhausted"
 
@@ -813,7 +815,8 @@ async def test_iteration_setting_is_clamped_to_one_through_thirty_two(configured
 
     answer = await _run(runtime, backend)
 
-    assert len(backend.calls) == expected
+    assert sum(bool(call["tools"]) for call in backend.calls) == expected
+    assert len(backend.calls) == expected + 1, "H416: one last word without tools"
     assert answer.startswith(f"I stopped the tool loop after {expected} model turns")
 
 

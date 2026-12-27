@@ -211,6 +211,9 @@ def _block(row: Mapping[str, Any], room: int) -> str:
                  + (f" {why}" if why and why != "operator" else "")
                  + (f" /delegations resume {spawn} continues it once."
                     if was_interrupted(status, result) and row.get("kind") != "runtime" else "")]
+        written = _visible(str(result.get("output") or "")).strip() if result.get("error") == "budget_turns" else ""
+        if written:                         # H416: what it still wrote when its turns were used up
+            lines += ["", *(f"> {line}" for line in filter_inbound(written[:room]).splitlines())]
     decided = [d for d in result.get("decisions") or [] if isinstance(d, dict)]
     if decided:
         lines.append("It went on after: " + "; ".join(

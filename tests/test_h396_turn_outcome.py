@@ -308,7 +308,7 @@ async def test_all_parsed_model_tool_proposals_count_even_when_execution_fanout_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(('iterations', 'expected'), [(4, 'warning'), (5, 'info')])
+@pytest.mark.parametrize(('iterations', 'expected'), [(3, 'warning'), (5, 'info')])
 async def test_compacted_tool_result_keeps_observation_until_real_model_completion(
         monkeypatch, iterations, expected):
     from agents.core import agent_runtime

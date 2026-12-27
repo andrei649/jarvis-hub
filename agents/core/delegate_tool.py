@@ -708,6 +708,8 @@ def _child_view(child: Mapping[str, Any], goal: str) -> dict:
     for key in ("detail", "reason", "timeout_seconds", "max_turns", "unwound"):
         if key in result:
             view[key] = result[key]
+    if result.get("error") == "budget_turns" and isinstance(result.get("output"), str):
+        view["output"] = result["output"][:OUTPUT_MAX_CHARS]       # H416: its last word, cut short by its limit
     if result.get("error") == "output_schema_violation":
         view["schema_valid"] = False
         view["violations"] = list(result.get("violations") or [])[:10]

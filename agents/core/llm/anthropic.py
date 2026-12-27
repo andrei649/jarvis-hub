@@ -114,6 +114,13 @@ _BUILTIN_REQUEST_IMAGES = 8
 _BUILTIN_IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 
 
+def _called_tools(messages: list[dict]) -> list[str]:
+    """The names of the tools a converted transcript shows calls of, each once."""
+    blocks = (block for row in messages if isinstance(row.get("content"), list) for block in row["content"])
+    return list(dict.fromkeys(block["name"] for block in blocks
+                              if isinstance(block, dict) and block.get("type") == "tool_use"))
+
+
 def _builtin_tool_history_limit(messages: list[dict]) -> int:
     """Validate tool-result images and count their bytes above the text limit.
 
@@ -356,6 +363,11 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
             # H363: a round without tools is the last one, and nothing would read its mark.
             payload["messages"] = cache_marked_transcript(converted)
             payload["tool_choice"] = {"type": "auto"}
+        elif called := _called_tools(converted):
+            # H416: the API refuses a conversation with tool calls that declares no tool, and the
+            # last round of a stopped loop has such a one. It may name them, not use them.
+            payload["tools"] = [{"name": name, "input_schema": {"type": "object"}} for name in called]
+            payload["tool_choice"] = {"type": "none"}
         self._fit_to_wire(payload, model, profile=profile)
         thinking = payload.get("thinking")
         if (isinstance(thinking, dict) and thinking.get("type") == "enabled"

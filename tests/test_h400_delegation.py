@@ -830,17 +830,18 @@ async def test_the_tool_loop_waits_for_delegate_task_past_its_default_tool_timeo
     assert hub.manager.stats()["active"] == 0
 
 
-async def test_a_tool_call_cut_off_by_the_loop_leaves_no_running_child(hub, fast_clock, monkeypatch):
-    hub.runtime._tool_timeouts = {TOOL: 0.1}                  # the loop gives up first
+async def test_a_tool_call_shorter_than_the_child_leaves_no_running_child(hub, fast_clock, monkeypatch):
+    hub.runtime._tool_timeouts = {TOOL: 1.0}                  # H416: the child ends before the call that waits
     hub.child_gate = asyncio.Event()
     _reply, backend = await asyncio.wait_for(hub.turn([_delegate(GOAL)]), 20)
-    assert "tool_timeout" in json.dumps(hub.tool_results(backend))
+    child = _payload(hub, backend)["result"]["children"][0]
+    assert child["error"] == "timeout" and child["timeout_seconds"] < 1.0
     for _ in range(200):
         await asyncio.sleep(0.01)
         if hub.manager.stats()["active"] == 0:
             break
     record = hub.manager.list()[0]
-    assert record["status"] == "stopped" and record["stop_reason"] == "parent_cancelled"
+    assert record["status"] == "failed" and record["stop_reason"] == "timeout"
     assert hub.manager.stats()["active"] == 0 and hub.manager._tasks == {}
 
 

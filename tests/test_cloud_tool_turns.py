@@ -1027,7 +1027,10 @@ async def test_a_turn_with_no_tools_still_marks_the_system_prompt():
 
     body = client.calls[0]["json"]
     assert body["system"][0]["cache_control"] == {"type": "ephemeral"}
-    assert "tools" not in body
+    # H416: the API refuses a transcript with tool calls that declares no tool. The ones called are
+    # named, and none may be used.
+    assert body["tools"] == [{"name": "echo", "input_schema": {"type": "object"}}]
+    assert body["tool_choice"] == {"type": "none"}
 
 
 # ── the meter finally hears the provider (H363) ──────────────────────────────

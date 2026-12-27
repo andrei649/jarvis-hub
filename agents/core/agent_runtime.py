@@ -47,7 +47,7 @@ from typing import Any
 from . import room_tool_log, subagent_budget
 from .action_origin import current_action_origin
 from .context_compressor import window_for
-from .iteration_budget import IterationBudget
+from .iteration_budget import IterationBudget, TurnBudget, active_budget, budget_scope
 from .live_changes import asking
 from .live_tool_text import LiveToolText
 from .llm.effective_window import EffectiveWindow, resolve_effective_window
@@ -109,6 +109,7 @@ from .tool_search import (
     lookup,
     unwrap_call,
 )
+from .turn_wrap_up import WrapUp
 
 logger = logging.getLogger("jarvis.agent_runtime")
 
@@ -128,6 +129,12 @@ _WINDOW_REPLY = "I stopped the tool loop because the model context window metada
 _REPEAT_REPLY = "I stopped the tool loop because it kept repeating the same tool call."
 # The result-aware observer warns on the third identical tool+args+result signature.
 _DEFAULT_REPEAT_LIMIT = 3
+
+
+def _limit_reply(limit: int) -> str:
+    return f"I stopped the tool loop after {limit} model turns because it reached the safety limit."
+
+
 #: Even a turn that has spent its whole budget gets this much for the next result, so
 #: an exhausted budget degrades to small previews rather than to an empty answer the
 #: model cannot act on at all.
@@ -924,7 +931,8 @@ class AgentToolRuntime:
             logger.info("tool_loop_exit agent=%r reason=%s", _bounded_identity(agent_id), result.exit_reason.value)
         from .turn_stops import record_runtime_stop
         record_runtime_stop(result.exit_reason)
-        if (result.exit_reason not in (ToolLoopExitReason.MODEL_RESPONSE, ToolLoopExitReason.APPROVAL_REQUIRED)
+        if (not result.answered
+                and result.exit_reason not in (ToolLoopExitReason.MODEL_RESPONSE, ToolLoopExitReason.APPROVAL_REQUIRED)
                 or result.reply.startswith(_APPROVAL_REPLY)):   # an answer may come before the approval line
             from .session_runtime import note_stopped
 
@@ -932,7 +940,7 @@ class AgentToolRuntime:
         if result.exit_reason is not ToolLoopExitReason.MODEL_RESPONSE:
             from .turn_outcome import record_agent_observation
 
-            kind = ('pending_approval' if result.exit_reason is ToolLoopExitReason.APPROVAL_REQUIRED
+            kind = ('partial' if result.answered else 'pending_approval' if result.exit_reason is ToolLoopExitReason.APPROVAL_REQUIRED
                     else 'timeout' if result.exit_reason is ToolLoopExitReason.DEADLINE
                     else 'refused' if result.exit_reason in {
                         ToolLoopExitReason.WINDOW_INVALID, ToolLoopExitReason.CONTEXT_REFUSED,
@@ -970,6 +978,9 @@ class AgentToolRuntime:
             effective_wall_seconds = self._max_wall_seconds
         else:
             effective_wall_seconds = min(max(WALL_SECONDS_MIN, parsed), WALL_SECONDS_CAP)
+        around = active_budget()         # H416: the answer this run belongs to; it ends a little sooner
+        if around is not None:
+            effective_wall_seconds = around.within("answer", effective_wall_seconds)
         effective_window = effective_window or resolve_effective_window(backend, model)
         if not effective_window.valid:
             return ToolLoopResult(_WINDOW_REPLY, ToolLoopExitReason.WINDOW_INVALID)
@@ -981,7 +992,16 @@ class AgentToolRuntime:
             active_replay()
         except ReplayRefused:
             return ToolLoopResult(_CONTEXT_REPLY, ToolLoopExitReason.REPLAY_REFUSED)
+        limit = subagent_budget.turn_limit(self._iteration_limit())      # H608: a sub-agent's own number
+        budget = TurnBudget(effective_wall_seconds, steps=IterationBudget(limit), inside=around)
+        waits = current_human_wait_scope()
+        if waits is not None:            # a person's time is not the answer's, in any clock around it
+            for each in (budget, around):
+                if each is not None:
+                    each.credit_from(waits.seconds)
+        ending = WrapUp(budget)
         loop = self._run_loop(
+            ending=ending,
             agent_id=agent_id,
             backend=backend,
             model=model,
@@ -1003,21 +1023,56 @@ class AgentToolRuntime:
         # (Hermes absorption 5a).
         # H374: the turn may move to a provider that needs replay after the first round.
         with replay_scope(enabled=local_order is not None
-                          or bool(getattr(backend, "supports_provider_replay", False))):
+                          or bool(getattr(backend, "supports_provider_replay", False))), budget_scope(budget):
             turn_context = contextvars.copy_context()
             try:
-                return await self._await_owned(
-                    loop, timeout=effective_wall_seconds, context=turn_context,
+                result = await self._await_owned(
+                    loop, timeout=budget.remaining(), context=turn_context,
                     exclude_human_wait=True,
                 )
+                return self._closed(result, ending)
             except _OwnedTimeout:
                 if local_order is not None:
                     local_order.out_of_time = True      # H606: a model still being asked rests
-                return ToolLoopResult(_DEADLINE_REPLY, ToolLoopExitReason.DEADLINE)
+                if ending.held is not None:      # G5 / H395: only the check of a finished answer ran out
+                    return ToolLoopResult(ending.held, ToolLoopExitReason.MODEL_RESPONSE)
+                return self._stopped(ending, ToolLoopExitReason.DEADLINE)
             except ReplayRefused:
+                if ending.closing is not None:
+                    return self._stopped(ending, ending.closing)
                 return ToolLoopResult(_CONTEXT_REPLY, ToolLoopExitReason.REPLAY_REFUSED)
+            except Exception as exc:
+                from .conversation_clock import CompactionClockRefused
+                from .llm.data_handling import DataHandlingRefused
+
+                # The last word is extra: a provider that breaks on it costs the person nothing of
+                # what is known. A refusal is the owner's rule and is told as such.
+                if ending.closing is None or isinstance(exc, (DataHandlingRefused, CompactionClockRefused)):
+                    raise
+                logger.warning("the last word of an answer failed", exc_info=True)
+                return self._stopped(ending, ending.closing)
             finally:
                 self._carry_turn_taint(turn_context)
+
+    @staticmethod
+    def _stopped(ending: WrapUp, reason: ToolLoopExitReason) -> ToolLoopResult:
+        """H416: the loop ended at a limit and the model wrote no last word: what ran."""
+        first = _DEADLINE_REPLY if reason is ToolLoopExitReason.DEADLINE else _limit_reply(ending.budget.steps.max_total)
+        if reason is ToolLoopExitReason.ITERATION_LIMIT:
+            subagent_budget.note_turns_ran_out(ending.budget.steps.max_total)
+        account = ending.account()
+        return ToolLoopResult(f"{first} {account}" if account else first, reason)
+
+    def _closed(self, result: ToolLoopResult, ending: WrapUp) -> ToolLoopResult:
+        """H416: a run that was closed at a limit reports that limit, whatever its last request
+        came to: with the model's last word when there is one, else with what ran."""
+        if ending.closing is None:
+            return result
+        if not ending.said:
+            return self._stopped(ending, ending.closing)
+        if ending.closing is ToolLoopExitReason.ITERATION_LIMIT:
+            subagent_budget.note_turns_ran_out(ending.budget.steps.max_total, last_word=True)
+        return ToolLoopResult(f"{ending.said}\n\n{ending.closed_note(ending.closing)}", ending.closing, answered=True)
 
     @staticmethod
     def _report_usage(
@@ -1091,6 +1146,7 @@ class AgentToolRuntime:
         local_order=None,
         owner_limit: int = 0,
         live_text: LiveToolText | None = None,
+        ending: WrapUp,
     ) -> ToolLoopResult:
         from .conversation_clock import active_clock
         inherited_clock = active_clock()
@@ -1158,8 +1214,7 @@ class AgentToolRuntime:
         from . import trajectory  # H652: what the model saw, step by step (opt-in, never raises)
         trajectory.note_system(messages[0]["content"])
         trajectory.note_tools(tools)  # the definitions sent as the provider's ``tools=``
-        limit = subagent_budget.turn_limit(self._iteration_limit())      # H608: a sub-agent's own number
-        budget = IterationBudget(limit)
+        budget = ending.budget.steps
         compacted: set[int] = set()
         try:
             halt_stalls = self._stall_halt_enabled() if callable(self._stall_halt_enabled) else self._stall_halt_enabled
@@ -1192,7 +1247,8 @@ class AgentToolRuntime:
         spent: dict[str, Any] = {"bytes": 0, "window": known_window or planned_window,
                                  "effective_window": known_window or 0,
                                  "attachments": {},
-                                 "ran": set()}      # the calls ToolRPC answered, by id
+                                 "ran": set(),      # the calls ToolRPC answered, by id
+                                 "ending": ending}  # H416: what ran, for an answer that is cut off
         images_supported = _tool_result_images_supported(backend)
         schema_tokens = _specs_tokens(tools) if known_window else 0
         attempted: set[bytes] = set()
@@ -1207,8 +1263,31 @@ class AgentToolRuntime:
         from .llm.request_context import current_session
         from .token_calibration import CALIBRATION
         first_request = None              # H646: how much of it began like the last turn's
-        while budget.consume():
-            subagent_budget.note_turn()
+        while True:
+            rounds_left = budget.consume()
+            if rounds_left:
+                subagent_budget.note_turn()
+            if not rounds_left or (ending.time_is_up() and not guardian_stopped):
+                # H416: one last word without tools. A finished answer that waits for a check
+                # stands as it is, and a guardian stop has had its round without tools.
+                if verify_held is not None or steer_held is not None or guardian_stopped or not ending.acted:
+                    break
+                if not rounds_left and not subagent_budget.may_have_last_word():
+                    break       # H608: a sub-agent with a number of its own asks its model no more than that
+                note = ending.close(ToolLoopExitReason.DEADLINE if rounds_left else ToolLoopExitReason.ITERATION_LIMIT)
+                await self._emit(event_sink, {
+                    "event": "tool_loop_exhausted", "agent_id": _bounded_identity(agent_id),
+                    "status": "last_word", "limit": budget.max_total})
+            else:
+                note = ending.nudge()
+                if note is not None:
+                    await self._emit(event_sink, {
+                        "event": "tool_loop_wrap_up", "agent_id": _bounded_identity(agent_id),
+                        "status": "asked_to_finish", "limit": budget.max_total})
+            if note is not None:
+                messages.append({"role": "user", "content": note})
+                trajectory.note_message(messages[-1])
+            without_tools = guardian_stopped or ending.closing is not None
             from .steering import prepare_steering_rows
             steering = prepare_steering_rows(agent_id)
             staged = steering.rows
@@ -1406,7 +1485,7 @@ class AgentToolRuntime:
                             shown = live_text.feed
 
                     async def model_round(emit=None, backend=backend, model=model, hidden=hidden,
-                                          tools=[] if guardian_stopped else tools, max_tokens=max_tokens,
+                                          tools=[] if without_tools else tools, max_tokens=max_tokens,
                                           nudged=nudged, child_said=child_said):
                         rows = [{key: value for key, value in row.items() if key not in hidden}
                                 for row in messages]
@@ -1424,7 +1503,7 @@ class AgentToolRuntime:
                     if (compaction := active_compaction()) is not None:
                         size = _transcript_tokens(messages, images=images_supported) + _specs_tokens(tools)
                         compaction.note_sent(model, size, window if switched else effective_window)
-                    if nudged or guardian_stopped or not _portable_tool_history(messages):
+                    if nudged or without_tools or not _portable_tool_history(messages):
                         size = None
 
                     if first_request is None and not switched:
@@ -1510,7 +1589,7 @@ class AgentToolRuntime:
             if not turn.tool_calls:
                 from .turn_outcome import record_agent_observation, record_model_completion
                 if not model_succeeded:
-                    if empty and verify_held is None and budget.remaining > 0 and empties.again(
+                    if empty and verify_held is None and budget.remaining > 0 and ending.closing is None and empties.again(
                             backend, model, usage=turn.usage, seconds=time.monotonic() - asked_at,
                             size=_transcript_tokens(messages, images=images_supported) + _specs_tokens(tools)):
                         nudged, unread = True, latest_steering.rows
@@ -1529,6 +1608,8 @@ class AgentToolRuntime:
                     record_agent_observation(agent_id, 'failed')
                     return ToolLoopResult(nothing.named(turn.content, turn.finish_reason),
                                           ToolLoopExitReason.MODEL_RESPONSE)
+                elif ending.closing is not None:
+                    ending.said = turn.content.strip()
                 else:
                     # H395: if the user sent a mid-turn /steer while this final model round
                     # was in flight, do not drop it on exit — append the draft + steer and
@@ -1536,7 +1617,7 @@ class AgentToolRuntime:
                     if not guardian_stopped and budget.remaining > 0:
                         late_steer = prepare_steering_rows(agent_id)
                         if late_steer.rows:
-                            steer_held = turn.content
+                            steer_held = ending.held = turn.content
                             assistant_draft = {"role": "assistant", "content": turn.content}
                             messages.append(assistant_draft)
                             trajectory.note_message(assistant_draft)
@@ -1547,7 +1628,7 @@ class AgentToolRuntime:
                     if verify_held is None and not guardian_stopped:
                         nudge = await _verify_on_stop_nudge(frozenset(gated_tools))
                         if nudge:
-                            verify_held = turn.content
+                            verify_held = ending.held = turn.content
                             messages.append({"role": "assistant", "content": turn.content})
                             messages.append({"role": "user", "content": nudge})
                             note_other_text("project")
@@ -1555,6 +1636,9 @@ class AgentToolRuntime:
                     record_model_completion(agent_id)
                     nothing.tell_cut_off(turn.content, turn.finish_reason)
                 return ToolLoopResult(turn.content, ToolLoopExitReason.MODEL_RESPONSE)
+            if ending.closing is not None:       # a call it has no tool for: only its words count
+                ending.said = (turn.content or "").strip()
+                return ToolLoopResult(ending.said, ending.closing)
             if guardian_stopped:
                 from .approval_outcomes import DENIAL_BREAKER_NOTICE
                 return ToolLoopResult(DENIAL_BREAKER_NOTICE, ToolLoopExitReason.GUARDIAN_DENIED)
@@ -1823,21 +1907,16 @@ class AgentToolRuntime:
         if held is not None:
             # G5 / H395: the budget ran out after a verify-on-stop nudge or late-steer round; the held answer stands.
             return ToolLoopResult(held, ToolLoopExitReason.MODEL_RESPONSE)
-        subagent_budget.note_turns_ran_out(limit)
         await self._emit(
             event_sink,
             {
                 "event": "tool_loop_exhausted",
                 "agent_id": _bounded_identity(agent_id),
                 "status": "safety_limit",
-                "limit": limit,
+                "limit": budget.max_total,
             },
         )
-        return ToolLoopResult(
-            f"I stopped the tool loop after {limit} model turns because it reached "
-            "the safety limit.",
-            ToolLoopExitReason.ITERATION_LIMIT,
-        )
+        return self._stopped(ending, ToolLoopExitReason.DEADLINE if rounds_left else ToolLoopExitReason.ITERATION_LIMIT)
 
     def _take_model(self, local_order, messages, *, agent_id, system, metadata):
         """The list moved to another model (H374): *messages* as that one can read them, and
@@ -2386,8 +2465,16 @@ class AgentToolRuntime:
 
         approval_lock = asyncio.Lock()
         approval_state = {"required": False, "guardian_stopped": False}
+        ending = (spent or {}).get("ending")
 
-        def dispatch(index: int) -> Coroutine[Any, Any, tuple[dict[str, Any], str]]:
+        async def dispatch(index: int) -> tuple[dict[str, Any], str]:
+            began = ending.began(calls[index].name) if ending is not None else None
+            observation = await execute(index)
+            if began is not None:
+                ending.ended(began, observation[0])
+            return observation
+
+        def execute(index: int) -> Coroutine[Any, Any, tuple[dict[str, Any], str]]:
             call = calls[index]
             capped_at, cap_limit = capped.get(call.id, (0, 0))
             return self._execute_one(
@@ -2716,14 +2803,19 @@ class AgentToolRuntime:
             asyncio.create_task(self._heartbeat(call, agent_id, event_sink, gated=gated))
             if self._heartbeat_seconds > 0 and event_sink is not None else None
         )
+        # H416: the call may take what the answer has left, less what its last word needs, and
+        # the tool sees that limit (``iteration_budget.time_for``).
+        limit, budget = self._timeout_for(call.name), active_budget()
+        allowed = limit if budget is None else budget.for_tool(limit)
         try:
-            with asking(self._authority(agent_id, call.name) if self._authority is not None else None):
+            with asking(self._authority(agent_id, call.name) if self._authority is not None else None), \
+                    budget_scope(TurnBudget(allowed) if budget is None else budget.share(allowed)):
                 raw_result = await self._await_owned(
                     self._server.handle(
                         {"tool": call.name, "args": call.arguments},
                         **handle_kwargs,
                     ),
-                    timeout=self._timeout_for(call.name),
+                    timeout=allowed,
                     exclude_human_wait=True,
                 )
         except _OwnedTimeout:
@@ -2732,6 +2824,9 @@ class AgentToolRuntime:
                 "reason": "tool_timeout",
                 "tool": call.name,
             }
+            if allowed < limit:
+                raw_result["notice"] = (f"It was stopped after {allowed:.1f} s, which was all this answer had left "
+                                        f"for it; its own limit is {limit:g} s.")
         except Exception:
             logger.warning("ToolRPC call failed without exposing exception details")
             raw_result = {

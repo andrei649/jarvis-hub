@@ -22,6 +22,7 @@ import re
 import unicodedata
 from collections.abc import Callable
 
+from .iteration_budget import time_for
 from .llm import local_turn
 from .log import log_error
 from .errors import E_PLUGIN_BLOCKED, E_PLUGIN_EXEC_FAIL
@@ -194,7 +195,7 @@ async def gather_plugin_data(orch, text: str, intent) -> dict:
 
     async def _run(make_coro: Callable[[], object]):
         async with sem:
-            return await asyncio.wait_for(make_coro(), timeout=PLUGIN_TIMEOUT_S)
+            return await asyncio.wait_for(make_coro(), timeout=time_for("plugin", PLUGIN_TIMEOUT_S))
 
     results = await asyncio.gather(
         *(_run(make_coro) for _, make_coro in specs),

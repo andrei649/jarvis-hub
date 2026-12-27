@@ -119,7 +119,8 @@ async def test_approval_warning_suffix_is_preserved_by_typed_result(monkeypatch)
     ("repeat", "repeated_call", agent_runtime._REPEAT_REPLY),
     ("approval", "approval_required", agent_runtime._APPROVAL_REPLY),
     ("failing", "failing_tool", agent_runtime._FAILURE_REPLY),
-    ("limit", "iteration_limit", "I stopped the tool loop after 1 model turns because it reached the safety limit."),
+    ("limit", "iteration_limit", "I stopped the tool loop after 1 model turns because it reached the safety limit. "
+     "No answer was written. This is what ran until then:\n- echo: 1 done"),
     ("fanout", "tool_call_limit", agent_runtime._CONTEXT_REPLY),
 ])
 async def test_exact_terminal_branches(case, reason, reply, monkeypatch):
