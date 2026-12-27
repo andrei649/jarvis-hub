@@ -156,23 +156,24 @@ BROKEN = [
 ]
 
 
+@pytest.mark.parametrize("key,value", BROKEN)
 async def test_a_stored_constraint_that_cannot_be_applied_is_answered_by_no_cloud_provider(
-        hub, openrouter, gemini):  # noqa: F811
-    for key, value in BROKEN:
-        shipped = settings_db.get_value("llm", key)
-        for when in ("at start", "while running"):
-            router = await choose_openrouter(hub, **({key: value} if when == "at start" else {}))
-            store(key, value)
-            answers = [json.dumps(await turn(hub, path), ensure_ascii=False) for path in ("/chat", "/chat/stream")]
-            for answer in answers:
-                assert "Nothing was sent" in answer and f"llm.{key}" in answer, (key, value, when, answer)
-            assert openrouter.seen == [] and gemini == [], (key, value, when)
-            if when == "at start":
-                for ask in (router.select_backend, router.preview_backend):
-                    for agent in (AGENT, "athena"):
-                        with pytest.raises(ProviderRoutingRefused, match=key):
-                            ask(agent, "hello")
-            store(key, shipped)
+        hub, openrouter, gemini, key, value):  # noqa: F811
+    # one stored value per case: all of them in one test ran past the 90 s limit on the Windows lane
+    shipped = settings_db.get_value("llm", key)
+    for when in ("at start", "while running"):
+        router = await choose_openrouter(hub, **({key: value} if when == "at start" else {}))
+        store(key, value)
+        answers = [json.dumps(await turn(hub, path), ensure_ascii=False) for path in ("/chat", "/chat/stream")]
+        for answer in answers:
+            assert "Nothing was sent" in answer and f"llm.{key}" in answer, (key, value, when, answer)
+        assert openrouter.seen == [] and gemini == [], (key, value, when)
+        if when == "at start":
+            for ask in (router.select_backend, router.preview_backend):
+                for agent in (AGENT, "athena"):
+                    with pytest.raises(ProviderRoutingRefused, match=key):
+                        ask(agent, "hello")
+        store(key, shipped)
 
 
 async def test_trying_openrouter_before_choosing_it_is_held_to_them_too(hub, openrouter):  # noqa: F811
