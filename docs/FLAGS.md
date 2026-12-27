@@ -34,7 +34,7 @@ inbox (`agents/core/autonomy/worker.py:643`).
 made, with `JARVIS_TASK_MEDIATION` on or off. No card is stored, so neither the policy nor your
 approval can run it later. The screens and most commands show the kernel's reason. A few answers say
 only that the request was refused: agent tools such as the terminal, the browser and the file tools
-(`kernel_denied`), and `/restart` in Telegram. Another hub hears only that its request was not
+(the code kernel_denied), and `/restart` in Telegram. Another hub hears only that its request was not
 taken. The rule holds for your own requests that cannot be undone, for a scheduled job's task and
 for the hub's own notices. A kernel that fails to answer counts as a denial. Three denials to know:
 
