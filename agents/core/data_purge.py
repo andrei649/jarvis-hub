@@ -489,6 +489,28 @@ def _purge_everything_but_keep(root: Path) -> dict:
     return report
 
 
+def preview(source_root: Optional[str] = None) -> dict:
+    """What :func:`purge_data` erases under the data root and what it leaves there, by the rules
+    of the sweep above. Reads names and sizes only.
+
+    ``{"erased": [...], "kept": [...], "chat_copies": n}``; a row is one entry of the data root:
+    ``{"name", "files", "bytes"}``. ``chat_copies`` are the copies of deleted chats beside it."""
+    root = Path(source_root) if source_root else data_root()
+    rows: dict[str, dict[str, dict]] = {"erased": {}, "kept": {}}
+    for path in sorted(root.rglob("*")) if root.is_dir() else ():
+        link = path.is_symlink()
+        if not link and not path.is_file():
+            continue
+        rel = path.relative_to(root)
+        kept = _is_kept(rel) or _backup.is_the_backup_key(path)
+        row = rows["kept" if kept else "erased"].setdefault(rel.parts[0], {"name": rel.parts[0], "files": 0, "bytes": 0})
+        row["files"] += 1
+        with contextlib.suppress(OSError):      # gone since it was listed
+            row["bytes"] += path.lstat().st_size
+    return {"erased": list(rows["erased"].values()), "kept": list(rows["kept"].values()),
+            "chat_copies": len(_deleted_chat_copies(root)[1])}
+
+
 #: H423 review — the core rings, each removed with its digest under the ring's own file
 #: lock (``<ring>.json.lock``), so a writer that holds it finishes its save first and
 #: never writes the forgotten facts back after the unlink.
@@ -581,24 +603,32 @@ def _purge_memory_at_rest(root: Path, live_session_ids: Iterable[str] = ()) -> d
     return report
 
 
+def _deleted_chat_copies(root: Path) -> tuple[Path, list[str], bool]:
+    """Their folder, the names of the copies in it, and whether it could not be listed."""
+    from agents.core.session_archive import BACKUP_SUFFIX
+
+    folder = _backup.pre_forget_dir(root) / "sessions"
+    try:
+        names = sorted(os.listdir(folder))
+    except FileNotFoundError:
+        return folder, [], False
+    except OSError:
+        logger.warning("purge: the copies of deleted chats could not be listed", exc_info=True)
+        return folder, [], True
+    # A copy, or the half of one a stopped write left.
+    return folder, [name for name in names if name.endswith(BACKUP_SUFFIX)
+                    or (name.startswith(".session-") and name.endswith(".tmp"))], False
+
+
 def _purge_deleted_chat_copies(root: Path) -> tuple[int, list[str]]:
     """Erase the backups that permanent chat deletes left beside the pre-forget archive:
     how many went, and which are still there. Never raises, so a copy another program holds
     open cannot stop the rest of a forget."""
-    from agents.core.session_archive import BACKUP_SUFFIX
-
-    folder, removed, left = _backup.pre_forget_dir(root) / "sessions", 0, []
-    try:
-        names = sorted(os.listdir(folder))
-    except FileNotFoundError:
-        return 0, []
-    except OSError:
-        logger.warning("purge: the copies of deleted chats could not be listed", exc_info=True)
+    removed, left = 0, []
+    folder, names, unreadable = _deleted_chat_copies(root)
+    if unreadable:
         return 0, [f"copies of deleted chats: {folder}"]
     for name in names:
-        # A copy, or the half of one a stopped write left.
-        if not (name.endswith(BACKUP_SUFFIX) or (name.startswith(".session-") and name.endswith(".tmp"))):
-            continue
         try:
             (folder / name).unlink(missing_ok=True)
             removed += 1
@@ -951,9 +981,12 @@ def purge_data(source_root: Optional[str] = None, *, backup_first: bool = True,
             #   prune     old pre-forget archives are removed, because retaining N full copies
             #             of data the owner asked to be deleted is not a safety net.
             out_dir = _backup.pre_forget_dir(root)
-            snap = _backup.create_backup(source_root=str(root), out_dir=str(out_dir),
-                                         label="pre-forget", encrypt=True)
-            verdict = _backup.verify_backup(snap["archive"])
+            try:
+                snap = _backup.create_backup(source_root=str(root), out_dir=str(out_dir),
+                                             label="pre-forget", encrypt=True)
+                verdict = _backup.verify_backup(snap["archive"])
+            except Exception as exc:   # a damaged database, a full disk: nothing is erased yet
+                raise PurgeError(f"the pre-forget backup could not be made ({type(exc).__name__}: {exc})") from exc
             if not verdict.get("ok"):
                 raise PurgeError(
                     f"pre-forget backup failed verification ({snap['archive']}); aborting purge"

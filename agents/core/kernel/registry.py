@@ -241,6 +241,7 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     "skills.publish": Mediation.KERNEL,
     "skills.publish_target": Mediation.KERNEL,
     "skills.tap_add": Mediation.KERNEL,
+    "system.uninstall": Mediation.KERNEL,
 }
 
 

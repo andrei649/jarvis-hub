@@ -358,10 +358,15 @@ by the service manager.
 - Update: `python3 scripts/update_repair.py --update` (Windows: `UPDATE.bat`) — the venv is
   reused, only changed dependencies are installed, and an update that was cut off is put
   right ([`UPGRADE.md`](UPGRADE.md)).
-- Uninstall: `./uninstall.sh --confirm` / `UNINSTALL.bat` removes `.venv` and the
-  WorldView residue and **never** touches your data root
-  (`agents/core/uninstall.py`, cross-checked against the installers by
-  `tests/test_uninstall.py`).
+- Uninstall in the app: **Settings → Restart and update → Uninstall** lists every path that would
+  go and what stays, for the desktop app alone, for Nerva without your data and for Nerva with your
+  data. Type the name it shows and accept the card under **Decisions**. Nerva stops within about a
+  minute and the list is removed; the receipt `nerva-uninstall-….txt` beside your data folder says
+  what went. Where this cannot work (a container, a Windows service, a hub that the desktop app
+  runs), the page says why and what to do.
+- Uninstall in a terminal, with Nerva stopped: `./uninstall.sh --confirm` / `UNINSTALL.bat` removes
+  `.venv` and **never** touches your data root (`agents/core/uninstall.py`, cross-checked against
+  the installers by `tests/test_uninstall.py`).
 
 ## Troubleshooting by reason
 

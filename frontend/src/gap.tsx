@@ -45,6 +45,7 @@ import { ConfirmAction, RISK_TIER } from './confirm';
 import { LogsPanel } from './panels/logs';
 import { backupMadeNote, backupNotMadeNote, BackupRowActions, BackupUpload, CheckpointList, StagedRestore } from './panels/backup-transfer';
 import { ERASE_CHATS_KIND, ErasedChats } from './panels/erase-chats';
+import { UNINSTALL_KIND, UninstallRequest } from './panels/uninstall';
 import { SessionsPanel } from './panels/sessions';
 import { OpsActionLog } from './panels/ops-action-log';
 import { OwnerConfig } from './panels/owner-config';
@@ -5154,6 +5155,7 @@ export function DecisionInboxPanel() {
           <PictureToSend task={t} />
           <MediaToPlay task={t} />
           {t.kind === ERASE_CHATS_KIND && <ErasedChats task={t} />}
+          {t.kind === UNINSTALL_KIND && <UninstallRequest task={t} />}
           <PrivacyNote task={t} />
           {t.rollback && <div style={{ margin: '3px 0 7px 12px', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
             <div><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)' }}>{say('rollback', 'cum se anulează')} · </span>{t.rollback.description}</div>

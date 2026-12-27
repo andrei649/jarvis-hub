@@ -22,6 +22,7 @@ from agents.core import (
     file_browser,
     file_browser_windows,
     hub_restart,
+    hub_update,
     hub_update_apply,
     settings_db,
 )
@@ -47,7 +48,7 @@ COMMIT = "c" * 40
 OWNER_KINDS = (
     "backup.restore", "extensions.install", "files.delete", "files.rename", "hooks.define",
     "hub.update_channel", "hub.update_rollback", "hub.update_trust", "lsp.install", "session.purge", "settings.retention",
-    "skills.publish_target", "skills.tap_add",
+    "skills.publish_target", "skills.tap_add", "system.uninstall",
 )
 
 
@@ -79,6 +80,7 @@ def owner(make_queue, monkeypatch, tmp_path):  # noqa: F811
     hub_restart.reset()
     yield rig
     hub_restart.reset()
+    hub_update.reset_for_tests()    # an accepted uninstall stays the action under way
     lsp_manager.set_manager(None)
     checkpoints.close()
 
@@ -228,12 +230,29 @@ def _ask_rollback(rig):
     return asked["task_id"], lambda: moved == ["d" * 40]
 
 
+def _ask_uninstall(rig):
+    from agents.core import paths, uninstall_app
+
+    checkout = rig.tmp / "nerva"
+    (checkout / ".venv").mkdir(parents=True)
+    rig.patch.setattr(paths, "app_root", lambda: checkout)
+    rig.patch.setenv("JARVIS_CONTAINER", "none")
+    rig.patch.setattr(uninstall_app, "STOP_DELAY_S", 0.0)
+    rig.patch.setattr(uninstall_app, "_stop_hub", lambda *asked: stopped.append(asked[0]["mode"]))
+    stopped = []
+    hub_restart.install(lambda: None)
+    shown = rig.client.get("/api/admin/ops/uninstall", headers=ADMIN).json()["modes"]["software"]
+    asked = _post(rig, "/api/admin/ops/uninstall",
+                  {"mode": "software", "typed": shown["phrase"], "list_id": shown["list_id"]})
+    return asked["task_id"], lambda: stopped == ["software"]
+
+
 ASK = {
     "backup.restore": _ask_restore, "extensions.install": _ask_extension, "files.delete": _ask_delete,
     "files.rename": _ask_rename, "hooks.define": _ask_hook, "hub.update_rollback": _ask_rollback,
     "hub.update_channel": _ask_channel, "hub.update_trust": _ask_trust, "lsp.install": _ask_language_server,
     "session.purge": _ask_erase_chats, "settings.retention": _ask_retention, "skills.tap_add": _ask_skill_source,
-    "skills.publish_target": _ask_publish_target,
+    "skills.publish_target": _ask_publish_target, "system.uninstall": _ask_uninstall,
 }
 
 

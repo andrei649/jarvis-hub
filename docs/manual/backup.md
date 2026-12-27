@@ -3,7 +3,7 @@ summary: Copies of everything Nerva holds, a way to try them, moving to another 
 pages: /v2/console/backup, /v2/console/restart-update, /v2/console/settings
 commands: nerva backup create, nerva backup verify, nerva backup restore, nerva backup restore-clone, nerva update status, nerva update rollback, nerva doctor, nerva uninstall
 variables: NERVA_KEY_DIR, NERVA_UPDATE_VERIFY_SECONDS, NERVA_UPDATE_MAX_BOOTS
-tests: tests/test_backup_inplace_restore.py, tests/test_restore_into_a_paused_clone.py, tests/test_backup_retention.py, tests/test_h162_backup_auth_modes.py, tests/test_h624_update_apply.py, tests/test_h624_interrupted_update.py, tests/test_data_purge.py, tests/test_doctor.py
+tests: tests/test_backup_inplace_restore.py, tests/test_restore_into_a_paused_clone.py, tests/test_backup_retention.py, tests/test_h162_backup_auth_modes.py, tests/test_h624_update_apply.py, tests/test_h624_interrupted_update.py, tests/test_data_purge.py, tests/test_h174_uninstall_from_the_app.py, tests/test_doctor.py
 ---
 # Backup, update and recovery
 
@@ -18,6 +18,7 @@ While Nerva runs, it copies its data each night at 3:20 and keeps the newest sev
 - **Updates with a way back.** `UPDATE.bat` on Windows, or one command elsewhere, backs up, installs and starts the new version once on empty data. If that fails, the version before it comes back.
 - **Repairs an update that was cut off.** Start Nerva again and it returns to the version you had. If it does not start, `UPDATE.bat repair` or `python3 scripts/update_repair.py` puts back damaged code and packages. Your data is not touched.
 - **Checks itself.** The doctor looks at the installation, the data folder, the model servers and the indexes, and names one reason for each problem.
+- **Uninstalls itself.** **Settings → Restart and update → Uninstall** shows each file and folder that would go and what stays: for the desktop app alone, for Nerva without your data, or for Nerva with your data.
 - **Forgets.** **forget me…** erases what Nerva learned and what you said. **export my data** writes a readable file first, without keys.
 
 ## Example
@@ -51,6 +52,8 @@ python3 scripts/update_repair.py --update
 nerva doctor
 ```
 
+To uninstall, press **show what would be removed**, choose one of the three, type the name shown and accept the card under **Decisions**. Within about a minute Nerva stops and the list is removed. The receipt, `nerva-uninstall-….txt` beside your data folder, says what went. With Nerva stopped, `./uninstall.sh --confirm` or `UNINSTALL.bat` does it from a terminal.
+
 ## Limits
 
 - On a computer that is off or asleep at 3:20 no copy is made that night: press **back up now** yourself. Copies made by hand count among the seven, so save one that you want to keep elsewhere. The two settings for this, `memory.backup_auto_enabled` and `memory.backup_keep`, have no effect.
@@ -58,6 +61,7 @@ nerva doctor
 - Skills you added, your own texts for the agents and the `.env` file lie beside the data folder and are not in a backup. A folder of notes that you linked needs its own.
 - A restore keeps the keys and hooks of the computer it runs on. Only the box on the page changes that; a restore in a terminal always leaves the old keys out. Files made after the copy stay, unless you add `--exact`.
 - **forget me…** also deletes the backups in the data folder. It keeps settings, keys, skills, connected servers and the audit log, and one encrypted copy beside the data folder in case it was a mistake. Delete that folder, whose name ends in `-forget-archives`, when you are sure. Backups that you copied elsewhere stay as they are.
+- An uninstall leaves Nerva's own folder with the source code, your `.env` file and the folder with your backup keys: delete them yourself. Uninstalling with your data erases what **forget me…** erases. In a container, as a Windows service or while the desktop app runs Nerva it cannot remove itself; the page says what to do.
 - An update needs an installation made with git, and stops when you changed files of the program. From **Settings → Restart and update**, or with `nerva update apply`, you first say whose signature Nerva may trust. Until you do, `UPDATE.bat` takes the newest version without checking a signature.
 - An older version may not read data that a newer one has changed. To go back further than one update, restore the backup from before it as well.
 

@@ -890,7 +890,9 @@ def run_server(server) -> None:
     POSIX (under systemd the shutdown says RELOADING=1, not STOPPING=1 —
     ``agents.core.sd_notify`` — so the unit is not stopped under the re-exec); on Windows
     an exit with ``RESTART_EXIT_CODE`` the NSSM service relaunches, or a spawned successor.
-    Without a path no stopper is installed and an approved restore answers "manual"."""
+    Without a path no stopper is installed and an approved restore answers "manual".
+    An uninstall approved in the app stops the hub for good and leaves the rest to its last
+    act (``agents.core.uninstall_app.hand_over``)."""
     from agents.core import hub_restart, install_identity
 
     path = _restart_path()
@@ -915,8 +917,12 @@ def run_server(server) -> None:
         if refused is not None:
             _leave_refused(refused)
         raise SystemExit(STARTUP_FAILED_EXIT)
-    reason = hub_restart.requested()
+    reason, last_act = hub_restart.requested(), hub_restart.last_act()
     hub_restart.reset()
+    if last_act is not None:   # H174: an approved uninstall; it wins over a restart
+        install_identity.release_hub_lock()
+        _close_on_exec_all()
+        raise SystemExit(last_act())
     if reason is None or path is None:
         return
     print(f"Nerva restarting ({reason})…", flush=True)

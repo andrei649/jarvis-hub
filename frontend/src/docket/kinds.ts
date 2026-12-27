@@ -80,6 +80,7 @@ const SENTENCES = {
   'hub.update_rollback': ['Rolls the hub back to the version before the last update.', 'Readuce hubul la versiunea dinaintea ultimei actualizări.'],
   'hub.update_channel': ['Changes which branch hub updates come from.', 'Schimbă ramura din care vin actualizările hubului.'],
   'hub.update_trust': ['Changes which code the hub may update to.', 'Schimbă codul la care hubul se poate actualiza.'],
+  'system.uninstall': ['Removes Nerva or its desktop app from this computer.', 'Elimină Nerva sau aplicația ei desktop de pe acest calculator.'],
   'backup.restore': ['Restores a backup over the current data.', 'Restaurează o copie de siguranță peste datele curente.'],
   'files.delete': ['Deletes a file, a link or an empty folder.', 'Șterge un fișier, un link sau un dosar gol.'],
   'files.rename': ['Renames a file or a folder.', 'Redenumește un fișier sau un dosar.'],

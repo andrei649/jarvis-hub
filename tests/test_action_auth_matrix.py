@@ -1373,6 +1373,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         "skills.publish",
         "skills.publish_target",
         "skills.tap_add",
+        "system.uninstall",
     }:
         # Every request of these goes through ``irreversible.enqueue`` (their routes are
         # driven in test_mediate_owner_approval_kinds); the kernel sees it before the queue.

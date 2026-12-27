@@ -78,7 +78,7 @@ export function useOpsAction(retryMs = 1500, on = true): OpsLog {
   return log;
 }
 
-const NAMES: Record<string, string> = { restart: 'Restart', update: 'Update', rollback: 'Rollback', fetch: 'Update check' };
+const NAMES: Record<string, string> = { restart: 'Restart', update: 'Update', rollback: 'Rollback', fetch: 'Update check', uninstall: 'Uninstall' };
 export const actionName = (kind: string) => NAMES[kind] || kind;
 
 /** H173: how an update that went through its restart ended, for the person who was watching it. */
@@ -102,6 +102,7 @@ export function actionState(log: OpsLog): string {
   if (a.status === 'ok') return `${actionName(a.kind)} finished`;
   if (a.status === 'failed') return `${actionName(a.kind)} did not succeed: the last lines say why`;
   if (log.link === 'refused') return `${actionName(a.kind)}: this page may no longer follow it; reload the page and sign in again`;
+  if (log.link === 'away' && a.kind === 'uninstall') return 'Uninstall: Nerva has stopped. The receipt named in the log says what was removed';
   if (log.link === 'away') return `${actionName(a.kind)}: Nerva is not answering right now; this log goes on when it is back`;
   return `${actionName(a.kind)} in progress${a.phase ? ` · ${a.phase.replace(/_/g, ' ')}` : ''}`;
 }

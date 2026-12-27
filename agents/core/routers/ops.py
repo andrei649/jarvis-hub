@@ -623,3 +623,48 @@ async def ops_update_channel(body: UpdateChannelBody):
                      "ops_update_channel")
     return nocache_json({"status": "pending_approval", "task_id": result["pending"], "channel": result["channel"]},
                         status_code=202)
+
+
+# ── H174: uninstall from inside the app (one approval card, then the hub stops for good) ──
+
+class UninstallBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    mode: StrictStr = Field(pattern=r"^(desktop_app|software|software_and_data)$")
+    typed: StrictStr = Field(min_length=1, max_length=4096)
+    list_id: StrictStr = Field(pattern=r"^[0-9a-f]{16}$")
+
+
+_UNINSTALL_STATUS = {"confirm_required": 400, "approval_queue_unavailable": 503, "approval_queue_refused": 503}
+
+
+@router.get("/api/admin/ops/uninstall", dependencies=[Depends(admin_guard)])
+async def ops_uninstall_summary():
+    """What an uninstall would remove, for each mode (the desktop app; the program; the program
+    and the data): every path that exists with its size, what stays, the ``list_id`` of the list,
+    the name to type and each reason why the mode is refused here. Reads only."""
+    import asyncio
+
+    from agents.core import uninstall_app
+
+    return nocache_json(await asyncio.to_thread(uninstall_app.summary))
+
+
+@router.post("/api/admin/ops/uninstall", dependencies=_OPS_WRITE)
+async def ops_uninstall(body: UninstallBody):
+    """Queue a ``system.uninstall`` card (irreversible tier) for the list the owner saw. Nothing is
+    removed until a person accepts it; 409 ``changed`` when the list is no longer that one, 400
+    ``confirm_required`` when ``typed`` is not the ``phrase`` of the mode."""
+    import asyncio
+
+    from agents.core import uninstall_app
+
+    orch = get_orch()
+    if orch is None:
+        return nocache_json({"error": "hub_not_ready"}, status_code=503)
+    asked = await asyncio.to_thread(uninstall_app.request, orch, body.mode, body.typed, body.list_id)
+    if "pending" not in asked:
+        return nocache_json({"error": asked["refused"], "detail": asked["detail"]},
+                            status_code=_UNINSTALL_STATUS.get(asked["refused"], 409))
+    await _ops_audit(f"uninstall ({body.mode}) queued for approval (task {asked['pending']})", "ops_uninstall")
+    return nocache_json({"status": "pending_approval", "task_id": asked["pending"], "receipt": asked["receipt"]},
+                        status_code=202)

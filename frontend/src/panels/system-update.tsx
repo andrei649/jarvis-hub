@@ -15,6 +15,7 @@ import { apiGet, apiPost } from '../api/client';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { Card, Tag, mono, note as noteS, refusalReason, useApi } from '../panel-kit';
 import { OpsLogView, useOpsAction } from './ops-action-log';
+import { UninstallPanel } from './uninstall';
 import { showDateTime } from '../clock';
 
 export const OPS_UPDATE_PATH = '/api/admin/ops/update';
@@ -155,7 +156,7 @@ export function SystemUpdatePanel({ retryMs }: { retryMs?: number }) {
   const flight = c?.in_progress || null;
   const last = c?.last_receipt || null;
 
-  return (
+  return (<>
     <Card title="RESTART / UPDATE" live={c ? 'live' : undefined} onReload={reload}
       sub={c ? `v${c.version}${c.commit ? ` · ${c.commit}` : ''}` : null}>
       {e && <div role="status" style={{ color: 'var(--amber)', fontSize: 'var(--n-fs-meta)' }}>not loaded · {String(e)}</div>}
@@ -264,5 +265,6 @@ export function SystemUpdatePanel({ retryMs }: { retryMs?: number }) {
         </div>
       )}
     </Card>
-  );
+    {c && <UninstallPanel />}
+  </>);
 }

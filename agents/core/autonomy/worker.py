@@ -508,6 +508,7 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "skills.publish": (),
     "skills.publish_target": (),
     "skills.tap_add": (),
+    "system.uninstall": (),
 }
 REFUSAL_REASONS_BY_KIND: dict[str, frozenset[str]] = {
     kind: frozenset(reasons) for kind, reasons in _REFUSALS_BY_KIND.items()}

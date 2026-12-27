@@ -1132,3 +1132,4 @@ tokens each offered tool's definition costs, and the whole offer.
 
 **2026-12-27 (H042, H016):** `nerva hub start|status|stop|restart` runs the hub in the background and `nerva service` controls it as a service of this computer, also one for each profile and on Windows; terminal only, no route. mobile: frozen, 2026-11-25.
 **2026-12-27 (H222):** the hub's computer shows a sign in front of every window while a microphone is open there, a browser tab says it in its title, and the voice settings give the reason when no sign can be shown (`cue` in `GET /api/voice/mic` and `GET /api/voice/listening`). mobile: frozen, 2026-11-25.
+**2026-12-27 (H174):** the desktop's Restart and update page lists what an uninstall would remove and keep, and asks for it with an approval card (`GET` and `POST /api/admin/ops/uninstall`, admin). mobile: frozen, 2026-11-25.

@@ -2688,8 +2688,8 @@ Deleting a chat is reversible: it is backed up first and can be brought back, so
 typed confirmation of an admin and passes the `data.purge` contract. The step with no way back,
 erasing the kept copies, is a tier-3 approval card of the kind `session.purge`; nothing is
 erased on request before you accept it. Without a request a copy still goes when ten newer
-deletes were made (`NERVA_SESSION_BACKUP_KEEP`), as before. Nothing is left for you here. `system.uninstall` still has no
-approval card of its own.
+deletes were made (`NERVA_SESSION_BACKUP_KEEP`), as before. Uninstalling from the app has a
+card of its own too, `system.uninstall`. Nothing is left for you here.
 
 ### P30.2 — H427: are facts that wait for your approval the right way to keep what compression removes?
 

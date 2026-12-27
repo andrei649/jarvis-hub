@@ -142,9 +142,10 @@ _Also on Windows:_ **`UPDATE.bat`** repairs an update that was cut off and moves
 overlay, a skill, a scheduled job, an MCP server), **`python serve.py --safe-mode`** starts it with
 only what ships: nothing of yours is deleted, the HUD says SAFE MODE, and a normal restart brings it all back.
 
-_Changed your mind?_ `./uninstall.sh --confirm` (`UNINSTALL.bat` on Windows) removes the
+_Changed your mind?_ **Settings → Restart and update → Uninstall** shows what goes and removes it after
+your approval, or `./uninstall.sh --confirm` (`UNINSTALL.bat` on Windows) removes the
 installer-created Python environment (`.venv/`). Files outside the current installer footprint are preserved.
-Your data is never touched unless you also pass `--purge-data`.
+Your data stays unless you choose to erase it too (`--purge-data` in the terminal).
 
 - **HUD:** http://127.0.0.1:8080/ — the **V2 cockpit** (primary HUD; legacy HUD at `/v1`, override with `JARVIS_HUD=v1`)
 - **Admin panel:** http://127.0.0.1:8080/admin

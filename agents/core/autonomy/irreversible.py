@@ -72,6 +72,8 @@ BUILTIN_KINDS: dict[str, tuple[str, str]] = {
     "hub.update_rollback": ("agents.core.hub_update_apply", "apply_approved"),
     "hub.update_trust": ("agents.core.hub_update_apply", "apply_approved"),
     "hub.update_channel": ("agents.core.hub_update_apply", "apply_approved"),
+    # H174: removing the program, with or without the data; the hub stops for it.
+    "system.uninstall": ("agents.core.uninstall_app", "apply_approved"),
     # A local model download starts when the owner accepts it; the hub shows how it goes.
     "model.pull": ("agents.core.llm.model_setup", "apply_approved"),
     # What the Media Director plays or stops: the kernel asks for a person each time.
@@ -90,6 +92,7 @@ BUILTIN_HOLDS: dict[str, tuple[str, str]] = {
     "hub.restart": ("agents.core.hub_restart_apply", "held_here"),
     "host.control": ("agents.core.hub_restart_request", "held_here"),
     "hub.update_rollback": ("agents.core.hub_update_apply", "held_here"),
+    "system.uninstall": ("agents.core.uninstall_app", "held_here"),
     # H089: only the hub has the channels an approved reply goes out on.
     "channel.reply": ("agents.core.channel_reply", "held_here"),
     "model.pull": ("agents.core.llm.model_setup", "held_here"),

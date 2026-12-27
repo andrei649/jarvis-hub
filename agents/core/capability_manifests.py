@@ -1035,6 +1035,12 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
              "Remove the source. Skills already installed from it stay.",
              "Trust one skill source (a repository at a commit, or a website or registry at the sha256 of what it "
              "served) after a person accepts."),
+            ("system.uninstall", "delete", "agents.core.uninstall_app:apply_approved",
+             ("mode", "target", "removes", "list_id"), "none",
+             "Decline the card to keep Nerva. Afterwards it can only be installed again; erased data comes back "
+             "from the encrypted safety copy made first.",
+             "Remove the desktop app, or the installed program with or without the data, exactly as listed, "
+             "after a person accepts."),
         )
     },
     "restart_service": _action(
