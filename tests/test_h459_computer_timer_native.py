@@ -65,5 +65,13 @@ def said(timer, hub) -> None:
            "LaunchdTimer": lambda: ["sh", "-c", "; ".join(f"launchctl print {timer._domain()}/{path.stem}; cat {path}" for path in timer._paths())],
            "WindowsTask": lambda: ["schtasks", "/Query", "/V", "/FO", "LIST", "/TN", timer.name]}[type(timer).__name__]()
     print(subprocess.run(ask, capture_output=True, text=True, errors="replace", timeout=60, check=False))
+    if type(timer).__name__ == "LaunchdTimer":        # why launchd no longer has the agent: only it knows
+        for more in (["launchctl", "list"], ["log", "show", "--last", "8m", "--style", "compact", "--predicate",
+                     f'eventMessage CONTAINS "{timer.name}"']):
+            done = subprocess.run(more, capture_output=True, text=True, errors="replace", timeout=90, check=False)
+            text = done.stdout if more[0] == "log" else "\n".join(line for line in done.stdout.splitlines() if "nerva" in line)
+            print(f"── {' '.join(more[:2])} (exit {done.returncode})\n{text[-8000:]}{done.stderr[-500:]}")
+    record_file = hub.data / "jobs" / "wake.json"
+    print("── wake.json\n" + (record_file.read_text(encoding="utf-8") if record_file.exists() else "(not there)"))
     for log in sorted(hub.data.rglob("*.log")):
         print(f"── {log.name}\n" + log.read_text(encoding="utf-8", errors="replace")[-6000:])
