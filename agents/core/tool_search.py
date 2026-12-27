@@ -551,8 +551,10 @@ class ToolCatalog:
         spellings = {term: {term} | _alternatives(term) for term in content}
         for state, noun in _states_asked(text).items():
             # A tool that opens what the plural names is asked to do it; else the plural is to be listed.
-            its_own_tool = noun and any(_opens(entry, state, noun) for entry in self.entries)
-            if state in spellings and not its_own_tool:
+            # One that no tool knows ("open maps") cannot be listed either: that stays a request to open.
+            to_open = noun and (any(_opens(entry, state, noun) for entry in self.entries)
+                                or not any(self._doc_freq.get(word) for word in spellings.get(noun, ())))
+            if state in spellings and not to_open:
                 del spellings[state]
                 spellings["list"] = spellings.get("list", {"list"} | _alternatives("list")) | {state}
         content = list(spellings)

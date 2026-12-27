@@ -12486,6 +12486,7 @@ export interface paths {
         /**
          * Portal Usage
          * @description What used the account, and for what: conversation, agent, purpose, tokens, cache and cost.
+         *     ``before`` is the id of a listed request: the answer goes on with what is older than it.
          */
         get: operations["portal_usage_api_admin_nous_portal_usage_get"];
         put?: never;
@@ -50769,6 +50770,7 @@ export interface operations {
             query?: {
                 days?: number;
                 limit?: number;
+                before?: string;
             };
             header?: never;
             path?: never;

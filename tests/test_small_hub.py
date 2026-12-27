@@ -239,3 +239,18 @@ def test_a_tool_that_opens_what_it_describes_comes_before_the_one_that_lists_it(
                                 ("list applications", "desktop__list_apps"), ("open pull requests", "github__list_pull_requests")):
             answer = lookup(ToolCall(id="1", name=TOOL_SEARCH_NAME, arguments={"query": request_}), offer)
             assert answer["result"]["matches"][0]["name"] == f"mcp__{first}", (request_, answer["result"]["matches"])
+
+
+def test_open_before_a_plural_that_no_tool_knows_is_still_a_request_to_open():
+    """No tool lists "maps" or "settings": the tool that opens an application is what can serve these."""
+    rows = [_mcp_row("desktop", "list_apps", "List the applications of this computer."),
+            _mcp_row("desktop", "open_app", "Open an application of this computer."),
+            *(_mcp_row(server, tool, text) for server, tools in _MORE.items() for tool, text in tools.items())]
+    for more in ([], _catalog()):
+        catalog = ToolCatalog(rows + more)
+        for request_ in ("open maps", "open settings", "open sticky notes"):
+            assert "mcp__desktop__open_app" in [entry.name for entry in catalog.search(request_)], request_
+        assert catalog.search("closed issues and open closes")      # a state word in the noun's place
+    # Known by its other name is known: these are to be listed.
+    mail = ToolCatalog([*rows, _mcp_row("post", "list_emails", "List the emails of an inbox.")])
+    assert mail.search("open mails")[0].name == "mcp__post__list_emails"
