@@ -167,7 +167,7 @@ def before_stores(root: Path, *, seconds: float = START_SECONDS) -> bool:
                 passed.add(rel)
             except (OSError, SealUnavailable) as exc:
                 failed = True
-                logger.warning("a file from before credentials were masked could not be rewritten (%s)", type(exc).__name__)
+                logger.warning("a file of an earlier version could not be masked (%s)", type(exc).__name__)
         _note(root, stores=not failed, passed=sorted(passed) if failed else [])
     except Exception:
         logger.warning("texts from before credentials were masked were not all checked", exc_info=True)
