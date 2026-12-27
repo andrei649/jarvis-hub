@@ -310,7 +310,11 @@ def _read_lock_note(handle: Any) -> dict:
 
 def _lock_words(note: dict) -> str:
     since = note.get("since")
-    when = time.strftime(" since %Y-%m-%d %H:%M:%S", time.localtime(since)) if type(since) in (int, float) else ""
+    when = ""
+    if type(since) in (int, float):
+        from agents.core import owner_clock
+
+        when = f" since {owner_clock.shown(since, '%Y-%m-%d %H:%M:%S')}"              # H284: the owner's clock
     what = {"rollback": "rolling back", "repair": "repairing"}.get(str(note.get("kind")), "updating")
     return f"process {note.get('pid') or 'unknown'} is {what} this install{when}"
 

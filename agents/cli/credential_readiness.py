@@ -7,8 +7,8 @@ import json
 import sqlite3
 import stat
 from dataclasses import replace
-from datetime import datetime
 
+from agents.cli import owner_time
 from agents.core import (
     credential_catalog,
     credential_states,
@@ -233,7 +233,7 @@ _HEARD = credential_states.TROUBLE | {credential_states.WORKING}
 def _when(row: dict) -> str:
     if row["state"] not in _HEARD or not row["checked_at"]:
         return ""
-    return f" (last answer {datetime.fromtimestamp(row['checked_at']):%Y-%m-%d %H:%M})"
+    return f" (last answer {owner_time.shown(row['checked_at'], '%Y-%m-%d %H:%M')})"
 
 
 def _switch(name: str, environ) -> str:

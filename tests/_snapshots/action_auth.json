@@ -33,6 +33,7 @@
   "host.control": "kernel",
   "hub.restart": "kernel",
   "hub.update": "kernel",
+  "hub.update_channel": "kernel",
   "hub.update_rollback": "kernel",
   "hub.update_trust": "kernel",
   "kanban.worker": "kernel",
