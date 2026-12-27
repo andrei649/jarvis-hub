@@ -242,6 +242,83 @@ def test_a_screen_that_is_gone_is_a_reason_and_not_a_sign():
     assert program.returncode == 3 and json.loads(program.stdout) == {"failed": "no_display"}
 
 
+@needs_a_screen
+def test_the_packaged_app_starts_the_sign_and_not_another_hub(hub, screen, tmp_path, monkeypatch):
+    """There ``sys.executable`` is Nerva's own launcher, which takes no Python file."""
+    launcher = tmp_path / "nerva"
+    launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{cue.SCRIPT.parents[3] / "serve.py"}" "$@"\n', encoding="utf-8")
+    launcher.chmod(0o755)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(launcher))
+    monkeypatch.setenv("DISPLAY", screen.name)
+    monkeypatch.setenv("LC_ALL", "ro_RO.UTF-8")
+    program = cue.start_window()
+    try:
+        program.stdin.write(b'{"n": 1, "state": "listening", "who": ""}\n')
+        program.stdin.flush()
+        answer = []
+        reader = threading.Thread(target=lambda: answer.append(program.stdout.readline()), daemon=True)
+        reader.start()
+        reader.join(20)
+        assert answer and json.loads(answer[0]) == {"n": 1, "shown": True}
+        assert [sign[:12] for sign in signs(screen)] == ["Nerva ascult"]
+    finally:
+        program.kill()
+        program.wait()
+    until(lambda: signs(screen) == [], "the sign stayed")
+
+
+class _Monitor(ctypes.Structure):                   # XRRMonitorInfo
+    _fields_ = [("name", ctypes.c_ulong), ("primary", ctypes.c_int), ("automatic", ctypes.c_int), ("outputs", ctypes.c_int),
+                ("x", ctypes.c_int), ("y", ctypes.c_int), ("width", ctypes.c_int), ("height", ctypes.c_int),
+                ("mm_width", ctypes.c_int), ("mm_height", ctypes.c_int), ("output", ctypes.POINTER(ctypes.c_ulong))]
+
+
+@needs_a_screen
+def test_with_two_monitors_of_different_heights_the_sign_is_on_one_and_follows_a_change(screen):
+    """X counts the smallest rectangle around all monitors as its screen: its corner may be on none of them."""
+    randr, x = ctypes.CDLL("libXrandr.so.2"), screen.x
+    x.XInternAtom.restype, randr.XRRGetMonitors.restype = ctypes.c_ulong, ctypes.POINTER(_Monitor)
+    count = ctypes.c_int()
+    [output] = randr.XRRGetMonitors(screen.display, screen.root, 1, ctypes.byref(count))[0].output[:1]
+
+    def monitor(name: bytes, primary: int, left: int, width: int, height: int, *outputs: int) -> ctypes.c_ulong:
+        atom = ctypes.c_ulong(x.XInternAtom(screen.display, name, 0))
+        about = _Monitor(name=atom, primary=primary, outputs=len(outputs), x=left, width=width, height=height,
+                         mm_width=100, mm_height=100, output=(ctypes.c_ulong * 1)(*outputs))
+        randr.XRRSetMonitor(screen.display, screen.root, ctypes.byref(about))
+        x.XSync(screen.display, 0)
+        return atom
+
+    def place() -> tuple[int, int]:
+        """Where the sign ends, to the right and below."""
+        [window] = [window for window, title in screen.windows() if title.startswith(cue_window.TITLE)]
+        seen = cue_window._Seen()
+        x.XGetWindowAttributes(screen.display, ctypes.c_ulong(window), ctypes.byref(seen))
+        return seen.x + seen.width + cue_window.MARGIN_RIGHT, seen.y + seen.height + cue_window.MARGIN_BOTTOM
+
+    program = subprocess.Popen([sys.executable, "-I", str(cue.SCRIPT)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               env={"DISPLAY": screen.name, "PATH": os.environ["PATH"]})
+    names = []
+
+    def shown(number: int) -> tuple[int, int]:
+        program.stdin.write(json.dumps({"n": number, "state": "armed"}).encode() + b"\n")
+        program.stdin.flush()
+        assert json.loads(program.stdout.readline()) == {"n": number, "shown": True}
+        return place()
+
+    try:
+        assert shown(1) == (1280, 800)
+        names += [monitor(b"tall", 0, 0, 640, 800), monitor(b"low", 1, 640, 640, 480, output)]
+        assert shown(2) == (1280, 480)
+    finally:
+        for name in names:
+            randr.XRRDeleteMonitor(screen.display, screen.root, name)
+        x.XSync(screen.display, 0)
+        program.stdin.close()
+        program.wait(5)
+
+
 # ── when no sign can be shown ───────────────────────────────────────────────────
 
 WINDOW = """
@@ -373,6 +450,35 @@ def test_a_satellite_that_listens_is_named_and_a_stuck_one_does_not_stay():
         assert cue.open_microphone() == ("armed", ""), "the wake word is still waited for"
         state.set_held(listening.HUB, False)
         assert cue.open_microphone() is None
+
+
+def test_a_sentence_that_is_still_recorded_when_voice_is_switched_off_keeps_its_sign(monkeypatch):
+    """The recording holds the microphone by itself, up to 15 seconds, whatever becomes of the wake-word listener."""
+    from agents.core.voice.pipeline import VoicePipeline
+
+    monkeypatch.setattr(listening, "STATE", listening.ListeningState())
+    pipeline = VoicePipeline()
+    recording, spoken = threading.Event(), threading.Event()
+
+    def record(_self):
+        recording.set()
+        spoken.wait(10)
+
+    monkeypatch.setattr(VoicePipeline, "_record_audio_blocking", record)
+
+    async def scenario():
+        turn = asyncio.create_task(pipeline._record_audio())
+        await asyncio.to_thread(recording.wait, 10)
+        pipeline.detector.stop()
+        during = cue.open_microphone()
+        turn.cancel()                         # the thread, and the microphone with it, does not end by that
+        await asyncio.gather(turn, return_exceptions=True)
+        cancelled = cue.open_microphone()
+        spoken.set()
+        await asyncio.to_thread(until, lambda: cue.open_microphone() is None, "a sign without a microphone")
+        return during, cancelled
+
+    assert asyncio.run(scenario()) == (("armed", ""), ("armed", ""))
 
 
 def test_a_microphone_that_is_only_allowed_and_not_open_has_no_sign():

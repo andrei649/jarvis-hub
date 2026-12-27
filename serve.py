@@ -30,6 +30,12 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--nerva-skill-scan-worker"]:
     _score_skill_package()
     raise SystemExit(0)
 
+# H222: the same for the small window that says a microphone is open.
+if __name__ == "__main__" and sys.argv[1:2] == ["--nerva-mic-cue"]:
+    from agents.core.voice.cue_window import main as _show_mic_cue
+
+    os._exit(_show_mic_cue(told="".join(sys.argv[2:3])))
+
 sys.path.insert(0, str(Path(__file__).parent / "agents"))
 
 SAFE_MODE_SWITCH = "--safe-mode"

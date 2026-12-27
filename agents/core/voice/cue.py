@@ -99,10 +99,15 @@ def window_env() -> dict[str, str]:
     return env
 
 
+def _command() -> list[str]:
+    """The packaged app is no Python that takes a file: its launcher (serve.py) knows the switch."""
+    return [sys.executable, "--nerva-mic-cue"] if getattr(sys, "frozen", False) else [sys.executable, "-I", str(SCRIPT)]
+
+
 def start_window() -> subprocess.Popen:
     env = window_env()
     return subprocess.Popen(  # nosec B603 - this Python and a file beside this one
-        [sys.executable, "-I", str(SCRIPT), env.get("LC_ALL") or env.get("LANG") or ""], env=env,
+        [*_command(), env.get("LC_ALL") or env.get("LANG") or ""], env=env,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True,
         # a Ctrl+C in the hub's terminal is for the hub: the sign stays until the microphone is closed
         start_new_session=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

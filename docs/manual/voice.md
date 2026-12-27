@@ -52,7 +52,7 @@ nerva config set voice.local_only true
 - A page on another device gets the microphone only over `https`. On a page, LANG set to **AUTO** follows the language of the page. Voice notes are taken for Romanian until you change `voice.stt_language`.
 - **WAKE WORD** uses the speech recognition of the browser, which may send the sound to the maker of the browser. Not every browser has it.
 - The computer's own microphone stays closed until you add `host` to `voice.mic_surfaces`. It needs `openwakeword` with its models, `pyaudio`, and `pygame` to play the answer. These models know "hey Jarvis" and not "Nerva", and what follows is always taken for Romanian.
-- The sign needs a desktop. Where Nerva runs without one, or the sign cannot be drawn, **Voice settings…** says so and why. A microphone of another computer or a phone has no such sign there: a browser marks the tab, and on Windows the desktop app only says it when you point at its icon next to the clock.
+- The sign needs a desktop. Where Nerva runs without one, or the sign cannot be drawn, **Voice settings…** says so and why. With several monitors it is on the main one. The microphone button of the Galaxy page has no sign: it listens to one sentence, and only the browser marks its tab. A microphone of another computer or a phone has no such sign there: a browser marks the tab, and on Windows the desktop app only says it when you point at its icon next to the clock.
 - **BARGE-IN** is an experiment and off as shipped: with loudspeakers Nerva may interrupt itself. The tests use made-up recordings and stand-ins for the speech programs, so try it with your own microphone and room.
 
 ## More

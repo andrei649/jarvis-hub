@@ -147,6 +147,9 @@ describe('the title of a page that is hidden — H222', () => {
   }
   const hidden = vi.spyOn(document, 'visibilityState', 'get');
   beforeEach(() => { bridge = false; window.history.replaceState(null, '', '/v2/cockpit'); hidden.mockReturnValue('hidden'); });
+  // a browser on the hub's own address has locks, and one page alone gets its turn at once
+  beforeEach(() => { Object.defineProperty(navigator, 'locks', { value: { request: (_name, _how, run) => run() }, configurable: true }); });
+  afterEach(() => { delete navigator.locks; });
 
   it('says that the hub has a microphone open, and stops when it is closed', async () => {
     const send = openStream();
@@ -184,6 +187,24 @@ describe('the title of a page that is hidden — H222', () => {
     await act(async () => { await flush(); });
     expect(apiFetchOnce).not.toHaveBeenCalled();
     expect(apiGet).not.toHaveBeenCalled();
+  });
+
+  it('where pages cannot share a stream each asks now and then, and holds none of the few connections to the hub', async () => {
+    vi.useFakeTimers();
+    openStream();
+    apiGet.mockResolvedValue({ state: 'armed' });
+    vi.stubGlobal('BroadcastChannel', undefined);         // plain http from another computer has no navigator.locks either
+    try {
+      const seen = [];
+      const stop = followListeningTogether((s) => seen.push(s));
+      await flush();
+      await act(async () => { vi.advanceTimersByTime(POLL_MS); await flush(); });
+      expect(seen).toEqual(['armed', 'armed']);
+      expect(apiFetchOnce).not.toHaveBeenCalled();
+      stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('several pages of a hub share one stream, and another takes over when the page that has it is closed', async () => {

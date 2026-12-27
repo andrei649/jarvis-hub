@@ -31,7 +31,7 @@ export function loudest(...states: Listening[]): Listening {
 
 /** Follow the hub's listening state until the returned stop is called: the stream while
  *  it lasts, else a poll every POLL_MS, with a try for the stream before each. */
-export function followListening(onState: (s: Listening) => void): () => void {
+export function followListening(onState: (s: Listening) => void, stream = true): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const ctrl = new AbortController();
@@ -40,7 +40,7 @@ export function followListening(onState: (s: Listening) => void): () => void {
     apiGet('/api/voice/listening')
       .then((raw) => { if (!stopped) onState(readListening(raw)); })
       .catch(() => { /* hub down or refused: keep the last state */ })
-      .finally(() => { if (!stopped) timer = setTimeout(follow, POLL_MS); });
+      .finally(() => { if (!stopped) timer = setTimeout(stream ? follow : poll, POLL_MS); });
   };
   const follow = async () => {
     try {
@@ -67,14 +67,15 @@ export function followListening(onState: (s: Listening) => void): () => void {
     } catch { /* no stream: poll instead */ }
     poll();
   };
-  void follow();
+  if (stream) void follow(); else poll();
   return () => { stopped = true; ctrl.abort(); if (timer) clearTimeout(timer); };
 }
 
 /** The same for a browser, where every page of a hub shares the few connections to it: one page
- *  follows and tells the others, and when it is closed another takes over. */
+ *  follows and tells the others, and when it is closed another takes over. Where they cannot agree
+ *  (plain http from another computer) each polls: a stream for each would use the connections up. */
 export function followListeningTogether(onState: (s: Listening) => void): () => void {
-  if (typeof BroadcastChannel === 'undefined' || !navigator.locks) return followListening(onState);
+  if (typeof BroadcastChannel === 'undefined' || !navigator.locks) return followListening(onState, false);
   const name = gatewayChannel(appUrl('/api/voice/listening'));
   const channel = new BroadcastChannel(name);
   const gone = new AbortController();

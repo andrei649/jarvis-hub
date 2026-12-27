@@ -5,6 +5,7 @@ Manages wake word → STT → response → TTS cycle.
 
 import asyncio
 import logging
+import threading
 from typing import Callable, Optional
 
 from agents.core.paths import data_path
@@ -74,7 +75,16 @@ class VoicePipeline:
 
     async def _record_audio(self) -> Optional[str]:
         """Record from mic until silence (off the event loop). Returns temp path."""
-        return await asyncio.to_thread(self._record_audio_blocking)
+        return await asyncio.to_thread(self._record_and_say_so)
+
+    def _record_and_say_so(self) -> Optional[str]:
+        """H222: the recording has the microphone until its thread ends, also when voice is switched off meanwhile."""
+        recording = f"recording:{threading.get_ident()}"
+        listening.set_held(recording, True)
+        try:
+            return self._record_audio_blocking()
+        finally:
+            listening.set_held(recording, False)
 
     def _record_audio_blocking(self) -> Optional[str]:
         """Blocking PyAudio capture + wave write — must run in a worker thread."""

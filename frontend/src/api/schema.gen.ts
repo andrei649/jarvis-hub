@@ -16689,7 +16689,8 @@ export interface paths {
         /**
          * Voice Listening
          * @description Whether the hub or a satellite is listening now: each source's state, the loudest
-         *     one and ``mic_open``. Nothing here can open or close a mic.
+         *     one and ``mic_open``. ``cue`` says whether the hub's own sign for it is on this computer's
+         *     screen, and why not. Nothing here can open or close a mic.
          */
         get: operations["voice_listening_api_voice_listening_get"];
         put?: never;
@@ -16730,7 +16731,8 @@ export interface paths {
         /**
          * Voice Mic Status
          * @description H247 — which surface holds each device's microphone, the paused leases and the
-         *     kinds the owner allows to arm (``voice.mic_surfaces``).
+         *     kinds the owner allows to arm (``voice.mic_surfaces``), and whether the hub's sign for an
+         *     open microphone is on this computer's screen (``cue``, H222).
          */
         get: operations["voice_mic_status_api_voice_mic_get"];
         put?: never;
@@ -16754,7 +16756,7 @@ export interface paths {
          * Voice Mic Arm
          * @description Arm (or renew) a HUD's or a phone's microphone lease. 403 when the owner has not
          *     allowed the kind, 409 naming the holder when the device's microphone is held (unless
-         *     ``take_over``). A browser or phone renews within 45 s, or its lease lapses.
+         *     ``take_over``). A browser or phone renews within 75 s, or its lease lapses.
          */
         post: operations["voice_mic_arm_api_voice_mic_arm_post"];
         delete?: never;
@@ -28229,7 +28231,7 @@ export interface components {
              */
             started_by: "desktop" | "service" | "container" | "terminal" | "unknown";
             /** Service Manager */
-            service_manager: ("systemd" | "launchd" | "s6" | "nssm") | null;
+            service_manager: ("systemd" | "launchd" | "s6" | "nssm" | "task-scheduler") | null;
         };
         /** SandboxExecuteBody */
         SandboxExecuteBody: {

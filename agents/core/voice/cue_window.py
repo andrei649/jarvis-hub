@@ -61,6 +61,41 @@ def language(told: str = "") -> str:
                        for name in (told, found)) else "en"
 
 
+class _Monitor(ctypes.Structure):                   # XineramaScreenInfo
+    _fields_ = [("number", ctypes.c_int), ("x", ctypes.c_short), ("y", ctypes.c_short), ("width", ctypes.c_short),
+                ("height", ctypes.c_short)]
+
+
+class Monitors:
+    """Where the first monitor of an X desktop ends, asked each time. X itself knows only the rectangle around
+    all of them, whose corner may be on none, and keeps the one it started with."""
+
+    def __init__(self) -> None:
+        self._display = None
+        if not sys.platform.startswith("linux"):
+            return                                  # there the screen's size is that of the main monitor
+        try:
+            x, self._lib = ctypes.CDLL("libX11.so.6"), ctypes.CDLL("libXinerama.so.1")
+        except OSError:
+            return
+        x.XOpenDisplay.restype, x.XOpenDisplay.argtypes = ctypes.c_void_p, [ctypes.c_char_p]
+        x.XFree.argtypes = [ctypes.c_void_p]
+        self._lib.XineramaQueryScreens.restype = ctypes.POINTER(_Monitor)
+        self._lib.XineramaQueryScreens.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+        self._free, self._display = x.XFree, x.XOpenDisplay(None)
+
+    def corner(self, width: int, height: int) -> tuple[int, int]:
+        """The right and the lower edge; *width* and *height* where nothing tells the monitors."""
+        count = ctypes.c_int()
+        found = self._lib.XineramaQueryScreens(self._display, ctypes.byref(count)) if self._display else None
+        if not found:
+            return width, height
+        if count.value:                             # the owner's main monitor comes first
+            width, height = found[0].x + found[0].width, found[0].y + found[0].height
+        self._free(found)
+        return width, height
+
+
 class TkWindow:
     def __init__(self) -> None:
         import tkinter
@@ -70,7 +105,7 @@ class TkWindow:
             root = tkinter.Tk(className="Nerva")
         except tkinter.TclError as exc:
             raise CannotShow("no_display") from exc
-        self._root = root
+        self._root, self._monitors = root, Monitors()
         if sys.platform == "darwin":        # a borderless window that takes no focus has its own name there
             root.tk.call("::tk::unsupported::MacWindowStyle", "style", root._w, "help", "noActivates")
         else:
@@ -91,8 +126,8 @@ class TkWindow:
         self._label.configure(text=text)
         self._root.update_idletasks()
         width, height = self._root.winfo_reqwidth(), self._root.winfo_reqheight()
-        left = max(0, self._root.winfo_screenwidth() - width - MARGIN_RIGHT)
-        top = max(0, self._root.winfo_screenheight() - height - MARGIN_BOTTOM)
+        right, bottom = self._monitors.corner(self._root.winfo_screenwidth(), self._root.winfo_screenheight())
+        left, top = max(0, right - width - MARGIN_RIGHT), max(0, bottom - height - MARGIN_BOTTOM)
         self._root.geometry(f"{width}x{height}+{left}+{top}")
         self.front()
         self._root.update()
@@ -173,6 +208,7 @@ class XWindow:
             raise CannotShow("no_display")
         screen, root = x.XDefaultScreen(self._display), x.XDefaultRootWindow(self._display)
         self._size = x.XDisplayWidth(self._display, screen), x.XDisplayHeight(self._display, screen)
+        self._monitors = Monitors()
         colours = x.XDefaultColormap(self._display, screen)
         back, self._ink, self._red = (self._colour(colours, name) for name in (BACK, INK, RED))
         self._window = x.XCreateSimpleWindow(self._display, root, 0, 0, 10, 10, 0, back, back)
@@ -193,8 +229,9 @@ class XWindow:
     def show(self, text: str) -> bool:
         plain = without_accents(text).encode()
         width, height = self._x.XTextWidth(self._font, plain, len(plain)) + 44, 32
-        self._x.XMoveResizeWindow(self._display, self._window, max(0, self._size[0] - width - MARGIN_RIGHT),
-                                  max(0, self._size[1] - height - MARGIN_BOTTOM), width, height)
+        right, bottom = self._monitors.corner(*self._size)
+        self._x.XMoveResizeWindow(self._display, self._window, max(0, right - width - MARGIN_RIGHT),
+                                  max(0, bottom - height - MARGIN_BOTTOM), width, height)
         self._x.XMapRaised(self._display, self._window)
         if plain != self._text:
             self._text = plain
@@ -257,7 +294,7 @@ def _say(**answer: object) -> None:
     sys.stdout.flush()
 
 
-def main(make=open_window) -> int:
+def main(make=open_window, told: str = "") -> int:
     lines: queue.Queue = queue.Queue()
     threading.Thread(target=_read, args=(lines,), daemon=True).start()
     try:
@@ -265,7 +302,7 @@ def main(make=open_window) -> int:
     except CannotShow as why:
         _say(failed=str(why))
         return 3
-    spoken, raised = language(sys.argv[1] if len(sys.argv) > 1 else ""), 0.0
+    spoken, raised = language(told), 0.0
     while True:
         try:
             told = lines.get(timeout=TICK_S)
@@ -282,4 +319,4 @@ def main(make=open_window) -> int:
 
 if __name__ == "__main__":
     # at once: the thread that reads the input may still wait in it, and an orderly end would trip over that
-    os._exit(main())
+    os._exit(main(told="".join(sys.argv[1:2])))
