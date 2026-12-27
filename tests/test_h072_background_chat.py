@@ -613,7 +613,7 @@ async def test_a_background_sub_agent_is_announced_only_to_the_owners_own_chat(c
     await asyncio.gather(*list(manager._background))
     chat.adapter.sent.clear()
     await bg.scan(chat.orch)
-    assert [target for target, text in chat.adapter.sent if "/delegations collect" in text] == ["42"] * told
+    assert [target for target, text in chat.adapter.sent if "1 sub-agent has ended" in text] == ["42"] * told
     assert len(chat.adapter.sent) == told
     # The route is bookkeeping: no listing shows it.
     assert "origin_json" not in queue.delegation_list()[0]
@@ -636,11 +636,12 @@ async def test_finished_sub_agents_are_told_once_in_one_message_in_their_chat(ch
     await bg.scan(chat.orch)
     assert len(chat.adapter.sent) == 1
     target, text = chat.adapter.sent[0]
-    assert target == "42" and "3 " in text and "2 done" in text and "1 failed" in text
-    assert "private" not in text and "/delegations collect" in text
+    assert target == "42" and text.startswith("3 sub-agents have ended.")
+    assert text.count(" finished: ") == 2 and text.count(" did not finish (failed") == 1
+    assert text.count("> Synthetic private output") == 2 and "sub-inline" not in text
     assert (await chat.orch.memory.get_history(chat.sid))[-1]["content"] == text
-    # The notice does not consume the results.
-    assert len(queue.delegation_claim("test")) == 3
+    # H401: the message gives the results, so nobody receives them a second time.
+    assert queue.delegation_claim("test") == []
 
 
 async def test_the_notice_counts_only_what_nobody_collected_meanwhile(chat, monkeypatch):
@@ -648,17 +649,17 @@ async def test_the_notice_counts_only_what_nobody_collected_meanwhile(chat, monk
     queue = chat.orch.autonomy_queue
     for name, status in (("a", "failed"), ("b", "failed"), ("c", "done")):
         delegate(queue, f"sub-{name}", session=chat.sid, route=TELEGRAM, status=status)
-    announce = queue.delegation_announce
+    lease = queue.delegation_lease
 
-    def collected_first(ids):
+    def collected_first(ids, token):
         queue._conn.execute("UPDATE subagent_delegations SET delivered_at=1 WHERE status='failed'")
         queue._conn.commit()
-        return announce(ids)
+        return lease(ids, token)
 
-    monkeypatch.setattr(queue, "delegation_announce", collected_first)
+    monkeypatch.setattr(queue, "delegation_lease", collected_first)
     chat.adapter.sent.clear()
     await bg.scan(chat.orch)
-    assert [text.split(".")[0] for _, text in chat.adapter.sent] == ["1 background sub-agent ended: 1 done"]
+    assert [text.split(".")[0] for _, text in chat.adapter.sent] == ["1 sub-agent has ended"]
 
 
 async def test_a_slow_sibling_does_not_hold_the_notice_forever(chat):
@@ -696,7 +697,7 @@ async def test_a_desktop_conversation_gets_its_sub_agent_notice_in_background_wo
     assert chat.adapter.sent == []
     row = next(item for item in chat.tasks() if item["session_id"] == sid)
     assert row["notice"]["count"] == 1 and row["notice"]["kind"] == "reply"
-    assert "/delegations collect" in (await orch.memory.get_history(sid))[-1]["content"]
+    assert "sub-a finished: " in (await orch.memory.get_history(sid))[-1]["content"]
 
 
 async def test_two_conversations_are_each_told_the_count_of_their_own_sub_agents(chat):
@@ -711,11 +712,11 @@ async def test_two_conversations_are_each_told_the_count_of_their_own_sub_agents
     chat.adapter.sent.clear()
     await bg.scan(orch)
     await bg.scan(orch)
-    notice = "{} background sub-agents ended: {} done. /delegations collect shows each result once.".format
-    assert chat.adapter.sent == [("42", notice(3, 3))]
-    for session, count in ((chat.sid, 3), (desktop, 2)):
-        told = [turn["content"] for turn in await orch.memory.get_history(session) if "sub-agent" in turn["content"]]
-        assert told == [notice(count, count)]
+    assert [target for target, _ in chat.adapter.sent] == ["42"]
+    for session, names in ((chat.sid, {"sub-0", "sub-1", "sub-2"}), (desktop, {"sub-3", "sub-4"})):
+        (told,) = [turn["content"] for turn in await orch.memory.get_history(session) if "sub-agent" in turn["content"]]
+        assert told.startswith(f"{len(names)} sub-agents have ended.")
+        assert set(re.findall(r"^(sub-\d) finished: ", told, re.MULTILINE)) == names
 
 
 # ── the front doors: a control answers beside the turn it asks about ──────────

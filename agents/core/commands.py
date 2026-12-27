@@ -2108,7 +2108,7 @@ def build_default_registry() -> CommandRegistry:
     registry.register(SlashCommand("review", "a read-only reviewer sub-agent reviews this conversation's work and diff",
                                    review_command, tier=ADMIN, usage="[--branch <name>] [--wait] [focus]"))
     registry.register(SlashCommand("delegations", "sub-agents that ran, and their results (each delivered once)",
-                                   delegations_command, tier=ADMIN, usage="[list|collect]"))
+                                   delegations_command, tier=ADMIN, usage="[list|collect|resume <id>]"))
     registry.register(SlashCommand("pet", "inspect, switch, scale or toggle your Petdex companion",
                                    _pet_command, tier=ADMIN,
                                    usage="[info|show|list|gallery|select <id>|scale <0.5..3>|roam on|off|overlay on|off|off|on|doctor]"))

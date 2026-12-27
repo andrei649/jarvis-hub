@@ -577,6 +577,29 @@ describe('SubAgentsPanel — retained child jobs', () => {
     expect(screen.getByText('0/2 active')).toBeTruthy();
   });
 
+  it('lets the owner continue a lost child once, and then says which one continues it', async () => {
+    let continued = false, asked = 0;
+    global.fetch = vi.fn().mockImplementation((url, init = {}) => {
+      const path = String(url);
+      if (path === '/api/subagents') return ok(emptyLive);
+      if (path === '/api/subagents/history') {
+        return ok({ items: jobs.items.map((job) => (continued && job.status === 'lost' ? { ...job, continued_by: 'new-9' } : job)) });
+      }
+      if (path === '/api/subagents/old-2/resume' && init.method === 'POST') {
+        asked += 1; continued = true;
+        return Promise.resolve({ ok: true, status: 202, json: async () => ({ ok: true, id: 'sub-jarvis-1-abc', delegation_id: 'new-9' }) });
+      }
+      throw new Error(`unexpected request: ${path}`);
+    });
+    render(<SubAgentsPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'show retained jobs' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'resume once' }));   // the finished one has no such button
+    await waitFor(() => expect(screen.getByText('lost · it went on once, as new-9')).toBeTruthy());
+    expect(screen.getByRole('alert').textContent).toBe('old-2 goes on as sub-jarvis-1-abc');
+    expect(screen.queryByRole('button', { name: 'resume once' })).toBeNull();
+    expect(asked).toBe(1);
+  });
+
   it('shows loading, empty and refusal states for the on-demand read', async () => {
     let finish;
     global.fetch = vi.fn().mockImplementation((url) => String(url) === '/api/subagents/history'

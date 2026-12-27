@@ -571,7 +571,7 @@ def test_a_diff_or_message_cannot_close_the_reviewers_fence():
     # Each fence closes exactly once: every close marker in the brief is a real one.
     assert brief.count(FENCE_CLOSE) == brief.count("<<UNTRUSTED source=")
     assert "< <END UNTRUSTED>>" in brief
-    assert review_command.NERVA_DELIVERY in brief and "/delegations" in brief
+    assert review_command.NERVA_DELIVERY in brief and "in the conversation it was asked for in" in brief
 
 
 class _Memory:

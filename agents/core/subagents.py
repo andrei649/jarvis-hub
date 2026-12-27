@@ -85,7 +85,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
-from . import subagent_approvals
+from . import subagent_approvals, subagent_delivery
 from .env_config import env_flag
 from .estop import SPAWN_PAUSE_SENTINEL
 from .iteration_budget import IterationBudget
@@ -956,10 +956,17 @@ def conversation_origin() -> Optional[dict]:
 
             session = getattr(get_orch(), "session_id", None)
         try:
-            return ({**owner_route(current_principal()), "session": session}
-                    if isinstance(session, str) and session else None)
+            route = owner_route(current_principal())
         except HeartbeatRefused:
             return None
+        if not isinstance(session, str) or not session:
+            return None
+        # H401: an id can name another conversation later; what is said here is not for that one.
+        from .approval_outcomes import current_approval_turn
+
+        turn = current_approval_turn()
+        instance = turn.session_instance if turn is not None and turn.session_id == session else None
+        return {**route, "session": session, **({"instance": instance} if instance else {})}
     except Exception:  # noqa: BLE001
         logger.warning("sub-agent origin unavailable; its completion is not announced", exc_info=True)
         return None
@@ -1030,6 +1037,7 @@ class SubAgentManager:
         # where a final one ends it and any other keeps it waiting.
         self._asked: dict[str, list[int]] = {}
         self._to_go_on: dict[str, dict] = {}
+        self._received_by: dict[str, Any] = {}      # H401: the turn that waits for a child
         self._continue_gate = continue_gate
         # G18 (H401) — the durable delegation rows (the autonomy queue in prod: a
         # ``TaskQueue`` or a reader returning one), this boot's id, the per-child live
@@ -1252,6 +1260,8 @@ class SubAgentManager:
         while cur in self._spawns and cur not in seen:
             seen.add(cur)
             depth += 1
+            if "resumed_depth" in self._spawns[cur]:      # H400: its parents ran before a restart
+                return depth + self._spawns[cur]["resumed_depth"]
             cur = self._spawns[cur].get("parent", "")
         return depth
 
@@ -1362,18 +1372,26 @@ class SubAgentManager:
         # Built before a slot is taken: nothing between the reservation and the child's
         # task can fail and strand the slot.
         prompt = build_child_prompt(task, context, answer_schema) if focused else task
-        # H491: a sub-agent the owner has answered goes on with the same brief and the answer.
+        # H491: a sub-agent the owner has answered goes on with the same brief and the answer;
+        # H401: one that a restart cut off, with the same brief and what is known of that run.
         answered = _resume_from if isinstance(_resume_from, dict) and _resume_from.get("claim") else None
         if answered is not None:
             prompt = f"{prompt}\n\n{answered['said']}"
         caller_turn = current_tool_turn()
+        # H401: a child somebody waits for is received when that turn's reply is saved.
+        private = subagent_delivery.private_now()       # then its conversation keeps none of it
+        receiver = (None if background or private or _CURRENT_SPAWN.get() is not None
+                    else subagent_delivery.current_turn())
+        asked_in = ((origin or conversation_origin()) if (background or receiver is not None) and not private
+                    else None) if _resume_from is None else origin
         async with self._gate_lock:
             # Blocking reads (a stat each), off the loop; the lock keeps this admission
             # and the pause writer from interleaving.
             refusal = self._halt_refusal(await asyncio.to_thread(self._halt_state))
             if refusal is not None:
                 return refusal
-            depth = self._depth_of(parent)
+            earlier = int(answered.get("depth") or 0) if answered is not None else 0
+            depth = max(self._depth_of(parent), earlier)
             if self.max_depth is not None and depth >= self.max_depth:
                 return {"ok": False, "reason": "recursion_depth_cap",
                         "depth": depth, "max_depth": self.max_depth}
@@ -1460,10 +1478,14 @@ class SubAgentManager:
                     "task": task, "context": context, "output_schema": output_schema,
                     "answer_schema": answer_schema, "focused": bool(focused), "tools": rec["tools"],
                     "model": model, "provider": provider,
-                    "overrides": ov.as_dict() if ov is not None else None,
+                    "overrides": ov.as_dict() if ov is not None else None, "depth": depth,
                     "round": int(answered["round"]) if answered is not None else 0}
-                if answered is not None:
+                if depth and answered is not None:
+                    rec["resumed_depth"] = depth
+                if answered is not None and answered.get("decisions"):
                     rec["decisions"] = answered["decisions"]
+                if receiver is not None:
+                    self._received_by[spawn_id] = receiver
                 chan = SteerChannel(spawn_id)
                 self._channels[spawn_id] = chan
                 self._active += 1
@@ -1507,13 +1529,13 @@ class SubAgentManager:
                 if tree is not None:
                     rec["worktree"] = tree.to_dict() if hasattr(tree, "to_dict") else dict(tree)
             started = await self._durable_start(
-                rec, task, (origin or conversation_origin()) if background and _resume_from is None else None,
-                claim=answered["claim"] if answered is not None else None)
+                rec, task, asked_in, claim=answered["claim"] if answered is not None else None,
+                confine=confine)
             if answered is not None and started is not True and rec["status"] == "running":
-                # H491: another process continued it, or its record cannot be written. It must
+                # H491, H401: another process continued it, or its record cannot be written. It must
                 # not run twice, so it does not run here.
                 self._set_status(rec, "failed")
-                rec["result"] = {"error": "not_continued", "detail": "its waiting record could not be taken"}
+                rec["result"] = {"error": "not_continued", "detail": "the record it continues could not be taken"}
             if rec["status"] != "running":
                 if rec["status"] == "stopping":
                     self._set_status(rec, "stopped")
@@ -1722,16 +1744,19 @@ class SubAgentManager:
                 "next": events[-1]["seq"] if events else after}
 
     async def _durable_start(self, rec: dict, task: str, origin: Optional[dict] = None, *,
-                             claim: Optional[str] = None) -> bool:
+                             claim: Optional[str] = None, confine: Optional[str] = None) -> bool:
+        # H400: what this run may do, for the one that continues it if this process dies.
+        contract = {**self._to_go_on.get(rec["id"], {}), "read_only": rec["read_only"], "confine": confine}
+        with contextlib.suppress(Exception):       # without a standing the next run gets no tools
+            contract["standing"] = subagent_approvals.standing()
         started = await self._store_call("delegation_start", {
             "delegation_id": rec["delegation_id"], "spawn_id": rec["id"], "boot_id": self.boot_id,
             "kind": rec["kind"], "parent": rec["parent"], "agent": rec["agent"],
             "parent_session": rec.get("parent_session"), "child_session": rec["session_id"],
             "goal": task, "background": rec["background"], "created_at": rec["created_at"],
             "worktree": rec.get("worktree"), "transcript_path": rec.get("transcript"),
-            "resumed_from": rec.get("resumed_from"), "origin": origin, "continues": claim})
-        if rec.get("resumed_from") and claim is None:
-            await self._store_call("delegation_bind_resume", rec["resumed_from"], rec["delegation_id"])
+            "resumed_from": rec.get("resumed_from"), "origin": origin, "continues": claim,
+            "contract": contract if rec["kind"] != RUNTIME_KIND else None})
         return started is True
 
     # ── H491: waiting for the owner, and going on once ───────────────────────
@@ -1759,7 +1784,8 @@ class SubAgentManager:
             waiting = {**(to_go_on or {}), "tasks": asked, "standing": subagent_approvals.standing()}
             kept = to_go_on is not None and await self._store_call(
                 "delegation_wait", rec["delegation_id"], waiting, rec["result"],
-                worktree=rec.get("worktree"), origin=conversation_origin()) is True
+                worktree=rec.get("worktree"),
+                origin=None if rec.get("kept_out") else conversation_origin()) is True
         except Exception:  # noqa: BLE001
             logger.warning("sub-agent %s: it cannot wait for its approval", rec["id"], exc_info=True)
             kept = False
@@ -1833,6 +1859,7 @@ class SubAgentManager:
                                   "transcript_path": row.get("transcript_path"), "consumer": "owner-decision",
                                   "claim": claim, "said": subagent_approvals.continuation(settled),
                                   "decisions": said, "round": int(waiting.get("round") or 0) + 1,
+                                  "depth": waiting.get("depth"),
                                   "tree": row.get("worktree")})
         finally:
             if not isinstance(out, dict) or out.get("status") != "running":
@@ -1957,6 +1984,7 @@ class SubAgentManager:
         rec["settled"] = True
         transcript = self._transcripts.pop(rec["id"], None)
         self._asked.pop(rec["id"], None)
+        receiver = self._received_by.pop(rec["id"], None)
         to_go_on = self._to_go_on.pop(rec["id"], None)
         if rec["status"] == "waiting" and await self._wait_for_owner(rec, to_go_on, transcript):
             return
@@ -1980,15 +2008,22 @@ class SubAgentManager:
                 rec["worktree"] = {**tree, **report}
             if isinstance(rec.get("result"), dict):
                 rec["result"] = {**rec["result"], "worktree": _worktree_view(rec["worktree"])}
+        if rec.get("kept_out") and isinstance(rec.get("result"), dict):
+            rec["result"] = {**rec["result"], "kept_out": True}
         result = rec.get("result")
         if transcript is not None:
             preview = result.get("output") if isinstance(result, dict) else None
             transcript.append("end", status=rec["status"],
                               error=result.get("error") if isinstance(result, dict) else None,
                               output=preview if isinstance(preview, str) else None)
+        store = self._get_store()
+        held = None
+        if receiver is not None and not receiver.closed and hasattr(store, "delegation_ack"):
+            held = receiver.hold(store)
         await self._store_call("delegation_finish", rec["delegation_id"], rec["status"], result,
                                worktree=rec.get("worktree"), dump_path=rec.get("dump"),
-                               delivered_to=None if rec.get("background") else "inline")
+                               delivered_to=None if rec.get("background") else "inline",
+                               **({"leased_by": held} if held else {}))
 
     def _read_only_tools(self, allowed: Optional[frozenset]) -> frozenset:
         """The tools of *allowed* that declared themselves read-only; none without a probe."""
@@ -2033,12 +2068,24 @@ class SubAgentManager:
         background: bool = False,
         continuation: Optional[str] = None,
     ) -> dict:
-        """Explicitly resume a ``lost`` child transcript once across competing dispatchers. An outside agent's (H421)
-        is not: the owner approved one run of that program, and Nerva's own loop is another worker with other rights."""
+        """Explicitly resume a ``lost`` child once across competing dispatchers, as the child it
+        was: the brief it was given, its answer's schema, its model pin, who it worked for, how
+        deep it stood, and no tool it did not have (H400). It is told that it runs again and
+        which tools the lost run had called. A row from before its rights were recorded goes on
+        without any tool. Its result is the one the parent receives, in the place of the loss
+        when nobody had been told of that yet (H401).
+
+        An outside agent's (H421) is not resumed: the owner approved one run of that program, and
+        Nerva's own loop is another worker with other rights."""
         lost = await self._store_call("delegation_get", target_id) or await self._store_call("delegation_by_spawn", target_id)
         if isinstance(lost, dict) and lost.get("kind") == RUNTIME_KIND:
             return {"ok": False, "reason": "outside_agent", "id": target_id}
-        claimed = await self._store_call("delegation_claim_resume", target_id, consumer)
+        if isinstance(lost, dict) and lost.get("status") == "lost" and self._continue_gate is not None:
+            held = self._continue_gate(str(lost.get("agent") or "sub"))
+            if held is not None:
+                return {"ok": False, "reason": held[0], "id": target_id}
+        claim = f"{str(consumer or 'dispatcher')[:40]}:{uuid.uuid4().hex}"
+        claimed = await self._store_call("delegation_claim_resume", target_id, claim)
         if not isinstance(claimed, tuple) or len(claimed) != 2:
             return {"ok": False, "reason": "store_unavailable", "id": target_id}
         verdict, row = claimed
@@ -2051,32 +2098,43 @@ class SubAgentManager:
                 **({"original_delegation_id": orig_id} if orig_id else {}),
             }
         orig_id = str(row["delegation_id"])
-        goal = continuation if isinstance(continuation, str) and continuation.strip() else str(row.get("goal") or "")
-        resume_meta = {**row, "consumer": consumer}
-        if background:
-            out = await self.spawn_background(
-                goal,
-                agent=str(row.get("agent") or ""),
-                parent=str(row.get("parent") or ""),
-                kind=str(row.get("kind") or "delegate"),
-                _resume_from=resume_meta,
-            )
-        else:
-            out = await self.spawn(
-                goal,
-                agent=str(row.get("agent") or ""),
-                parent=str(row.get("parent") or ""),
-                kind=str(row.get("kind") or "delegate"),
-                _resume_from=resume_meta,
-            )
-        if not isinstance(out, dict) or not out.get("delegation_id"):
-            await self._store_call("delegation_release_resume", orig_id)
-            return {
-                **(out if isinstance(out, dict) else {"ok": False, "reason": "spawn_failed"}),
-                "original_delegation_id": orig_id,
-            }
-        await self._store_call("delegation_bind_resume", orig_id, out["delegation_id"])
+        out: Any = None
+        try:
+            out = await self._run_again(row, claim, consumer, background, continuation)
+        finally:
+            if not isinstance(out, dict) or not out.get("delegation_id"):      # it did not start
+                await self._store_call("delegation_release_resume", orig_id, claim)
         return {**out, "original_delegation_id": orig_id}
+
+    async def _run_again(self, row: dict, claim: str, consumer: str, background: bool,
+                         continuation: Optional[str]) -> dict:
+        kept = subagent_delivery.contract_of(row.get("contract"))
+        confine = kept.get("confine") if isinstance(kept.get("confine"), str) else None
+        if confine and not await asyncio.to_thread(Path(confine).is_dir):
+            return {"ok": False, "reason": "folder_gone", "detail": "the folder it was reading no longer exists"}
+        tree = row.get("worktree") if isinstance(row.get("worktree"), dict) and row["worktree"].get("path") else None
+        if tree and self._worktree_provider is not None and not await asyncio.to_thread(Path(tree["path"]).is_dir):
+            tree = None                       # nothing of it is left: it starts in a new one
+        goal = continuation if isinstance(continuation, str) and continuation.strip() else \
+            str(kept.get("task") or row.get("goal") or "")
+        trace: list[dict] = []
+        while row.get("transcript_path") and (more := await asyncio.to_thread(
+                read_transcript, Path(row["transcript_path"]), after=trace[-1]["seq"] if trace else 0, limit=1000)):
+            trace += more
+        start = self.spawn_background if background else self.spawn
+        origin = None if row.get("has_origin") else conversation_origin()      # of who asks now, not of the first run
+        with subagent_approvals.as_before(kept["standing"]):
+            return await start(
+                goal, agent="" if row.get("agent") == "sub" else str(row.get("agent") or ""),
+                parent=str(row.get("parent") or ""), output_schema=kept.get("output_schema"),
+                model=kept.get("model"), provider=kept.get("provider"), overrides=kept.get("overrides"),
+                tools=kept["tools"], context=kept.get("context"), answer_schema=kept.get("answer_schema"),
+                focused=kept.get("focused") is True, read_only=kept["read_only"], confine=confine,
+                kind=str(row.get("kind") or "delegate"),
+                origin=origin,
+                _resume_from={**row, "consumer": consumer, "claim": claim,
+                              "said": subagent_delivery.cut_off_note(trace), "tree": tree,
+                              "round": int(kept.get("round") or 0), "depth": kept.get("depth")})
 
     def _prune_state(self, keep: int = STATE_FILES_KEPT) -> None:
         """Keep the newest *keep* transcripts and dumps; older files are removed (they
@@ -2096,10 +2154,30 @@ class SubAgentManager:
                                 parent_session: Optional[str] = None, limit: int = 20) -> list[dict]:
         """Finished results nobody has received yet, each handed to exactly one consumer. An
         agent or a plugin names itself as *parent* and gets only its own conversation's;
-        without *parent* (the owner's routes and commands) any result may be handed out."""
+        without *parent* (the owner's routes and commands) any result may be handed out.
+
+        H401: inside a chat turn they count as received when the turn's reply is saved; a turn
+        that fails, or a hub that dies before that, leaves them to be received again."""
+        from .approval_outcomes import current_approval_turn
+
+        extra: dict[str, Any] = {}
+        turn, store = subagent_delivery.current_turn(), self._get_store()
+        if turn is not None and hasattr(store, "delegation_ack"):
+            extra["lease"] = turn.hold(store)
+        chat = current_approval_turn()
+        if parent is not None and chat is not None and chat.session_id == parent_session:
+            extra["session_instance"] = chat.session_instance
         rows = await self._store_call("delegation_claim", consumer, parent=parent,
-                                      parent_session=parent_session, limit=limit)
+                                      parent_session=parent_session, limit=limit, **extra)
         return list(rows or [])
+
+    async def kept_result(self, target_id: str, *, parent: str, parent_session: Optional[str]) -> Optional[dict]:
+        """The durable row of a child *parent* started in *parent_session*, this boot's or an
+        earlier one's. Reading it receives nothing. None when there is no such child."""
+        row = (await self._store_call("delegation_by_spawn", target_id)
+               or await self._store_call("delegation_get", target_id))
+        mine = isinstance(row, dict) and row.get("parent") == parent and row.get("parent_session") == parent_session
+        return row if mine else None
 
     async def spawn_background(self, task: str, **kwargs: Any) -> dict:
         """Start a child and answer as soon as it is admitted (H401 background fan-out):
@@ -2316,6 +2394,8 @@ class SubAgentManager:
                 stack.enter_context(request_overrides_scope(ov))
                 return await self._runner(task, session_id, agent, **kwargs)
         finally:
+            if spawn_id in self._spawns and isolation.get("runtime") is None and subagent_delivery.private_now():
+                self._spawns[spawn_id]["kept_out"] = True
             _TRACE.reset(trace)
             reset_sync_thread_sink(sink)
             _CURRENT_DELEGATION.reset(delegated)

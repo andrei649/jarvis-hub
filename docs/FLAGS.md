@@ -1969,6 +1969,11 @@ as stopped. Refusals: `spawn_paused`, `estop_engaged`, `kill_switch_halted`,
 `halt_state_unknown` (HTTP 409 on the routes). None of them touches a sub-agent that is
 already running: stop one with `POST /api/subagents/{id}/stop`.
 
+**After a stop of the hub (H400, H401).** What a child may do is recorded when it starts. One that was at work when the
+hub died is reported once and not run again by itself; the owner continues it once (`POST /api/subagents/{id}/resume`,
+`/delegations resume <id>`, **resume once** in the panel) with what it had, never more. Finished background results are
+written into the conversation that started them; see [DELEGATION_PATTERNS.md](DELEGATION_PATTERNS.md).
+
 **Rollback:** set `llm.delegate_task` off (it applies at once); the routes, the pause and the
 timeout stay.
 

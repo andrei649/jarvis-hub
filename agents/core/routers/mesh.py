@@ -738,13 +738,35 @@ async def subagents_result(spawn_id: str):
 @router.post("/api/subagents/completions/claim", dependencies=[Depends(admin_guard)])
 async def subagents_claim():
     """G18 (H401) — receive the finished sub-agent results nobody has received yet. Each
-    is handed out exactly once, whichever consumer asks first (this route, /delegations,
-    the model's delegate_task collect), across restarts."""
+    is handed out exactly once, whichever consumer is first (this route, the conversation
+    that started it, /delegations, the model's delegate_task collect), across restarts. The
+    answer of this request is the receipt; the results stay readable under ``/result``."""
     _, m, err = require_component("subagents", "sub-agents unavailable")
     if err is not None:
         return err
     rows = await m.claim_completions("http:claim")
     return shown_json({"ok": True, "claimed": len(rows), "results": rows})
+
+
+@router.post("/api/subagents/{spawn_id}/resume", dependencies=[Depends(admin_guard)])
+async def subagents_resume_lost(spawn_id: str):
+    """H401 — run a sub-agent that a stop of the hub cut off (``lost``) once more, in the
+    background and as what it was: its brief, tools, answer schema, model and depth. The owner
+    asks for it, because what the first run did is not known. Its result is delivered once.
+    404 unknown, 409 when it is not lost, went on already, or new sub-agents are stopped."""
+    _, m, err = require_component("subagents", "sub-agents unavailable")
+    if err is not None:
+        return err
+    result = await m.resume_lost(spawn_id, consumer="http:resume", background=True)
+    if result.get("ok"):
+        return shown_json(result, status_code=202)
+    reason = result.get("reason")
+    if reason == "unknown_spawn":
+        return shown_json(result, status_code=404)
+    if reason in {"not_lost", "already_resumed", "outside_agent", "agent_no_longer_here", "approval_mode_off",
+                  "approval_mode_unknown", "folder_gone"}:
+        return shown_json(result, status_code=409)
+    return shown_json(result, status_code=503 if reason == "store_unavailable" else _spawn_refusal_status(reason))
 
 
 @router.post("/api/subagents/{spawn_id}/steer", dependencies=[Depends(user_guard)])

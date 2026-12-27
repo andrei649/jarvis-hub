@@ -69,7 +69,8 @@ async def test_competing_dispatchers_resume_two_lost_child_transcripts_once_and_
 
         def make_resume_runner(label: str):
             async def _runner(task: str, session_id: str, agent: str):
-                resumed_calls.append((label, task))
+                assert "YOU ALREADY STARTED THIS TASK" in task and "recorded no tool call" in task      # H401
+                resumed_calls.append((label, task.split("\n")[0]))
                 await asyncio.sleep(0.02)
                 return {"output": f"resumed:{label}:{task}"}
 

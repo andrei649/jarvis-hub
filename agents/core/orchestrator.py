@@ -91,6 +91,7 @@ from . import cognition_trace  # CLN-2: builds + persists the per-turn cognition
 from . import plugin_gatherer  # live-plugin data gathering (CLN-2)
 from . import session_commands  # H064: conversation changes from chat
 from . import own_messages  # H064: which stored messages the owner sent
+from . import subagent_delivery  # H401: a sub-agent result is received when the reply is saved
 from . import held_input  # H060: what waits unsent after a Stop
 from . import turn_interrupts  # H060: the turns a Stop can end
 from . import project_context  # H594: the project's convention files
@@ -2232,6 +2233,7 @@ class Orchestrator:
         if taint:
             await Orchestrator._note_turn_taint(self, self.session_id, taint)
         await self.memory.add_turn(self.session_id, "assistant", reply, agent_id=agent_id)
+        subagent_delivery.reply_saved(getattr(self.memory, "conversation", None), self.session_id)
 
     async def _history_write_guard(self, session_id: Optional[str], channel: Optional[str] = None, *,
                                    force: bool = False) -> None:
@@ -4865,7 +4867,8 @@ class Orchestrator:
             # H676: a webhook, a visitor or an API client is a door nobody answers at.
             with (compaction_scope(state), steer_scope, receipt_scope(), through_channel(channel),
                   session_runtime.turn_scope(channel) as choices):
-                reply = await turn()
+                async with subagent_delivery.turn_scope():       # H401: what this turn received of its sub-agents
+                    reply = await turn()
                 choices.replied = not is_failed_turn_reply(None, reply)
             settle_agent_turn()
             if _TURN_CHAT_OUTCOMES.get() is not None:
@@ -7664,11 +7667,13 @@ class Orchestrator:
         if private_context_active():
             # A raw-derived answer is shown only in this owner turn; it cannot enter
             # chat history, embeddings, checkpoints, logs, reviews or later cloud prompts.
+            subagent_delivery.reply_kept_out()
             return
         if local_turn.held():
             # The same for bank figures, with a line that says a reply was here.
             await self.memory.add_turn(
                 self.session_id, "assistant", local_turn.kept_reply(synthesized), agent_id=responder_id)
+            subagent_delivery.reply_kept_out()
             return
         untrusted = _turn_is_untrusted()
         if untrusted:
@@ -7736,6 +7741,8 @@ class Orchestrator:
         state = _TURN_CHAT_OUTCOMES.get()
         if state is not None and not failed and not saving:
             state["persisted"] = True
+        if not failed:
+            subagent_delivery.reply_saved(conversation, self.session_id)
         await self._maybe_micro_compact(
             synthesized, responder_id=responder_id, append_receipt=append_receipt)
         from . import after_turn

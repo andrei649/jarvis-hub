@@ -6,10 +6,11 @@ import asyncio
 import logging
 import sqlite3
 import time
+import uuid
 from collections import Counter
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 
-from . import safe_mode
+from . import safe_mode, subagent_delivery
 from . import session_background_store as store
 from . import session_heartbeat as turns
 from .commands import BACKGROUND_CONTROLS, MESSAGE_ARRIVED
@@ -29,6 +30,8 @@ FINISH_RETRY_SECONDS = (0.2, 1.0, 5.0)   # a busy store is asked again before th
 #: message. A notice nobody could deliver within a day is dropped; the result stays listed.
 GATHER_SECONDS = 60.0
 NOTICE_MAX_AGE = 86400.0
+#: How often results are written into a conversation that refuses them, 90 s apart (their hold runs out).
+DELIVERY_TRIES = 20
 FINISHED = "Background task finished.\n\n"
 DROPPED = "This background task was not started: /bg cancel arrived after it."
 _WEB = {"channel": "web", "sender": "", "chat": "", "scope": "dm"}
@@ -289,50 +292,104 @@ async def _tell_ended(orch):
 
 
 async def _tell_delegations(orch):
-    """Finished background sub-agents, announced once in the conversation that started them.
-    The results stay with ``/delegations collect`` or the agent's own collect."""
+    """Finished sub-agents whose results nobody has received (H401: also those of a hub that
+    died), given once to the conversation that started them."""
     queue = getattr(orch, "autonomy_queue", None)
     if not hasattr(queue, "delegation_unannounced"):
         return
-    for group in await asyncio.to_thread(queue.delegation_unannounced, time.time() - NOTICE_MAX_AGE):
+    failed = orch.__dict__.setdefault("_undelivered", Counter())
+    for group in await asyncio.to_thread(queue.delegation_unannounced, time.time() - subagent_delivery.DELIVER_WITHIN):
         if group["more_running"] and time.time() - group["first_finished_at"] < GATHER_SECONDS:
             continue
+        sid = group["origin"]["session"]
         try:
             await _tell_group(orch, queue, group)
+            failed.pop(sid, None)
         except Exception:
-            logger.warning("Sub-agent completion could not be announced", exc_info=True)
+            failed[sid] += 1
+            logger.warning("Sub-agent results could not be given to their conversation", exc_info=True)
+            if failed[sid] >= DELIVERY_TRIES:       # it takes no message: they stay with /delegations collect
+                failed.pop(sid)
+                await asyncio.to_thread(queue.delegation_announce, [key for key, _ in group["results"]])
 
 
 async def _tell_group(orch, queue, group):
+    """Write one conversation's finished results into it (H401). They are held first and count
+    as received once that message is saved, so a hub that dies in between loses none, and one
+    that finds the message already there writes nothing. One that could not be saved is tried
+    again when the hold has run out."""
     from .action_origin import INBOUND_ACTION_ORIGIN, bind_action_origin, reset_action_origin
+
+    route = dict(group["origin"])
+    sid, asked_in = route.pop("session"), route.pop("instance", None)
+    keys = [key for key, _ in group["results"]]
+    if route["channel"] == "telegram" and not _may_tell(orch, route):
+        return
+    instance = await asyncio.to_thread(current_instance, orch.checkpoints, sid)
+    if not instance or (asked_in and asked_in != instance):
+        # The conversation is gone, or its id names another one now. That one hears that there
+        # is something, never what; the results stay with /delegations collect.
+        def take():
+            count = len(queue.delegation_announce(keys))
+            return (f"{count} sub-agent{'s' if count > 1 else ''} of an earlier conversation ended. "
+                    "/delegations collect shows each result once.", "review") if count else None
+
+        await _tell_origin(orch, sid, route, take)
+        return
+    holder = f"conversation:{uuid.uuid4().hex}"
+    # What a sub-agent answers is text it read or made up, and so is the turn it stands in.
+    origin = bind_action_origin(INBOUND_ACTION_ORIGIN)
+    try:
+        async with _idle_chat(orch, sid, route) as idle:
+            rows = await asyncio.to_thread(queue.delegation_lease, keys, holder) if idle else []
+            if not rows:                 # its chat is busy, or all of them were collected meanwhile
+                return
+            text = await _write_results(orch, sid, rows)
+            await asyncio.to_thread(queue.delegation_ack, holder, f"conversation:{sid}")
+            if route["channel"] == "telegram":
+                if text:
+                    await _deliver(orch, route, text, session=sid)
+            else:
+                kind = "reply" if all(row["status"] == "done" for row in rows) else "review"
+                await asyncio.to_thread(store.notify, orch.checkpoints, sid, instance, kind)
+    finally:
+        reset_action_origin(origin)
+
+
+async def _write_results(orch, sid, rows):
+    """Save the message for *rows* in the conversation; what was written, "" when it already
+    stood there. Raises when it could not be saved."""
     from .outside_agents import message
     from .subagents import RUNTIME_KIND
 
-    route = {key: value for key, value in group["origin"].items() if key != "session"}
-    rows = await asyncio.to_thread(lambda: [queue.delegation_get(key) for key, _ in group["results"]])
-    outside = {row["delegation_id"]: row for row in rows if row and row.get("kind") == RUNTIME_KIND}      # H421
+    async with orch.memory._lock:
+        orch.memory._ensure_rewind_ready(sid, activate=False)
+    await prepare_session(orch, sid)
+    said = [str(turn["content"]) for turn in await orch.memory.get_history(sid) if turn["role"] == "assistant"]
+    outside = [row for row in rows if row.get("kind") == RUNTIME_KIND]      # H421
+    own = [row for row in rows if row.get("kind") != RUNTIME_KIND]
+    parts = [text for text in map(message, outside) if not any(text in other for other in said)]
+    parts += filter(None, [subagent_delivery.message(own, said)])
+    text, names = "\n\n".join(parts), sorted({str(row.get("agent") or "") for row in rows})
+    # Whose words these are decides which models may read them later (memory.local_hold).
+    known = {"contributors": names} if not outside and all(name in orch.agents for name in names) else {}
+    if text:
+        await orch.memory.add_turn(sid, "assistant", text, agent_id="commands", **known)
+    conversation = orch.memory.conversation
+    if not await conversation.settled(sid) or sid in conversation.unsaved:
+        raise OSError("the conversation could not be saved")
+    return text
 
-    def take():
-        # Some may have been collected, or announced by another hub, since they were listed.
-        taken = set(queue.delegation_announce([key for key, _ in group["results"]]))
-        if not taken:
-            return None
-        states = Counter(status for key, status in group["results"] if key in taken and key not in outside)
-        total, said = sum(states.values()), [message(row) for key, row in outside.items() if key in taken]
-        if total:
-            said.append(f"{total} background sub-agent{'s' if total > 1 else ''} ended: "
-                        + ", ".join(f"{count} {status}" for status, count in states.items())
-                        + ". /delegations collect shows each result once.")
-        done = all(status == "done" for key, status in group["results"] if key in taken)
-        return "\n\n".join(said), "reply" if done else "review"
 
-    # The answer of another agent is its text, and so is the turn it stands in.
-    token = bind_action_origin(INBOUND_ACTION_ORIGIN) if outside else None
-    try:
-        await _tell_origin(orch, group["origin"]["session"], route, take)
-    finally:
-        if token is not None:
-            reset_action_origin(token)
+@asynccontextmanager
+async def _idle_chat(orch, sid, route):
+    """Hold the conversation *sid* and its chat for one message; False while somebody talks."""
+    async with AsyncExitStack() as leases:
+        for key in dict.fromkeys((_route_base(route) or sid, sid)):
+            if not await leases.enter_async_context(orch.turn_lease(key, idle_only=True)):
+                yield False
+                return
+        yield True
 
 
 async def _tell_origin(orch, sid, route, take):
@@ -343,11 +400,8 @@ async def _tell_origin(orch, sid, route, take):
     if telegram and not _may_tell(orch, route):
         return
     instance = await asyncio.to_thread(current_instance, cp, sid)
-    async with AsyncExitStack() as leases:
-        for key in dict.fromkeys((_route_base(route) or sid, sid)):
-            if not await leases.enter_async_context(orch.turn_lease(key, idle_only=True)):
-                return
-        said = await asyncio.to_thread(take)
+    async with _idle_chat(orch, sid, route) as idle:
+        said = await asyncio.to_thread(take) if idle else None
         if said is None:
             return
         text, kind = said
@@ -381,7 +435,7 @@ async def _tell_programs(orch):
 async def _tell_program(orch, held, record):
     from .process_commands import brief
 
-    route = {key: value for key, value in record["origin"].items() if key != "session"}
+    route = {key: value for key, value in record["origin"].items() if key not in ("session", "instance")}
     shown = brief(record)
     text = (f"The background program {shown['id']} is over. {shown['said']}\n`{' '.join(shown['command'].split())[:200]}`\n"
             f"/processes show {shown['id']} shows its last output.")
@@ -404,7 +458,7 @@ async def _tell_peer_answers(orch):
             sent.told(rows)
             continue
         origin = rows[0]["origin"]
-        route = {key: value for key, value in origin.items() if key != "session"}
+        route = {key: value for key, value in origin.items() if key not in ("session", "instance")}
         kind = "reply" if all(row["state"] == "done" for row in rows) else "review"
         token = bind_action_origin(INBOUND_ACTION_ORIGIN)      # the text is another agent's, and so is the turn it stands in
         try:

@@ -21,11 +21,27 @@ Every sub-agent started through `delegate_task` or `SubagentLifecycleAPI` obeys 
 
 Nobody can answer a prompt inside a sub-agent's turn, so it never waits there. Its gated call becomes one card in the owner's inbox, titled with the action and "asked by sub-agent `<id>` of `<parent>`". Its run ends as `waiting`, its slot is free, and the parent receives `status: "waiting"` with `pending_approvals: [{task_id, title}]` instead of a sentence to interpret.
 
-When the owner has settled every request it made (approved and run, refused, expired), the next autonomy tick (60 s by default) starts one continuation: the same agent, principal, room, model pin and worktree, no tool the first run did not have, and the same brief with what was decided and what the action returned. The action itself is run by the approval queue, once; the continuation is told not to repeat it. Everything the continuation does with an effect asks again, because a tool's answer is outside data. Its result comes back once through `collect`, with `decisions`.
+When the owner has settled every request it made (approved and run, refused, expired), the next autonomy tick (60 s by default) starts one continuation: the same agent, principal, room, model pin and worktree, no tool the first run did not have, and the same brief with what was decided and what the action returned. The action itself is run by the approval queue, once; the continuation is told not to repeat it. Everything the continuation does with an effect asks again, because a tool's answer is outside data. Its result comes back once, like any background result, with `decisions`.
 
-- The hand-over is one conditional write in the queue's database, so a restart or a second hub process does not continue it twice. A hub that dies during the continuation reports that run `lost`; it is not run again by itself.
+- The hand-over is one conditional write in the queue's database, so a restart or a second hub process does not continue it twice. A hub that dies during the continuation reports that run `lost`; it is not run again by itself (see below).
 - It keeps waiting while the approval mode is `off`, spawning is paused or halted, every slot is taken, or the spawns of this boot are used up (`autonomy.max_subagent_spawns_per_boot`; a continuation counts as one). It ends without continuing when its agent is no longer on the hub, when the owner stops it (`POST /api/subagents/{id}/stop`; its request stays in the inbox), or after eight stops for an approval.
 - A sub-agent that a desktop or voice turn delegated goes on for the person of that turn. One started outside a turn (the Sub-agents panel, the API) runs as the hub's own turn, before and after the decision: it is offered tools that need approval only with `llm.internal_actuation` on. One whose turn came in from outside goes on with a guest's tools.
+
+### How a background result arrives, once
+
+A background result (and that of a child whose waiting parent died with the hub) is written into the conversation that started it, when that conversation is idle: one message for all that have ended, each answer quoted line by line as the sub-agent's own account, 24,000 characters together and at most 8,000 for one, and a cut says so. Nobody has to collect. Who asks first with `collect`, `/delegations collect` or the panel's claim button receives it instead.
+
+Whoever hands a result over holds its row first (`leased_by`, renewed while the holder lives) and records it as received only when the text is saved: a chat turn when its reply is, the conversation when the message is. A holder that dies loses its hold after 90 s and the result is offered again; if the message had been saved by then, it is recognised and not written twice. The claim route (`POST /api/subagents/completions/claim`) and a plugin that collects outside a chat turn receive at once: they cannot tell whether what they answered arrived. The row keeps the whole result (up to 256,000 characters) for `GET /api/subagents/{id}/result` and for the model's `{"action": "result", "spawn_id": "<id>"}`, which receive nothing.
+
+Not written into a conversation: a result of a conversation that was deleted or whose id names another one now (a one-line notice instead), of a turn that is no owner's desktop or Telegram chat, more than 30 days old, or made from private notes or bank figures (it is named, without its text).
+
+### When the hub stops under a sub-agent
+
+Its row is closed as `lost` once its heartbeat is 90 s old, and its conversation is told. It is never run again by itself. The owner continues it once with `POST /api/subagents/{id}/resume` (admin), `/delegations resume <id>` or **resume once** in the panel:
+
+- It is the child it was: brief and context, `output_schema` or `answer_schema`, model pin, principal, room, depth, a reviewer's read-only floor and folder, its worktree if that is still there, and no tool it did not have. What it may do was recorded when it started (`contract_json`); a row without that record goes on without any tool.
+- It is told that it ran before and which tools that run had called (names and outcomes; arguments are not kept), and its action origin is tainted, so what it does with an effect asks.
+- Two requests, or two hubs, start one continuation. One that could not start (no free slot, a pause, the approval mode `off`) can be asked for again. If the loss had not been told yet, only the continuation's result is; else that result says what it continues.
 
 ---
 
@@ -87,7 +103,7 @@ review = await api.spawn(
 ```
 
 ### 4. Background Fire-and-Collect (`background=True` + `collect`)
-Start long-running research asynchronously (`background=True`), continue foreground work, and later claim completed results once via `api.collect()` or `delegate_task` with `{"action": "collect"}`. Each conversation receives only the results its own agent started there, at most 20 at a time; a turn that belongs to no conversation never receives a conversation's.
+Start long-running research asynchronously (`background=True`) and continue foreground work. The results arrive in the conversation by themselves; `api.collect()` or `delegate_task` with `{"action": "collect"}` claims the ones that are ready before that. Each conversation receives only the results its own agent started there, at most 20 at a time; a turn that belongs to no conversation never receives a conversation's.
 
 ```python
 started = await api.spawn("Index benchmark regressions across logs", background=True)
@@ -112,6 +128,7 @@ For model turns, the same supervision verbs are exposed directly on `delegate_ta
 - `{"action": "steer", "spawn_id": "<id>", "message": "<guidance>"}`
 - `{"action": "stop", "spawn_id": "<id>"}`
 - `{"action": "collect"}`
+- `{"action": "result", "spawn_id": "<id>"}`
 
 A run of a coding agent that is not Nerva's ([OUTSIDE_AGENTS.md](OUTSIDE_AGENTS.md)) is in the same list, with `runtime` naming it. A model
 turn can list, stop and collect it. Only you can `steer` it: the card you approved held the whole task.

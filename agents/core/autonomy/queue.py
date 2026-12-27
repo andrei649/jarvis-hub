@@ -895,13 +895,17 @@ class TaskQueue:
         delegation_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(subagent_delegations)")}
         for col, sql_type in (("resumed_at", "REAL"), ("resumed_by", "TEXT"), ("resumed_from", "TEXT"),
                               ("origin_json", "TEXT"), ("announced_at", "REAL"),
-                              ("waiting_json", "TEXT")):      # H491: what it waits for, and how to go on
+                              ("waiting_json", "TEXT"),       # H491: what it waits for, and how to go on
+                              ("contract_json", "TEXT"),      # H400: what it may do, for a run after a crash
+                              ("leased_at", "REAL"), ("leased_by", "TEXT")):     # H401: a result being handed over
             if col not in delegation_columns:
                 self._conn.execute(f"ALTER TABLE subagent_delegations ADD COLUMN {col} {sql_type}")
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_subagent_delegations_undelivered "
             "ON subagent_delegations(delivered_at, status)"
         )
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_subagent_delegations_resumed "
+                           "ON subagent_delegations(resumed_from) WHERE resumed_from IS NOT NULL")
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS capability_outcomes (
                 capability_id TEXT PRIMARY KEY,
@@ -5981,22 +5985,29 @@ class TaskQueue:
         H491 — a row with ``continues`` (the claim its caller holds on the ``waiting`` row
         ``resumed_from``) is written only together with closing that row as ``resumed``, in
         one transaction. False: somebody else continued it, or it was stopped, and nothing
-        was written — the caller must not run."""
+        was written — the caller must not run. H401 — a ``lost`` row stays ``lost``, bound to
+        its continuation; if nobody had received it, it never needs to be: the continuation's
+        result is the one its parent gets."""
         now = float(row.get("created_at") or time.time())
         with self._lock:
             if row.get("continues"):
+                new, old, claim = str(row["delegation_id"])[:80], str(row["resumed_from"]), str(row["continues"])
                 taken = self._conn.execute(
                     "UPDATE subagent_delegations SET status='resumed', finished_at=?, resumed_by=?, waiting_json=NULL "
-                    "WHERE delegation_id=? AND status='waiting' AND resumed_by=?",
-                    (now, str(row["delegation_id"])[:80], str(row["resumed_from"]), str(row["continues"]))).rowcount
+                    "WHERE delegation_id=? AND status='waiting' AND resumed_by=?", (now, new, old, claim)).rowcount
+                taken += self._conn.execute(
+                    "UPDATE subagent_delegations SET resumed_by=?, contract_json=NULL, leased_at=NULL, leased_by=NULL, "
+                    "delivered_to=CASE WHEN delivered_at IS NULL THEN ? ELSE delivered_to END, "
+                    "delivered_at=COALESCE(delivered_at, ?) WHERE delegation_id=? AND status='lost' AND resumed_by=?",
+                    (new, f"continued:{new}", now, old, claim)).rowcount
                 if taken != 1:
                     self._conn.rollback()
                     return False
             self._conn.execute(
                 "INSERT INTO subagent_delegations (delegation_id, spawn_id, boot_id, kind, parent, agent, "
                 "parent_session, child_session, goal, background, status, created_at, heartbeat_at, "
-                "activity_at, worktree_json, transcript_path, resumed_from, origin_json) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
+                "activity_at, worktree_json, transcript_path, resumed_from, contract_json, origin_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
                 "COALESCE(?, (SELECT origin_json FROM subagent_delegations WHERE delegation_id=?)))",
                 (str(row["delegation_id"]), str(row["spawn_id"]), str(row["boot_id"]),
                  str(row.get("kind") or "delegate")[:20], whole_text(str(row.get("parent") or ""))[:200],
@@ -6004,7 +6015,7 @@ class TaskQueue:
                  _opt_text(row.get("child_session"), 200), whole_text(str(row.get("goal") or ""))[:DELEGATION_GOAL_MAX],
                  1 if row.get("background") else 0, "running", now, now, now,
                  _json_or_none(row.get("worktree")), _opt_text(row.get("transcript_path"), 1000),
-                 _opt_text(row.get("resumed_from"), 80),
+                 _opt_text(row.get("resumed_from"), 80), _json_or_none(row.get("contract")),
                  json.dumps(row["origin"], sort_keys=True) if row.get("origin") else None,
                  _opt_text(row.get("resumed_from"), 80)),
             )
@@ -6021,7 +6032,7 @@ class TaskQueue:
             cursor = self._conn.execute(
                 "UPDATE subagent_delegations SET status='waiting', waiting_json=?, result_json=?, "
                 "worktree_json=COALESCE(?, worktree_json), origin_json=COALESCE(origin_json, ?), "
-                "resumed_at=NULL, resumed_by=NULL WHERE delegation_id=? AND status='running'",
+                "contract_json=NULL, resumed_at=NULL, resumed_by=NULL WHERE delegation_id=? AND status='running'",
                 (whole_text(json.dumps(waiting, ensure_ascii=False, sort_keys=True)), _bounded_result_json(result),
                  _json_or_none(worktree), json.dumps(origin, sort_keys=True) if origin else None,
                  str(delegation_id)))
@@ -6084,15 +6095,19 @@ class TaskQueue:
             return cursor.rowcount == 1
 
     def delegation_unannounced(self, since: float) -> list[dict]:
-        """H072: finished background results nobody has received and no notice has named,
-        grouped by the conversation that started them. A row whose origin is unknown has
-        nowhere to be announced; ``/delegations`` still lists it."""
+        """H072: finished results nobody has received and no notice has named, grouped by the
+        conversation that started them: those of background sub-agents, and (H401) those a
+        waiting parent never got because its process ended. One being handed over now is left
+        out. A row whose origin is unknown has nowhere to be announced; ``/delegations`` still
+        lists it."""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT delegation_id, status, finished_at, origin_json FROM subagent_delegations "
-                "WHERE background=1 AND origin_json IS NOT NULL AND announced_at IS NULL "
+                "WHERE origin_json IS NOT NULL AND announced_at IS NULL "
                 "AND delivered_at IS NULL AND status IN ('done','failed','stopped','lost') "
-                "AND finished_at >= ? ORDER BY finished_at LIMIT 500", (float(since),)).fetchall()
+                "AND (leased_at IS NULL OR leased_at < ?) "
+                "AND finished_at >= ? ORDER BY finished_at LIMIT 500",
+                (time.time() - DELEGATION_STALE_SECONDS, float(since))).fetchall()
             running = {row["origin_json"] for row in self._conn.execute(
                 "SELECT DISTINCT origin_json FROM subagent_delegations WHERE status='running' "
                 "AND background=1 AND origin_json IS NOT NULL").fetchall()} if rows else set()
@@ -6114,6 +6129,60 @@ class TaskQueue:
                 "AND announced_at IS NULL AND delivered_at IS NULL", (now, str(key))).rowcount]
             self._conn.commit()
         return taken
+
+    # H401 — a result is handed over in two steps. Whoever takes it holds it (``leased_by``)
+    # until its text is saved where it was going, and only then is it received. A holder that
+    # dies stops renewing, and the result is offered again.
+
+    def delegation_lease(self, delegation_ids: list[str], token: str) -> list[dict]:
+        """Hold these finished results for *token*; the rows that nobody has received and
+        nobody else holds."""
+        now = time.time()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                held = [key for key in delegation_ids if self._conn.execute(
+                    "UPDATE subagent_delegations SET leased_at=?, leased_by=? WHERE delegation_id=? "
+                    "AND delivered_at IS NULL AND status IN ('done','failed','stopped','lost') "
+                    "AND (leased_at IS NULL OR leased_at < ? OR leased_by=?)",
+                    (now, str(token)[:80], str(key), now - DELEGATION_STALE_SECONDS, str(token)[:80])).rowcount]
+                rows = [self._conn.execute("SELECT * FROM subagent_delegations WHERE delegation_id=?",
+                                           (str(key),)).fetchone() for key in held]
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return [_delegation_row(dict(row)) for row in rows]
+
+    def delegation_renew(self, token: str) -> int:
+        """*token* is alive and still holds what it took."""
+        with self._lock:
+            count = self._conn.execute("UPDATE subagent_delegations SET leased_at=? WHERE leased_by=? "
+                                       "AND delivered_at IS NULL", (time.time(), str(token)[:80])).rowcount
+            self._conn.commit()
+            return count
+
+    def delegation_ack(self, token: str, to: str | None = None) -> int:
+        """What *token* holds has been received (by *to*, else by whom each was taken for)."""
+        with self._lock:
+            count = self._conn.execute(
+                "UPDATE subagent_delegations SET delivered_at=?, delivered_to=COALESCE(?, delivered_to, leased_by), "
+                "leased_at=NULL, leased_by=NULL WHERE leased_by=? AND delivered_at IS NULL",
+                (time.time(), _opt_text(to, 80), str(token)[:80])).rowcount
+            self._conn.commit()
+            return count
+
+    def delegation_release(self, token: str, *, waited_for: bool = True) -> int:
+        """*token* gives back what it holds: it did not arrive. Of the children its own turn was
+        waiting for only those that finished their work, and with ``waited_for=False`` none."""
+        with self._lock:
+            count = self._conn.execute(
+                "UPDATE subagent_delegations SET leased_at=NULL, leased_by=NULL, delivered_to=NULL "
+                "WHERE leased_by=? AND delivered_at IS NULL AND "
+                "(COALESCE(delivered_to, '')!='inline' OR (? AND status='done'))",
+                (str(token)[:80], 1 if waited_for else 0)).rowcount
+            self._conn.commit()
+            return count
 
     def delegation_touch(self, delegation_id: str, *, heartbeat_at: float | None = None,
                          activity_at: float | None = None, stalled_at: float | None = None,
@@ -6138,22 +6207,25 @@ class TaskQueue:
 
     def delegation_finish(self, delegation_id: str, status: str, result: object, *,
                           worktree: Mapping[str, object] | None = None, dump_path: str | None = None,
-                          finished_at: float | None = None, delivered_to: str | None = None) -> bool:
+                          finished_at: float | None = None, delivered_to: str | None = None,
+                          leased_by: str | None = None) -> bool:
         """Close a running row once (``done`` / ``failed`` / ``stopped``). False when it
         was not running (already closed, or reported ``lost`` by a later boot).
         *delivered_to* marks a result already handed over in line (a waiting parent), so
-        no later consumer claims it again."""
+        no later consumer claims it again. With *leased_by* it is only held by that turn, which
+        says when it was received (:meth:`delegation_ack`)."""
         if status not in DELEGATION_TERMINAL:
             raise ValueError(f"not a terminal delegation status: {status}")
         ts = float(finished_at or time.time())
         with self._lock:
             cursor = self._conn.execute(
                 "UPDATE subagent_delegations SET status=?, finished_at=?, result_json=?, "
-                "worktree_json=COALESCE(?, worktree_json), dump_path=COALESCE(?, dump_path), "
-                "delivered_at=?, delivered_to=? WHERE delegation_id=? AND status='running'",
+                "worktree_json=COALESCE(?, worktree_json), dump_path=COALESCE(?, dump_path), contract_json=NULL, "
+                "delivered_at=?, delivered_to=?, leased_at=?, leased_by=? WHERE delegation_id=? AND status='running'",
                 (status, ts, _bounded_result_json(result), _json_or_none(worktree),
-                 _opt_text(dump_path, 1000), ts if delivered_to else None,
-                 _opt_text(delivered_to, 80), str(delegation_id)))
+                 _opt_text(dump_path, 1000), ts if delivered_to and not leased_by else None,
+                 _opt_text(delivered_to, 80), time.time() if leased_by else None, _opt_text(leased_by, 80),
+                 str(delegation_id)))
             self._conn.commit()
             return cursor.rowcount == 1
 
@@ -6187,25 +6259,34 @@ class TaskQueue:
                 for r in rows]
 
     def delegation_claim(self, consumer: str, *, parent: str | None = None,
-                         parent_session: str | None = None, limit: int = 20) -> list[dict]:
+                         parent_session: str | None = None, limit: int = 20,
+                         session_instance: str | None = None, lease: str | None = None) -> list[dict]:
         """Claim finished, undelivered results for *consumer* — each row is handed out
         exactly once, across consumers and processes (one conditional UPDATE per row
-        inside one write transaction).
+        inside one write transaction). A row somebody holds now is not handed out.
 
         With *parent*, only what that agent started in exactly *parent_session* (None: in
-        no conversation). Without it the caller is the owner, who may receive any row."""
+        no conversation), and not what was started in an earlier conversation of the same id
+        (*session_instance*). Without it the caller is the owner, who may receive any row.
+
+        With *lease* the rows are only held (H401): they are received when the holder says so
+        with :meth:`delegation_ack`, and offered again when it gives them back or dies."""
         consumer = str(consumer or "unknown")[:80]
         bound = max(1, min(int(limit or 1), 100))
-        clause = "delivered_at IS NULL AND status IN ('done','failed','stopped','lost')"
-        params: list = []
+        now = time.time()
+        clause = ("delivered_at IS NULL AND status IN ('done','failed','stopped','lost') "
+                  "AND (leased_at IS NULL OR leased_at < ?)")
+        params: list = [now - DELEGATION_STALE_SECONDS]
         if parent is not None:
             clause += " AND parent=? AND parent_session IS ?"
             params += [str(parent)[:200], _opt_text(parent_session, 200)]
+            if session_instance is not None:
+                clause += " AND COALESCE(json_extract(origin_json, '$.instance'), ?)=?"
+                params += [str(session_instance)] * 2
         elif parent_session is not None:
             clause += " AND parent_session=?"
             params.append(str(parent_session))
         claimed: list[dict] = []
-        now = time.time()
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
@@ -6214,11 +6295,12 @@ class TaskQueue:
                     "ORDER BY finished_at ASC LIMIT ?", (*params, bound)).fetchall()
                 for row in rows:
                     cursor = self._conn.execute(
-                        "UPDATE subagent_delegations SET delivered_at=?, delivered_to=? "
+                        "UPDATE subagent_delegations SET delivered_at=?, delivered_to=?, leased_at=?, leased_by=? "
                         "WHERE delegation_id=? AND delivered_at IS NULL",
-                        (now, consumer, row["delegation_id"]))
+                        (None if lease else now, consumer, now if lease else None, _opt_text(lease, 80),
+                         row["delegation_id"]))
                     if cursor.rowcount == 1:
-                        claimed.append(_delegation_row({**dict(row), "delivered_at": now,
+                        claimed.append(_delegation_row({**dict(row), "delivered_at": None if lease else now,
                                                         "delivered_to": consumer}))
                 self._conn.commit()
             except Exception:
@@ -6227,7 +6309,12 @@ class TaskQueue:
         return claimed
 
     def delegation_claim_resume(self, target_id: str, consumer: str) -> tuple[str, dict | None]:
-        """Atomically claim a ``lost`` delegation for continuation once across competing dispatchers."""
+        """Atomically claim a ``lost`` delegation for continuation once across competing dispatchers.
+
+        The row comes back with its ``contract`` (what the first run was allowed, or None on a
+        row from before it was kept) and ``has_origin``. A claim whose dispatcher died before the
+        continuation started runs out like a dead process's heartbeat; once a continuation is
+        recorded the row is never claimed again."""
         consumer_str = str(consumer or "dispatcher")[:80]
         lookup = str(target_id or "")
         now = time.time()
@@ -6249,40 +6336,34 @@ class TaskQueue:
                 if as_dict.get("status") != "lost":
                     self._conn.commit()
                     return "not_lost", _delegation_row(as_dict)
-                if as_dict.get("resumed_at") is not None or as_dict.get("resumed_by"):
-                    self._conn.commit()
-                    return "already_resumed", _delegation_row(as_dict)
                 cursor = self._conn.execute(
                     "UPDATE subagent_delegations SET resumed_at=?, resumed_by=? "
-                    "WHERE delegation_id=? AND status='lost' AND resumed_at IS NULL",
-                    (now, consumer_str, as_dict["delegation_id"]),
+                    "WHERE delegation_id=? AND status='lost' AND (resumed_at IS NULL OR resumed_at < ?) "
+                    "AND NOT EXISTS (SELECT 1 FROM subagent_delegations AS later "
+                    "WHERE later.resumed_from=subagent_delegations.delegation_id)",
+                    (now, consumer_str, as_dict["delegation_id"], now - DELEGATION_STALE_SECONDS),
                 )
                 self._conn.commit()
                 if cursor.rowcount != 1:
                     return "already_resumed", _delegation_row(as_dict)
-                return "claimed", _delegation_row({
-                    **as_dict, "resumed_at": now, "resumed_by": consumer_str,
-                })
+                try:
+                    contract = json.loads(as_dict.get("contract_json") or "null")
+                except ValueError:
+                    contract = None
+                return "claimed", {**_delegation_row({**as_dict, "resumed_at": now, "resumed_by": consumer_str}),
+                                   "contract": contract if isinstance(contract, dict) else None,
+                                   "has_origin": bool(as_dict.get("origin_json"))}
             except Exception:
                 self._conn.rollback()
                 raise
 
-    def delegation_bind_resume(self, original_delegation_id: str, new_delegation_id: str) -> None:
-        """Bind a claimed ``lost`` delegation to the continuation child's ``delegation_id``."""
-        with self._lock:
-            self._conn.execute(
-                "UPDATE subagent_delegations SET resumed_by=? WHERE delegation_id=?",
-                (str(new_delegation_id)[:80], str(original_delegation_id)),
-            )
-            self._conn.commit()
-
-    def delegation_release_resume(self, original_delegation_id: str) -> None:
+    def delegation_release_resume(self, original_delegation_id: str, claim: str) -> None:
         """Release a continuation claim if child admission was refused before execution started."""
         with self._lock:
             self._conn.execute(
                 "UPDATE subagent_delegations SET resumed_at=NULL, resumed_by=NULL "
-                "WHERE delegation_id=? AND status='lost'",
-                (str(original_delegation_id),),
+                "WHERE delegation_id=? AND status='lost' AND resumed_by=?",
+                (str(original_delegation_id), str(claim)[:80]),
             )
             self._conn.commit()
 
@@ -6322,13 +6403,17 @@ class TaskQueue:
         return [dict(row) for row in rows if row["path"]]
 
     def delegation_history(self) -> list[dict]:
-        """The last 50 retained delegation summaries, without result or path columns."""
+        """The last 50 retained delegation summaries, without result or path columns. One that
+        was cut off and went on names the row that continues it (``continued_by``)."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT delegation_id, agent, substr(goal, 1, 200) AS goal, status, created_at "
+                "SELECT delegation_id, agent, substr(goal, 1, 200) AS goal, status, created_at, "
+                "(SELECT later.delegation_id FROM subagent_delegations AS later WHERE subagent_delegations.status='lost' "
+                "AND later.resumed_from=subagent_delegations.delegation_id) AS continued_by "
                 "FROM subagent_delegations ORDER BY created_at DESC, rowid DESC LIMIT 50"
             ).fetchall()
-        return [{**dict(row), "goal": " ".join(row["goal"].split())} for row in rows]
+        return [{**{key: value for key, value in dict(row).items() if key != "continued_by" or value},
+                 "goal": " ".join(row["goal"].split())} for row in rows]
 
     def runnable(self, limit: int = 10, max_tier: Optional[int] = None, *,
                  task_id: int | None = None, kind: str | None = None,
@@ -6583,4 +6668,6 @@ def _delegation_row(row: dict) -> dict:
     out.pop("origin_json", None)     # where its notice goes; no listing shows it
     out.pop("announced_at", None)
     out.pop("waiting_json", None)    # H491: how to continue it; its result names the requests
+    for column in ("contract_json", "leased_at", "leased_by"):      # H400, H401: the hub's own bookkeeping
+        out.pop(column, None)
     return out

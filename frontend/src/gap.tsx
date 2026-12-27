@@ -2205,6 +2205,12 @@ export function SubAgentsPanel() {
         setHistoryError(`refused · ${refusalReason(err, 'retained jobs unavailable')}`);
       });
   };
+  const resumeLost = (id) => {
+    setNote(null);
+    actA(`/api/subagents/${id}/resume`, {},
+      (r) => { setNote(`${id} goes on as ${r && r.id}`); reload(); loadHistory(); },
+      (err) => { setNote(`refused · ${refusalReason(err, 'resume failed')}`); loadHistory(); });
+  };
   const clearHistoryDetails = () => {
     if (!history) return;
     if (history.some((job) => job.delegation_id === transcriptFor)) {
@@ -2377,7 +2383,12 @@ export function SubAgentsPanel() {
                   <button className="tool-btn" onClick={() => openResult(job.delegation_id)}>result</button>
                 </span>
               </div>
-              {job.status === 'lost' && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>lost · outcome unknown. Check what it did before retrying.</div>}
+              {job.status === 'lost' && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>
+                {job.continued_by ? `lost · it went on once, as ${job.continued_by}` : <>
+                  lost · outcome unknown. Check what it did before retrying.{' '}
+                  <button className="tool-btn" title="run it once more with the same task, tools and limits; its result arrives once"
+                    onClick={() => resumeLost(job.delegation_id)}>resume once</button></>}
+              </div>}
               {details(job.delegation_id)}
             </React.Fragment>
           ))}
@@ -2446,6 +2457,7 @@ export function SubAgentsPanel() {
             budget refusals all answer 429 — the capacity row above says which limit is tight.
             Steer is guidance to a running child, never an approval: a queue decision only ever
             comes from the decision inbox. Steer and stop appear only while a spawn is running.
+            One that a stop of the hub cut off is lost: it can go on once, from the retained jobs.
             With no model named, a child runs on autonomy.subagent_model, or on its agent&apos;s
             own model when that is empty; a child whose model call failed shows why.
           </div>

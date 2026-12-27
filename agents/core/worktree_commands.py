@@ -27,7 +27,9 @@ waits for the owner.
 
 ``/delegations`` lists the durable delegation rows (H401) and ``/delegations collect``
 receives the finished results nobody has received yet — each exactly once, whichever
-consumer (this command, the model's ``delegate_task`` collect, the HTTP claim) asks first.
+consumer (this command, the conversation that started them, the model's ``delegate_task``
+collect, the HTTP claim) is first. ``/delegations resume <id>`` runs one that a stop of the
+hub cut off once more, as what it was; its result comes like any other.
 """
 
 from __future__ import annotations
@@ -47,7 +49,7 @@ logger = logging.getLogger("jarvis.worktree_commands")
 
 WORKTREE_USAGE = ("Usage: /worktree new [name] [--from <branch>] · /worktree off · /worktree status · "
                   "/worktree list · /worktree prune [--apply] [--max-age <hours>] [--branches]")
-DELEGATIONS_USAGE = "Usage: /delegations [list] · /delegations collect"
+DELEGATIONS_USAGE = "Usage: /delegations [list] · /delegations collect · /delegations resume <id>"
 RECLAIM_INTERVAL_SECONDS = 3600.0
 DEFAULT_RECLAIM_MAX_AGE_HOURS = 72
 _last_reclaim = 0.0
@@ -409,7 +411,10 @@ def _delivery(row: dict) -> str:
     lines = [f"{row.get('spawn_id')} — {row.get('kind')} — {row.get('status')}: "
              + " ".join(str(row.get("goal") or "").split())[:120]]
     if row.get("status") == "done":
-        lines.append(str(result.get("output") or "").strip()[:4000] or "(no text)")
+        text = str(result.get("output") or "").strip()
+        lines.append(text[:4000] or "(no text)")
+        if len(text) > 4000:
+            lines.append(f"(The first 4000 of {len(text)} characters; the Sub-agents page of the console shows all of it.)")
     else:
         lines.append(f"error: {result.get('error') or 'failed'} {str(result.get('detail') or '')[:300]}".strip())
     decided = [d for d in result.get("decisions") or [] if isinstance(d, dict)]
@@ -424,11 +429,40 @@ def _delivery(row: dict) -> str:
     return "\n".join(lines)
 
 
+_NOT_RESUMED = {
+    "unknown_spawn": "there is no sub-agent with that id. /delegations lists them.",
+    "not_lost": "it was not cut off by a stop of the hub. Only one that is listed as lost can go on.",
+    "already_resumed": "it was continued already, and it goes on only once. /delegations lists its continuation.",
+    "outside_agent": "another agent's program is not started again on its own. Ask for the task again.",
+    "agent_no_longer_here": "its agent is no longer on this hub.",
+    "approval_mode_off": "the approval mode is off, so nothing goes on. Change it with /approvals mode and try again.",
+    "folder_gone": "the folder it was reading no longer exists.",
+    "concurrency_cap": "every sub-agent place is taken. Try again when one has ended.",
+    "spawn_paused": "new sub-agents are paused. Resume them on the Sub-agents page and try again.",
+    "estop_engaged": "the emergency stop is on. Release it with /resume and try again.",
+}
+
+
+def _resumed(out: dict, asked: str) -> str:
+    if out.get("ok") is True:
+        return (f"{asked} goes on as {out['id']}: the same task with the same tools and limits, told what the first run had "
+                "called. Its result arrives once, in the conversation that started it.")
+    reason = str(out.get("reason") or (out.get("result") or {}).get("error") or "failed")
+    return f"{asked} was not resumed: {_NOT_RESUMED.get(reason, reason.replace('_', ' ') + '.')}"
+
+
 async def delegations_command(ctx: Any) -> str:
     orch = ctx.orch
     manager = getattr(orch, "subagents", None)
     queue = getattr(orch, "autonomy_queue", None)
-    action = (ctx.args or "").strip().lower() or "list"
+    asked = (ctx.args or "").split()
+    action = asked[0].lower() if asked else "list"
+    if action == "resume" and len(asked) == 2:
+        if manager is None:
+            return "Sub-agents are not available on this hub."
+        return _resumed(await manager.resume_lost(asked[1], consumer="owner:/delegations", background=True), asked[1])
+    if len(asked) > 1:
+        return DELEGATIONS_USAGE
     if action == "list":
         if queue is None or not hasattr(queue, "delegation_list"):
             return "No delegation record on this hub."

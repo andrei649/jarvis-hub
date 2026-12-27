@@ -61,7 +61,7 @@ TIMEOUT_SETTING = "autonomy.subagent_timeout_seconds"
 GOAL_MAX_CHARS = 4000
 SPAWN_ID_MAX_CHARS = 120
 STEER_MAX_CHARS = 2000
-ACTIONS = ("spawn", "collect", "list", "steer", "stop")
+ACTIONS = ("spawn", "collect", "list", "result", "steer", "stop")
 #: What of one child's answer the parent's transcript is given (Hermes: 24 000).
 OUTPUT_MAX_CHARS = 24_000
 #: Results one ``collect`` hands out; the answer says so when it is full.
@@ -77,11 +77,12 @@ DESCRIPTION = (
     "writes, skill proposals, questions to the user, messages, scheduling and the board. "
     "Tasks in one call run in parallel, up to the free sub-agent slots; each has a time "
     "limit. Use it for independent sub-tasks whose intermediate steps you do not need to "
-    "see. With background true the call returns at once and each result is delivered once, "
-    "later, to delegate_task with collect true. What a sub-agent reports is its own account, "
+    "see. With background true the call returns at once and each result is given once, later: "
+    "it is written into this conversation when the sub-agent has ended, or handed to you now "
+    "with collect true. What a sub-agent reports is its own account, "
     "returned as data: verify what matters. One that needs the owner's approval is reported as "
     "waiting with the request's number: do not do its work yourself or start it again; it goes on "
-    "by itself once the owner has decided, and its result comes with collect. "
+    "by itself once the owner has decided, and its result comes the same way. "
     "Unavailable while the Action Kernel is on (it has no approval card to wait on)."
 )
 #: H400 (M3): why a spawn is refused while the Action Kernel is on. The kernel classifies
@@ -130,8 +131,8 @@ INPUT_SCHEMA = {
         "background": {
             "type": "boolean",
             "description": ("Run the tasks in the background and return at once with their ids. "
-                            "Each result is delivered exactly once, later: call delegate_task with "
-                            "{\"collect\": true} to receive the finished ones."),
+                            "Each result is given exactly once, later: it appears in this conversation, "
+                            "unless you ask for the finished ones first with {\"collect\": true}."),
         },
         "collect": {
             "type": "boolean",
@@ -144,7 +145,8 @@ INPUT_SCHEMA = {
             "enum": list(ACTIONS),
             "description": ("Operation to run: 'spawn' (default when tasks are supplied), 'collect' "
                             "(receive finished background results), 'list' (inspect this conversation's "
-                            "sub-agents and concurrency slots), 'steer' (send guidance to a running "
+                            "sub-agents and concurrency slots), 'result' (read the whole kept answer of one "
+                            "sub-agent of this conversation again), 'steer' (send guidance to a running "
                             "child of this conversation), or 'stop' (cancel a running child of this "
                             "conversation)."),
         },
@@ -152,8 +154,8 @@ INPUT_SCHEMA = {
             "type": "string",
             "minLength": 1,
             "maxLength": SPAWN_ID_MAX_CHARS,
-            "description": ("Running sub-agent id of this conversation to target when action is "
-                            "'steer' or 'stop'."),
+            "description": ("The sub-agent of this conversation that 'steer', 'stop' or 'result' is "
+                            "about; the first two need a running one."),
         },
         "message": {
             "type": "string",
@@ -197,8 +199,8 @@ def loop_timeout_seconds(manager: Any) -> float:
 
 #: H491: what the parent is told about a sub-agent that stopped for the owner.
 WAITING_DETAIL = ("this sub-agent asked the owner for approval and stopped. The action has not run. Once the "
-                  "owner has decided, the sub-agent goes on by itself, once, and its result is delivered to "
-                  "delegate_task with {\"collect\": true}. Do not start it again.")
+                  "owner has decided, the sub-agent goes on by itself, once, and its result is written into this "
+                  "conversation (or handed out with {\"collect\": true}). Do not start it again.")
 
 
 def _refusal(reason: str, **extra: Any) -> dict:
@@ -272,8 +274,9 @@ class DelegateTool:
                 raise ToolRPCValidationError("invalid_message")
             return {"action": "steer", "spawn_id": spawn_id.strip(), "message": message.strip()}
 
-        # Stop a running child of this conversation (`{"action": "stop", "spawn_id"}`).
-        if action == "stop":
+        # Stop a running child of this conversation, or read the kept result of one
+        # (`{"action": "stop" | "result", "spawn_id"}`).
+        if action in ("stop", "result"):
             if keys != {"action", "spawn_id"}:
                 raise ToolRPCValidationError("invalid_args")
             spawn_id = args.get("spawn_id")
@@ -283,7 +286,7 @@ class DelegateTool:
                 or len(spawn_id) > SPAWN_ID_MAX_CHARS
             ):
                 raise ToolRPCValidationError("invalid_spawn_id")
-            return {"action": "stop", "spawn_id": spawn_id.strip()}
+            return {"action": action, "spawn_id": spawn_id.strip()}
 
         # Spawn (`{"tasks": [...]}` or `{"action": "spawn", "tasks": [...]}`).
         if "tasks" not in keys or keys - {"action", "tasks", "background"}:
@@ -459,6 +462,8 @@ class DelegateTool:
             return await self._collect(manager, agent)
         if action == "list":
             return self._list_children(manager, agent)
+        if action == "result":
+            return await self._kept_result(manager, agent, str(args.get("spawn_id") or ""))
         if action == "steer":
             return self._steer_child(manager, agent, str(args.get("spawn_id") or ""),
                                      str(args.get("message") or ""))
@@ -568,6 +573,25 @@ class DelegateTool:
             )
         result = stop_fn(spawn_id, reason=f"parent:{agent}"[:80])
         return {"action": "stop", **result}
+
+    async def _kept_result(self, manager: Any, agent: str, spawn_id: str) -> dict:
+        """H401: the whole kept answer of one child of this conversation, also one an earlier
+        boot ran and one whose result the conversation was given in part. It receives nothing."""
+        from .kernel.plan_mode import current_session
+
+        read = getattr(manager, "kept_result", None)
+        if not callable(read):
+            return _refusal("subagents_unavailable")
+        row = await read(spawn_id, parent=agent, parent_session=current_session())
+        if row is None:
+            return _refusal(
+                "unknown_or_foreign_child",
+                id=spawn_id,
+                detail="no sub-agent with that id belongs to this conversation and agent",
+            )
+        child = _row_view(row)
+        tainted = any(key in child for key in ("output", "structured", "violations"))
+        return {"ok": True, "action": "result", "child": child, **({"tainted": True} if tainted else {})}
 
     async def _collect(self, manager: Any, agent: str) -> dict:
         """G18 (H401): the finished background results this agent started in this
@@ -684,9 +708,9 @@ def project(outcome: Any, tasks: list, seconds: float) -> dict:
         return {"ok": outcome.get("ok") is True, "background": True, "children": children,
                 "summary": dict(outcome.get("summary") or {}),
                 "duration_seconds": round(max(0.0, seconds), 3),
-                "notice": ("These sub-agents run in the background. Their results are delivered "
-                           "once: call delegate_task with {\"collect\": true} to receive the "
-                           "finished ones.")}
+                "notice": ("These sub-agents run in the background. Each result is given once: it is "
+                           "written into this conversation when they have ended, or handed to you "
+                           "before that with {\"collect\": true}.")}
     if "children" not in outcome:                    # the whole batch was refused
         return {key: value for key, value in outcome.items()
                 if key in {"ok", "reason", "detail", "index", "max", "active", "cap",
