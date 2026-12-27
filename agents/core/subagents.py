@@ -85,7 +85,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
-from . import subagent_approvals, subagent_delivery
+from . import subagent_approvals, subagent_delivery, subagent_files
 from .env_config import env_flag
 from .estop import SPAWN_PAUSE_SENTINEL
 from .iteration_budget import IterationBudget
@@ -813,6 +813,9 @@ TRANSCRIPT_MAX_EVENTS = 2000
 TRANSCRIPT_MAX_BYTES = 2_000_000
 TRANSCRIPT_RECENT = 40
 TRANSCRIPT_TEXT_CHARS = 2000
+#: H197: of the text a child is writing, what is kept in memory and what the live line shows.
+SAID_KEPT_CHARS = 4000
+SAID_SHOWN_CHARS = 160
 DUMP_STACK_FRAMES = 25
 #: Transcripts and dumps kept on disk (the newest; pruned at each start).
 STATE_FILES_KEPT = 500
@@ -845,6 +848,7 @@ class Transcript:
         self._truncated = False
         self.recent: list[dict] = []
         self.tool_calls = 0
+        self._said = ""
         self._on_activity = on_activity
         if resume and self.path is not None:
             with contextlib.suppress(OSError):
@@ -880,6 +884,8 @@ class Transcript:
                 self._count += 1
                 row["seq"] = self._count
                 self.recent.append(row)
+                if kind == "tool" and row.get("event") == "tool_requested":
+                    self._said = ""             # its next words are another answer
                 del self.recent[:-TRANSCRIPT_RECENT]
                 if kind == "tool" and row.get("event") in {"tool_result", "tool_failed"}:
                     self.tool_calls += 1
@@ -899,6 +905,39 @@ class Transcript:
         if self._on_activity is not None:
             with contextlib.suppress(Exception):
                 self._on_activity(now)
+
+
+    # ── H197: the live line. In memory only: the text itself is never in the file ──
+    def says(self, piece: object) -> None:
+        """The child's model wrote *piece* of its answer."""
+        with self._lock:
+            self._said = (self._said + str(piece or ""))[-SAID_KEPT_CHARS:]
+        if self._on_activity is not None:
+            with contextlib.suppress(Exception):
+                self._on_activity(time.time())
+
+    def live(self) -> dict:
+        """What the child did last, and the end of what it is writing. A word that is not
+        finished is left out: the beginning of a key is not recognised as one."""
+        with self._lock:
+            last = dict(self.recent[-1]) if self.recent else {}
+            said = self._said
+        whole = said[: max(said.rfind(" "), said.rfind("\n")) + 1]
+        text = " ".join(scrub_stored_text(whole).split())
+        return {"live": {key: last[key] for key in ("at", "type", "event", "tool", "status") if key in last},
+                "live_text": ("…" if len(text) > SAID_SHOWN_CHARS else "") + text[-SAID_SHOWN_CHARS:]}
+
+
+def child_text_sink() -> Optional[Callable[[str], Awaitable[None]]]:
+    """Where the text of the sub-agent in flight goes as it is written; None outside one."""
+    transcript = _TRACE.get()
+    if transcript is None:
+        return None
+
+    async def said(piece: str) -> None:
+        transcript.says(piece)
+
+    return said
 
 
 def trace_tool_event(row: Any) -> None:
@@ -1004,6 +1043,12 @@ def _stack_of(task: Optional[asyncio.Future]) -> list[str]:
     return frames
 
 
+def _batch_of(kept: Any) -> Optional[dict]:
+    """The batch a continued child was started in, from its record (None on an older one)."""
+    batch = kept.get("batch") if isinstance(kept, dict) else None
+    return batch if isinstance(batch, dict) and batch.get("id") and isinstance(batch.get("size"), int) else None
+
+
 class SubAgentManager:
     """Gated, isolated, concurrent, steerable sub-agent spawning."""
 
@@ -1038,6 +1083,8 @@ class SubAgentManager:
         self._asked: dict[str, list[int]] = {}
         self._to_go_on: dict[str, dict] = {}
         self._received_by: dict[str, Any] = {}      # H401: the turn that waits for a child
+        self._files: dict[str, subagent_files.ChildFiles] = {}      # H197: what each child touched
+        self._files_lock = threading.Lock()
         self._continue_gate = continue_gate
         # G18 (H401) — the durable delegation rows (the autonomy queue in prod: a
         # ``TaskQueue`` or a reader returning one), this boot's id, the per-child live
@@ -1319,6 +1366,7 @@ class SubAgentManager:
                     read_only: bool = False, kind: str = "delegate", background: bool = False,
                     confine: Optional[str] = None, outside: bool = False,
                     runtime: Any = None, origin: Optional[dict] = None,
+                    batch: Optional[dict] = None,
                     _admitted: Optional[asyncio.Future] = None,
                     _resume_from: Optional[dict] = None) -> dict:
         """Spawn an isolated sub-agent for `task` — the one place a child starts.
@@ -1335,7 +1383,8 @@ class SubAgentManager:
         `runtime` (H421) is a program with an agent loop of its own (``outside_agents.py``)
         that does the task in place of Nerva's: it brings its own tree and time limit, and gets
         no tool, model or schema of Nerva's. `origin` is the conversation its end is told in when
-        the spawn is made outside of one (an approved card).
+        the spawn is made outside of one (an approved card). `batch` is ``{"id", "size"}`` of the
+        batch it was started in (H197).
 
         Refused while new spawns are stopped (the emergency stop, the kill switch, the
         owner's pause: ``estop_engaged`` / ``kill_switch_halted`` / ``spawn_paused``, or
@@ -1471,14 +1520,18 @@ class SubAgentManager:
                    "delegation_id": delegation_id, "kind": str(kind or "delegate")[:20],
                    "read_only": bool(read_only), "background": bool(background),
                    "parent_session": parent_session, "activity_at": now, "stalled": False,
-                   "worktree": None, "transcript": None, "resumed_from": resumed_from_id}
+                   "worktree": None, "transcript": None, "resumed_from": resumed_from_id,
+                   "batch_id": str(batch["id"]) if batch else None,
+                   "batch_size": int(batch["size"]) if batch else None}
                 self._spawns[spawn_id] = rec
+                self._files[spawn_id] = subagent_files.ChildFiles(lambda: self._keep_files_soon(spawn_id))
                 self._asked[spawn_id] = []
                 self._to_go_on[spawn_id] = {
                     "task": task, "context": context, "output_schema": output_schema,
                     "answer_schema": answer_schema, "focused": bool(focused), "tools": rec["tools"],
                     "model": model, "provider": provider,
                     "overrides": ov.as_dict() if ov is not None else None, "depth": depth,
+                    "batch": dict(batch) if batch else None,
                     "round": int(answered["round"]) if answered is not None else 0}
                 if depth and answered is not None:
                     rec["resumed_depth"] = depth
@@ -1743,6 +1796,43 @@ class SubAgentManager:
         return {"id": spawn_id, "status": status, "events": events,
                 "next": events[-1]["seq"] if events else after}
 
+    # ── H197: the files a child touched ──────────────────────────────────────
+
+    def _keep_files_soon(self, spawn_id: str) -> None:
+        """Write the list to the durable row off the loop. The newest list is the one written,
+        whatever order the writes run in."""
+        try:
+            asyncio.get_running_loop().run_in_executor(None, self._keep_files, spawn_id)
+        except RuntimeError:            # a worker thread, or the hub is ending
+            self._keep_files(spawn_id)
+
+    def _keep_files(self, spawn_id: str) -> None:
+        store, rec = self._get_store(), self._spawns.get(spawn_id)
+        files, write = self._files.get(spawn_id), getattr(store, "delegation_files", None)
+        if rec is None or files is None or not callable(write):
+            return
+        try:
+            with self._files_lock:
+                write(rec["delegation_id"], scrub_record(files.kept()))
+        except Exception:  # noqa: BLE001 — the list in memory stands
+            logger.warning("the files of sub-agent %s were not saved", spawn_id, exc_info=True)
+
+    def files(self, target_id: str, *, checkouts: Any = None) -> Optional[dict]:
+        """``{"files", "files_more"}`` of a child of this boot or an earlier one, with what
+        became of each edit and command it asked for. None when it is unknown. Blocking."""
+        store = self._get_store()
+        rec = self._spawns.get(target_id) or next(
+            (r for r in list(self._spawns.values()) if r.get("delegation_id") == target_id), None)
+        if rec is not None:
+            mine = self._files.get(rec["id"])
+            kept, tree, spawn_id = mine.kept() if mine is not None else None, rec.get("worktree"), rec["id"]
+        else:
+            row = (store.delegation_get(target_id) or store.delegation_by_spawn(target_id)) if store is not None else None
+            if row is None:
+                return None
+            kept, tree, spawn_id = row.get("files"), row.get("worktree"), str(row["spawn_id"])
+        return subagent_files.view(kept, queue=store, checkouts=checkouts, spawn_id=spawn_id, worktree=tree)
+
     async def _durable_start(self, rec: dict, task: str, origin: Optional[dict] = None, *,
                              claim: Optional[str] = None, confine: Optional[str] = None) -> bool:
         # H400: what this run may do, for the one that continues it if this process dies.
@@ -1854,7 +1944,7 @@ class SubAgentManager:
                     parent=row["parent"], output_schema=waiting.get("output_schema"), model=waiting.get("model"),
                     provider=waiting.get("provider"), overrides=waiting.get("overrides"), tools=tools,
                     context=waiting.get("context"), answer_schema=waiting.get("answer_schema"),
-                    focused=waiting.get("focused") is True, kind=row["kind"],
+                    focused=waiting.get("focused") is True, kind=row["kind"], batch=_batch_of(waiting),
                     _resume_from={"delegation_id": key, "parent_session": row.get("parent_session"),
                                   "transcript_path": row.get("transcript_path"), "consumer": "owner-decision",
                                   "claim": claim, "said": subagent_approvals.continuation(settled),
@@ -1982,6 +2072,7 @@ class SubAgentManager:
         if rec.get("settled") or rec["status"] not in ENDED_STATUSES:
             return
         rec["settled"] = True
+        await asyncio.to_thread(self._keep_files, rec["id"])
         transcript = self._transcripts.pop(rec["id"], None)
         self._asked.pop(rec["id"], None)
         receiver = self._received_by.pop(rec["id"], None)
@@ -2131,7 +2222,7 @@ class SubAgentManager:
                 tools=kept["tools"], context=kept.get("context"), answer_schema=kept.get("answer_schema"),
                 focused=kept.get("focused") is True, read_only=kept["read_only"], confine=confine,
                 kind=str(row.get("kind") or "delegate"),
-                origin=origin,
+                origin=origin, batch=_batch_of(kept),
                 _resume_from={**row, "consumer": consumer, "claim": claim,
                               "said": subagent_delivery.cut_off_note(trace), "tree": tree,
                               "round": int(kept.get("round") or 0), "depth": kept.get("depth")})
@@ -2365,6 +2456,7 @@ class SubAgentManager:
         sink = bind_sync_thread_sink(self._threads.setdefault(spawn_id, set()) if spawn_id else None)
         isolation = isolation or {}
         trace = _TRACE.set(isolation.get("transcript"))
+        touched = subagent_files.bind(self._files.get(spawn_id) if spawn_id else None)
         try:
             with contextlib.ExitStack() as stack:
                 lease = self._admission_leases.get(spawn_id) if spawn_id else None
@@ -2396,6 +2488,7 @@ class SubAgentManager:
         finally:
             if spawn_id in self._spawns and isolation.get("runtime") is None and subagent_delivery.private_now():
                 self._spawns[spawn_id]["kept_out"] = True
+            subagent_files.reset(touched)
             _TRACE.reset(trace)
             reset_sync_thread_sink(sink)
             _CURRENT_DELEGATION.reset(delegated)
@@ -2463,6 +2556,7 @@ class SubAgentManager:
             return {"ok": False, "reason": "concurrency_cap", "active": self._active,
                     "cap": self.max_concurrent, "requested": len(tasks)}
         gate = asyncio.Semaphore(max(1, free))
+        batch = {"id": uuid.uuid4().hex[:12], "size": len(tasks)}
 
         async def one(item: dict) -> dict:
             async with gate:
@@ -2470,7 +2564,8 @@ class SubAgentManager:
                                         output_schema=item.get("output_schema"), model=item.get("model"),
                                         provider=item.get("provider"), overrides=item.get("overrides"),
                                         tools=tools, context=item.get("context"),
-                                        answer_schema=item.get("answer_schema"), focused=model_authored)
+                                        answer_schema=item.get("answer_schema"), focused=model_authored,
+                                        batch=batch)
 
         if background:
             # G18 (H401): every child is admitted now and runs on; nobody waits. Each
@@ -2482,7 +2577,7 @@ class SubAgentManager:
                     output_schema=item.get("output_schema"), model=item.get("model"),
                     provider=item.get("provider"), overrides=item.get("overrides"), tools=tools,
                     context=item.get("context"), answer_schema=item.get("answer_schema"),
-                    focused=model_authored))
+                    focused=model_authored, batch=batch))
             dispatched = sum(1 for c in started if c.get("status") == "running")
             return {"ok": dispatched == len(started), "background": True, "children": started,
                     "summary": {"total": len(started), "dispatched": dispatched,
@@ -2725,10 +2820,15 @@ class SubAgentManager:
 
     # ── read model ───────────────────────────────────────────────
     def list(self) -> "list[dict]":
-        """Every spawn without its result, plus a failed child's reason (H681)."""
+        """Every spawn without its result, plus a failed child's reason (H681), how many files it
+        touched and, while it runs, what it is doing (H197)."""
         out = []
         for r in self._spawns.values():
             row = {k: v for k, v in r.items() if k != "result"}
+            row["files_total"] = len(self._files.get(r["id"], ()))
+            transcript = self._transcripts.get(r["id"])
+            if transcript is not None and r.get("status") in ("running", "stopping"):
+                row.update(transcript.live())
             result = r.get("result")
             if r.get("status") == "failed" and isinstance(result, dict):
                 row["failure"] = {"error": str(result.get("error") or "failed"),

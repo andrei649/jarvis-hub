@@ -27,6 +27,18 @@ When the owner has settled every request it made (approved and run, refused, exp
 - It keeps waiting while the approval mode is `off`, spawning is paused or halted, every slot is taken, or the spawns of this boot are used up (`autonomy.max_subagent_spawns_per_boot`; a continuation counts as one). It ends without continuing when its agent is no longer on the hub, when the owner stops it (`POST /api/subagents/{id}/stop`; its request stays in the inbox), or after eight stops for an approval.
 - A sub-agent that a desktop or voice turn delegated goes on for the person of that turn. One started outside a turn (the Sub-agents panel, the API) runs as the hub's own turn, before and after the decision: it is offered tools that need approval only with `llm.internal_actuation` on. One whose turn came in from outside goes on with a guest's tools.
 
+### Watching the children
+
+**Console › Sub Agents** draws every spawn of this boot as a tree, the newest first: a child under the sub-agent that started it, a continuation under the run it continues, the children of one batch under one header (`batch_id` and `batch_size` in `GET /api/subagents`). A running child has a line that says what it is doing: the tool it runs, or that it is asking its model, with the last words of what that model is writing (models whose tool turns stream; keys are masked, and a word that is not finished is left out). An open transcript follows a running child by itself.
+
+**files** lists what one child touched, at most 50 rows, the newest first:
+
+- what it read with `file_read`, and the files whose lines a `file_search` gave it;
+- each edit and command it asked for, with the number of its request and what became of it: it waits for your answer, it is done, it failed, you refused it, nobody answered. An edit that has not run is never shown as a change;
+- the folders an approved command changed, when the child works for a conversation (the checkout record of D05), and for a child with its own worktree the files git says it changed.
+
+What a command or script read is not known, and other tools that open files are not listed. The list is kept with the durable row, so it is still there after a restart. Paths are given to the admin token only (`files` and `files_more` in `GET /api/subagents/{id}/transcript`); the user token sees their number (`files_total`).
+
 ### How a background result arrives, once
 
 A background result (and that of a child whose waiting parent died with the hub) is written into the conversation that started it, when that conversation is idle: one message for all that have ended, each answer quoted line by line as the sub-agent's own account, 24,000 characters together and at most 8,000 for one, and a cut says so. Nobody has to collect. Who asks first with `collect`, `/delegations collect` or the panel's claim button receives it instead.

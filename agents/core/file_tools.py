@@ -152,7 +152,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agents.core import image_source, project_context
+from agents.core import image_source, project_context, subagent_files
 from agents.core.automation_contracts import ContractTemplate, predicate
 from agents.core.env_config import env_flag, env_int, env_list
 from agents.core.environments import SECRET_ENV_SUBSTRINGS
@@ -1518,6 +1518,8 @@ class FileTools:
             result = await asyncio.to_thread(_read)
         except (OSError, ValueError, OverflowError) as exc:
             return {"ok": False, "reason": "io_error", "detail": exc.__class__.__name__}
+        if isinstance(result, ToolContent) or result.get("ok") is True:
+            subagent_files.note(target, "read")             # H197
         if isinstance(result, ToolContent):
             self._record("file.read", str(target), ok=True)
             result.structured = await _with_project_context(result.structured, target)
@@ -1836,6 +1838,8 @@ class FileTools:
             "file.search", f"{target}: {what}", ok=result.get("ok") is True,
             matches=len(result.get("matches") or result.get("files") or ()),
         )
+        for path in dict.fromkeys(row.get("path") for row in result.get("matches") or ()):
+            subagent_files.note(path, "search")             # H197: lines of it were given out
         return await _with_project_context(result, target)   # H594
 
     # ── gated (reversible by construction) ───────────────────────────────────

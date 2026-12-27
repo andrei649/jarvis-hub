@@ -436,13 +436,20 @@ class SessionCheckouts:
 
     def rows(self, session_id: str) -> list[dict[str, Any]]:
         """What *session_id* and its sub-agents changed, newest first."""
+        return self._rows("session_id", session_id)
+
+    def of_child(self, spawn_id: str) -> list[dict[str, Any]]:
+        """H197: what one sub-agent changed, in whichever conversation it worked for."""
+        return self._rows("child", spawn_id)
+
+    def _rows(self, column: str, value: str) -> list[dict[str, Any]]:
         store = self._store()
         if store is None:
             return []
         with store._lock:
             cursor = store._conn.execute(
                 "SELECT path, repo, branch, head, child, folders, via, first_at, last_at FROM session_checkouts "
-                "WHERE session_id=? ORDER BY last_at DESC, rowid DESC", (session_id,))
+                f"WHERE {column}=? ORDER BY last_at DESC, rowid DESC", (value,))  # nosec B608 - one of two fixed names
             names = [column[0] for column in cursor.description]
             found = [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
         return [{**row, "folders": json.loads(row["folders"]), "via": json.loads(row["via"])} for row in found]

@@ -973,7 +973,8 @@ class TaskQueue:
                               ("origin_json", "TEXT"), ("announced_at", "REAL"),
                               ("waiting_json", "TEXT"),       # H491: what it waits for, and how to go on
                               ("contract_json", "TEXT"),      # H400: what it may do, for a run after a crash
-                              ("leased_at", "REAL"), ("leased_by", "TEXT")):     # H401: a result being handed over
+                              ("leased_at", "REAL"), ("leased_by", "TEXT"),      # H401: a result being handed over
+                              ("files_json", "TEXT")):        # H197: the files it touched
             if col not in delegation_columns:
                 self._conn.execute(f"ALTER TABLE subagent_delegations ADD COLUMN {col} {sql_type}")
         self._conn.execute(
@@ -6397,6 +6398,13 @@ class TaskQueue:
                 "WHERE delegation_id=? AND status='running'", (*params, str(delegation_id)))
             self._conn.commit()
 
+    def delegation_files(self, delegation_id: str, files: Mapping[str, object]) -> None:
+        """H197 — the files the sub-agent has touched until now, in the place of the earlier list."""
+        with self._lock:
+            self._conn.execute("UPDATE subagent_delegations SET files_json=? WHERE delegation_id=?",
+                               (_json_or_none(files), str(delegation_id)))
+            self._conn.commit()
+
     def delegation_finish(self, delegation_id: str, status: str, result: object, *,
                           worktree: Mapping[str, object] | None = None, dump_path: str | None = None,
                           finished_at: float | None = None, delivered_to: str | None = None,
@@ -6850,7 +6858,7 @@ def _bounded_result_json(result: object) -> str:
 
 def _delegation_row(row: dict) -> dict:
     out = dict(row)
-    for column, key in (("result_json", "result"), ("worktree_json", "worktree")):
+    for column, key in (("result_json", "result"), ("worktree_json", "worktree"), ("files_json", "files")):
         raw = out.pop(column, None)
         try:
             out[key] = json.loads(raw) if raw else None

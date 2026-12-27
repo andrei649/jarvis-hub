@@ -24,7 +24,7 @@ import time
 from collections.abc import Mapping
 from functools import partial
 
-from . import owner_clock
+from . import owner_clock, subagent_files
 from .autonomy import TaskExecutor
 from .autonomy.inbox import UNBOUND_APPROVALS, build_decision_card, chosen_language
 from .autonomy.queue import LEARNING_PROPOSAL_KINDS
@@ -1627,6 +1627,7 @@ class AutonomyCoordinator:
             project_context.note_task(task_id)
             verify_evidence.note_task(task_id)   # G5: its result counts for this session
             server.checkouts.note_task(task_id)
+            subagent_files.note_asked("terminal_run", args, task_id)        # H197
             if args.get("background_minutes") is not None:
                 from .subagents import conversation_origin
 
@@ -1919,6 +1920,7 @@ class AutonomyCoordinator:
 
             verify_evidence.note_task(task_id)
             server.checkouts.note_task(task_id)
+            subagent_files.note_asked(name, args, task_id)                  # H197
             return task_id
 
         worker = getattr(self._orch, 'autonomy', None)

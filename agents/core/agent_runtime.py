@@ -1395,7 +1395,10 @@ class AgentToolRuntime:
                     hidden = {"display_kind"} if images_supported else {"display_kind", "images"}
                     if local_order is not None:
                         local_order.asking()
-                    shown = None
+                    shown = child_said = None
+                    if live_text is None and getattr(backend, "streams_tool_turns", False) is True:
+                        from .subagents import child_text_sink
+                        child_said = child_text_sink()          # H197: nobody else reads it as it comes
                     if live_text is not None:
                         live_text.next_round(local_order.writing if local_order is not None else None)
                         if getattr(backend, "streams_tool_turns", False) is True:
@@ -1403,7 +1406,7 @@ class AgentToolRuntime:
 
                     async def model_round(emit=None, backend=backend, model=model, hidden=hidden,
                                           tools=[] if guardian_stopped else tools, max_tokens=max_tokens,
-                                          nudged=nudged):
+                                          nudged=nudged, child_said=child_said):
                         rows = [{key: value for key, value in row.items() if key not in hidden}
                                 for row in messages]
                         return await backend.generate_tool_turn(
@@ -1412,7 +1415,7 @@ class AgentToolRuntime:
                             tools=tools,
                             max_tokens=max_tokens,
                             temperature=temperature,
-                            **({} if emit is None else {"on_token": emit}),
+                            **({"on_token": emit or child_said} if emit or child_said else {}),
                         )
 
                     from .turn_compaction import active_compaction

@@ -20,6 +20,7 @@ import { approvalModeNote } from './api/loaders';
 import { setAgentAutonomyMode, setRoomApprovalMode, agentModeRefusalNote } from './api/actions';
 import { OperatorPanel } from './operator-panel';
 import { CoachPanel } from './panels/coach';
+import { SpawnTree, running as childRunning, statusColor } from './panels/subagents-tree';
 import { DocsPanel, docHref, sectionIndex } from './panels/docs';
 import { AppearancePanel } from './panels/appearance';
 import { AuthProfilesPanel } from './panels/auth-profiles';
@@ -2039,7 +2040,6 @@ export function SubAgentsPanel() {
   const atCap = stats.cap != null && (stats.active ?? 0) >= stats.cap;
   // H491: a sub-agent that stopped for an approval, by the numbers of its requests in Decisions.
   const waitsFor = (asked) => (Array.isArray(asked) ? asked : []).map((a) => `#${a?.task_id ?? '?'}`).join(', ') || 'its request';
-  const statusColor = (s) => (s === 'done' ? 'var(--green)' : s === 'failed' ? 'var(--red)' : 'var(--amber)');
   // H400 — whether a NEW sub-agent would start now: the emergency stop, the kill switch and
   // the owner's pause all refuse new spawns (the model's delegate_task included) and leave
   // running ones alone. The pause routes answer the state read back; that is what is shown.
@@ -2183,6 +2183,14 @@ export function SubAgentsPanel() {
         setNote(`refused · ${refusalReason(err, 'transcript failed')}`);
       });
   };
+  // H197: an open transcript of a child that runs is followed: what is new is asked for every
+  // two seconds, and once more after its end, whose event is the last one.
+  const followed = useRef(null);
+  useEffect(() => {
+    if (!transcriptFor || !transcript || !(transcript.next > 0) || !childRunning({ status: transcript.status })) return undefined;
+    followed.current = window.setTimeout(() => openTranscript(transcriptFor, transcript.next), 2000);
+    return () => window.clearTimeout(followed.current);
+  }, [transcriptFor, transcript]);  // eslint-disable-line react-hooks/exhaustive-deps
   const openResult = (id) => {
     if (resultFor === id) { ++resultRequest.current; setResultFor(null); setFullResult(null); return; }
     const request = ++resultRequest.current;
@@ -2246,7 +2254,7 @@ export function SubAgentsPanel() {
     {transcriptFor === id && (
       <div style={{ margin: '2px 0 6px 8px', padding: 6, border: '1px solid var(--panel-line)', borderRadius: 4 }}>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 'var(--n-fs-meta)' }}>
-          <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>{transcript ? `transcript · ${transcript.events.length} event(s)` : 'loading transcript…'}</span>
+          <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>{transcript ? `transcript · ${transcript.events.length} event(s)${childRunning({ status: transcript.status }) ? ' · following' : ''}` : 'loading transcript…'}</span>
           {transcript && <button className="tool-btn" style={{ marginLeft: 'auto' }} onClick={() => openTranscript(id, transcript.next)}>tail next</button>}
         </div>
         {transcript && (transcript.events.length === 0
@@ -2296,9 +2304,10 @@ export function SubAgentsPanel() {
               </span>
             </Row>
           )}
-          {spawns.slice(0, 10).map((s, i) => (
-            <React.Fragment key={s.id || i}>
+          <SpawnTree spawns={spawns} tick={d}
+            row={(s, sign) => (
               <Row>
+                {sign}
                 <span style={{ ...mono, color: 'var(--accent-light)' }}>{s.id}</span>
                 <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{String(s.task || '').slice(0, 40)}</span>
                 <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
@@ -2337,12 +2346,14 @@ export function SubAgentsPanel() {
                   )}
                 </span>
               </Row>
+            )}
+            after={(s) => <>
+              {details(s.id)}
               {s.status === 'waiting' && (
                 <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', margin: '0 0 4px 8px' }}>
                   waits for your answer to {waitsFor(s.pending_approvals)} in Decisions, then goes on by itself
                 </div>
               )}
-              {details(s.id)}
               {s.status === 'failed' && s.failure && (
                 <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--red)', margin: '0 0 4px 8px' }}>
                   {s.failure.error}{s.failure.detail ? ` · ${s.failure.detail}` : ''}
@@ -2362,8 +2373,8 @@ export function SubAgentsPanel() {
                   >send</button>
                 </Row>
               )}
-            </React.Fragment>
-          ))}
+            </>}
+          />
           <Row>
             <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>retained child jobs · latest 50</span>
             <span style={{ marginLeft: 'auto', display: 'flex', flexWrap: 'wrap', gap: 5 }}>

@@ -592,7 +592,7 @@ async def subagents_list():
     # H435: what a sub-agent was told to do is its asker's words, and so are the shape of the
     # answer they asked for, a steer and a reason.
     out = {"spawns": without_words(m.list(), "task", "output_schema", "steers", "failure", "stop_reason",
-                                   "pending_approvals", "decisions"),
+                                   "pending_approvals", "decisions", "live_text"),
            "stats": m.stats()}
     gate_state = getattr(m, "gate_state", None)
     if callable(gate_state):
@@ -695,14 +695,17 @@ def _steer_status(result: dict) -> int:
 async def subagents_transcript(spawn_id: str, after: int = 0, limit: int = 200):
     """G18 (H401) — a sub-agent's live transcript: its start, the tool loop's events for
     it (tool names, status, call ids, sizes — never arguments or results), steers, a
-    stall and its end. Poll with ``after`` = the last ``next`` to tail a running child."""
+    stall and its end. Poll with ``after`` = the last ``next`` to tail a running child. H197:
+    ``files`` is what it touched until now, with what became of each edit it asked for."""
     _, m, err = require_component("subagents", "sub-agents unavailable")
     if err is not None:
         return err
     found = await asyncio.to_thread(m.transcript, spawn_id, after=max(0, after), limit=limit)
     if found is None:
         return shown_json({"ok": False, "reason": "unknown_spawn", "id": spawn_id}, status_code=404)
-    return shown_json(found)
+    checkouts = getattr(getattr(get_orch(), "tool_rpc", None), "checkouts", None)
+    touched = await asyncio.to_thread(m.files, spawn_id, checkouts=checkouts)
+    return shown_json({**found, **(touched or {})})
 
 
 @router.get("/api/subagents/history", dependencies=[Depends(admin_guard)])
