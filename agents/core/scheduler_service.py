@@ -110,16 +110,18 @@ class SchedulerService:
     def schedule_learning_loop(self):
         """H7.11 — periodically propose agent promotions to the decision inbox.
 
-        Cadence from config (autonomy.learning_loop_interval_hours, default 168h =
-        weekly). Each run proposes gated, reversible promotions via the queue, and
+        Cadence: ``autonomy.learning_loop_interval_hours`` of agents.yaml when it names one, else the
+        setting of that name (168h = weekly). Each run proposes gated, reversible promotions via the queue, and
         (DRA-41) gated prompt optimizations from the same learning-loop evidence.
         """
         sched = getattr(self._orch.heartbeat_scheduler, "scheduler", None)
         if sched is None:
             return
         try:
-            hours = float((self._orch.config.get("autonomy", {}) or {}).get(
-                "learning_loop_interval_hours", 168))
+            hours = (self._orch.config.get("autonomy", {}) or {}).get("learning_loop_interval_hours")
+            if hours is None:
+                hours = self._orch.get_setting("autonomy.learning_loop_interval_hours", 168)
+            hours = float(hours)
         except Exception:
             hours = 168.0
         if hours <= 0:
@@ -275,7 +277,7 @@ class SchedulerService:
         never leaves the machine: it lands in the data root's sibling backups
         directory, exactly where `POST /api/admin/backup` already writes.
 
-        Bounded by construction. `prune_backups` keeps `backup.keep` archives
+        Bounded by construction. `prune_backups` keeps `memory.backup_keep` archives
         (7 by default), so this cannot grow without limit — which is the actual
         reason an automatic backup would have been a bad idea before there was a
         prune to pair it with.
@@ -294,7 +296,7 @@ class SchedulerService:
         try:
             sched.add_job(self.run_backup, "cron", hour=3, minute=20,
                           id="backup-nightly", replace_existing=True)
-            logger.info("Scheduled nightly backup 03:20 (disable with backup.auto_enabled=false)")
+            logger.info("Scheduled nightly backup 03:20 (disable with memory.backup_auto_enabled=false)")
         except Exception:
             logger.warning("Failed to schedule the nightly backup", exc_info=True)
 
@@ -312,15 +314,15 @@ class SchedulerService:
             prune_backups,
         )
 
-        if not self._orch.get_setting("backup.auto_enabled", True):
-            return {"ok": False, "skipped": "backup.auto_enabled is off"}
+        if not self._orch.get_setting("memory.backup_auto_enabled", True):
+            return {"ok": False, "skipped": "memory.backup_auto_enabled is off"}
         try:
             result = create_backup(label="nightly")
         except Exception as exc:
             logger.warning("nightly backup failed", exc_info=True)
             return {"ok": False, "error": exc.__class__.__name__}
         try:
-            keep = int(self._orch.get_setting("backup.keep", BACKUP_KEEP_DEFAULT))
+            keep = int(self._orch.get_setting("memory.backup_keep", BACKUP_KEEP_DEFAULT))
             removed = prune_backups(keep)
         except Exception:
             # A prune that failed must not fail the backup that just succeeded.

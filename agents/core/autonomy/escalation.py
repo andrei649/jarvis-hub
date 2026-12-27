@@ -57,6 +57,14 @@ def _escalation_contract_template() -> ContractTemplate:
 ESCALATION_CONTRACT = _escalation_contract_template()
 
 
+def chosen_channels(orch) -> list[str] | None:
+    """The channels the owner lets an escalation go to (``autonomy.escalation_channels``), read at each one;
+    None is every connected channel."""
+    get_setting = getattr(orch, "get_setting", None)
+    chosen = get_setting("autonomy.escalation_channels", None) if callable(get_setting) else None
+    return list(chosen) if isinstance(chosen, (list, tuple)) and chosen else None
+
+
 def _safe_channels(channels: Optional[list]) -> list[str] | None:
     if channels is None:
         return None

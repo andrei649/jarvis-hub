@@ -595,16 +595,41 @@ export function DataSpacesPanel() {
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>per-agent read scope (H10.26) · default-open</div>
   </Card>;
 }
-function LocalDocsPanel() {
+/* Memory → Local documents: the folders the owner named (`local_docs.folders`), each read into the
+   search when its button is pressed. Adding and taking out a folder is a settings write of the owner;
+   a page without the owner's key sees the names and no form. */
+export function LocalDocsPanel() {
   const { d, e, loading, reload } = useApi('/api/local-docs');
-  const [msg, setMsg] = useState<string | null>(null);
+  const settings = useApi('/api/admin/settings');
+  const stored = arr(settings.d, 'local_docs').find((row: any) => row.key === 'folders');
+  const folders: Record<string, string> = stored && stored.value && typeof stored.value === 'object' ? stored.value : {};
+  const [said, setSaid] = useState<Said>(null);
+  const [name, setName] = useState('');
+  const [path, setPath] = useState('');
   const keys = arr(d, 'available', 'folders', 'keys'); const docs = d?.indexed || d?.docs;
-  return <Card title="LOCAL DOCS" live={asLive(d)} sub={docs != null ? docs : keys.length} onReload={reload}>
-    <State e={e} loading={loading} n={keys.length} />
-    {keys.slice(0, 8).map((k, i) => <Row key={i}><span style={mono}>{k.key || k}</span><Btn onClick={() => act('/api/local-docs/index', { key: k.key || k },
-      (r) => { setMsg(heldWrite(r) || `indexed ${r?.files_indexed ?? 0} file(s)`); reload(); },
-      (err) => setMsg(`not indexed · ${err?.body?.error || err?.status || 'error'}`))}>index</Btn></Row>)}
-    {msg && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>{msg}</div>}
+  const save = (next: Record<string, string>, done: string) =>
+    apiPut('/api/admin/settings/local_docs', { values: { folders: next } }, { admin: true })
+      .then(() => { setSaid({ text: done, bad: false }); setName(''); setPath(''); settings.reload(); window.setTimeout(reload, 300); })
+      .catch((err) => setSaid({ text: notDone('not saved', err), bad: true }));
+  const take = name.trim() && path.trim();
+  return <Card title="LOCAL DOCS" live={asLive(d)} sub={docs != null ? docs : keys.length} onReload={() => { reload(); settings.reload(); }}>
+    <State e={e} loading={loading} n={1} />
+    {d && !keys.length && <p style={noteS}>No folder yet. Name one with your documents, then press index: Nerva reads its texts, PDF and Office files into the search on this computer.</p>}
+    {keys.map((k: any) => { const key = k.key || k; return <Row key={key}>
+      <span style={mono} title={folders[key] || key}>{key}</span>
+      {folders[key] && <span style={{ ...noteS, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>{folders[key]}</span>}
+      <Btn onClick={() => act('/api/local-docs/index', { key },
+        (r) => { setSaid({ text: heldWrite(r) || `indexed ${r?.files_indexed ?? 0} file(s)`, bad: false }); reload(); },
+        (err) => setSaid({ text: notDone('not indexed', err), bad: true }))}>index</Btn>
+      {stored && folders[key] && <Btn onClick={() => { const { [key]: _gone, ...rest } = folders; void save(rest, `${key} taken off the list; what was read stays in memory`); }}>take off the list</Btn>}
+    </Row>; })}
+    {stored && <form style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}
+      onSubmit={(event) => { event.preventDefault(); if (take) void save({ ...folders, [name.trim()]: path.trim() }, `${name.trim()} is on the list; press index to read it`); }}>
+      <input value={name} onChange={(event) => setName(event.target.value)} aria-label="name of the folder" placeholder="name, such as papers" style={{ ...inpS, flex: '1 1 120px' }} />
+      <input value={path} onChange={(event) => setPath(event.target.value)} aria-label="full path of the folder" placeholder="full path on the hub's computer" style={{ ...inpS, flex: '3 1 220px' }} />
+      <button type="submit" className="tool-btn" disabled={!take}>add folder</button>
+    </form>}
+    <SaidLine said={said} />
   </Card>;
 }
 export function NotesPanel() {

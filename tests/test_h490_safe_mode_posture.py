@@ -160,7 +160,7 @@ def test_in_safe_mode_each_loosening_setting_is_put_back(monkeypatch):
     assert out["llm.guest_tools"] == ["echo"]
     assert out["llm.cloud_fallback"] == "on-demand"
     assert out["product.posture"] == "off"
-    assert "learning.auto_promote" not in out
+    assert out["learning.auto_promote"] is False
     # H484: an override that is not a mode reads as ask, which asks more: it is kept.
     assert out["autonomy.agent_modes"] == {"jarvis": "ask"}
     assert out["llm.temperature"] == 1.3                                 # not a loosening key
@@ -190,6 +190,17 @@ _NUMBERS_NOT_FORCED = {
     "llm.tool_loop_web_search_cap", "llm.tool_loop_subagent_spawn_cap",
     # G8: how many MCP schemas the tool loop sends directly (a context size, not authority)
     "llm.tool_search_threshold_pct", "llm.tool_search_max_tokens",
+    # ... how long a tool answer or an idle code session is kept, and the window its size is measured against
+    "llm.tool_result_context_window", "llm.tool_result_retention_seconds", "llm.tool_result_max_files",
+    "llm.execute_code_max_kernels", "llm.execute_code_idle_ttl",
+    # how long a question to the owner waits for the answer; no answer approves nothing
+    "agents.clarify_timeout_seconds",
+    # when the owner's desk counts as unreported, how often findings are looked for (each waits for a yes), how
+    # often company mode (off in safe mode) looks at its goals, and the port of a server the owner started
+    "autonomy.presence_ttl", "autonomy.learning_loop_interval_hours", "autonomy.company_tick_seconds",
+    "voice.wyoming_port",
+    # how often the conversations are saved, and what the nightly report counts as fading
+    "memory.checkpoint_every", "memory.decay_candidate_threshold",
     "memory.recall_top_k", "memory.recall_timeout_s",
     # the shipped default is already the loosest value (0 = no cap)
     "llm.daily_cost_cap_usd",
@@ -280,7 +291,8 @@ def test_every_seeded_number_is_forced_or_reviewed():
 _REVIEWED_RAW_READS = {
     ("agents/core/settings_db.py", "product.posture"), ("agents/core/llm/selection_proof.py", "llm.cloud_fallback"),
     *(("agents/core/profile_bundle.py", key) for key in (
-        "product.posture", "ambient.enabled", "acquisition.enabled", "learning.review_daily_budget"))}
+        "product.posture", "ambient.enabled", "acquisition.enabled", "learning.review_daily_budget",
+        "oracle.watch_enabled", "plugins.stark_ga4_enabled"))}
 
 
 _SCOPES = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)

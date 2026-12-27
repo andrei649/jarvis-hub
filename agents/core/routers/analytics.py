@@ -373,7 +373,8 @@ async def reflection_status():
     orch = get_orch()
     if not orch or not hasattr(orch, "reflector") or not orch.reflector:
         return nocache_json({"enabled": False, "last_run": None, "last_result": None})
-    return nocache_json(without_words(orch.reflector.status(), "lessons"))
+    return nocache_json({**without_words(orch.reflector.status(), "lessons"),
+                         "enabled": bool(orch.get_setting("system.reflection_enabled", True))})
 
 
 @router.post("/api/reflection/run", dependencies=[Depends(user_guard)])

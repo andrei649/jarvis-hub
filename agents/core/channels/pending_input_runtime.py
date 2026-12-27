@@ -472,7 +472,7 @@ class ChannelPendingRuntime:
                 args["question"],
                 choices,
                 multi_select=args.get("multi_select", False),
-                timeout_seconds=self.orch.get_setting("agent.clarify_timeout", 3600),
+                timeout_seconds=self.orch.get_setting("agents.clarify_timeout_seconds", 3600),
             )
         except (TypeError, ValueError, OverflowError, RuntimeError):
             return {"ok": False, "reason": "invalid_clarify_args"}
@@ -619,7 +619,7 @@ class ChannelPendingRuntime:
             prompt = self.inputs.register_secret(
                 pending_key(binding.source), name,
                 why or f"The current task needs the secret {name}.",
-                timeout_seconds=self.orch.get_setting("agent.clarify_timeout", 3600) or 3600)
+                timeout_seconds=self.orch.get_setting("agents.clarify_timeout_seconds", 3600) or 3600)
         except (TypeError, ValueError, OverflowError, RuntimeError):
             return {"ok": False, "reason": "invalid_secret_args"}
         waiter = asyncio.create_task(self.inputs.wait(prompt), name="http-secret-entry")

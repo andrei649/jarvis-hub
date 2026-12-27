@@ -392,7 +392,7 @@ kill-switch chip that disagrees with `GET /api/security/kill-switch` — **BLOCK
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
 | GOV-088 | Targets with no channels | `GET /api/autonomy/escalation/targets` | `{"targets":[],"available":[]}` — an honest empty, tier `open` | **BLOCKER** if it invents a channel | ✅tests/test_h12_11_escalation.py |
-| GOV-089 | **Retired 2026-12-24** · Targets reflect the allowlist (never matched the product: `autonomy.escalation_channels` has no settings row, the write answers `"updated":0`) | `PUT /api/admin/settings/autonomy -d '{"values":{"escalation_channels":["telegram"]}}'`, then re-read targets | `targets:["telegram"]` even when `available` lists more; the allowlist intersects (`escalation.py:107-113`) | **BLOCKER** if a non-allowlisted channel appears in `targets` | ✅ |
+| GOV-089 | Targets reflect the allowlist | `PUT /api/admin/settings/autonomy -d '{"values":{"escalation_channels":["telegram"]}}'`, then re-read targets | `targets:["telegram"]` even when `available` lists more; the allowlist intersects (`escalation.py:107-113`) | **BLOCKER** if a non-allowlisted channel appears in `targets` | ✅ |
 | GOV-090 | Escalate needs content | `POST /api/autonomy/escalate -d '{}'` (admin) | 400 `{"error":"message or task required"}` | MINOR | ✅ |
 | GOV-091 | Escalate from a task renders the card | `-d '{"task":{"id":1,"title":"QA","agent":"steve","kind":"restart_service","risk_tier":3}}'` | the rendered message (visible in the log / channel) begins `🤖 Decision needed #1: QA`, then `Agent: steve · Action: restart_service · Risk tier: 3`, then `Preview: Would run 'restart_service'; IRREVERSIBLE; approval required.` (`escalation.py:81-93`) | MAJOR | ✅ |
 | GOV-092 | Escalate with no channel is honest | with `available:[]` | 200 `{"delivered":[],"failed":[],"results":{}}` — **not** an error, and **not** a fake success | **BLOCKER** if `delivered` is non-empty with no channel | ✅ |
@@ -434,8 +434,8 @@ kill-switch chip that disagrees with `GET /api/security/kill-switch` — **BLOCK
 
 #### GOV-108 — TTL staleness reads as *not away* (no self-triggering) ⏱
 - **Surface:** `OwnerPresence` TTL · **Tier:** user · **Auto:** ✅`tests/test_h34_2_presence.py::test_stale_signal_is_not_away`
-- **Prereq:** the TTL is 900 s. *(Retired 2026-12-24: shortening it never matched the product; `autonomy.presence_ttl` has no settings row.)*
-- **Steps:** 1) POST `away`; confirm `away:true` and `ttl_seconds:900`. 2) Wait 15 minutes. 3) Re-read.
+- **Prereq:** the TTL is 900 s. To wait less, `nerva config set autonomy.presence_ttl 60` and restart.
+- **Steps:** 1) POST `away`; confirm `away:true` and the `ttl_seconds` in force. 2) Wait that long. 3) Re-read.
 - **Expected:** `state:"away"` (the last report is preserved) but `stale:true` and `away:false`. Mission Control shows `OWNER AWAY · STALE` in grey.
 - **FAIL if:** `away` stays `true` past the TTL → **BLOCKER** (a dead daemon keeps escalating).
 - **Evidence:** two snapshots with their `updated_at`/`ttl_seconds`.
@@ -548,7 +548,7 @@ kill-switch chip that disagrees with `GET /api/security/kill-switch` — **BLOCK
 | GOV-152 | A proposal lands in the inbox, gated | after generating enough traffic to a source agent so `suggest_promotions` fires | a queue task with `kind:"agent_promotion"`, `title` `Activează agentul '<bench>'`, `risk_tier:2`, `autonomy_level:"ask"`, `origin:"generated"`, `status:"proposed"`, and `payload` carrying `bench_agent`/`source_agent`/`rationale`/`expected` (`learning/scheduler.py:49-64`) | **BLOCKER** if a promotion auto-applies | ✅ |
 | GOV-153 | Idempotent | run propose twice | the second returns `count:0`; no duplicate open proposal for the same bench agent | MINOR | ✅ |
 | GOV-154 | Proposals reach the Decision Inbox surfaces | Console DECISION INBOX (`?status=blocked`) vs `/autonomy/approvals` | **note:** promotions are enqueued as `proposed`, so they show in `/autonomy/approvals` and `/autonomy/status` `pending_decisions` (both include `proposed`, `queue.py:351`) but **not** in the Console card, which queries `?status=blocked` (`gap.tsx:1466`). Record the surface gap as MINOR | MINOR | ⚠️ |
-| GOV-155 | The weekly job is registered | restart, check the boot log | `Scheduled learning-loop promotions + prompt evolution every 168.0h` *(Retired 2026-12-24: changing the cadence never matched the product; `autonomy.learning_loop_interval_hours` has no settings row)* | MINOR | ✅ |
+| GOV-155 | The weekly job is registered | restart, check the boot log | `Scheduled learning-loop promotions + prompt evolution every 168.0h` With `nerva config set autonomy.learning_loop_interval_hours 24` and a restart it says `every 24.0h`; with 0 neither job is there | MINOR | ✅ |
 
 #### GOV-156 — Does approving a promotion actually activate the bench agent?
 - **Surface:** decision → executor · **Tier:** admin · **Auto:** ❌ (no test asserts activation)
@@ -728,7 +728,7 @@ condition says otherwise is the section's worst failure mode.
 | 07.5 ⭐B0 demo | 8 (GOV-049…056) | 🤖👁 | 5 ✅ / 3 ⚠️ | GOV-056 closes run 1's last open B0 item |
 | 07.6 Action approvals | 12 (GOV-057…068) | — | 11 ✅ / 1 ⚠️ | GOV-066 may be skipped if no live producer |
 | 07.7 Governed payments | 19 (GOV-069…087) | ⏱ for GOV-076 | 17 ✅ / 2 ⚠️ | no rail exists; every case is a governance assertion |
-| 07.8 Escalation | 9 (GOV-088, 090…097), 1 retired | 🔑 for GOV-093 | 8 ✅ / 2 ⚠️ | allowlist + contract bounds |
+| 07.8 Escalation | 10 (GOV-088…097) | 🔑 for GOV-093 | 8 ✅ / 2 ⚠️ | allowlist + contract bounds |
 | 07.9 Presence & away-notify | 16 (GOV-098…113) | ⏱ for GOV-108, 🔑 for the fan-out | 12 ✅ / 4 ⚠️ | GOV-109 is the budget invariant |
 | 07.10 Proactivity | 21 (GOV-114…134) | ⏱🔑🤖👁 | 12 ✅ / 5 ⚠️ / 4 ❌ | GOV-123/134 need a real day |
 | 07.11 NL scheduling | 15 (GOV-135…149) | ⏱ for GOV-149 | 12 ✅ / 1 ⚠️ / 2 ❌ | GOV-147/148 are regression checks of two fixed bugs |
@@ -737,7 +737,7 @@ condition says otherwise is the section's worst failure mode.
 | 07.14 Kill-switch & loop breaker | 12 (GOV-177…188) | ⏱👁 | 6 ✅ / 6 ⚠️ | GOV-183 = R7; GOV-179 records a scope coupling |
 | 07.15 North-star metrics | 10 (GOV-189…198) | ⏱🤖 | 7 ✅ / 2 ⚠️ / 1 ❌ | an honest guardrail breach is a PASS |
 | 07.Y Negative & adversarial | 40 (GOV-199…238) | 🌐⏱♿ | 21 ✅ / 12 ⚠️ / 7 ❌ | GOV-202/203 need a second LAN device |
-| **Total** | **298 to run · 1 retired** | — | **~165 ✅ · ~48 ⚠️ · ~25 ❌** | ~5 h 30 + 1 restart + a 24 h soak |
+| **Total** | **299 to run · 0 retired** | — | **~165 ✅ · ~48 ⚠️ · ~25 ❌** | ~5 h 30 + 1 restart + a 24 h soak |
 
 ---
 
@@ -808,16 +808,12 @@ move, so re-grep before relying on one (see the note at the end).
     each tick like the sibling knobs) with `stuck_running_ttl` + an `autonomy.reaped` audit row, run at
     the top of every tick — even under a halt, since honesty about a dead task is bookkeeping, not an
     action. GOV-224 updated.
-11. **Some settings are read and cannot be set.** `settings_db.DEFAULTS` has no row for them, so
-    `PUT /api/admin/settings/{category}` drops the write and answers 200 with the key under `skipped`.
-    `autonomy.presence_ttl` has no settings row: the owner's desk presence always goes stale after 900 s.
-    `autonomy.escalation_channels` has no settings row: an escalation goes to every connected channel. The
-    routes also look the list up in a shape the runtime settings do not have
-    (`_runtime_settings.get("autonomy")`), so a row alone would not make it work.
-    `autonomy.learning_loop_interval_hours` has no settings row: the job is weekly.
-    `autonomy.company_tick_seconds` has no settings row: a sweep runs every 300 s.
-    ~~`mcp.server_enabled` and `mcp.oauth_required` have no settings row.~~ **FIXED 2026-12-24** (H651, §08.13).
-    Severity: MAJOR for the escalation list, MINOR for the rest.
+11. ~~**Some settings are read and cannot be set.**~~ **FIXED 2026-12-27.** `settings_db.DEFAULTS` had no row for
+    them, so `PUT /api/admin/settings/{category}` dropped the write and answered 200 with the key under
+    `skipped`: the desk presence, the channels of an escalation (which were also looked up in a shape the
+    runtime settings do not have), the learning loop, the sweep of company mode and 27 more. Each has its row
+    now, and `tests/test_settings_without_a_row.py` refuses the next one. `mcp.server_enabled` and
+    `mcp.oauth_required` were repaired on 2026-12-24 (H651, §08.13).
 12. ~~**`GET /api/autonomy/tasks/{id}/preview` is tier `open`** while every other task read is user or
     admin; its body can echo payload-derived `target`/`effects`.~~ **FIXED** — the route now carries
     `Depends(admin_guard)` (`routers/autonomy.py:92`) and is pinned `admin` in `route_auth.json`, so it

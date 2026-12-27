@@ -270,24 +270,24 @@ Prereq: working LLM for agent steps; transform/guardrail steps are deterministic
   every connected channel (Telegram, voice), or only to those named in `channels`, best-effort.
   Verify each channel in `GET /api/autonomy/escalation/targets` actually receives it.
   *(Retired 2026-11-25: Slack, Discord and WhatsApp as escalation targets.)*
-  *(Retired 2026-12-24: the step to configure `autonomy.escalation_channels`; it has no settings row.)*
+  Then `nerva config set autonomy.escalation_channels '["telegram"]'`: within 30 s the targets are Telegram alone.
 - [ ] **Desk presence + away-notify (H34.2)** ⚠️ — With **no** host daemon, `GET /api/presence/owner`
   reads `unknown` and behavior is unchanged (fail-calm — verify this first; it is the safety property).
   Then `POST /api/presence/owner` (admin) with `{"state":"away","source":"manual-qa","idle_seconds":900}`:
   the Mission Control **OWNER** chip gains the `· AWAY→ESC` marker, and a decision card fans out to
   the governed escalation channels (Telegram excluded) **without spending an extra interrupt slot** —
   `GET /api/metrics/north-star` `interrupt_budget` still ≤4/day. An unsupported state → **422** with a
-  static message (no stack trace); `GET` is user-tier, `POST` is admin-tier. Wait 15 minutes and
-  confirm a **stale** signal reads as *not away*. (Escalation delivery itself is 🔑 — skip if no channel.)
+  static message (no stack trace); `GET` is user-tier, `POST` is admin-tier. Wait 15 minutes
+  (`autonomy.presence_ttl`, in seconds, after a restart) and confirm a **stale** signal reads as *not away*. (Escalation delivery itself is 🔑 — skip if no channel.)
 - [ ] **NL scheduling (H10.27)** ⚠️ — `POST /api/schedule/parse` with "every weekday
   at 7am" / "în fiecare luni la 9" → correct cron. Then schedule a real job and
   confirm **it actually fires** at the time (needs `apscheduler` installed).
 - [ ] **Learning loop (H7.11)** ⚠️ — Generate enough interactions to a source agent,
   run `POST /api/learning/propose` (or wait for the weekly job), confirm a gated
   `agent_promotion` proposal lands in the decision inbox, and **approving it
-  activates the bench agent**. The cadence is fixed at 168 hours; the boot log says
-  `Scheduled learning-loop promotions + prompt evolution every 168.0h`.
-  *(Retired 2026-12-24: changing it with `autonomy.learning_loop_interval_hours`, which has no settings row.)*
+  activates the bench agent**. The boot log says
+  `Scheduled learning-loop promotions + prompt evolution every 168.0h`; set
+  `autonomy.learning_loop_interval_hours` to 24 and restart, and it says `every 24.0h`.
 
 ---
 
@@ -382,8 +382,8 @@ Each needs a real token/account and a live round-trip (send → receive → repl
   result is kept for 24 hours: make that file look old (PowerShell:
   `(Get-Item <file>).LastWriteTime = (Get-Date).AddDays(-2)`; Linux or macOS:
   `touch -t 202601010000 <file>`), trigger another spill and confirm the old file is gone
-  but the new one is not. *(Retired 2026-12-24: shortening this with
-  `llm.tool_result_thresholds` and `llm.tool_result_retention_seconds`, which have no settings row.)* Then run something that prints tens of
+  but the new one is not. To see it sooner, set `llm.tool_result_retention_seconds` to 60 and
+  restart; `llm.tool_result_thresholds` (`{"file_search": 2000}`) makes one tool spill at 2,000 bytes. Then run something that prints tens of
   thousands of short lines through `execute_code`: the output must come back with BOTH
   a byte notice and a line notice — a single notice means one layer erased the other's
   record.

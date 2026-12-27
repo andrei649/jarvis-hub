@@ -189,6 +189,13 @@ export function localModelRefusal(err: any): string {
   return err?.status === 409 && body?.error === 'local_model_unsafe' && typeof body.detail === 'string' ? body.detail : '';
 }
 
+/** The reasons of a refusal that lists them (`details`: one sentence for each value). Empty for any other. */
+export function listedReasons(err: any): string {
+  const listed = err?.body?.details;
+  return Array.isArray(listed) && listed.every((line) => typeof line === 'string')
+    ? listed.map((line) => line.trim()).filter(Boolean).join('; ') : '';
+}
+
 /* DRA-52 / DRA-36 / DRA-38 residual, call-site half. `failMutation` now reads the error
    body and attaches it to the thrown error, so the backend's OWN refusal reason is finally
    reachable — but every call site still rendered `refused · 400` or, worse,
@@ -196,8 +203,10 @@ export function localModelRefusal(err: any): string {
    something was refused; it never tells you WHY, and a caller left guessing writes a
    plausible-looking cause of its own, which is the fabrication this HUD exists to remove.
 
-   The backend speaks THREE refusal dialects and all three are its own words, so all three
-   are read: `{"error": …}` is the routers' agreed shape (`error_json`,
+   The backend speaks FOUR refusal dialects and all four are its own words, so all four
+   are read: `{"error": …, "details": ["…"]}` is the settings routes' shape, where the error
+   only says that something is wrong and the list says what (`listedReasons`);
+   `{"error": …}` is the routers' agreed shape (`error_json`,
    `component_unavailable`); `{"ok": false, "reason": …}` is what the component layer
    returns and the router passes through with a status (sub-agent spawn/steer/stop, media
    actions); `detail` is FastAPI's validation shape, which can be a list of objects —
@@ -209,7 +218,7 @@ export function localModelRefusal(err: any): string {
    front of operators as the explanation of why their spawn was refused. */
 export function refusalReason(err: any, fallback = ''): string {
   const body = err && err.body;
-  const unsafe = localModelRefusal(err);
+  const unsafe = localModelRefusal(err) || listedReasons(err);
   if (unsafe) return unsafe;
   if (body && typeof body === 'object') {
     for (const key of ['error', 'reason'] as const) {

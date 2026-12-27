@@ -90,7 +90,11 @@ RESTART_SETTINGS = frozenset({
     ("voice", "stt_model_size"), ("mcp", "servers"),
     ("ambient", "quiet_hours_start"), ("ambient", "quiet_hours_end"),
     ("llm", "execute_code"), ("llm", "execute_code_sessions"), ("llm", "execute_code_image"),
-    ("llm", "delegate_task"),
+    ("llm", "delegate_task"), ("llm", "execute_code_max_kernels"), ("llm", "execute_code_idle_ttl"),
+    ("llm", "tool_result_retention_seconds"), ("llm", "tool_result_max_files"),
+    ("security", "sandbox_max_tool_calls"), ("autonomy", "max_subagents"), ("autonomy", "max_subagent_depth"),
+    ("autonomy", "company_tick_seconds"), ("autonomy", "presence_ttl"), ("autonomy", "learning_loop_interval_hours"),
+    ("oracle", "watch_enabled"), ("mcp", "oauth_secret"),
 })
 
 

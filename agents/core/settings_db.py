@@ -361,6 +361,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm", key="execute_code_mode", value="project", label="Native code context mode", kind="select", opts=["project", "strict"]),
     dict(category="llm", key="execute_code_project_root", value="", label="Absolute project folder available to owner code execution (empty = no project copy)", kind="text"),
     dict(category="llm", key="execute_code_env_passthrough", value=[], label="Host environment variable names allowed for declared code skills (names only)", kind="tags"),
+    dict(category="llm", key="execute_code_max_kernels", value=4, label="Code sessions kept running at once; the one unused longest ends first (1-32, restart to apply)", kind="number"),
+    dict(category="llm", key="execute_code_idle_ttl", value=900, label="End a code session that was not used for this many seconds (30-86400, restart to apply)", kind="number"),
     dict(category="llm",     key="tool_loop_max_iterations", value=8,               label="Agent tool-loop model-turn cap", kind="number"),
     dict(category="llm",     key="tool_loop_context_tokens", value=0,               label="Agent tool-loop context budget (tokens; 0 = 75% of the model window)", kind="number"),
     dict(category="llm",     key="tool_loop_per_tool_cap", value=0,                 label="Agent tool-loop calls per tool per turn (0 = no cap; todo is not capped)", kind="number"),
@@ -371,6 +373,12 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm",     key="tool_search", value="auto",                       label="Tool search: put tools behind tool_search (auto = MCP tools over the budget, and Nerva's own when the model has no room; off = send every tool)", kind="select", opts=["auto", "on", "off"]),
     dict(category="llm",     key="tool_search_threshold_pct", value=5,              label="Tool search budget (% of the model's context window)", kind="number"),
     dict(category="llm",     key="tool_search_max_tokens", value=4000,              label="Tool search budget ceiling (tokens)", kind="number"),
+    # H298: what of a tool's answer reaches the model, and how long the rest stays readable.
+    dict(category="llm",     key="tool_result_thresholds", value={},                label="Most bytes of a tool's answer that go into the conversation, by tool - JSON {\"web_extract\": 20000}; the rest is kept in a file the model can read", kind="json"),
+    dict(category="llm",     key="tool_result_context_window", value=0,            label="Model window that the size of tool answers is measured against (tokens; 0 = the window of the model that answers)", kind="number"),
+    dict(category="llm",     key="tool_result_retention_seconds", value=86400,     label="Keep the file of a long tool answer for (seconds, 60-31536000, restart to apply)", kind="number"),
+    dict(category="llm",     key="tool_result_max_files", value=512,               label="Files of long tool answers to keep (1-100000, restart to apply)", kind="number"),
+    dict(category="llm",     key="registry_planning_enabled", value=False,         label="Name a capability that was asked for and is not there, from the list of what this hub can do, before the model plans around it", kind="toggle"),
     dict(category="llm",     key="tool_loop_stall_halt_enabled", value=False,        label="Stop stalled tool loops at failure/no-progress thresholds (off = guidance only)", kind="toggle"),
     dict(category="llm",     key="skills_in_prompt", value=True,                    label="List skill commands in the model prompt", kind="toggle"),
     # H594: read the project's AGENTS.md / CLAUDE.md / .cursorrules into the turn (scanned, bounded, tainting).
@@ -399,6 +407,7 @@ DEFAULTS: list[dict[str, Any]] = [
     # Both stay finite: the orchestrator clamps them to 1..3600 s (containment).
     dict(category="agents",  key="agent_timeout_seconds",     value=120, label="Per-agent model-call ceiling (s)", kind="number"),
     dict(category="agents",  key="reasoning_timeout_seconds", value=600, label="Ceiling for the local deep / thinking route (s); 0 = default 600", kind="number"),
+    dict(category="agents",  key="clarify_timeout_seconds", value=3600, label="How long an agent waits for your answer to its question in a chat (seconds, 30-86400)", kind="number"),
     dict(category="agents", key="disabled_toolsets", value=[], label="Toolset groups unavailable to scheduled models", kind="tags"),
     # voice
     dict(category="voice",   key="stt_model_size",   value="medium",              label="STT model size",     kind="select",  opts=["tiny","base","small","medium","large"]),
@@ -422,6 +431,9 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="voice",   key="stt_engine",       value="auto",                label="Speech-to-text engine (auto: faster-whisper, else the approved STT command)", kind="select", opts=["auto", "whisper", "command"]),
     dict(category="voice",   key="tts_command",      value={},                    label="TTS command provider (an approved program; Console → Admin → Settings → Voice → Command providers)", kind="json"),
     dict(category="voice",   key="stt_command",      value={},                    label="STT command provider (an approved program; Console → Admin → Settings → Voice → Command providers)", kind="json"),
+    # Nerva has the protocol and starts no server: these say where the owner's own one listens (GET /api/voice/wyoming).
+    dict(category="voice",   key="wyoming_enabled",  value=False,                 label="A Wyoming voice server that you started yourself runs on this computer (Nerva starts none)", kind="toggle"),
+    dict(category="voice",   key="wyoming_port",     value=10700,                 label="Port of that Wyoming server", kind="number"),
     # security
     dict(category="security",key="data_training_ack", value={}, label="Audited unattended provider acknowledgments", kind="json"),
     dict(category="security",key="data_training_role_ack", value={}, label="Audited model role acknowledgments", kind="json"),
@@ -441,6 +453,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="security",key="command_scanner_fail_open", value=True,         label="Fail open when the pre-command content scanner hits an internal error (off = fail closed with a synthesized HIGH finding)", kind="toggle"),
     dict(category="security",key="sandbox_timeout",  value=30,                    label="Sandbox timeout (s)",kind="number"),
     dict(category="security",key="sandbox_memory",   value=256,                   label="Sandbox max memory (MB)",kind="number"),
+    dict(category="security",key="sandbox_max_tool_calls", value=50,            label="Most tool calls one run of model-written code may make (1-10000, restart to apply)", kind="number"),
     # H035/H493: which service each key belongs to (agents/core/security/credential_boundary.py).
     dict(category="security",key="credential_bindings", value=[],                label="Keys a script or a local MCP server may use without holding them: NAME https://host, then optional header=, methods=GET+POST, base_env= (needed for an MCP server) (separate entries with a comma; the child gets a token, the hub puts the key in only for that host; a method listed here runs without asking you each time; empty = none)", kind="tags"),
     dict(category="security",key="refuse_raw_child_keys", value=True,            label="Refuse to start a local MCP server that would hold a real key in its environment or command (off = start every one and list it in the network monitor)", kind="toggle"),
@@ -496,6 +509,8 @@ DEFAULTS: list[dict[str, Any]] = [
     # Howard's import: which senders of a chat export are the owner (ingestion/owner_names.py).
     dict(category="memory",  key="export_owner_names", value="", label="Your names in chat exports, exactly as WhatsApp and Facebook show them (separated by commas, or by semicolons if a name has a comma)", kind="text"),
     dict(category="memory",  key="persist",          value=True,                  label="Persist to disk",    kind="toggle"),
+    dict(category="memory",  key="checkpoint_every", value=5,                     label="Save the state of the conversations after this many answers (1-1000)", kind="number"),
+    dict(category="memory",  key="cross_channel_sessions", value=False,           label="One conversation for the app and your own direct chats elsewhere, such as Telegram (never with a group, a visitor or a webhook)", kind="toggle"),
     dict(category="memory", key="vector_backend", value="environment",
          label="Search memory (environment: VECTOR_BACKEND, else sqlite; sqlite: indexed text in a file on this computer; memory: empty after a restart; qdrant: indexed text sent to the service at QDRANT_URL; restart to apply; a change here is no migration: nerva memory move or the Remember page takes the texts along)",
          kind="select", opts=["environment", "memory", "sqlite", "qdrant", "off"]),
@@ -508,6 +523,7 @@ DEFAULTS: list[dict[str, Any]] = [
     # consent step (O26-P2.4) is what flips it deliberately.
     dict(category="memory",  key="recall_enabled",   value=False,                 label="Long-term recall in prompts", kind="toggle"),
     dict(category="memory",  key="recall_top_k",     value=5,                     label="Recall hits per prompt", kind="number"),
+    dict(category="memory",  key="decay_candidate_threshold", value=0,            label="Count a memory as fading below this activation in the nightly report (nothing is deleted by it)", kind="number"),
     # H428 — the hard bound on the pre-turn recall (embedding + fused search), as
     # Hermes bounds a memory prefetch at 8 s. Validated in Orchestrator._recall_timeout_s.
     dict(category="memory",  key="recall_timeout_s", value=8,                     label="Recall time limit (seconds)", kind="number"),
@@ -551,6 +567,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="learning", key="curator_stale_days", value=30, label="Mark eligible curator skills stale after idle days (1-36500)", kind="number"),
     dict(category="learning", key="curator_archive_days", value=90, label="Archive eligible curator skills after idle days (1-36500; moves recoverable bytes)", kind="number"),
     dict(category="learning", key="curator_purge_days", value=0, label="Minimum archive age for explicit owner-approved curator purge (days, 0 = disabled; never automatic)", kind="number"),
+    dict(category="learning", key="auto_promote", value=False, label="Put an agent of the bench to work by itself when its results suggest it", kind="toggle"),
     # Owner-authored media reminders: one deadline for the complete delivery.
     dict(category="jobs", key="media_send_timeout_seconds", value=300, label="Scheduled media total delivery deadline (1–300 seconds)", kind="number"),
     # H459: who starts the hub when a job is due and it is not running.
@@ -641,6 +658,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="plugins", key="gecko_tx_csv_path",       value="",   label="Gecko – transactions CSV (burn-rate)", kind="text"),
     # stark — analytics
     dict(category="plugins", key="stark_ga4_service_account", value="", label="Stark – GA4 Service Account JSON", kind="text"),
+    dict(category="plugins", key="stark_ga4_enabled", value=False, label="Stark - also ask Google Analytics 4 (sends requests to Google; needs the account and the property)", kind="toggle"),
     dict(category="plugins", key="stark_ga4_" "property_id",     value="", label="Stark – GA4 Property ID",          kind="text"),
     # skills
     dict(category="skills",  key="auto_generate",    value=True,                  label="Auto-generate skills",kind="toggle"),
@@ -657,6 +675,8 @@ DEFAULTS: list[dict[str, Any]] = [
     # H32 governed acquisition — an independent owner switch. Product Posture
     # intentionally does not enable this capability.
     dict(category="acquisition", key="enabled", value=False, label="Governed capability acquisition", kind="toggle"),
+    # The folders of Memory, Local documents, and of the knowledge packs in them.
+    dict(category="local_docs", key="folders", value={}, label="Folders of documents that Nerva may read into its search - JSON {\"papers\": \"/full/path\"}; nothing is read before you press index", kind="json"),
     # system
     dict(category="system",  key="log_level",        value="INFO",                label="Log level",          kind="select", opts=["DEBUG","INFO","WARNING","ERROR"]),
     dict(category="system",  key="poll_interval",    value=10,                    label="Poll interval (s)",  kind="number"),
@@ -688,6 +708,8 @@ DEFAULTS: list[dict[str, Any]] = [
     # with a token per program until the owner says otherwise.
     dict(category="mcp",     key="server_enabled",   value=False,                 label="Let other programs ask Nerva's agents over MCP", kind="toggle"),
     dict(category="mcp",     key="oauth_required",   value=True,                  label="A program that asks over MCP needs a token made for it (off: the hub's own user token is enough, and nothing is asked on this computer while that is not set)", kind="toggle"),
+    dict(category="mcp",     key="authorization_servers", value=[], label="Sign-in servers named to programs that ask over MCP - https addresses (empty = this hub)", kind="tags"),
+    dict(category="mcp",     key="oauth_secret",     value="",                    label="Key that signs the tokens of programs that ask over MCP (32 characters or more; empty = one the hub made and keeps; restart to apply)", kind="text"),
     dict(category="mcp",     key="exposed_agents",   value=None,                  label="Agents other programs may ask over MCP — JSON list of agent ids (null: every agent except frigga, ultron and howard, which stay on this machine)", kind="json"),
     # H550 — nothing is published by the hub: the owner puts what `nerva mcp identity` prints at this address.
     dict(category="mcp",     key="client_metadata_url", value="",                 label="Address of the document that says who this hub is to MCP servers that take one (https; empty = register with each server)", kind="text"),
@@ -718,6 +740,9 @@ DEFAULTS: list[dict[str, Any]] = [
     # H065: how long a new request waits for the owner before it expires unanswered (it then
     # never runs). 0 = it waits until answered; /approvals expire <30m|off> sets it in chat.
     dict(category="autonomy", key="approval_expiry_minutes", value=0, label="Approval requests expire unanswered after (minutes, 0 = never)", kind="number"),
+    dict(category="autonomy", key="escalation_channels", value=[], label="Channels that may get a request for your decision while you are away, such as telegram (empty = every connected one)", kind="tags"),
+    dict(category="autonomy", key="presence_ttl", value=900, label="Take you for gone or here for this long after the last report of your desk (seconds, 60-86400, restart to apply)", kind="number"),
+    dict(category="autonomy", key="learning_loop_interval_hours", value=168, label="Look for agents and prompts that did better every (hours, 0-720, 0 = never, restart to apply); each finding waits for your yes", kind="number"),
     # H487: requests that wait outside the task queue (an MCP server's question, an older
     # browser step) are also announced in the owner's Telegram chat. Off: it sends the
     # requester's and the tool's names to Telegram, never the arguments.
@@ -729,6 +754,9 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="autonomy", key="night_start",     value=23,     label="Night window start (h)", kind="number"),
     dict(category="autonomy", key="night_end",       value=6,      label="Night window end (h)", kind="number"),
     dict(category="autonomy", key="max_subagent_spawns_per_boot", value=50, label="Max sub-agent spawns per boot (0 = unbounded)", kind="number"),
+    dict(category="autonomy", key="max_subagents", value=3, label="Sub-agents that may run at once (1-16, restart to apply)", kind="number"),
+    dict(category="autonomy", key="max_subagent_depth", value=8, label="How deep sub-agents may start sub-agents (1-16, restart to apply)", kind="number"),
+    dict(category="autonomy", key="company_tick_seconds", value=300, label="Look at the goals that are running every (seconds, 60-86400, restart to apply)", kind="number"),
     # H400: one sub-agent's wall clock; past it the child is cancelled and its spawn fails.
     dict(category="autonomy", key="subagent_timeout_seconds", value=300, label="Sub-agent time limit (5–3600 s)", kind="number"),
     # G18: a running sub-agent with no activity this long is marked stalled (H401); each
@@ -770,6 +798,10 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="ambient", key="quiet_hours_start", value=22, label="Ambient quiet-hours start", kind="number"),
     dict(category="ambient", key="quiet_hours_end", value=7, label="Ambient quiet-hours end", kind="number"),
     dict(category="system",  key="error_backlog_sync_enabled", value=True, label="Error backlog sync enabled", kind="toggle"),
+    dict(category="system",  key="reflection_enabled", value=True, label="Nightly reflection on the day's conversations", kind="toggle"),
+    dict(category="system",  key="ingestion_watcher_enabled", value=True, label="Read new files that appear in the ingestion folders", kind="toggle"),
+    dict(category="system",  key="log_scan_enabled", value=True, label="Look through the hub's own log for new faults, every 15 minutes and at night", kind="toggle"),
+    dict(category="oracle",  key="watch_enabled", value=False, label="Look at the hub's GitHub repository every 30 seconds (a feature for its developers; restart to apply)", kind="toggle"),
     # retention — data lifecycle (H23.10). The lifecycle sweep (H262: hourly, run at most
     # every min_interval_hours) prunes data older than the TTL. OFF by default so nothing
     # is ever surprise-deleted; a TTL of 0 means keep forever even when enabled. A chat is
@@ -1771,6 +1803,14 @@ _LIFECYCLE_INT_BOUNDS: dict[tuple[str, str], tuple[int, int]] = {
     ("llm", "kanban_failure_limit"): (1, 20), ("llm", "kanban_diag_blocked_hours"): (1, 8760),
     ("llm", "kanban_diag_ready_minutes"): (1, 10080), ("llm", "kanban_diag_block_cycles"): (2, 100),
     ("llm", "kanban_planning_daily"): (0, 1000), ("llm", "kanban_auto_decompose_per_tick"): (1, 10),
+    ("llm", "execute_code_max_kernels"): (1, 32), ("llm", "execute_code_idle_ttl"): (30, 86_400),
+    ("llm", "tool_result_context_window"): (0, 10_000_000), ("llm", "tool_result_retention_seconds"): (60, 31_536_000),
+    ("llm", "tool_result_max_files"): (1, 100_000), ("security", "sandbox_max_tool_calls"): (1, 10_000),
+    ("memory", "checkpoint_every"): (1, 1000), ("memory", "backup_keep"): (1, 3650),
+    ("autonomy", "max_subagents"): (1, 16), ("autonomy", "max_subagent_depth"): (1, 16),
+    ("agents", "clarify_timeout_seconds"): (30, 86_400), ("voice", "wyoming_port"): (1, 65_535),
+    ("autonomy", "company_tick_seconds"): (60, 86_400), ("autonomy", "presence_ttl"): (60, 86_400),
+    ("autonomy", "learning_loop_interval_hours"): (0, 720),
 }
 
 
@@ -2283,6 +2323,20 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
             from .quick_commands import configuration_problem
 
             err = configuration_problem(value)
+        if err is None and (cat, key) == ("local_docs", "folders"):
+            from .local_docs import folders_problem
+
+            err = folders_problem(value)
+        if err is None and (cat, key) == ("llm", "tool_result_thresholds"):
+            err = _tool_result_sizes_problem(value)
+        if err is None and (cat, key) == ("mcp", "authorization_servers"):
+            odd = [address for address in value if not re.fullmatch(r"https://[^\s/?#]+(?:/[^\s?#]*)?", address)]
+            err = f"authorization_servers: expected up to 8 https addresses, not {odd[:3]}" if odd or len(value) > 8 else None
+        if err is None and (cat, key) == ("autonomy", "escalation_channels") and (
+                len(value) > 20 or not all(re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", name) for name in value)):
+            err = "escalation_channels: expected up to 20 names of channels, such as telegram"
+        if err is None and (cat, key) == ("mcp", "oauth_secret") and value and len(value) < 32 and not _references_only(value):
+            err = "oauth_secret: expected 32 characters or more, or empty for the key the hub made"
         if err is None and (cat, key) == ("desktop", "app_launchers"):
             from .desktop_launchers import configuration_problem as _launchers_problem
 
@@ -2360,6 +2414,14 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
         if err:
             errors.append(err)
     return errors
+
+
+def _tool_result_sizes_problem(value: Any) -> str | None:
+    if (not isinstance(value, dict) or len(value) > 200
+            or any(re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", str(name)) is None or type(size) is not int or not 1 <= size <= 50_000_000
+                   for name, size in value.items())):
+        return "tool_result_thresholds: expected up to 200 tool names, each with a number of bytes from 1 to 50000000"
+    return None
 
 
 def _env_names_problem(cat: str, key: str, value: Any) -> str | None:

@@ -135,6 +135,12 @@ FORCED_SETTINGS: dict[str, object] = {
     "channels.max_inbound_media_bytes": _MORE_LOOSENS,
     "channels.max_inbound_voice_seconds": _MORE_LOOSENS,
     "learning.review_daily_budget": _MORE_LOOSENS,
+    "learning.auto_promote": _ON_LOOSENS,
+    "security.sandbox_max_tool_calls": _MORE_LOOSENS,
+    "autonomy.max_subagents": _MORE_LOOSENS,
+    "autonomy.max_subagent_depth": _MORE_LOOSENS,
+    "oracle.watch_enabled": _ON_LOOSENS,                   # requests nobody asked for
+    "plugins.stark_ga4_enabled": _ON_LOOSENS,
     "llm.model_catalog_refresh": _ON_LOOSENS,               # H369: a request nobody asked for
     # H378: a higher line, or 0 (never ask), asks before fewer expensive models.
     "llm.cost_confirm_usd_per_mtok": _UNCAPPED_AT_0,
@@ -146,9 +152,7 @@ FORCED_SETTINGS: dict[str, object] = {
 }
 #: Loosening settings with no shipped row: in safe mode they are absent, so the code's
 #: own default applies.
-UNSEEDED_SETTINGS: tuple[str, ...] = (
-    "learning.auto_promote", "security.sandbox_max_tool_calls",
-)
+UNSEEDED_SETTINGS: tuple[str, ...] = ()
 #: H484 — the per-agent approval overrides (``autonomy.agent_modes``): a map whose entries
 #: can ask less than the global mode (``auto``) or more (``ask``, ``off``). Safe mode
 #: relaxes no gate and an owner who tightened one keeps it: it serves only the entries

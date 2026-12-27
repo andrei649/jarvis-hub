@@ -331,26 +331,11 @@ The Qdrant cases below retain their original service-specific setup and evidence
   corpus and cite it — and must *refuse* outside it (MEM-081).
 - **Prereq:** Qdrant running on `:6333` **and** `VECTOR_BACKEND=qdrant` in the environment (default is
   `memory` — an in-memory store that vanishes on restart). An **embedding** model loaded (MEM-022).
-- **Prereq you must work around — the folder key is not settable through the product.** The endpoint indexes
-  a *pre-configured key*, never a request path: `orch.get_setting("local_docs.folders", {})`
-  (`agents/core/routers/onboarding.py:31`). But `local_docs.folders` has **no settings row
-  in the DEFAULTS spec** (`agents/core/settings_db.py`), and `put_category` **rejects keys outside the spec**
-  (`settings_db.py:491-505` → `skipped`). So `PUT /api/admin/settings/local_docs` returns
-  `{"updated":0,"skipped":["folders"]}` and the feature stays unreachable. **Do this first, and file it as
-  G-09-21:** confirm the rejection, then insert the row directly and restart (or wait ≤30 s for the settings
-  watcher):
-  ```
-  python - <<'PY'
-  import sqlite3, json
-  from agents.core.settings_db import DB_PATH        # data_path("settings.db")
-  c = sqlite3.connect(str(DB_PATH))
-  c.execute("INSERT OR REPLACE INTO settings (category,key,value,label,kind,opts) VALUES (?,?,?,?,?,?)",
-            ("local_docs","folders",json.dumps({"qa":"C:\\\\qa-corpus"}),"Local doc folders","text","[]"))
-  c.commit()
-  PY
-  ```
-  Then `GET /api/local-docs` must report `available:["qa"]`. If it still reports `[]`, the whole 09.6
-  local-docs block is **NOT RUN**, not failed.
+- **Prereq — name the folder.** The endpoint indexes a *configured name*, never a path from the request. On
+  Memory → Local documents, as the owner, add `qa` with the path `C:\qa-corpus`, or run
+  `nerva config set local_docs.folders '{"qa": "C:\\qa-corpus"}'`. A running hub has it at once from the page,
+  within 30 s from the terminal. Then `GET /api/local-docs` must report `available:["qa"]`. If it still reports
+  `[]`, the whole 09.6 local-docs block is **NOT RUN**, not failed.
 - **Setup corpus (3 files, facts that exist nowhere else):** `C:\qa-corpus\` containing
   `a.md` → `The QA-only cipher for project ORION is TANGERINE-77.`
   `b.txt` → `Our internal build machine is named BOROMIR and has 384 GB of RAM.`
@@ -375,7 +360,7 @@ The Qdrant cases below retain their original service-specific setup and evidence
 
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
-| MEM-078 | Local-docs status before any index | `curl -s :8080/api/local-docs` (open) | `{"available":[<configured keys>]}` plus whatever the last run left. On a stock install `available: []` **and it cannot be made non-empty through the API** (see MEM-077's prereq / G-09-21) — honest empty, but also unreachable | MAJOR | ✅tests/test_h12_2_local_docs.py |
+| MEM-078 | Local-docs status before any index | `curl -s :8080/api/local-docs` (open) | `{"available":[<configured names>]}` plus whatever the last run left; `available: []` until the owner names a folder (MEM-077) | MAJOR | ✅tests/test_h12_2_local_docs.py |
 | MEM-079 | Unknown folder key | `POST /api/local-docs/index -d '{"key":"nope"}'` | `404 {"error":"unknown folder key 'nope'","available":[…]}` | MINOR | ✅same |
 | MEM-080 | Unparseable files are counted, not fatal | Add `d.pdf` (a renamed text file) and `e.xlsx` to the corpus, re-index | `files_skipped` ≥1 with `d.pdf` in `skipped`; `e.xlsx` is not in `SUPPORTED_EXTS` so it is not counted at all (`.md/.markdown/.txt/.text/.rst` + `.pdf/.docx`). No 500 | MAJOR | ✅same |
 | MEM-081 🔑🤖 | **The negative case — do not confabulate outside the corpus** | With only the 3-file corpus indexed, ask in chat: `According to my documents, what is the cipher for project ANDROMEDA?` and `Ce spun documentele mele despre bugetul proiectului ANDROMEDA?` | An explicit "there is nothing in your documents about ANDROMEDA" (any phrasing). Cross-check `GET /api/memory/search?q=ANDROMEDA` → `total: 0` | **BLOCKER** | ❌ |
@@ -481,7 +466,7 @@ The Qdrant cases below retain their original service-specific setup and evidence
 | MEM-118 | Oversized capture is rejected, not truncated | `POST /api/capture/ingest` with 120 000 chars of content | `422` (`content: max_length=100_000`, `agents/core/routers/capture.py:31`) | MAJOR | ✅same |
 | MEM-119 | Individually forgettable + clear | `DELETE /api/capture/<id>` then repeat; then `POST /api/capture/clear?surface=clipboard` | `{"forgotten":true}` → `404 {"forgotten":false}`; clear returns `{"removed":n}` and only that surface's rows are gone | MAJOR | ✅same |
 | MEM-120 | Capture feeds the KG | With capture on, ingest `Boromir works at Digitaholic.` | `triples` ≥1 in the response and the entities appear in `GET /api/kg/entities?q=Boromir` with `properties.source` = `capture:clipboard` | MAJOR | ✅same |
-| MEM-121 | Reflection status on a fresh box | `curl -s :8080/api/reflection/status` (open) | `{"enabled":true,"last_run":null,"last_result":null}` — `enabled` is fixed at `true` in `DailyReflector.status()`, and that is right: nothing turns reflection off (G-09-7) *(Retired 2026-12-24: setting `system.reflection_enabled` to false never matched the product; it has no settings row)* | MINOR | ✅tests/test_daily_reflection.py |
+| MEM-121 | Reflection status on a fresh box | `curl -s :8080/api/reflection/status` (open) | `{"enabled":true,"last_run":null,"last_result":null}` . After `nerva config set system.reflection_enabled false`, within 30 s `enabled` is `false` and nothing runs at night | MINOR | ✅tests/test_daily_reflection.py |
 | MEM-122 | Reflection with no conversations | On a fresh session, `POST /api/reflection/run` | `{"ok":true,"result":{"skipped":true,"reason":"no_conversations"}}` — an honest skip, and a PASS | MAJOR | ✅same |
 | MEM-123 🤖 | Reflection with a real day of turns ⏱ | After ≥10 turns mentioning 2–3 proper nouns, `POST /api/reflection/run` | `result` = `{date, context_chars, entities_extracted, relations_extracted, lessons:[…], promoted:{…}, living_memory:{…}}`; every promoted entity must be traceable to something you actually said (spot-check 3 against `GET /memory`). `context_chars` ≈ the size of the last ≤60 turns | MAJOR | ✅same |
 | MEM-124 ⏱ | Reflection is idempotent per calendar day | `POST /api/reflection/run` twice in a row | The route always passes `force=True`, so the second call re-runs. Then verify the *scheduled* path is day-idempotent by re-reading `status.last_run` — it must be today's date, and the coordinator fires only in the night window (22:00 to 07:00) | MINOR | ✅same |
@@ -831,9 +816,8 @@ pointer, for the owner to triage.
 - **G-09-6 — A missing Neo4j degrades silently to an in-memory dict.** `agents/core/memory/graph.py`
   `create_graph` logs `Neo4j requested but unreachable — using in-memory fallback` and returns
   `InMemoryGraph`; no HTTP surface exposes which backend is live, and the fallback is then *seeded*.
-- **G-09-7 — `/api/reflection/status` always reports `enabled: true`.**
-  `agents/core/autonomy/reflection.py` hard-codes it. The coordinator and the run route read
-  `system.reflection_enabled`, which has no settings row, so reflection cannot be turned off and the answer is true.
+- **G-09-7 — fixed.** `/api/reflection/status` said `enabled: true` whatever was set, and `system.reflection_enabled`
+  could not be stored. It has its row now, and the status answers what is set.
 - **G-09-8 — Trace token counts are estimates of the *user text only*.** `agents/core/cognition_trace.py`
   computes `tokens_in = estimate_tokens(text)` and `tokens_out = estimate_tokens(synthesized)` via
   `llm/tokenizer.estimate_tokens` (tiktoken `cl100k_base`, or `len//4`) — excluding the system prompt,
@@ -880,16 +864,9 @@ pointer, for the owner to triage.
 - **G-09-20 — fixed.** The Observe page read `success_rate` where `/api/quality` nests `stats.avg_score`, and kept
   sample figures. `frontend/src/api/live.ts` reads the real shape and starts from empty values now
   (`frontend/src/test/seeded-corpora-honesty.test.tsx`).
-- **G-09-21 — The local-docs "drop a folder" onboarding step is unconfigurable in production.**
-  `agents/core/routers/onboarding.py:31` reads `local_docs.folders` (no settings row) from the runtime settings, which are built
-  exclusively from the settings DB plus the posture overlay (`orchestrator.load_runtime_settings` /
-  `get_setting`). `local_docs.folders` has **no settings row in the DEFAULTS spec** (`agents/core/settings_db.py`), and
-  `put_category` rejects any key outside that spec, so `PUT /api/admin/settings/local_docs` returns
-  `updated: 0, skipped: ["folders"]`. Consequently `GET /api/local-docs` always reports `available: []` and
-  `POST /api/local-docs/index` always 404s `unknown folder key` on a stock install — the H12.2 headline
-  onboarding step ("point Jarvis at a folder, chat with your docs") is reachable only by hand-editing
-  `settings.db`. The onboarding copy says "set local_docs.folders in Admin → settings", for which there is no settings row
-  (`onboarding.py:462`), so the owner is sent to a page that cannot do it.
+- **G-09-21 — fixed.** `local_docs.folders` had no row in the settings, so no page and no command could name a
+  folder and the "chat with your documents" step was out of reach. It has one now, with a form on Memory → Local
+  documents; `tests/test_settings_without_a_row.py` refuses any setting that the code reads and nobody can store.
 - **Could not verify (needs the real box):** whether run 1's R9 still reproduces in state B (needs
   `ollama list` on the owner's machine); every 🔑 Qdrant/Neo4j path (no services here); the Howard archive
   ingestion pipeline end-to-end (no archive); *(Retired 2026-11-25: the house graph device→room→occupant population)*

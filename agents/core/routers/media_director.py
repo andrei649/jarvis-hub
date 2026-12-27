@@ -94,9 +94,7 @@ def _configured_presence_room(env=None) -> str:
 
     Blank/unset keeps the presence target default-off (an honest
     ``presence_unknown`` refusal). Env-only for the same singleton-lifetime
-    reason as the sibling knobs; deliberately NOT a settings key (the
-    ``autonomy.presence_ttl`` read has no DEFAULTS row and can't be set via
-    put_category — don't inherit that trap)."""
+    reason as the sibling knobs; deliberately NOT a settings key."""
     import os
 
     source = os.environ if env is None else env

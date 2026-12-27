@@ -19,7 +19,7 @@
    - saveOrder sends the ungated one of `retention` / `memory` first in a Settings save. */
 import React, { useEffect, useState } from 'react';
 import { apiPut } from '../api/client';
-import { note, localModelRefusal, refusalReason, useApi } from '../panel-kit';
+import { note, listedReasons, localModelRefusal, refusalReason, useApi } from '../panel-kit';
 
 export const RETENTION_STATE_PATH = '/api/admin/retention';
 export const RETENTION_SETTINGS_PATH = '/api/admin/settings/retention';
@@ -66,10 +66,11 @@ export function sentFor(cat: string, r: any): string[] {
   return r && r.pending != null ? [`${cat}: ${approvalNote(r)}`] : [];
 }
 
-/** A refusal as a person reads it: the body's `reason` (why the queue could not take it,
-    what a refused undo needs), then its `error`, then the generic fallback. */
+/** A refusal as a person reads it: what the hub lists as wrong, one sentence for each value; else the
+    body's `reason` (why the queue could not take it, what a refused undo needs), then its `error`,
+    then the generic fallback. */
 export function refusedWhy(err: any, fallback = 'refused'): string {
-  const unsafe = localModelRefusal(err);
+  const unsafe = localModelRefusal(err) || listedReasons(err);
   if (unsafe) return unsafe;
   for (const key of ['reason', 'error']) {
     const v = err?.body?.[key];

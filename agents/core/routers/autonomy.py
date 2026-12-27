@@ -79,23 +79,17 @@ async def autonomy_preview(req: Request):
 @router.get("/api/autonomy/escalation/targets")
 async def escalation_targets():
     """H12.11 — which channels would receive an escalation (governed)."""
-    from agents.core.autonomy.escalation import EscalationRouter
+    from agents.core.autonomy.escalation import EscalationRouter, chosen_channels
     orch = get_orch()
     channels = getattr(orch, "channels", {}) if orch else {}
-    allow = None
-    if orch:
-        try:
-            allow = (orch._runtime_settings.get("autonomy", {}) or {}).get("escalation_channels")
-        except Exception:
-            allow = None
-    return nocache_json({"targets": EscalationRouter(channels, allow=allow).targets(),
+    return nocache_json({"targets": EscalationRouter(channels, allow=chosen_channels(orch)).targets(),
                          "available": sorted(channels.keys())})
 
 
 @router.post("/api/autonomy/escalate", dependencies=[Depends(admin_guard)])
 async def escalation_send(req: Request):
     """H12.11 — deliver an escalation to governed channels (admin)."""
-    from agents.core.autonomy.escalation import EscalationRouter, render_escalation
+    from agents.core.autonomy.escalation import EscalationRouter, chosen_channels, render_escalation
     orch = get_orch()
     channels = getattr(orch, "channels", {}) if orch else {}
     try:
@@ -107,13 +101,7 @@ async def escalation_send(req: Request):
         message = render_escalation(body["task"])
     if not message:
         return JSONResponse({"error": "message or task required"}, status_code=400)
-    allow = None
-    if orch:
-        try:
-            allow = (orch._runtime_settings.get("autonomy", {}) or {}).get("escalation_channels")
-        except Exception:
-            allow = None
-    router_ = EscalationRouter(channels, allow=allow)
+    router_ = EscalationRouter(channels, allow=chosen_channels(orch))
     return nocache_json(await router_.escalate(message, (body or {}).get("channels")))
 
 

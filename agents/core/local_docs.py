@@ -547,6 +547,39 @@ def pdf_coverage_warning(pages: list[str]) -> dict | None:
     }
 
 
+# ── the folders the owner named (``local_docs.folders``) ─────────────────────
+
+MAX_FOLDERS = 32
+
+
+def folder_problem(folder: Any) -> str | None:
+    """Why *folder* may not be read into the search, or None: it is no full path, or it holds Nerva's own data,
+    whose chats and private notes would come back in answers. Whether it is there is asked when it is read."""
+    from .paths import data_root
+
+    if not isinstance(folder, str) or not folder.strip() or len(folder) > 2048 or "\x00" in folder:
+        return "expected the full path of a folder"
+    path = Path(folder.strip()).expanduser()
+    if not path.is_absolute():
+        return "expected the full path of a folder, from the root of the disk"
+    path, own = path.resolve(), data_root().resolve()
+    if path == own or path in own.parents or own in path.parents:
+        return "that folder holds Nerva's own data; choose one with only your documents"
+    return None
+
+
+def folders_problem(value: Any) -> str | None:
+    """Why *value* is not a map of names to folders, or None."""
+    if not isinstance(value, dict) or len(value) > MAX_FOLDERS:
+        return f"folders: expected up to {MAX_FOLDERS} names, each with the full path of a folder"
+    for name, folder in value.items():
+        if not isinstance(name, str) or not name.strip() or name != name.strip() or len(name) > 128 or not name.isprintable():
+            return "folders: expected a name of up to 128 characters for each folder"
+        if problem := folder_problem(folder):
+            return f"folders: {name}: {problem}"
+    return None
+
+
 def extract_text(path: Path) -> Optional[str]:
     """Return the document's text, or None if unreadable / parser missing."""
     ext = path.suffix.lower()
@@ -655,8 +688,13 @@ class LocalDocsIndexer:
         parsed: list[tuple[str, list[str]]] = []
         files_skipped = 0
         skipped: list[str] = []
+        inside = root.resolve()
         for path in sorted(root.rglob("*")):
             if not path.is_file() or path.suffix.lower() not in SUPPORTED_EXTS:
+                continue
+            if inside not in path.resolve().parents:          # a link that leads out of the folder the owner named
+                files_skipped += 1
+                skipped.append(path.name)
                 continue
             text = extract_text(path)
             if not text or not text.strip():

@@ -223,7 +223,7 @@ def test_it_is_on_by_default_unlike_every_other_scheduled_capability(monkeypatch
 
 def test_turning_it_off_skips_the_backup_with_a_named_reason(monkeypatch):
     monkeypatch.delenv("JARVIS_TESTING", raising=False)
-    service, _ = _service({"backup.auto_enabled": False})
+    service, _ = _service({"memory.backup_auto_enabled": False})
     monkeypatch.setattr(
         "agents.core.backup.create_backup",
         lambda **kw: pytest.fail("create_backup must not run when disabled"),
@@ -265,7 +265,7 @@ def test_a_prune_failure_does_not_fail_the_backup_that_succeeded(monkeypatch, tm
 
 def test_the_configured_retention_is_honoured(monkeypatch, tmp_path):
     monkeypatch.delenv("JARVIS_TESTING", raising=False)
-    service, _ = _service({"backup.keep": 3})
+    service, _ = _service({"memory.backup_keep": 3})
     seen = []
     monkeypatch.setattr(
         "agents.core.backup.create_backup",

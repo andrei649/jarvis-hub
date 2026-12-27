@@ -379,17 +379,9 @@ class AutonomyCoordinator:
         the ``autonomy.escalation_channels`` allowlist), rebuilt per call so
         channel (re)starts and setting changes are always reflected.
         """
-        from .autonomy.escalation import EscalationRouter
+        from .autonomy.escalation import EscalationRouter, chosen_channels
 
-        channels = getattr(self._orch, "channels", {}) or {}
-        allow = None
-        try:
-            allow = (self._orch._runtime_settings.get("autonomy", {}) or {}).get(
-                "escalation_channels"
-            )
-        except Exception:
-            allow = None
-        return EscalationRouter(channels, allow=allow)
+        return EscalationRouter(getattr(self._orch, "channels", {}) or {}, allow=chosen_channels(self._orch))
 
     def _away_notifier(self, base, *, exclude=None):
         """Wrap a base decision-card notifier with presence-aware away routing."""

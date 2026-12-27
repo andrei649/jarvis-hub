@@ -433,8 +433,7 @@ def test_every_hub_setting_an_active_step_names_can_be_set() -> None:
     The text may name such a setting to say so: then the words "no settings row" stand next to it (in the
     same table row, or within a line of it in prose).
     """
-    without_a_row = _read_without_a_row()
-    assert "local_docs.folders" in without_a_row, "the search for settings the code reads finds nothing"
+    without_a_row = _read_without_a_row()       # none today: tests/test_settings_without_a_row.py refuses one
     unknown, seen = [], set()
     for name in DOCS:
         lines = _active(name).split("\n")

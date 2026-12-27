@@ -154,8 +154,9 @@ _PREFERENCES = frozenset().union(
                   "openrouter_ignore openrouter_order openrouter_require_parameters responses_cache_retention "
                   "operating_guidance tool_loop_max_iterations tool_loop_context_tokens tool_loop_per_tool_cap "
                   "tool_search tool_search_threshold_pct tool_search_max_tokens tool_loop_stall_halt_enabled "
-                  "skills_in_prompt channel_tools"),
-    _names("agents", "agent_timeout_seconds reasoning_timeout_seconds disabled_toolsets"),
+                  "skills_in_prompt channel_tools tool_result_thresholds tool_result_retention_seconds "
+                  "tool_result_max_files registry_planning_enabled execute_code_idle_ttl"),
+    _names("agents", "agent_timeout_seconds reasoning_timeout_seconds clarify_timeout_seconds disabled_toolsets"),
     _names("voice", "stt_model_size stt_language tts_voice sentence_streaming dictation_cleanup "
                     "stt_echo_transcripts stt_engine"),
     _names("security", "sandbox_temp_max_age_hours"),
@@ -165,7 +166,7 @@ _PREFERENCES = frozenset().union(
                      "compression_micro_defrag_threshold_tokens compression_checkpoint_required "
                      "compression_extract_facts "
                      "compression_summarizer compression_keep_first compaction_soft compaction_hard "
-                     "compaction_protect_last backup_keep compression_summary_max_tokens "
+                     "compaction_protect_last backup_keep checkpoint_every decay_candidate_threshold compression_summary_max_tokens "
                      "compression_max_turn_hold_seconds compression_summary_idle_seconds recall_top_k "
                      "recall_timeout_s recall_query_rewrite"),
     _names("learning", "review_max_tokens review_cadence review_every_n review_idle_gap_s review_max_facts "
@@ -180,7 +181,7 @@ _PREFERENCES = frozenset().union(
     _names("loadset", "skills_disabled skills_only plugins_disabled plugins_only mcp_disabled mcp_only"),
     _names("autonomy", "running_ttl_seconds task_max_seconds night_start night_end subagent_timeout_seconds "
                        "subagent_stall_seconds worktree_reclaim_max_age_hours calendar_lead_time "
-                       "tech_scout_interval_hours tech_scout_queries"),
+                       "tech_scout_interval_hours tech_scout_queries presence_ttl learning_loop_interval_hours"),
     _names("ambient", "quiet_hours_start quiet_hours_end"),
     _names("pets", "enabled scale roam overlay_enabled"),
 )
@@ -198,7 +199,8 @@ _RESTRICTIVE: dict[str, bool] = {
         | _names("plugins", "weather news stock-quotes reply-pace cloud-llm telegram gmail google-calendar spotify "
                             "apple-health homebridge crm-sync iot-control revenuecat meta-ads postiz")
         | _names("skills", "auto_generate")
-        | _names("system", "observer_enabled watchers_enabled error_backlog_sync_enabled"), False),
+        | _names("system", "observer_enabled watchers_enabled error_backlog_sync_enabled reflection_enabled "
+                           "ingestion_watcher_enabled log_scan_enabled"), False),
     **dict.fromkeys(
         _names("voice", "local_only") | _names("security", "scan_input scan_output code_guidance")
         | _names("mcp", "oauth_required") | _names("skills", "sandbox_enabled") | _names("memory", "backup_auto_enabled"), True),
@@ -209,11 +211,12 @@ _RESTRICTIVE: dict[str, bool] = {
 _CAPPED = frozenset().union(
     _names("llm", "cost_confirm_usd_per_mtok kanban_max_workers kanban_max_workers_per_agent "
                   "kanban_failure_limit kanban_planning_daily kanban_auto_decompose_per_tick "
-                  "tool_loop_web_search_cap tool_loop_subagent_spawn_cap model_pull_max_gb"),
-    _names("security", "sandbox_timeout sandbox_memory"),
+                  "tool_loop_web_search_cap tool_loop_subagent_spawn_cap model_pull_max_gb execute_code_max_kernels"),
+    _names("security", "sandbox_timeout sandbox_memory sandbox_max_tool_calls"),
     _names("learning", "review_daily_budget"),
     _names("channels", "rate_limit max_inbound_media_bytes max_inbound_voice_seconds"),
-    _names("autonomy", "cap_per_action daily_ceiling interrupt_budget max_subagent_spawns_per_boot"),
+    _names("autonomy", "cap_per_action daily_ceiling interrupt_budget max_subagent_spawns_per_boot max_subagents "
+                       "max_subagent_depth"),
 )
 _ZERO_IS_LEAST = frozenset({"learning.review_daily_budget", "llm.kanban_planning_daily", "autonomy.cap_per_action",
                             "autonomy.daily_ceiling", "autonomy.interrupt_budget"})
@@ -238,14 +241,15 @@ _CONSENT = frozenset().union(
                   "kanban_network_attachments execute_code delegate_task inbound_actuation internal_actuation "
                   "custom_toolsets platform_toolsets"),
     _names("voice", "persona_voice_consent"),
-    _names("memory", "recall_enabled"),
+    _names("memory", "recall_enabled cross_channel_sessions"),
     _names("cognition", "enabled review_enabled"),
-    _names("learning", "curator_purge_days"),
+    _names("learning", "curator_purge_days auto_promote"), _names("oracle", "watch_enabled"),
+    _names("plugins", "stark_ga4_enabled"),
     _names("channels", "pending_inputs_enabled"),
     _names("openai_api", "enabled rate_limit_per_min max_concurrent max_request_kb max_input_chars"),
     _names("acquisition", "enabled"), _names("ambient", "enabled"), _names("system", "log_to_file"),
     _names("autonomy", "allow_agent_scheduling earned_autonomy_enabled night_shift subagent_worktrees "
-                       "worktree_auto_reclaim tech_scout_enabled"),
+                       "worktree_auto_reclaim tech_scout_enabled company_tick_seconds"),
     _names("retention", "artifact_ttl_days enabled conversation_ttl_days audit_ttl_days ingestion_ttl_days "
                         "min_interval_hours vacuum_after_prune min_vacuum_interval_days"),
     _names("pets", "image_backend"),
@@ -258,8 +262,9 @@ _MACHINE = frozenset().union(
                   "compatible_model compatible_prompt_cache_key compatible_reasoning_enabled "
                   "compatible_effort_declarations vision_model_capabilities reasoning_effort_overrides "
                   "execute_code_image execute_code_mode execute_code_project_root execute_code_env_passthrough "
-                  "project_dir"),
-    _names("voice", "piper_model_dir stt_command_provider"),
+                  "project_dir tool_result_context_window"),
+    _names("local_docs", "folders"),
+    _names("voice", "piper_model_dir stt_command_provider wyoming_enabled wyoming_port"),
     _names("security", "sandbox_temp_dir"),
     _names("memory", "vector_backend provider_consent"),
     _names("channels", "config inbound_rules"),
@@ -267,9 +272,9 @@ _MACHINE = frozenset().union(
     _names("plugins", "twilio_account_sid twilio_from_number notion_database_id tuya_device_id gecko_csv_path "
                       "gecko_tx_csv_path stark_ga4_property_id"),
     _names("skills", "import_source"),
-    _names("mcp", "servers exposed_agents client_metadata_url"),
+    _names("mcp", "servers exposed_agents client_metadata_url authorization_servers"),
     _names("autonomy", "owner_chat_id owner_user_ids subagent_model subagent_provider priority_senders "
-                       "finance_min_ron finance_min_eur health_min_sleep health_min_hrv room_modes"),
+                       "finance_min_ron finance_min_eur health_min_sleep health_min_hrv room_modes escalation_channels"),
     _names("ambient", "generation"),
     _names("pets", "active_id"),
 )

@@ -62,7 +62,10 @@ async def local_docs_index(body: LocalDocsIndexBody):
         )
 
     from agents.core.learning.direct_memory import index_folder
+    from agents.core.local_docs import folder_problem
 
+    if problem := await asyncio.to_thread(folder_problem, folder):
+        return nocache_json({"error": problem}, status_code=400)
     # H424: with memory.write_approval on this answers 202 and waits for the owner.
     status, summary = await index_folder(orch, folder, origin="local_docs", key=body.key)
     if status == 200:
@@ -634,7 +637,7 @@ async def command_center():
             "folders": folders,
             "reason": None
             if folders
-            else "no folder configured — set local_docs.folders in Admin → settings",
+            else "no folder configured: add one on Memory → Local documents",
         },
         {
             "key": "connect_telegram",
