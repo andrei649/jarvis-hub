@@ -95,7 +95,7 @@ describe('selection guards — H378', () => {
     render(<SettingsPanel />);
     fireEvent.change(await screen.findByDisplayValue('claude-sonnet-4-6'), { target: { value: FABLE } });
     fireEvent.click(screen.getByText(/save 1 change/));
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/invalid settings/));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/claude_model: expected text/));
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
