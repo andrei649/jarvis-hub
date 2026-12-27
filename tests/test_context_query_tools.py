@@ -345,6 +345,23 @@ def test_table_queries_reject_unbounded_lists_and_ambiguous_ids(tmp_path: Path):
         assert message in proc.stderr
 
 
+def test_who_a_table_row_waits_for_is_read_from_the_whole_row_and_not_from_what_was_said_before(tmp_path: Path):
+    long, sample = "x" * 900, tmp_path / "B.md"
+    sample.write_text(
+        "## Tasks\n| ID | Task | Status |\n| --- | --- | --- |\n"
+        f"| AB-1 | {long} | ⬜ open (owner) 2026-12-25. The owner runs it. *Earlier:* **2026-10-09:** an agent did a part |\n"
+        f"| AB-2 | {long} | ⬜ open 2026-12-25. An agent owes a test. *Earlier:* 🟡 partial (owner) |\n"
+        f"| AB-3 | {long} | ⬜ blocked by decision 2026-12-25 |\n"
+        "## Competitive-Gap Roadmap\n| Theme | Status |\n| --- | --- |\n"
+        f"| 0.29 Launcher | 🟡 partial {long}\n{long} partial (owner) 2026-12-25. *Earlier:* **2026-08-28:** half |\n",
+        encoding="utf-8",
+    )
+    items = json.loads(run("backlog.py", "--file", str(sample), "tables", "list", "--json"))["rows"]
+    assert {item["id"]: item["waits_for"] for item in items} == {
+        "AB-1": "owner", "AB-2": "agent", "AB-3": "decision", "T-0.29": "owner"}
+    assert "T-0.29" in run("backlog.py", "--file", str(sample), "tables", "list", "--for", "owner")
+
+
 def test_nested_history_and_metrics_are_excluded_but_active_metrics_work_is_visible(tmp_path: Path):
     sample = tmp_path / "B.md"
     sample.write_text(

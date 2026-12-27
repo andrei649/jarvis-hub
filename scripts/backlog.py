@@ -120,10 +120,14 @@ class TableWorkItem:
     status: str
     summary: str
     text: str
+    #: Read from the whole row, as ``text`` is cut to what `show` prints. A table keeps what was said before behind
+    #: the word "Earlier:", so only what stands in front of it counts.
+    waits_for: str = ""
 
-    @property
-    def waits_for(self) -> str:
-        return waits_for(self.text) if self.status in {"open", "blocked"} else ""
+    @classmethod
+    def of(cls, *, whole: str, status: str, **fields) -> TableWorkItem:
+        return cls(status=status, text=whole if len(whole) <= SHOW_CHARS else whole[:SHOW_CHARS - 1] + "…",
+                   waits_for=waits_for(whole.split("*Earlier:*", 1)[0]) if status in {"open", "blocked"} else "", **fields)
 
     def metadata(self) -> dict[str, str | int]:
         return {"id": self.ident, "section": self.section, "line": self.line,
@@ -221,16 +225,15 @@ def _table_summary(cells: list[str], header: list[str], id_column: int, match: r
 def _theme_item(lines: list[str], index: int, section: str, row: re.Match[str]) -> TableWorkItem:
     parts = [" | ".join(cell.strip() for cell in lines[index].strip().strip("|").split("|"))]
     for line in lines[index + 1:]:
-        if not line.strip() or _THEME_ROW.match(line) or _TABLE_HEADING.match(line) or sum(map(len, parts)) > SHOW_CHARS:
+        if not line.strip() or _THEME_ROW.match(line) or _TABLE_HEADING.match(line):
             break
         parts.append(line.strip())
-    text = " ".join(parts)
     name = " ".join(re.sub(r"[*_`]", "", row.group("name")).split()).strip(" –—:-")
-    return TableWorkItem(
+    return TableWorkItem.of(
         ident=f"T-{row.group('number')}", section=section, line=index + 1,
         status=classify_row([row.group("number"), row.group("status")]),
         summary=name[:SUMMARY_CHARS],
-        text=text if len(text) <= SHOW_CHARS else text[:SHOW_CHARS - 1] + "…",
+        whole=" ".join(parts),
     )
 
 
@@ -343,14 +346,13 @@ def _parse_table_work_items(text: str) -> tuple[list[TableWorkItem], list[TableD
                             mentioned_ids.append(mention)
                 continue
             ident = found.group("id")
-            row_text = " | ".join(cells)
             marker_cell = cells[row_id_column][:found.start("id")] + cells[row_id_column][found.end("id"):]
             marker_cell = re.sub(r"\[\]\([^)]*\)", "", marker_cell)
-            items.append(TableWorkItem(
+            items.append(TableWorkItem.of(
                 ident=ident, section=section, line=number,
                 status=classify_row([f"WORKID {marker_cell}", *cells[row_id_column + 1:]]),
                 summary=_table_summary(cells, header, row_id_column, found),
-                text=row_text if len(row_text) <= SHOW_CHARS else row_text[:SHOW_CHARS - 1] + "…",
+                whole=" | ".join(cells),
             ))
         if unclassified:
             diagnostics.append(TableDiagnostic(section, table_line, " | ".join(header), unclassified, sample_key, sample_number, tuple(mentioned_ids), _status_hints(unclassified_cells)))
