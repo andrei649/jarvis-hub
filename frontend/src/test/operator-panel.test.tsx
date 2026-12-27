@@ -342,6 +342,29 @@ describe('OperatorPanel browser policy dry run', () => {
     expect(screen.getByLabelText('browser task outcome').textContent).toContain('The page said: Error: <i>no</i>');
   });
 
+  it('asks for the answer and the script in Romanian on a Romanian page, and leaves the words of the page as they are', async () => {
+    const sid = 'f'.repeat(32);
+    get.mockImplementation(async (path) => path === '/api/browser/sessions'
+      ? { available: true, sessions: [{ id: sid, origin: 'https://example.com', generation: 1, refs: [], active: false,
+        expires_in: 60, dialog: { kind: 'confirm', message: 'Your answer', offered_text: '', message_truncated: false } }] }
+      : { available: true });
+    post.mockRejectedValueOnce(Object.assign(new Error('422'), { body: { reason: 'approval_required', task_id: 98 } }));
+    document.documentElement.lang = 'ro';
+    try {
+      render(<OperatorPanel />);
+      const asked = await screen.findByLabelText('întrebarea deschisă a paginii');
+      expect(asked.textContent).toContain('Pagina întreabă');
+      expect(within(asked).getByText('Your answer')).toBeTruthy();
+      fireEvent.change(screen.getByLabelText('Acțiunea sesiunii'), { target: { value: 'execute_js' } });
+      expect(screen.getByRole('option', { name: 'rularea unui script' })).toBeTruthy();
+      expect(screen.getByLabelText('Scriptul de rulat')).toBeTruthy();
+      fireEvent.click(within(asked).getByRole('button', { name: 'Cere răspunsul Renunță' }));
+      await waitFor(() => expect(post).toHaveBeenCalledWith('/api/toolrpc/call', { tool: 'browser_run', args: {
+        mode: 'act', session_id: sid, steps: [{ action: 'dialog', kind: 'confirm', message: 'Your answer', answer: 'dismiss' }],
+      } }, { accept: expect.any(Function) }));
+    } finally { document.documentElement.lang = 'en'; }
+  });
+
   it('renders only typed owner observations as escaped page text', async () => {
     get.mockImplementation(async (path) => path === '/api/browser/tasks/95'
       ? { found: true, status: 'done', ok: true, steps: 1,

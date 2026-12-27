@@ -19018,6 +19018,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/ops/update/channel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ops Update Channel
+         * @description Queue a ``hub.update_channel`` card: which branch updates come from (H173). The choice is in
+         *     ``GET /api/admin/ops/update`` (``follows``); no code changes by it.
+         */
+        post: operations["ops_update_channel_api_admin_ops_update_channel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/media/devices": {
         parameters: {
             query?: never;
@@ -29558,6 +29579,19 @@ export interface components {
              * @default false
              */
             resolve_open_comments: boolean;
+        };
+        /**
+         * UpdateChannelBody
+         * @description ``branch`` null: from the branch the checkout follows again.
+         */
+        UpdateChannelBody: {
+            /** Branch */
+            branch: string | null;
+            /**
+             * Remote
+             * @default origin
+             */
+            remote: string;
         };
         /** UpdateRollbackBody */
         UpdateRollbackBody: {
@@ -59822,6 +59856,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["UpdateTrustBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ops_update_channel_api_admin_ops_update_channel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateChannelBody"];
             };
         };
         responses: {

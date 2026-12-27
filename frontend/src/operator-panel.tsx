@@ -734,7 +734,7 @@ export function OperatorPanel() {
     const live = browserSessions.find((item) => item.id === browserSessionId);
     if (live?.paused) return setBrowserError('Session paused for handoff / Sesiune în pauză pentru predare');
     if (isWritten(action)) {
-      if (!browserSessionWords.trim()) return setBrowserError(action === 'vision' ? 'Enter a question' : 'Enter a script');
+      if (!browserSessionWords.trim()) return setBrowserError(say(action === 'vision' ? 'Enter a question' : 'Enter a script'));
       return void queueBrowserSession({ mode: 'act', session_id: browserSessionId, steps: [writtenStep(action, browserSessionWords)] });
     }
     if (!['snapshot', 'console', 'get_images', 'back'].includes(action)
