@@ -128,6 +128,9 @@ class _Rehearsal(TaskQueue):
     def _quarantine_locked(self, row, *, verified_state=None) -> None:
         self.noted.append(str(row["kind"]))
 
+    def _write_expiry_locked(self, row, now):
+        self._quarantine_locked(row)          # too old to run: for the owner the same answer
+
     def noted_at_start(self) -> list[str]:
         found, self.noted = self.noted, []
         return found
@@ -305,8 +308,8 @@ def preflight(environ: Mapping[str, str], data_root: Path) -> Preflight:
                     "run this with the environment the hub has (JARVIS_AUDIT_KEY, JARVIS_KEY_DIR); if it says "
                     "the same, put the data folder and the key back from one backup"))
     if found.set_aside:
-        add(Problem("older_tasks", f"tasks queued without a valid signature would be quarantined and never run: "
-                    f"{_counted(found.set_aside)}", "let them finish or reject them first, or ask again afterwards"))
+        add(Problem("older_tasks", f"tasks without a valid signed record would be set aside at the start and never "
+                    f"run: {_counted(found.set_aside)}", "let them finish or reject them first, or ask again afterwards"))
     if found.waiting:
         add(Problem("older_cards", f"cards waiting for you could not run after a yes: {_counted(found.waiting)}",
                     "answer them first, or reject them and ask again afterwards"))

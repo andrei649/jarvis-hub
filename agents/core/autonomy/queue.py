@@ -44,6 +44,7 @@ from agents.core.approval_outcomes import (
     render_chat_outcomes,
 )
 from agents.core.autonomy.mediation import (
+    MAX_INTAKE_EVIDENCE_AGE_MS,
     ZERO_HASH,
     DetachedHMACSigner,
     KernelIntakeEvidence,
@@ -191,6 +192,11 @@ def _approval_now(now: datetime | None = None) -> datetime:
         raise ValueError('approval clock must be a valid UTC instant') from exc
 
 
+def approved_before_expiry(task: Task) -> bool:
+    """Whether an expired task had been approved, and only waited too long to run."""
+    return task.status == 'expired' and task.decision not in (None, '', 'needs-approval', 'defer')
+
+
 def approval_is_pending(task: Task, *, now: datetime | None = None) -> bool:
     instant = _approval_now(now)
     if task.status not in {'proposed', 'blocked'}:
@@ -298,6 +304,16 @@ def intake_refusal(exc: Exception) -> dict:
     return {"reason": "enqueue_failed"}
 
 
+def decision_refusal(exc: Exception) -> dict | None:
+    """Why the owner's answer to a card was not applied, as ``reason`` and ``detail``, when the
+    queue can say it in words the owner can act on; None for every other refusal."""
+    if isinstance(exc, (EditNeedsNewRequest, TaskExpired)):
+        return {"reason": exc.REASON, "detail": exc.TOLD}
+    if isinstance(exc, KernelRefusedDecision):
+        return {"reason": exc.REASON, "detail": str(exc)}
+    return None
+
+
 class TaskNotSignable(TaskQueueError):
     """A mediated request does not fit on a signed card; asking again unchanged cannot help."""
 
@@ -328,16 +344,27 @@ class KernelRefused(IntakeRefused):
 
     #: Which stop denied it, by the words of the kernel's reason, and what lifts that stop.
     _LIFTED_BY = (
-        ("kill-switch engaged", "The owner can lift it in Trust, Emergency stop."),
-        ("loop circuit breaker", "The owner can reset it in Trust, Loop Breaker."),
-        (CALLER_TOO_OFTEN, "It can ask again in a minute."),
+        ("kill-switch engaged", "The owner can lift it in Trust, Emergency stop.",
+         "O poți ridica din Încredere, Oprire de urgență."),
+        ("loop circuit breaker", "The owner can reset it in Trust, Loop Breaker.",
+         "Îl poți reseta din Încredere, Întrerupător de bucle."),
+        (CALLER_TOO_OFTEN, "It can ask again in a minute.", "Poate cere din nou peste un minut."),
     )
 
     def __init__(self, reason: str = "") -> None:
         self.kernel_reason = str(reason or "") or "denied"
-        way_out = next((text for words, text in self._LIFTED_BY if words in self.kernel_reason), "")
-        super().__init__(f"the Action Kernel refused it: {self.kernel_reason}. Nothing was queued. "
-                         f"{way_out}".rstrip())
+        super().__init__(self.told(self.kernel_reason, "Nothing was queued."))
+
+    @classmethod
+    def told(cls, reason: str, outcome: str) -> str:
+        way_out = next((text for words, text, _ in cls._LIFTED_BY if words in reason), "")
+        return f"the Action Kernel refused it: {reason}. {outcome} {way_out}".rstrip()
+
+    @classmethod
+    def told_in_romanian(cls, reason: str, outcome: str) -> str:
+        """The same sentence for pages in Romanian; the kernel's own reason stays as it gave it."""
+        way_out = next((text for words, _, text in cls._LIFTED_BY if words in reason), "")
+        return f"nucleul de acțiuni a refuzat-o: {reason}. {outcome} {way_out}".rstrip()
 
 
 def broker_refusal(exc: Exception) -> dict:
@@ -353,6 +380,25 @@ def kernel_refusal(reason: str) -> dict:
     from ..kernel.unattended import closed_door
 
     return broker_refusal(UnattendedRefused.at(reason)) if closed_door(reason) else {"reason": reason}
+
+
+class EditNeedsNewRequest(TaskQueueError):
+    """A signed request is bound to its exact text, so an edit is a new request."""
+
+    REASON = "edit_needs_new_request"
+    TOLD = ("a signed request cannot be edited, so nothing was changed. "
+            "Reject this request and make it again with the new text")
+
+
+class KernelRefusedDecision(TaskQueueError):
+    """The Action Kernel was asked again about this exact request, and denied it. The card still waits."""
+
+    REASON = "kernel_refused"
+
+    def __init__(self, reason: str = "") -> None:
+        self.kernel_reason = str(reason or "") or "denied"
+        super().__init__(KernelRefused.told(self.kernel_reason, "The request still waits for your answer."))
+        self.romanian = KernelRefused.told_in_romanian(self.kernel_reason, "Cererea așteaptă în continuare răspunsul tău.")
 
 
 class EditHoldsMask(TaskQueueError):
@@ -453,7 +499,14 @@ class ApprovalExpiryBatch:
     effects: tuple[ApprovalExpiryEffect, ...] = field(default=(), kw_only=True)
 
 
-class TaskApprovalExpired(TaskQueueError):
+class TaskExpired(TaskQueueError):
+    """The request is over: its time to be answered, or to run, has passed."""
+
+    REASON = "request_expired"
+    TOLD = "this request has expired and nothing was run. Make the request again"
+
+
+class TaskApprovalExpired(TaskExpired):
     """Expiry has already committed; callers may process the durable effects."""
     def __init__(self, batch: ApprovalExpiryBatch):
         self.batch = batch
@@ -608,6 +661,7 @@ class TaskQueue:
                 mediation_execution_id TEXT,
                 kernel_intake_id TEXT,
                 kernel_intake_evidence TEXT,
+                kernel_answer_evidence TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
@@ -816,6 +870,9 @@ class TaskQueue:
             "mediation_execution_id": "TEXT",
             "kernel_intake_id": "TEXT",
             "kernel_intake_evidence": "TEXT",
+            # The kernel's newest answer about the row, when it was asked again. Kept apart: chat
+            # bindings and approval receipts are bound to the answer the request came in with.
+            "kernel_answer_evidence": "TEXT",
         }
         for name, column_type in mediation_columns.items():
             if name not in columns:
@@ -1654,8 +1711,64 @@ class TaskQueue:
         except ValueError as exc:
             logger.warning('task approval deadline unreadable; task retained')
             raise TaskQueueError('task approval deadline is unreadable') from exc
-        if deadline is None or datetime.fromisoformat(deadline) > now:
+        if ((deadline is None or datetime.fromisoformat(deadline) > now)
+                and not self._receipt_lapsed_locked(row)):
             return None
+        return self._write_expiry_locked(row, now)
+
+    def _receipt_lapsed_locked(self, row: sqlite3.Row) -> bool:
+        """Whether the row's signed record is whole and only too old to run on. A record that was
+        changed is never "expired": the claim still quarantines it."""
+        if self.mediation_mode not in {"enforce", "hold"} or not row["mediation_receipt"]:
+            return False
+        try:
+            receipt, expectation, task_sha256 = self._row_receipt_and_expectation(row)
+            if self._clock_ms() < receipt.expires_at_ms:
+                return False
+            authorized = self._conn.execute(
+                """SELECT COUNT(*) FROM task_mediation_events WHERE task_id=? AND enqueue_id=?
+                     AND outcome='authorized_enqueue' AND receipt_id=? AND receipt_sha256=?""",
+                (row["id"], expectation.enqueue_id, receipt.receipt_id,
+                 canonical_digest(receipt.to_dict())),
+            ).fetchone()[0]
+            return (
+                authorized == 1
+                and self._row_classification(row) is True
+                and int(row["risk_tier"]) == receipt.effective_tier
+                and self._scope_allowed(expectation.scope)
+                and expectation.policy_revision == self._mediation_policy_revision
+                and task_sha256 == row["mediation_task_sha256"]
+                and verify_receipt(self._mediation_signer, receipt, expected=expectation,
+                                   now_ms=receipt.issued_at_ms)
+            )
+        except Exception:
+            return False
+
+    def approval_lapsed(self, task_id: int) -> bool:
+        """Whether a yes could no longer run this request, because its signed record is too old."""
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            return row is not None and self._receipt_lapsed_locked(row)
+
+    def expire_lapsed_approval(self, task_id: int) -> bool:
+        """End an approved row whose signed record became too old before it ran. True when it did."""
+        if self.mediation_mode != "enforce":
+            return False
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+                lapsed = (row is not None and row["status"] == TaskStatus.APPROVED.value
+                          and row["mediation_execution_id"] is None and self._receipt_lapsed_locked(row))
+                if lapsed:
+                    self._write_expiry_locked(row, _approval_now())
+                self._conn.commit()
+                return lapsed
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def _write_expiry_locked(self, row, now: datetime) -> ApprovalExpiryEffect | None:
         at = now.isoformat(timespec='microseconds')
         cursor = self._conn.execute("UPDATE tasks SET status='expired', expired_at=?, updated_at=? "
                                     'WHERE id=? AND status=?', (at, at, row['id'], row['status']))
@@ -1664,14 +1777,18 @@ class TaskQueue:
         group_id = self._withdraw_task_group_locked(row['id'])
         self._conn.execute('INSERT INTO task_approval_expiry_effects(task_id,expired_at,group_id) VALUES(?,?,?)',
                            (row['id'], at, group_id))
-        # H486: nobody answered in time; that is a "no" on the chat denial tally.
-        self._record_chat_expiry_denial_locked(_row_to_task(row))
+        if row['status'] != TaskStatus.APPROVED.value:
+            # H486: nobody answered in time; that is a "no" on the chat denial tally.
+            self._record_chat_expiry_denial_locked(_row_to_task(row))
         return ApprovalExpiryEffect(row['id'], at, group_id)
 
-    def _raise_due_approval_locked(self, row, now, *, reopening=False):
+    def _raise_due_approval_locked(self, row, now, *, reopening=False, accepting=False):
         if row['status'] == TaskStatus.EXPIRED.value:
-            raise TaskQueueError('expired task cannot be changed')
+            raise TaskExpired('expired task cannot be changed')
         effect = self._expire_approval_locked(row, now, reopening=reopening)
+        if (effect is None and accepting and row['status'] == TaskStatus.DEFERRED.value
+                and self._receipt_lapsed_locked(row)):
+            effect = self._write_expiry_locked(row, now)      # a yes to it could never run
         if effect is not None:
             batch = self._expiry_batch_locked((effect,))
             self._conn.commit()
@@ -1701,7 +1818,8 @@ class TaskQueue:
             try:
                 instant = _approval_now(now)
                 rows = self._expiry_scan_locked('due', "SELECT *, id AS task_id FROM tasks WHERE "
-                    "status IN ('proposed','blocked') AND approval_deadline_at IS NOT NULL", (), limit)
+                    "status IN ('proposed','blocked') AND "
+                    "(approval_deadline_at IS NOT NULL OR mediation_receipt IS NOT NULL)", (), limit)
                 effects = []
                 for row in rows:
                     try:
@@ -1991,22 +2109,41 @@ class TaskQueue:
                 self._conn.rollback()
                 return False
 
-    def validate_kernel_intake_evidence(
-        self, task: Task, signer: DetachedHMACSigner, *, now_ms: int
-    ) -> bool:
-        """Validate signed QA4 evidence against the current durable task row."""
+    def record_kernel_answer(self, task_id: int, evidence: KernelIntakeEvidence) -> bool:
+        """Keep the kernel's newest answer about this row. What it was asked about is signed into
+        the answer, so a row that differs from it is still found by the check below."""
+        if evidence.task_id != task_id:
+            return False
+        with self._lock:
+            changed = self._conn.execute("UPDATE tasks SET kernel_answer_evidence=? WHERE id=?",
+                                         (_intake_evidence_columns(evidence)[1], task_id))
+            self._conn.commit()
+            return changed.rowcount == 1
+
+    def kernel_answer_state(self, task: Task, signer: DetachedHMACSigner, *, now_ms: int) -> str:
+        """The kernel's signed answer about the current durable row, compared with that row:
+        ``fresh``; ``stale``, whole but more than a day old; ``none``, it was never sealed;
+        ``broken``, not about this row as it stands now."""
 
         with self._lock:
             try:
                 row = self._conn.execute("SELECT * FROM tasks WHERE id=?", (task.id,)).fetchone()
                 if row is None:
-                    return False
+                    return "broken"
                 persisted = _row_to_task(row)
                 if self.execution_fingerprint(persisted) != self.execution_fingerprint(task):
-                    return False
-                return verify_intake_evidence(
+                    return "broken"
+                newest = row["kernel_answer_evidence"]
+                if newest is None:
+                    newest = row["kernel_intake_evidence"]
+                    if newest is None and row["kernel_intake_id"] is None:
+                        return "none"
+                sealed = KernelIntakeEvidence.from_dict(json.loads(newest))
+                if row["kernel_answer_evidence"] is None and sealed.intake_id != row["kernel_intake_id"]:
+                    return "broken"
+                whole = verify_intake_evidence(
                     signer,
-                    persisted.kernel_intake_evidence,
+                    sealed,
                     agent=persisted.agent,
                     kind=persisted.kind,
                     title=persisted.title,
@@ -2014,11 +2151,21 @@ class TaskQueue:
                     payload=persisted.payload,
                     tier=None,
                     task_tier=persisted.risk_tier,
-                    now_ms=now_ms,
+                    now_ms=sealed.issued_at_ms,       # its age is judged below
                     task_id=persisted.id,
                 )
+                if not whole or sealed.issued_at_ms > now_ms:
+                    return "broken"
+                return "fresh" if now_ms - sealed.issued_at_ms <= MAX_INTAKE_EVIDENCE_AGE_MS else "stale"
             except Exception:
-                return False
+                return "broken"
+
+    def validate_kernel_intake_evidence(
+        self, task: Task, signer: DetachedHMACSigner, *, now_ms: int
+    ) -> bool:
+        """Validate signed QA4 evidence against the current durable task row."""
+
+        return self.kernel_answer_state(task, signer, now_ms=now_ms) == "fresh"
 
     def enqueue_mediated(
         self,
@@ -2100,6 +2247,11 @@ class TaskQueue:
             )
             payload_json = json.dumps(body, ensure_ascii=False)
             intake_id, intake_json = _intake_evidence_columns(kernel_intake_evidence)
+            if autonomy_level == "ask":
+                # The record is valid for a day, and a yes after that could not run.
+                until = (_approval_now() + timedelta(milliseconds=sealed.expires_at_ms - self._clock_ms())
+                         ).isoformat(timespec="microseconds")
+                approval_deadline_at = min(approval_deadline_at or until, until)
         except TaskQueueError:
             raise
         except Exception as exc:
@@ -2318,7 +2470,10 @@ class TaskQueue:
                 except Exception:
                     valid = False
                 if not valid:
-                    self._quarantine_locked(row, verified_state=verified_state)
+                    if row["mediation_execution_id"] is None and self._receipt_lapsed_locked(row):
+                        self._write_expiry_locked(row, _approval_now())
+                    else:
+                        self._quarantine_locked(row, verified_state=verified_state)
                     self._conn.commit()
                     return None
                 changed = self._conn.execute(
@@ -2438,7 +2593,8 @@ class TaskQueue:
                 raise MediationStateUnavailable("mediation state unavailable") from exc
 
     def scan_unmediated_tasks(self) -> list[int]:
-        """Quarantine executable classified rows without a valid B7 binding."""
+        """Quarantine executable classified rows without a valid B7 binding. One whose record is
+        whole and only too old ends as expired."""
 
         if self.mediation_mode not in {"enforce", "hold"}:
             return []
@@ -2484,8 +2640,15 @@ class TaskQueue:
                         valid = False
                 if valid:
                     continue
+                lapsed = self._receipt_lapsed_locked(row)
+                if lapsed and row["status"] == TaskStatus.RUNNING.value:
+                    continue        # it was claimed in time; the reaper ends it, and no dispatch accepts it
                 try:
                     self._conn.execute("BEGIN IMMEDIATE")
+                    if lapsed:
+                        self._write_expiry_locked(row, _approval_now())
+                        self._conn.commit()
+                        continue
                     self._quarantine_locked(row)
                     self._conn.commit()
                     quarantined.append(int(row["id"]))
@@ -2556,6 +2719,7 @@ class TaskQueue:
         human_reason: str | None | object = _HUMAN_REASON_UNSET,
         expected_status: TaskStatus | None = None,
         expected_execution_sha256: str | None = None,
+        kernel_answer: KernelIntakeEvidence | None = None,
     ) -> tuple[Task, str | None]:
         """Settle and capture private promotion identity, including a singleton, atomically."""
         # Execution passes result only; a successful human decision explicitly
@@ -2575,7 +2739,8 @@ class TaskQueue:
                 cur_status = TaskStatus(task.status)
                 instant = _approval_now()
                 self._raise_due_approval_locked(row, instant,
-                    reopening=cur_status == TaskStatus.DEFERRED and new_status == TaskStatus.BLOCKED)
+                    reopening=cur_status == TaskStatus.DEFERRED and new_status == TaskStatus.BLOCKED,
+                    accepting=new_status == TaskStatus.APPROVED)
                 if expected_status is not None and cur_status != TaskStatus(expected_status):
                     raise TaskQueueError(f'unexpected task status {cur_status.value} (task {task_id})')
                 if expected_execution_sha256 is not None and (
@@ -2632,6 +2797,9 @@ class TaskQueue:
                                                            previous=row['human_decision'])
                     sets.append("human_decision=?")
                     params.append(json.dumps(metadata, ensure_ascii=False))
+                if kernel_answer is not None:
+                    sets.append("kernel_answer_evidence=?")
+                    params.append(_intake_evidence_columns(kernel_answer)[1])
                 params.append(task_id)
                 # Column names are a fixed list; all values stay parameterized.
                 self._conn.execute(
@@ -2964,6 +3132,7 @@ class TaskQueue:
         decided_by: str | None = None,
         human_reason: str | None | object = _HUMAN_REASON_UNSET,
         approve: bool = False,
+        kernel_answer: KernelIntakeEvidence | None = None,
     ) -> tuple[Task, str | None]:
         """Edit atomically and capture the withdrawn private group for promotion."""
         record_human = human_reason is not _HUMAN_REASON_UNSET
@@ -2996,6 +3165,9 @@ class TaskQueue:
                 if approve:
                     sets.extend(["status=?", "decided_by=?", "decision=?"])
                     values.extend([TaskStatus.APPROVED.value, decided_by, "edit"])
+                if kernel_answer is not None:
+                    sets.append("kernel_answer_evidence=?")
+                    values.append(_intake_evidence_columns(kernel_answer)[1])
                 values.append(task_id)
                 self._conn.execute(
                     f"UPDATE tasks SET {', '.join(sets)} WHERE id=?", values,  # nosec B608
@@ -3595,7 +3767,8 @@ class TaskQueue:
         states = {'proposed': 'waiting', 'blocked': 'waiting', 'deferred': 'waiting',
                   'approved': 'approved_not_executed', 'running': 'running', 'done': 'completed',
                   'failed': 'execution_failed', 'rejected': 'rejected', 'quarantined': 'quarantined',
-                  'expired': 'expired_unanswered'}
+                  'expired': 'expired_unanswered' if task is None or not approved_before_expiry(task)
+                  else 'expired_after_approval'}
         item = {'task_id': association['task_id'], 'originating_turn_id': association['origin_id'],
                 'tool': association['tool'], 'intent': 'original' if task is not None
                 and self._chat_intent_locked(task) == digest else 'changed',

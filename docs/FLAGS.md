@@ -54,7 +54,13 @@ for the hub's own notices. A kernel that fails to answer counts as a denial. Thr
   refused too.
 - **A budget** (`JARVIS_BUDGET_MAX_TOKENS` and its siblings).
 
-A card that was already waiting when the denial came is not touched.
+**Your answer is asked about too.** With `JARVIS_TASK_MEDIATION` off, the kernel gets the exact request
+again when you approve or edit a waiting card. Its answer is valid for 24 hours. A stop that came later
+does not hold a card with a valid answer. An edit, or a card without one, is refused while the kernel
+denies it: the card stays as it was, and you see why and what lifts the stop. While the emergency stop
+is on you can still approve a card the kernel has answered before: it waits for the release. An approved
+card that starts more than 24 hours after the last answer is put to the kernel once more. A denial then
+ends the task as failed, with the reason. The loop breaker does not count these questions.
 
 **What stays gated anyway (honest limits of ON):**
 
@@ -90,8 +96,14 @@ task that was put in the database by another way, or changed after it was signed
 | Value | New tasks | Tasks already waiting |
 |---|---|---|
 | `off` | run as the policy and your approvals decide, without a signed record | the same |
-| `enforce` | get a signed record, valid for 24 hours, when the Action Kernel allows them; refused otherwise | those without a valid record never run: a task is quarantined at the start, a card for your decision once you approve it |
+| `enforce` | get a signed record, valid for 24 hours, when the Action Kernel allows them; refused otherwise | those without a valid record never run: a task is quarantined at the start, a card for your decision once you approve it. One whose record is whole and only older than 24 hours is expired instead |
 | `hold` | refused, if they need a signed record | the same quarantine; no signed task runs, and the records are kept |
+
+**A card has 24 hours under `enforce`.** Each card gets that deadline by itself, or the shorter one of
+`autonomy.approval_expiry_minutes`. After it the card is `expired` and can no longer be approved. A card
+you approved in time and that something held for longer also ends as `expired`. Nothing runs and
+`ungoverned_detected` does not rise; make the request again. A signed request cannot be edited: reject
+the card and make the request again. The refused answer says which of the two it was.
 
 `enforce` needs `JARVIS_ACTION_KERNEL=1`. Without it the hub refuses every new task that
 needs a signed record: approval cards, tasks from scheduled jobs and its own alerts. A hub
@@ -109,7 +121,7 @@ work, while the mode is still `off`:
   file `security/task_mediation_head.json`, which has to match the queue database and which
   the account that runs the doctor has to be able to replace. On a new install neither exists
   yet, and the hub makes both;
-- the waiting tasks that would be quarantined, and the cards that could not run after you
+- the waiting tasks that would be set aside, and the cards that could not run after you
   approve them. Let them finish, or answer them, before you change the mode;
 - the kinds of request that would be refused because the hub cannot sign them: its own, those
   in your enabled scheduled jobs, and those queued in the last 30 days. A tool of a connected
@@ -2729,7 +2741,8 @@ guardian's own card approves it.
 
 Default `0`: a request waits until it is answered. Set, a request made from then on expires
 after that many minutes; it does not run and can no longer be approved. Requests with a
-shorter limit of their own keep it. Held memory writes and skill changes have their own review
+shorter limit of their own keep it; under `JARVIS_TASK_MEDIATION=enforce` every card has one of 24
+hours, also with `0` here. Held memory writes and skill changes have their own review
 and get no limit from this setting. A value that cannot be read counts as `0`.
 
 A tool card whose asker stopped waiting because the hub restarted expires at once: there is

@@ -575,7 +575,7 @@ async def respond(orch: Any, ref: object, approve: bool, *, responder: Responder
     An approval must quote the card's :func:`scope_code`. The store makes the decision and
     writes the answer, so of two people answering at once one wins and the other reads it."""
     from .decision_reasons import normalize_reason
-    from .queue import TaskQueueError
+    from .queue import TaskQueueError, decision_refusal
 
     reason = normalize_reason(reason)
     card = view(orch, ref)
@@ -609,6 +609,11 @@ async def respond(orch: Any, ref: object, approve: bool, *, responder: Responder
             except TaskQueueError as exc:
                 after = view(orch, ref)
                 if after is None or after["waiting"]:
+                    told = decision_refusal(exc)
+                    if told and approve:
+                        raise ContractError("refused", say(
+                            f"Not approved: {told['detail']}",
+                            f"Nu a fost aprobată: {getattr(exc, 'romanian', '') or told['detail']}")) from exc
                     raise ContractError("refused", say(
                         "The queue refused this answer; nothing changed.",
                         "Coada a refuzat acest răspuns; nu s-a schimbat nimic.")) from exc

@@ -153,10 +153,16 @@ nerva kernel mark wrong 4          # denial 4 stopped something that should have
 ```
 
 Both commands read the data folder and need no running hub. A day counts when the hub ran, both switches
-were on every time it was seen that day, no action went around the kernel, and none of its denials is
-marked wrong. A day on which the hub did not run is shown as `no data` and starts the four weeks again;
-today does not until it is over. The hub is seen every ten minutes, so `hub ran` is a sum of such steps.
-`--json` adds `ready`, which is true when 28 days in a row count and each of their denials is reviewed.
+were on every time it was seen that day, no action went around the kernel, and none of its denials is marked
+wrong. An approval that comes late, or is edited, does not go around the kernel: it is asked about the exact
+request again when you approve or edit a card, and once more when the task starts over 24 hours after its
+last answer. Each answer is signed with the exact task, and one for a text that is too long for a signed
+card holds its digest. So one card can add two or three to `queued`. Counted as around the kernel are a task
+that never got an answer and one that was changed in the database afterwards. A task you approved before the
+switches were on and that runs after is one of the first. A day on which the hub did not run is shown as
+`no data` and starts the four weeks again; today does not until it is over. The hub is seen every ten minutes,
+so `hub ran` is a sum of such steps. `--json` adds `ready`, which is true when 28 days in a row count and
+each of their denials is reviewed.
 The 72 hour soak is a separate condition. One command runs it on a private hub with both switches on:
 `python scripts/soak_report.py --start`. The soak workflow does the same with its `kernel` input.
 The release check reads the verdict that this command leaves in `soak-out/`, or beside a report in

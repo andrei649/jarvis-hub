@@ -220,6 +220,7 @@ def test_the_owner_reads_and_marks_it_with_one_command(box, monkeypatch):
     assert "2026-12-23  no data" in out and "\x1b" not in out
     assert "#1  2026-12-22 10:00  payment  not reviewed" in out and "for scope 'global'" in out
     assert "nerva kernel mark expected 1" in out
+    assert "python scripts/soak_report.py --start" in out and "workflow" not in out
     assert _cli("mark", "expected", "1")[0] == 0
     assert "not reviewed" not in _cli("evidence")[1]
     code, _, err = _cli("mark", "wrong", "7")

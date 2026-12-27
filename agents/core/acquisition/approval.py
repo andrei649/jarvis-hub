@@ -255,7 +255,7 @@ async def decide(orch: Any, runtime: Any, proposal_id: str, *, approve: bool, pa
     An approval is given to the proposal's own card and that one task is run, so the answer
     here already says ``installed`` or why not. With the hub halted, it stays approved and
     installs when the hub runs again."""
-    from agents.core.autonomy.queue import TaskQueueError
+    from agents.core.autonomy.queue import TaskQueueError, decision_refusal
 
     broker, found = await _find(orch, runtime, proposal_id)
     if found.package_hash != package_hash:
@@ -288,7 +288,10 @@ async def decide(orch: Any, runtime: Any, proposal_id: str, *, approve: bool, pa
     task_id = asked["pending"]
     try:
         await worker.apply_decision(task_id, "accept", decided_by="admin", reason=reason)
-    except TaskQueueError:
+    except TaskQueueError as exc:
+        told = decision_refusal(exc)
+        if told is not None:
+            raise DecisionRefused(told["reason"], detail=told["detail"]) from None
         raise DecisionRefused("decision_conflict") from None
     await worker.tick(limit=1, task_id=task_id)
     task = _queue(orch).get(task_id)

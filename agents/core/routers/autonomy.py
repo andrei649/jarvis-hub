@@ -623,7 +623,7 @@ async def autonomy_decide(task_id: int, body: AutonomyDecisionBody):
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
-    from agents.core.autonomy.queue import EditHoldsMask, TaskQueueError
+    from agents.core.autonomy.queue import EditHoldsMask, TaskQueueError, decision_refusal
     try:
         with responder_scope(Responder.owner_web()):
             task = await orch.autonomy.apply_decision(
@@ -633,6 +633,9 @@ async def autonomy_decide(task_id: int, body: AutonomyDecisionBody):
     except EditHoldsMask as e:
         return error_json(e, 409, EditHoldsMask.__doc__)
     except TaskQueueError as e:
+        told = decision_refusal(e)
+        if told is not None:
+            return error_json(e, 409, told["detail"], extra={"reason": told["reason"]})
         return error_json(e, 409, "decision could not be applied")
     return shown_json({"ok": True, "task": task.to_dict()})
 

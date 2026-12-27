@@ -51,6 +51,7 @@ WHY = {
     "stopped": "The owner stopped it.",
     "hub_ended": "The hub stopped while the agent was answering.",
     "expired": "Nobody decided in time.",
+    "expired_held": "It was accepted, but waited too long to start.",
 }
 
 
@@ -141,7 +142,9 @@ class A2ATasks:
         card = self._card(row)
         status = str(getattr(getattr(card, "status", ""), "value", getattr(card, "status", "")))
         if status == "expired":
-            return {"state": "refused", "why": WHY["expired"]}
+            from .autonomy.queue import approved_before_expiry
+
+            return {"state": "refused", "why": WHY["expired_held" if approved_before_expiry(card) else "expired"]}
         if status in ("rejected", "quarantined", "done"):    # done, and yet undecided here: it was not begun
             return {"state": "refused"}
         return {"state": "failed", "why": WHY["failed"]} if status == "failed" else {"state": "waiting"}
@@ -289,12 +292,13 @@ class A2ATasks:
         elif state != "waiting":
             raise A2ATaskError("already_decided")
         elif self._card(row) is not None:
-            from .autonomy.queue import TaskQueueError
+            from .autonomy.queue import TaskQueueError, decision_refusal
 
             try:
                 await self._orch().autonomy.apply_decision(row["card"], "accept" if approve else "reject", decided_by=by)
-            except TaskQueueError:
-                raise A2ATaskError("already_decided") from None
+            except TaskQueueError as exc:
+                told = decision_refusal(exc)
+                raise A2ATaskError(told["reason"] if told else "already_decided") from None
             if not approve:
                 self._registry().decide(ident, False)
         else:

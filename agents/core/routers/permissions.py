@@ -132,7 +132,7 @@ async def chat_edits_request(body: ChatEditsBody):
 @router.post("/api/permissions/chat-edits/{task_id}/decision", dependencies=[Depends(owner_web_principal)])
 async def chat_edits_decide(task_id: int, body: ChatEditsDecisionBody):
     """The owner's answer to one of these cards, applied at once."""
-    from agents.core.autonomy.queue import TaskQueueError
+    from agents.core.autonomy.queue import TaskQueueError, decision_refusal
 
     edits, orch = _chat_edits(), get_orch()
     if edits is None or not any(task.id == task_id for task in edits.waiting()):
@@ -140,6 +140,9 @@ async def chat_edits_decide(task_id: int, body: ChatEditsDecisionBody):
     try:
         await orch.autonomy.apply_decision(task_id, body.action, decided_by="admin")
     except TaskQueueError as exc:
+        told = decision_refusal(exc)
+        if told is not None:
+            return error_json(exc, 409, told["detail"], extra={"reason": told["reason"]})
         return error_json(exc, 409, "decision could not be applied")
     if body.action == "accept":
         await orch.autonomy.tick(limit=1, task_id=task_id)

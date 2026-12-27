@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -437,3 +438,33 @@ async def test_a_trust_card_that_was_waiting_before_an_upgrade_still_applies(own
     asked = hub_update_apply.request_trust(owner.orch, {})
     assert (await _accept(owner, asked["pending"])).status == TaskStatus.DONE.value
     assert hub_update_apply.trust()["keys"] == record["keys"]
+
+
+# ── an answer that comes too late, and an edit ───────────────────────────────────────────
+
+def _decide(rig, task_id, **body):
+    return rig.client.post(f"/autonomy/tasks/{task_id}/decision", headers=ADMIN, json=body)
+
+
+def test_the_decision_route_says_that_the_request_expired_and_has_to_be_made_again(owner):
+    task_id, applied = _ask_delete(owner)
+    owner.patch.setattr(owner.queue, "_mediation_clock_ms", lambda: int(time.time() * 1000) + 25 * 3_600_000)
+    for _ in range(2):
+        answer = _decide(owner, task_id, action="accept")
+        assert answer.status_code == 409 and answer.json() == {
+            "reason": "request_expired",
+            "error": "this request has expired and nothing was run. Make the request again"}
+    assert owner.queue.get(task_id).status == TaskStatus.EXPIRED.value and not applied()
+    assert owner.queue.verified_mediation_stats()["ungoverned_detected"] == 0
+
+
+def test_the_decision_route_says_that_an_edit_needs_a_new_request(owner):
+    task_id, applied = _ask_delete(owner)
+    before = owner.queue.get(task_id)
+    answer = _decide(owner, task_id, action="edit", payload={**before.payload, "path": "other.txt"})
+    assert answer.status_code == 409 and answer.json()["reason"] == "edit_needs_new_request"
+    assert "make it again" in answer.json()["error"]
+    assert owner.queue.get(task_id) == before and not applied()
+    owner.patch.setattr(owner.queue, "_mediation_clock_ms", lambda: int(time.time() * 1000) + 25 * 3_600_000)
+    late = _decide(owner, task_id, action="edit", payload={**before.payload, "path": "other.txt"})
+    assert late.status_code == 409 and late.json()["reason"] == "request_expired"

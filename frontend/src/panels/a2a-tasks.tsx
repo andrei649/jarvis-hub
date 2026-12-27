@@ -13,7 +13,8 @@ export type PeerTask = { id?: string; task_id?: string; peer_id?: string; peer?:
 type Sent = { key: string; peer: string; text: string; context_id: string; state: string; problem?: string; reply?: string; why?: string; sent_at: number };
 
 const SAID: Record<string, string> = {
-  already_decided: 'it was decided already', not_taken: 'it was decided already', bad_text: 'write an answer first',
+  already_decided: 'it was decided already', request_expired: 'it expired before your answer, so nothing was run',
+  kernel_refused: 'the Action Kernel denied it; look at Trust, Emergency stop and Loop Breaker', not_taken: 'it was decided already', bad_text: 'write an answer first',
   'task not found or already decided': 'it was decided already', unknown_task: 'the hub no longer has it',
 };
 const small: React.CSSProperties = { ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' };

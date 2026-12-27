@@ -73,8 +73,17 @@ write failure rolls back the task insert.
 row, validates signature, path-independent canonical bytes, policy revision,
 expiry, task/payload/kind/scope identity, enqueue revision and absence of a prior
 claim, then changes `approved -> running` and records `governed` with a fresh worker
-execution UUID. Missing, forged, copied, stale, replayed or modified receipts are
+execution UUID. Missing, forged, copied, replayed or modified receipts are
 quarantined and recorded as refusal/detection; the executor is never called.
+
+A receipt that is whole and only past its expiry is no sign of tampering. Its row ends as
+`expired`, with no `ungoverned_detected` event: a waiting card at its deadline, which
+`enqueue_mediated()` sets to the receipt's own expiry or an earlier one the owner chose, a late
+accept at the accept itself, and an approved card that was held too long at the claim or at the
+next start. "Whole" means that the signature, every task field, the scope, the policy revision and
+the `authorized_enqueue` event still match; anything else past its expiry is quarantined as before.
+A row that was `running` when the hub stopped stays `running` until the stuck-task reaper fails it;
+its expired receipt lets nothing run.
 
 ## Runtime flow
 
@@ -178,8 +187,8 @@ policy answer. The loop breaker counts these too: an eleventh request of one kin
 seconds (deleting many files one by one) opens it. A request over the signed-card bound
 (about 60 KB, or one text of more than 16,384 characters) is refused as
 `request_cannot_be_signed` and nothing changes. A receipt lasts 24 hours,
-as for every mediated kind: a card accepted later than that is quarantined, nothing runs,
-and the request has to be made again.
+as for every mediated kind: a card accepted later than that is refused as expired, nothing
+runs, and the request has to be made again.
 
 A desktop plan and a spoken message are cards of their own kind, `toolrpc.desktop_run` and
 `toolrpc.speak`, under the contracts of the effect they have: `desktop.step` and

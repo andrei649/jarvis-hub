@@ -202,6 +202,25 @@ def one_caller(name: str) -> Iterator[None]:
         _CALLER.reset(token)
 
 
+class _EveryKind(set):
+    def __contains__(self, _signature: object) -> bool:
+        return True
+
+
+@contextmanager
+def already_counted() -> Iterator[None]:
+    """Ask the kernel again about a request the breaker counted when it was made.
+
+    A person who accepts twenty waiting cards in a minute is no runaway loop. A breaker that is
+    already open still refuses.
+    """
+    token = _ONE_REQUEST.set(_EveryKind())
+    try:
+        yield
+    finally:
+        _ONE_REQUEST.reset(token)
+
+
 @dataclass
 class LoopDetector:
     """Loop-wide circuit breaker. If the same action *signature* is recorded more than

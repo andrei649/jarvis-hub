@@ -26,6 +26,7 @@ import threading
 import time
 import uuid
 from collections import Counter
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -50,7 +51,9 @@ from .policy import ACT, ASK, NOTIFY, AutonomyPolicy, RiskTier
 from .queue import (
     MAX_ATTEMPTS,
     EditHoldsMask,
+    EditNeedsNewRequest,
     KernelRefused,
+    KernelRefusedDecision,
     MediationStateUnavailable,
     Task,
     TaskNotSignable,
@@ -58,6 +61,7 @@ from .queue import (
     TaskQueueError,
     TaskStatus,
     UnattendedRefused,
+    approved_before_expiry,
 )
 
 logger = logging.getLogger("jarvis.autonomy.worker")
@@ -1255,30 +1259,126 @@ class AutonomyWorker:
             attention_mode=attention_mode,
         )
 
+    def _seal_kernel_answer(self, task_id: int, action, decision, payload: dict, task_tier: int):
+        """The kernel's yes about these exact bytes, signed; None when it cannot be signed."""
+        from ..kernel import Verdict
+
+        if decision.verdict not in {Verdict.GRANT, Verdict.QUEUE}:
+            return None
+        return issue_intake_evidence(
+            self._mediation_signer,
+            intake_id=str(uuid.uuid4()),
+            agent=action.agent,
+            kind=action.kind,
+            title=action.title,
+            origin=action.origin,
+            payload=payload,
+            verdict=decision.verdict.value,
+            tier=int(decision.tier),
+            task_tier=task_tier,
+            issued_at_ms=self._mediation_clock_ms(),
+            task_id=task_id,
+        )
+
+    def _kernel_answers_for(self, kind: str) -> bool:
+        """Whether the kernel's answer about a task of *kind* is kept as QA4 evidence. A task with
+        a signed mediation receipt has that instead."""
+        from ..kernel import kernel_enabled
+
+        return (kernel_enabled() and callable(self._mediation_kernel)
+                and (self.queue.mediation_mode == "off" or self.queue.classify_mediation(kind) is False))
+
+    @contextmanager
+    def _about_the_request_alone(self, task: Task):
+        """Neither the door nor the plan mode of the turn the owner answers from says anything about
+        a waiting request, and the loop breaker counted it when it was made."""
+        from ..kernel.budget import already_counted
+        from ..kernel.unattended import check_only, through_door
+        from ..llm.request_context import session_scope
+        from .mode import room_scope
+
+        with (session_scope(None), through_door(""), check_only(), already_counted(),
+              room_scope(self._room_of(task))):
+            yield
+
+    def _ask_kernel_again(self, task: Task, *, payload: dict | None = None, tier: int | None = None):
+        """``(decision, sealed answer)`` of the kernel about this waiting or approved request as it
+        would run. The answer signs what was asked, so a row that changes meanwhile does not match it."""
+        from ..kernel import Decision, Verdict
+
+        payload = task.payload if payload is None else payload
+        action = self._kernel_action(task.agent, task.kind, task.title, payload, task.origin)
+        kernel = self._mediation_kernel
+        try:
+            with self._about_the_request_alone(task):
+                decision = self._validated_kernel_decision(kernel(action))
+            consume = getattr(kernel, "consume", None)
+            if callable(consume):
+                consume(action)                       # an answer about this row is for no later intake
+        except Exception:
+            logger.warning("Action Kernel could not be asked again", exc_info=True)
+            decision = None
+        if decision is None:
+            decision = Decision(Verdict.DENY, reason="the kernel could not decide")
+        return decision, self._seal_kernel_answer(
+            task.id, action, decision, payload, task.risk_tier if tier is None else tier)
+
+    def _kernel_answer_at_decision(self, task: Task, *, payload: dict | None = None, tier: int | None = None):
+        """``(decision, sealed answer)`` for the owner's yes or edit, or ``(None, None)`` when the
+        answer the request already has stands. Raises when the kernel denies one that has none, or
+        none that is less than a day old: a yes does not run what it denied."""
+        from ..kernel import Verdict
+
+        if (not self._kernel_answers_for(task.kind)
+                or task.status not in {"proposed", "blocked", "deferred"}):
+            return None, None
+        state = self.queue.kernel_answer_state(task, self._mediation_signer, now_ms=self._mediation_clock_ms())
+        if state == "broken":
+            # Changed outside a decision. No new answer covers that up: it counts when it runs.
+            logger.warning("task #%s is not what the Action Kernel answered; it is not asked again", task.id)
+            return None, None
+        if payload is None and state != "none":
+            if self._halted() or self._halted(task.agent):
+                return None, None  # held by the emergency stop: an answer too old by then is renewed at the start
+            if state == "fresh":
+                # A stop that came after the kernel's answer holds new requests, not this one.
+                with self._about_the_request_alone(task):
+                    now = self.kernel_dispatch_current(self._kernel_action(
+                        task.agent, task.kind, task.title, task.payload, task.origin))
+                if now.verdict is Verdict.DENY:
+                    return None, None
+        decision, sealed = self._ask_kernel_again(task, payload=payload, tier=tier)
+        if decision.verdict is Verdict.DENY:
+            raise KernelRefusedDecision(decision.reason)
+        return decision, sealed
+
+    def _refused_at_start(self, task: Task) -> str | None:
+        """Put a request the kernel answered more than a day ago to it again, before it runs.
+        Returns why the kernel denies it, else None."""
+        from ..kernel import Verdict
+
+        # An owner-once reply is the owner's yes and starts the task at once, so this is where it is asked.
+        unanswered = {"stale", "none"} if task.decided_by == "owner_once" else {"stale"}
+        if (not self._kernel_answers_for(task.kind)
+                or self.queue.kernel_answer_state(
+                    task, self._mediation_signer, now_ms=self._mediation_clock_ms()) not in unanswered):
+            return None
+        decision, sealed = self._ask_kernel_again(task)
+        if decision.verdict is Verdict.DENY:
+            return KernelRefused.told(decision.reason, "It was not run. Make the request again.")
+        if decision.verdict is Verdict.QUEUE and task.decided_by == "policy":
+            return None            # it wants a person now, and only the policy approved: that counts
+        if sealed is not None:
+            self.queue.record_kernel_answer(task.id, sealed)
+        return None
+
     def _persist_intake_evidence(
         self, task_id: int, action, decision, payload: dict, task_tier: int
     ) -> None:
         if action is None or decision is None:
             return
         try:
-            from ..kernel import Verdict
-
-            if decision.verdict not in {Verdict.GRANT, Verdict.QUEUE}:
-                return
-            evidence = issue_intake_evidence(
-                self._mediation_signer,
-                intake_id=str(uuid.uuid4()),
-                agent=action.agent,
-                kind=action.kind,
-                title=action.title,
-                origin=action.origin,
-                payload=payload,
-                verdict=decision.verdict.value,
-                tier=int(decision.tier),
-                task_tier=task_tier,
-                issued_at_ms=self._mediation_clock_ms(),
-                task_id=task_id,
-            )
+            evidence = self._seal_kernel_answer(task_id, action, decision, payload, task_tier)
             if evidence is not None and self.queue.attach_kernel_intake_evidence(task_id, evidence):
                 return
         except Exception:
@@ -2302,7 +2402,9 @@ class AutonomyWorker:
                 if self.audit is not None:
                     self.audit.log("autonomy.approval.expired", {
                         "task_id": task.id, "agent": task.agent, "kind": task.kind,
-                        "expired_at": effect.expired_at, "resolution": "expired_unanswered",
+                        "expired_at": effect.expired_at,
+                        "resolution": ("expired_after_approval" if approved_before_expiry(task)
+                                       else "expired_unanswered"),
                     })
                 if self._current_expiry_task(effect) is None:
                     acknowledged += ack(effect)
@@ -2581,6 +2683,8 @@ class AutonomyWorker:
                     or self._recalled_from_command_rule(task) or self._recalled_from_guardian(task)):
                 held += 1
                 continue
+            if self.queue.expire_lapsed_approval(task.id):
+                continue           # approved in time, and held until its signed record was too old
             if self.queue.consent_task_marker(task.id):
                 summary = await self._run_consent_admitted(task)
                 ran += summary['ran']
@@ -2664,6 +2768,13 @@ class AutonomyWorker:
                         held += 1
                     continue
                 task = persisted
+            refusal = self._refused_at_start(task)
+            if refusal is not None:
+                self.queue.transition(task.id, TaskStatus.FAILED,
+                                      result={"status": "refused", "reason": "kernel_refused", "error": refusal})
+                self._audit("autonomy.failed", task, "the Action Kernel denied it when it was to start")
+                failed += 1
+                continue
             self._observe_qa4_intake(task)
             # Round 4, item 1: the failed attempts before this one, as the retry that
             # followed each recorded them on the task (durable across workers). Round 5:
@@ -2813,6 +2924,9 @@ class AutonomyWorker:
                 if not fingerprint or not self.queue.validate_mediated_execution(task, fingerprint):
                     raise TaskQueueError('consent mediation unavailable')
                 execution_permit = _ExecutionPermit(task)
+            refusal = self._refused_at_start(task)
+            if refusal is not None:
+                raise TaskQueueError(refusal)
             self._observe_qa4_intake(task)
             token = self._execution_context.set(execution_permit)
             try:
@@ -2923,6 +3037,9 @@ class AutonomyWorker:
                     raise TaskQueueError("owner-once mediation unavailable")
                 task = persisted
                 execution_permit = _ExecutionPermit(task)
+            refusal = self._refused_at_start(task)
+            if refusal is not None:
+                raise TaskQueueError(refusal)
             self._observe_qa4_intake(task)
             execution_token = self._execution_context.set(execution_permit)
             try:
@@ -3229,7 +3346,7 @@ class AutonomyWorker:
             current = self.queue.get(task_id)
             if (action in {"accept", "edit", "reject", "defer"} and current is not None
                     and current.status in {"proposed", "blocked"}
-                    and getattr(current, "approval_deadline_at", None) is not None and not approval_is_pending(current)):
+                    and (not approval_is_pending(current) or self.queue.approval_lapsed(task_id))):
                 # Also fence paths which refuse mediated edits before reaching
                 # their ordinary queue mutation. The queue fresh due CAS wins.
                 self.queue.transition_with_group(task_id, TaskStatus(current.status),
@@ -3256,11 +3373,14 @@ class AutonomyWorker:
             and self.queue.mediation_mode in {"enforce", "hold"}
             and self.queue.classify_mediation(current.kind) is not False
         ):
-            raise TaskQueueError("mediated edit requires a new enqueue revision")
+            raise EditNeedsNewRequest("mediated edit requires a new enqueue revision")
+        answer = None
+        if current is not None and (action == "accept" or (action == "edit" and payload is None)):
+            _decision, answer = self._kernel_answer_at_decision(current)
         if action == "accept":
             task, promotion_group_id = self.queue.transition_with_group(
                 task_id, TaskStatus.APPROVED, decided_by=decided_by, decision="accept",
-                human_reason=reason
+                human_reason=reason, kernel_answer=answer,
             )
         elif action == "edit":
             if payload is not None:
@@ -3297,6 +3417,13 @@ class AutonomyWorker:
                 effective = self._strictest_level(edited.autonomy_level, effective)
                 if must_ask:
                     effective = ASK
+                kernel_decision, answer = self._kernel_answer_at_decision(
+                    edited, payload=marked_payload, tier=tier)
+                if kernel_decision is not None:
+                    from ..kernel import Verdict
+
+                    if kernel_decision.verdict is Verdict.QUEUE:
+                        effective = ASK
                 edited, promotion_group_id = self.queue.update_payload_policy_with_group(
                     task_id,
                     marked_payload,
@@ -3305,6 +3432,7 @@ class AutonomyWorker:
                     decided_by=decided_by,
                     human_reason=reason,
                     approve=effective != ASK,
+                    kernel_answer=answer,
                 )
                 if effective == ASK:
                     if self.approval_judge is not None:
@@ -3338,7 +3466,7 @@ class AutonomyWorker:
             else:
                 task, promotion_group_id = self.queue.transition_with_group(
                     task_id, TaskStatus.APPROVED, decided_by=decided_by, decision="edit",
-                    human_reason=reason,
+                    human_reason=reason, kernel_answer=answer,
                 )
         elif action == "reject":
             task, promotion_group_id = self.queue.transition_with_group(

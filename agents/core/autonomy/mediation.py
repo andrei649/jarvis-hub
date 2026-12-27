@@ -165,6 +165,36 @@ def payload_digest(payload: object) -> str:
     return canonical_digest(payload)
 
 
+#: What stands in kernel intake evidence for a field that does not fit the bounds above.
+_DIGEST_MARK = "sha256:"
+
+
+def _sealed_text(value: object, check: Callable[[object, str], str]) -> str:
+    """*value* itself when it is bounded canonical text, else its digest. A text that begins
+    like a digest is always digested, so no two texts are sealed the same."""
+
+    if not isinstance(value, str):
+        raise ValueError("a sealed task field must be text")
+    if not value.startswith(_DIGEST_MARK):
+        try:
+            return check(value, "task field")
+        except ValueError:
+            pass
+    return _DIGEST_MARK + hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def intake_payload_digest(payload: object) -> str:
+    """The payload digest of kernel intake evidence. The task queue holds larger and deeper
+    payloads than a signed card: such a payload is digested whole, as the queue stores it."""
+
+    stored = json.loads(json.dumps(payload))
+    try:
+        return payload_digest(stored)
+    except ValueError:
+        encoded = json.dumps(stored, separators=(",", ":"), sort_keys=True).encode("ascii")
+        return hashlib.sha256(b"nerva.intake.unbounded.v1\0" + encoded).hexdigest()
+
+
 def reason_digest(reason: str) -> str:
     """Digest an exact bounded kernel reason without persisting sensitive text."""
 
@@ -445,17 +475,19 @@ def issue_intake_evidence(
     issued_at_ms: int,
     task_id: int,
 ) -> KernelIntakeEvidence | None:
-    """Seal exactly one kernel intake decision without retaining task payload bytes."""
+    """Seal exactly one kernel intake decision without retaining task payload bytes.
+
+    A field over the bounds of a signed card is sealed as its digest."""
 
     try:
         unsigned = {
             "version": SCHEMA_VERSION,
             "intake_id": intake_id,
-            "agent": agent,
-            "kind": kind,
-            "title": title,
-            "origin": origin,
-            "payload_sha256": payload_digest(payload),
+            "agent": _sealed_text(agent, _token),
+            "kind": _sealed_text(kind, _token),
+            "title": _sealed_text(title, lambda value, _label: _title(value)),
+            "origin": _sealed_text(origin, _token),
+            "payload_sha256": intake_payload_digest(payload),
             "verdict": verdict,
             "tier": tier,
             "task_tier": task_tier,
@@ -507,11 +539,11 @@ def verify_intake_evidence(
             return False
         return (
             signer.verify(value.signing_bytes(), value.signature)
-            and value.agent == agent
-            and value.kind == kind
-            and value.title == title
-            and value.origin == origin
-            and value.payload_sha256 == payload_digest(payload)
+            and value.agent == _sealed_text(agent, _token)
+            and value.kind == _sealed_text(kind, _token)
+            and value.title == _sealed_text(title, lambda text, _label: _title(text))
+            and value.origin == _sealed_text(origin, _token)
+            and value.payload_sha256 == intake_payload_digest(payload)
             and (live_tier is None or value.tier == live_tier)
             and (live_task_tier is None or value.task_tier == live_task_tier)
             and (live_task_id is None or value.task_id == live_task_id)
@@ -798,6 +830,7 @@ __all__ = [
     "ReceiptExpectation",
     "canonical_digest",
     "canonical_json",
+    "intake_payload_digest",
     "issue_receipt",
     "issue_intake_evidence",
     "make_event",

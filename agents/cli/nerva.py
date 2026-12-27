@@ -5906,7 +5906,7 @@ def _kernel_evidence(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.say(f"{report['unreviewed']} not reviewed: `nerva kernel mark expected {first}`, or `wrong` when "
                 "the action should have run")
     ctx.say("A day counts with both switches on, nothing around the kernel and no false denial. The decision "
-            "also needs one 72 hour soak: the soak workflow with its `kernel` input on.")
+            "also needs one 72 hour soak: python scripts/soak_report.py --start")
     return EXIT_OK
 
 
