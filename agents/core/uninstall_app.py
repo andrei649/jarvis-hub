@@ -32,7 +32,7 @@ import secrets
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -176,6 +176,7 @@ def _other_services(root: Path) -> list[dict]:
 def keeps(mode: str, root: Path, data: Path, erased: dict | None) -> list[dict]:
     """What is still on the disk afterwards, so that nobody takes the mode for more than it is."""
     from agents.core import backup
+    from agents.core.ingestion.lifecycle import legacy_import_status
 
     rows = [_stay(row["path"], "package_manager", row.get("hint", ""))
             for row in uninstall.desktop_app_targets(app_root=root) if row["exists"] and row["action"] == "manual"]
@@ -192,6 +193,9 @@ def keeps(mode: str, root: Path, data: Path, erased: dict | None) -> list[dict]:
     else:
         rows += [_stay(data / row["name"], "data_kept") for row in (erased or {}).get("kept", ())]
         rows.append(_stay(backup.pre_forget_dir(data), "safety_copy"))
+        imports = legacy_import_status()
+        if imports["detected"]:
+            rows.append(_stay(imports["path"], "your_data", "imports of an older version; delete them yourself"))
     if backup._key_dir().is_dir():
         rows.append(_stay(backup._key_dir(), "keys"))
     return rows + [_stay(home, "profile_data") for home in _other_profiles(data)]
@@ -213,6 +217,7 @@ def base_python(root: Path) -> str | None:
 
 def _in_the_way(mode: str, root: Path, data: Path, rows: list[dict]) -> list[tuple[str, str]]:
     from agents.core import backup, hub_restart, hub_update, hub_update_apply, install_identity
+    from agents.core.autonomy import jobs_wake
     from agents.core.env_config import env_int, env_str
 
     script = "UNINSTALL.bat" if _windows() else "./uninstall.sh --confirm"
@@ -244,6 +249,10 @@ def _in_the_way(mode: str, root: Path, data: Path, rows: list[dict]) -> list[tup
         why.append(("no_system_python", f"no Python was found outside .venv to do the removal: {by_hand}"))
     if any(install_identity.hub_lock_taken(home) for home in _other_profiles(data)):
         why.append(("other_profile_runs", "Nerva also runs for another profile from this folder: stop that one first"))
+    timers = [str(home) for home in (data, *_other_profiles(data)) if jobs_wake.recorded(home) not in ("", "file")]
+    if timers:       # it would start a hub on the data being erased, and stay behind with nothing to start
+        why.append(("starts_for_jobs", f"a timer of this computer starts Nerva for its scheduled jobs (data folder "
+                    f"{', '.join(timers)}): choose off for jobs.wake in the settings of that Nerva, and look again after a minute"))
     if hub_update_apply.current() or hub_update_apply._kept_from():
         why.append(("update_in_progress", "an update of Nerva has not ended: let it finish first"))
     if backup.boot_restore_due() or backup.restore_in_progress():
@@ -326,8 +335,13 @@ def request(orch: Any, mode: str, typed: str, shown: str) -> dict:
     receipt = _receipt_path(Path(p["root"]), Path(p["data_root"]))
     if receipt is None:
         return {"refused": "no_receipt", "detail": "no folder was found to write the receipt to"}
+    rows = p["removes"]
+    beside = [f"{words}: {p['data'][name]}" for name, words in (("chat_copies", "copies of deleted chats"),
+              ("old_copies", "older safety copies")) if p.get("data", {}).get(name)]
+    if beside:
+        rows = [{**row, "hint": f"goes too, beside it: {', '.join(beside)}"} if row["what"] == "data" else row for row in rows]
     payload = {"operation": KIND, "mode": mode, "target": p["root"], "data_folder": p["data_root"],
-               "removes": _said(p["removes"]), "keeps": _said(p["keeps"]), "list_id": shown, "receipt": str(receipt)}
+               "removes": _said(rows), "keeps": _said(p["keeps"]), "list_id": shown, "receipt": str(receipt)}
     effect = ("removes the desktop app; Nerva goes on running" if mode == DESKTOP else
               "Nerva stops for good once requests in progress finish, then exactly these paths are removed")
     with hub_update_apply._STATE_LOCK:      # two clicks are one card
@@ -560,6 +574,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.wait_pid and not _wait_for(args.wait_pid):
         return nothing(f"Nerva (process {args.wait_pid}) did not end")
+    from agents.core import install_identity
+
+    with contextlib.ExitStack() as held:      # nobody starts Nerva on this data while it goes
+        try:
+            held.enter_context(install_identity.exclusive_root(args.data))
+        except (OSError, RuntimeError) as exc:
+            return nothing(str(exc))
+        return _carry_out(args, nothing)
+
+
+def _carry_out(args: argparse.Namespace, nothing: Callable[[str], int]) -> int:
     rows = removals(args.mode, args.root, args.data)
     if list_id(args.mode, args.root, args.data, rows) != args.list_id:
         return nothing("what is on the disk is not what was approved")
@@ -568,10 +593,11 @@ def main(argv: list[str] | None = None) -> int:
         code, said, report = uninstall._run_purge_handoff(args.hub_python, args.data, False)
         if code != 0 or report is None:
             why = " ".join(said.split())[-500:] or f"exit {code}"
-            if "purge aborted" in said or "refusing to purge" in said:
+            if code == uninstall._NOT_FOUND or "purge aborted" in said or "refusing to purge" in said:
                 return nothing(f"your data was not erased ({why})")
             _end_receipt(args.receipt, ["the program was not removed. Erasing your data ended early, so part of it "
-                                        f"may be gone; the safety copy was made before that ({why})"])
+                                        "may be gone; a safety copy, when it was finished, is in the folder named above "
+                                        f"({why})"])
             return 1
         purge = report["data_purge"]
     left = _remove(args.mode, args.root, rows)

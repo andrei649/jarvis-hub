@@ -17,7 +17,7 @@ const MODES = {
   software: plan('software'),
   software_and_data: plan('software_and_data', { phrase: 'my-data', list_id: 'b'.repeat(16),
     removes: [VENV, { path: '/home/ana/my-data', what: 'data', files: 40, bytes: 2_000_000 }],
-    data: { erased: [{ name: 'notes.json', files: 1, bytes: 12 }], kept: [{ name: 'settings.db', files: 1, bytes: 99 }], chat_copies: 2 } }),
+    data: { erased: [{ name: 'notes.json', files: 1, bytes: 12 }], kept: [{ name: 'settings.db', files: 1, bytes: 99 }], chat_copies: 2, old_copies: 1 } }),
 };
 
 function hub(answer = () => ({ status: 202, body: { status: 'pending_approval', task_id: 7, receipt: '/home/ana/nerva-uninstall-1.txt' } })) {
@@ -83,6 +83,7 @@ describe('uninstall from the app', () => {
     expect(within(shown).getByLabelText('Erased in the data folder (1)').textContent).toContain('notes.json');
     expect(within(shown).getByLabelText('Kept in the data folder (1)').textContent).toContain('settings.db');
     expect(shown.textContent).toContain('Copies of deleted chats that go too: 2');
+    expect(shown.textContent).toContain('Older safety copies that go too: 1');
   });
 
   it('offers no button where the hub refuses, and says why; a list that changed is loaded again', async () => {

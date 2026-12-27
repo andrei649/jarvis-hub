@@ -15,7 +15,7 @@ export const UNINSTALL_KIND = 'system.uninstall';
 type Row = { path: string; what: string; kind?: string; to?: string; files?: number; bytes?: number; hint?: string };
 type Entry = { name: string; files: number; bytes: number };
 type Plan = { mode: string; removes: Row[]; keeps: Row[]; list_id: string; phrase: string; can_run: boolean;
-  refused: { code: string; detail: string }[]; data?: { erased: Entry[]; kept: Entry[]; chat_copies: number } };
+  refused: { code: string; detail: string }[]; data?: { erased: Entry[]; kept: Entry[]; chat_copies: number; old_copies: number } };
 type Say = (en: string, ro: string) => string;
 
 const MODES: [string, string, string, string, string][] = [
@@ -124,6 +124,7 @@ export function UninstallPanel() {
         <Entries label={`${say('Erased in the data folder', 'Se șterge din folderul de date')} (${plan.data.erased.length})`} rows={plan.data.erased} />
         <Entries label={`${say('Kept in the data folder', 'Se păstrează în folderul de date')} (${plan.data.kept.length})`} rows={plan.data.kept} />
         {plan.data.chat_copies > 0 && <div style={small}>{say('Copies of deleted chats that go too', 'Copii ale chaturilor șterse, care dispar și ele')}: {plan.data.chat_copies}</div>}
+        {plan.data.old_copies > 0 && <div style={small}>{say('Older safety copies that go too', 'Copii de siguranță mai vechi, care dispar și ele')}: {plan.data.old_copies}</div>}
       </>}
       <Paths label={say('Stays', 'Rămâne')} rows={plan.keeps} say={say} />
       {plan.refused.length > 0 ? <div role="alert" style={{ color: 'var(--amber)', fontSize: 'var(--n-fs-meta)' }}>

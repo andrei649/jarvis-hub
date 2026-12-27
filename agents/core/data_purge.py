@@ -493,8 +493,9 @@ def preview(source_root: Optional[str] = None) -> dict:
     """What :func:`purge_data` erases under the data root and what it leaves there, by the rules
     of the sweep above. Reads names and sizes only.
 
-    ``{"erased": [...], "kept": [...], "chat_copies": n}``; a row is one entry of the data root:
-    ``{"name", "files", "bytes"}``. ``chat_copies`` are the copies of deleted chats beside it."""
+    ``{"erased": [...], "kept": [...], "chat_copies": n, "old_copies": n}``; a row is one entry of
+    the data root: ``{"name", "files", "bytes"}``. Beside it go ``chat_copies``, the copies of
+    deleted chats, and ``old_copies``, the safety copies that the new one replaces."""
     root = Path(source_root) if source_root else data_root()
     rows: dict[str, dict[str, dict]] = {"erased": {}, "kept": {}}
     for path in sorted(root.rglob("*")) if root.is_dir() else ():
@@ -508,7 +509,8 @@ def preview(source_root: Optional[str] = None) -> dict:
         with contextlib.suppress(OSError):      # gone since it was listed
             row["bytes"] += path.lstat().st_size
     return {"erased": list(rows["erased"].values()), "kept": list(rows["kept"].values()),
-            "chat_copies": len(_deleted_chat_copies(root)[1])}
+            "chat_copies": len(_deleted_chat_copies(root)[1]),
+            "old_copies": len(_backup._stale_pre_forget_archives(None, root, coming=1))}
 
 
 #: H423 review — the core rings, each removed with its digest under the ring's own file

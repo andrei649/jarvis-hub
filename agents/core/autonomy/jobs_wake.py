@@ -342,6 +342,14 @@ def choices() -> list[str]:
     return [OFF, *_TRIGGERS]
 
 
+def recorded(root: Path) -> str:
+    """The trigger that was set last for this data folder, also by a hub before this one; "" for none."""
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        name = json.loads(record_path(root).read_text(encoding="utf-8")).get("trigger")
+        return name if name in _TRIGGERS else ""
+    return ""
+
+
 # ── the hub's side ───────────────────────────────────────────────────────────
 
 class JobsWake:
@@ -399,11 +407,7 @@ class JobsWake:
                     logger.warning("nothing outside the hub will start it for its next job: %s", self.problem)
 
     def _recorded(self) -> str:
-        """The trigger that was set last, also by a hub before this one."""
-        with contextlib.suppress(OSError, ValueError):
-            name = json.loads(record_path(self._root).read_text(encoding="utf-8")).get("trigger")
-            return name if name in _TRIGGERS else ""
-        return ""
+        return recorded(self._root)
 
     def _put(self, name: str, at: datetime) -> None:
         from agents.cli.service_install import location_env
@@ -432,4 +436,4 @@ class JobsWake:
         return {"trigger": name, "at": at, "set": now is not None and now[0] == name and now[1] is not None, "problem": self.problem}
 
 
-__all__ = ["FileOnly", "JobsWake", "LEAD", "OFF", "SETTING", "Trigger", "WakeRefused", "choices", "read_record", "record_path", "register"]
+__all__ = ["FileOnly", "JobsWake", "LEAD", "OFF", "SETTING", "Trigger", "WakeRefused", "choices", "read_record", "record_path", "recorded", "register"]

@@ -658,6 +658,24 @@ def pre_forget_dir(source_root: Optional[Path] = None) -> Path:
     return root.parent / f"{root.name}-forget-archives"
 
 
+def _stale_pre_forget_archives(keep: Optional[int], source_root: Optional[Path], coming: int = 0) -> list[Path]:
+    """The archives that pruning removes, once *coming* newer ones have been made."""
+    if keep is None:
+        try:
+            keep = int(os.environ.get("JARVIS_FORGET_ARCHIVE_KEEP", "1"))
+        except ValueError:
+            keep = 1
+    out = pre_forget_dir(source_root)
+    if not out.is_dir():
+        return []
+    archives = sorted(
+        (p for p in out.iterdir() if p.is_file() and p.name.startswith(_ARCHIVE_PREFIX)),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    return archives[max(0, max(0, keep) - coming):]
+
+
 def prune_pre_forget_archives(keep: Optional[int] = None,
                               source_root: Optional[Path] = None) -> list[str]:
     """Keep only the newest *keep* pre-forget archives; return what was removed.
@@ -667,22 +685,8 @@ def prune_pre_forget_archives(keep: Optional[int] = None,
     to be deleted, which is the opposite of the request. ``JARVIS_FORGET_ARCHIVE_KEEP``
     overrides; 0 keeps none.
     """
-    if keep is None:
-        try:
-            keep = int(os.environ.get("JARVIS_FORGET_ARCHIVE_KEEP", "1"))
-        except ValueError:
-            keep = 1
-    keep = max(0, keep)
-    out = pre_forget_dir(source_root)
-    if not out.is_dir():
-        return []
-    archives = sorted(
-        (p for p in out.iterdir() if p.is_file() and p.name.startswith(_ARCHIVE_PREFIX)),
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
-    )
     removed = []
-    for stale in archives[keep:]:
+    for stale in _stale_pre_forget_archives(keep, source_root):
         try:
             stale.unlink()
             _drop_origin(stale)

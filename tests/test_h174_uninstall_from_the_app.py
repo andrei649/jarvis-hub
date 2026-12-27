@@ -35,7 +35,7 @@ from agents.core import (
     paths,
     uninstall_app,
 )
-from agents.core.autonomy import approval_contract, irreversible
+from agents.core.autonomy import approval_contract, irreversible, jobs_wake
 from agents.core.autonomy.executor import TaskExecutor
 from agents.core.autonomy.policy import AutonomyPolicy
 from agents.core.autonomy.queue import TaskQueue
@@ -283,17 +283,21 @@ def test_program_and_data_erases_what_the_page_listed_keeps_the_rest_and_makes_a
         (app.data / name).write_text(content, encoding="utf-8")
     sessions.mkdir(parents=True)
     (sessions / f"s{BACKUP_SUFFIX}").write_text("deleted chat", encoding="utf-8")
+    older = sessions.parent / "jarvis-backup-20250101-000000-pre-forget.tar.gz.enc"
+    older.write_bytes(b"the copy an earlier forget made")
     (app.checkout / ".env").write_text("KEY=1\n", encoding="utf-8")
     shown = _shown(app, "software_and_data")
     assert shown["can_run"] and shown["phrase"] == "my-data"
     erased = {row["name"] for row in shown["data"]["erased"]}
     kept = {row["name"] for row in shown["data"]["kept"]}
     assert {"notes.json", "conversation.jsonl", "uploads", "embedding_cache", "backups"} <= erased
-    assert "security" in kept and shown["data"]["chat_copies"] == 1
+    assert "security" in kept and shown["data"]["chat_copies"] == 1 and shown["data"]["old_copies"] == 1
     assert {str(app.data / name) for name in kept} | {str(app.checkout / ".env"), str(backup.pre_forget_dir(app.data))} \
         <= {row["path"] for row in shown["keeps"]}
 
     asked = _ask(app, "software_and_data").json()
+    on_the_card = next(line for line in app.queue.get(asked["task_id"]).payload["removes"] if line.startswith(str(app.data)))
+    assert "copies of deleted chats: 1" in on_the_card and "older safety copies: 1" in on_the_card
     before = _files(app.data)
     done = _decide(app, asked["task_id"])
     assert done.status == "done", done.result
@@ -307,7 +311,7 @@ def test_program_and_data_erases_what_the_page_listed_keeps_the_rest_and_makes_a
     for name in before:
         if name.split("/")[0] in erased and name.split("/")[0] not in kept and before[name] != "folder":
             assert after.get(name) != before[name], name
-    assert not list(sessions.glob(f"*{BACKUP_SUFFIX}")) and not (app.checkout / ".venv").exists()
+    assert not list(sessions.glob(f"*{BACKUP_SUFFIX}")) and not older.exists() and not (app.checkout / ".venv").exists()
     told = Path(asked["receipt"]).read_text(encoding="utf-8")
     archive = next(line for line in told.splitlines() if "safety copy: " in line).split("safety copy: ")[1]
     assert Path(archive).is_file() and backup.verify_backup(archive)["ok"]
@@ -326,6 +330,21 @@ def test_data_that_cannot_be_copied_first_stops_the_uninstall_with_everything_in
     assert (app.data / "notes.json").read_text(encoding="utf-8") == '{"a": 1}' and (app.checkout / ".venv").is_dir()
     told = Path(asked["receipt"]).read_text(encoding="utf-8")
     assert "nothing was removed: your data was not erased (purge aborted: " in told
+
+
+@pytest.mark.parametrize("end, says", [("missing", "nothing was removed: your data was not erased (could not start "),
+                                       ("killed", "a safety copy, when it was finished, is in the folder named above")])
+def test_a_data_step_that_never_ran_or_was_killed_is_not_reported_as_a_copy_that_was_made(app, monkeypatch, end, says):
+    asked = _ask(app, "software_and_data").json()
+    _decide(app, asked["task_id"])
+    if end == "killed":
+        monkeypatch.setattr(subprocess, "run", lambda argv, **_kw: subprocess.CompletedProcess(argv, -9, "", ""))
+    receipt = Path(asked["receipt"])
+    argv = uninstall_app.helper_argv(uninstall_app.plan("software_and_data"), receipt, sys.executable)
+    argv[argv.index("--hub-python") + 1] = str(app.tmp / "no-python-here")
+    assert uninstall_app.main(argv[argv.index("--mode"):]) == 1
+    told = receipt.read_text(encoding="utf-8")
+    assert says in told and "was made before that" not in told and (app.checkout / ".venv").is_dir()
 
 
 # ── asking ────────────────────────────────────────────────────────────────────
@@ -380,7 +399,8 @@ def test_a_declined_card_or_a_list_that_changed_since_removes_nothing(app):
     ("shell", "desktop_app_open", "software"), ("python", "no_system_python", "software"),
     ("update", "update_in_progress", "software"), ("restore", "restore_pending", "software"),
     ("profile", "other_profile_runs", "software"), ("inside", "data_holds_program", "software_and_data"),
-    ("nothing", "nothing_installed", "software"), ("stop", "estop_engaged", "software"),
+    ("nothing", "nothing_installed", "software"), ("timer", "starts_for_jobs", "software"),
+    ("profile's timer", "starts_for_jobs", "software_and_data"), ("stop", "estop_engaged", "software"),
 ])
 def test_where_an_uninstall_cannot_work_it_is_refused_with_the_reason(app, why, code, mode):
     held = None
@@ -406,6 +426,10 @@ def test_where_an_uninstall_cannot_work_it_is_refused_with_the_reason(app, why, 
         install_identity._file_lock(held, blocking=False)
     elif why == "inside":
         app.patch.setenv("JARVIS_HOME", str(app.tmp))
+    elif why.endswith("timer"):                   # as the hub leaves it with jobs.wake = computer
+        home = app.data if why == "timer" else paths.profiles_root(app.data) / "work"
+        (home / "jobs").mkdir(parents=True)
+        jobs_wake.record_path(home).write_text('{"trigger": "computer"}', encoding="utf-8")
     elif why == "nothing":
         shutil.rmtree(app.checkout / ".venv")
     try:
@@ -475,6 +499,24 @@ def test_the_helper_removes_nothing_but_the_approved_list_and_names_what_is_left
     assert _helper(app, asked) == 0
     told = receipt.read_text(encoding="utf-8")
     assert f"STILL THERE, whole or in part: {app.checkout / '.venv'}" in told and f"removed: {late[0]}" in told
+
+
+def test_a_hub_started_again_before_the_helper_began_keeps_everything(app):
+    asked = _ask(app).json()
+    _decide(app, asked["task_id"])
+    held = install_identity._claim(app.data)
+    try:
+        assert _helper(app, asked) == 1
+    finally:
+        install_identity._unclaim(held)
+    assert (app.checkout / ".venv").is_dir() and "nothing was removed: " in Path(asked["receipt"]).read_text(encoding="utf-8")
+
+    def while_it_removes(*_a, **_k):
+        assert install_identity.hub_lock_taken(app.data), "a hub that starts now is refused"
+        return []
+
+    app.patch.setattr(uninstall_app, "_remove", while_it_removes)
+    assert _helper(app, asked) == 0 and not install_identity.hub_lock_taken(app.data)
 
 
 def test_on_windows_a_helper_beside_the_hub_waits_until_the_hub_is_gone(app, monkeypatch):
