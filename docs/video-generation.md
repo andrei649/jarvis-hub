@@ -9,7 +9,7 @@ request still goes through Nerva's approvals, egress rules and media store.
 
 Video generation is off until you do two things:
 
-1. **Set a key.** HUD → Console → Start → **Integrations** → filter **video** → open the
+1. **Set a key.** HUD → Connect → **Integrations** → filter **video** → open the
    provider → paste the key. Or set it in `.env`:
    - FAL: `FAL_KEY` (21 model families: Pixverse, Veo 3.1, Kling, Seedance, Wan, MiniMax, …)
    - xAI Grok Imagine: `XAI_API_KEY` (text, image and reference-guided video; edit; extend)

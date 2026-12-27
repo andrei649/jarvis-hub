@@ -52,7 +52,7 @@ and `GET /skills/imported` carries them as `hermes_catalog.decisions` (and the k
 
 ## The Skills page
 
-**Console → Build → Skills** (`/v2/console/skills`) does by form what the rest of this page
+**Build → Skills** (`/v2/console/skills`) does by form what the rest of this page
 does by command. It is the owner's page: every read of a skill's files and every write needs
 the admin token.
 

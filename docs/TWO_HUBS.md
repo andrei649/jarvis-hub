@@ -11,7 +11,7 @@ It is off until you set `NERVA_ROOM_PEERS=1` on both and start them again.
 
 The hub that has something to share invites the other. You accept twice, once for each step that matters.
 
-1. On the hub that shares: **Console → Remote Members**. Name the room and the member, give this hub's address as the
+1. On the hub that shares: **Connect → Remote members**. Name the room and the member, give this hub's address as the
    other one reaches it, tick what it may do, and press **invite…**. In the terminal:
    `nerva rooms invite <room id> laptop --url https://home.example:8080 --allow stand-in`.
 2. Accept the card in the decision inbox. It says in words what the other hub may do.

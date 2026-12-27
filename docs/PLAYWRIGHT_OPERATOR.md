@@ -183,7 +183,7 @@ what follows `?` or `#`. What pages say is untrusted text, as in a fresh browser
 downloads, yours in its window too; one you started keeps its own rule. While a step is under way, a box
 in which its page asks to confirm something is answered with Cancel; at any other time it is yours to answer.
 
-**Take it over.** `nerva browser take-over work`, or **Take over work** on Console → Build → Browser Broker.
+**Take it over.** `nerva browser take-over work`, or **Take over work** on Build → Browser broker.
 Nothing is done in the browser while you have it, and the plan waits. A step that is just being carried out may
 still finish within a few seconds. Sign in, answer the captcha, then hand it back, with a note for the agent if
 you like. A click, a field or a `wait` that still looked for its element goes on looking after that. A plan
@@ -279,7 +279,7 @@ no driver, the reason says which of these it is:
 
 ### Which program a launch opens
 
-You choose it, in the admin setting `desktop.app_launchers` (Console → Admin → Settings, or
+You choose it, in the admin setting `desktop.app_launchers` (Settings → All settings, or
 `nerva config set desktop.app_launchers`). It maps an app key of the desktop allowlist (`browser`,
 `calendar`, `editor`, `files`, `mail`, `music`, `notes`, `settings`, `terminal`) to a list: the
 program's full path, then its fixed arguments. Backslashes are doubled, as JSON needs:

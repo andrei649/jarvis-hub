@@ -11,7 +11,7 @@ different machines).
 
 ## Where
 
-- **HUD:** Console → Interop → **MCP Servers** (`/v2/console/mcp`). Your servers, each with its
+- **HUD:** Connect → **MCP servers** (`/v2/console/mcp`). Your servers, each with its
   transport, how it signs in, which of its secrets are set (names only) and what keeps it down;
   add, test, edit, choose its tools, connect, refresh tools, log, revoke, disconnect, remove, sign
   in and sign out; below, the catalog with a search.

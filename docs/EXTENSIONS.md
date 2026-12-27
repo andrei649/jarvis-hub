@@ -138,7 +138,7 @@ never composes one. `signature_verified` does not prove approval or sandbox avai
 paths, source code, signatures, receipt content and signing keys are not returned.
 The projection does not change persisted state.
 
-Console → Build → Extensions and the mobile Status screen's collapsed Extensions
+Build → Extensions and the mobile Status screen's collapsed Extensions
 section display this read-only inspection. Mobile reads only after the section opens;
 closing it or changing connections discards the snapshot. Both views distinguish
 manifest declarations, currently callable handlers, signature verification and approval.

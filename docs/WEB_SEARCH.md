@@ -67,16 +67,17 @@ backend you chose, and are not rescued by another one. Its results are cached fo
 |---|---|---|---|---|
 | 1 | `tavily` | paid | `TAVILY_API_KEY` | `websearch` (RESTRICTED: `api.tavily.com`) |
 | 2 | `searxng` | free | `SEARXNG_URL` | `websearch` (+ the SearXNG host, registered dynamically) |
-| 3 | `exa` | paid | `EXA_API_KEY` | `websearch` (`api.exa.ai`) |
-| 4 | `brave-free` | paid (the key may be a paid-plan key) | `BRAVE_SEARCH_API_KEY` (Brave's free tier is 2k queries/month) | `websearch` (`api.search.brave.com`) |
-| 5 | `parallel` | paid | `PARALLEL_API_KEY` (optional `PARALLEL_SEARCH_MODE` = `agentic` · `fast` · `one-shot`) | `websearch` (`api.parallel.ai`) |
-| 6… | plugin-registered | its own | its own `configured()` | its own manifest (RESTRICTED or LAN only) |
+| only when named | `exa` | paid | `EXA_API_KEY` | `websearch` (`api.exa.ai`) |
+| only when named | `brave-free` | paid (the key may be a paid-plan key) | `BRAVE_SEARCH_API_KEY` (Brave's free tier is 2k queries/month) | `websearch` (`api.search.brave.com`) |
+| only when named | `parallel` | paid | `PARALLEL_API_KEY` (optional `PARALLEL_SEARCH_MODE` = `agentic` · `fast` · `one-shot`) | `websearch` (`api.parallel.ai`) |
+| 3… | plugin-registered | its own | its own `configured()` | its own manifest (RESTRICTED or LAN only) |
 | last | `duckduckgo` | free | `beautifulsoup4` (keyless) | `websearch` (`html.duckduckgo.com`) |
 
 `exa`, `brave-free` and `parallel` are Hermes Agent's own provider files run as vendored code
-(`docs/hermes/ADOPT_LANE.md`). Each is off until its key is set, never uses Hermes's anonymous
-keyless tier, and dials only through the `websearch` client like the built-ins. They search only;
-`web_extract` keeps Nerva's own reader.
+(`docs/hermes/ADOPT_LANE.md`). Each answers only when you name it (`JARVIS_WEB_BACKEND=exa`, or the
+choice on Connect → Integrations) and its key is set: a key alone sends no query there, and none of
+them steps in for another. None uses Hermes's anonymous keyless tier, and all dial only through the
+`websearch` client like the built-ins. They search only; `web_extract` keeps Nerva's own reader.
 
 The keyless DuckDuckGo fallback answers the interactive tool when nothing is configured, and never
 counts as "configured": the HUD's honesty badge and unattended research tasks still read the plugin
@@ -133,9 +134,8 @@ feature) is deliberately not offered.
   answer `parser_busy`. The 2 MB / 200-page caps bound the work.
 - **Known limits of the PDF reader (not built):** the memory `pypdf` uses to decompress a stream
   or extract one page is not bounded by Nerva (the 2 MB cap bounds the download, not what a
-  crafted compressed stream expands to, and the size check runs between pages); install a
-  current `pypdf` release, which carries its own decompression limits, and note that `pypdf` is
-  in no requirements file here. A hard bound would be a killable subprocess with a memory
+  crafted compressed stream expands to, and the size check runs between pages); the
+  `pypdf` that Nerva installs (7.2 or newer) carries its own decompression limits. A hard bound would be a killable subprocess with a memory
   rlimit; it is a separate execution path and is not built.
 - The page cache (15 minutes, per server) keeps each page's head and tail, so a smaller cut is
   re-cut from the page itself, and a hit names a full-text file only while it still exists.

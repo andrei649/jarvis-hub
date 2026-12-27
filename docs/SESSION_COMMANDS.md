@@ -265,7 +265,7 @@ would have had.
 Shows a 10×10 grid and a table: how many tokens the system prompt, the tools, the skills,
 your memory, the conversation history and attachments (images and `@file` blocks) take,
 against the model's window, and where compaction starts. The same numbers are in the HUD
-(Console → **Context Meter**) and at `GET /sessions/{session_id}/context`. All figures are
+(Work → **Context meter**) and at `GET /sessions/{session_id}/context`. All figures are
 estimates; when the model provider measured the last request, that number is shown too.
 
 Below the table it answers two questions about a long conversation:

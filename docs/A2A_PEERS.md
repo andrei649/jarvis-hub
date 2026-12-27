@@ -7,7 +7,7 @@ before that. A2A is off until you set `NERVA_A2A_ENABLED=1`.
 ## What becomes of a task
 
 A task is a card in Approvals, like everything else that asks you, so it also reaches you on
-Telegram. **Console → A2A approval inbox** shows the same tasks, with the whole text and the answer.
+Telegram. **Connect → A2A inbox** shows the same tasks, with the whole text and the answer.
 
 - **✓ lets an agent answer.** The agent is a guest of yours while it does: it sees nothing of your
   memory, and has only the tools you name in `llm.guest_tools`. Its answer goes to the peer. You can
@@ -29,7 +29,7 @@ an hour when nobody answers. An address that comes with a task is never used.
 
 ## Hand a task to another Nerva
 
-1. The owner of the other hub adds yours as a peer (**Console → Mesh peers**) and tells you the
+1. The owner of the other hub adds yours as a peer (**Connect → Mesh peers**) and tells you the
    secret that is shown once, and the id they gave it.
 2. On your hub add the other one as a peer, then open **A2A approval inbox → outbound peers**. Fill
    in its id, its address (`http://<address>:<port>`), the id your hub has there, and the secret.
@@ -93,7 +93,7 @@ Nerva tells the answer to a task of yours. Two settings decide where they answer
 
 An address counts only while at least one peer is allowed. With no peer, or with all of them
 suspended, A2A answers only this computer. The reverse holds too: a peer does not open the
-network until you name an address. **Console → Mesh peers** shows the address in effect and
+network until you name an address. **Connect → Mesh peers** shows the address in effect and
 the reason. The port moves when you add, allow, suspend or remove a peer; a change of the
 settings needs a restart of the hub.
 
@@ -102,7 +102,7 @@ To let one peer in from another computer:
 1. Set `NERVA_A2A_ENABLED=1`, `NERVA_A2A_PORT` to a free port and `NERVA_A2A_HOST` to this
    machine's VPN address. Restart the hub. Leave `NERVA_HOST` as it is: the peer does not need
    the rest of the hub.
-2. In **Console → Mesh peers** add the peer and give its owner the shared secret, shown once.
+2. In **Connect → Mesh peers** add the peer and give its owner the shared secret, shown once.
 3. The peer sends tasks to `http://<address>:<port>/api/a2a/task`. If it uses a name instead of
    the IP address, list that name in `NERVA_ALLOWED_HOSTS`.
 

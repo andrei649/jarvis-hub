@@ -9,7 +9,7 @@ Nothing of this runs until you add an agent. Nerva installs none, and no account
 
 - Linux with [bubblewrap](https://github.com/containers/bubblewrap) (`apt install bubblewrap`) and user namespaces. Nerva shuts the
   program into its folder with the first and into its list of hosts with the second. On macOS and Windows, and where one of the two
-  is missing, no outside agent starts. There is no setting that starts one anyway. **Console → Build → Outside Agents** says what is missing.
+  is missing, no outside agent starts. There is no setting that starts one anyway. **Connect → Outside agents** says what is missing.
 - A git project as `llm.project_dir`, inside your file folders (`NERVA_FILE_ROOTS`).
 - The agent's program, installed by you, with an [Agent Client Protocol](https://agentclientprotocol.com) (ACP) mode.
 
@@ -21,7 +21,7 @@ nerva outside add opencode --host api.openai.com -- opencode acp
 nerva outside add codex --host api.openai.com --host chatgpt.com --host auth.openai.com -- codex-acp
 ```
 
-Or use the page **Console → Build → Outside Agents**.
+Or use the page **Connect → Outside agents**.
 
 What stands after `--` starts the program in ACP mode. The protocol's own
 [list of agents](https://agentclientprotocol.com/get-started/agents) gives `gemini --acp` and `opencode acp`. For Codex and Claude it

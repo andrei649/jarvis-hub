@@ -1,6 +1,6 @@
 # Share a skill with your other hubs or with an organisation
 
-[Skill versions](skill-versions.md) · Desktop Console → Interop → **Device sync** · `nerva sync`
+[Skill versions](skill-versions.md) · Desktop Connect → **Device sync** · `nerva sync`
 
 A skill you share is offered to the other hub. It is installed there only after the owner of
 that hub has read it and approved it. Off by default: it needs `JARVIS_E2E_SYNC=1`.

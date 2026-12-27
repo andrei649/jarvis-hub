@@ -12,7 +12,7 @@ verbs), H408 (the lifecycle hooks and their wire protocol). Code: `agents/core/h
 
 ## Adding a hook
 
-From the HUD (Console → Admin → **Hooks**), or:
+From the HUD (Connect → **Hooks**), or:
 
 ```bash
 nerva hooks add tool.before --guard --matcher 'terminal_*' -- /usr/bin/python3 /home/me/hooks/guard.py

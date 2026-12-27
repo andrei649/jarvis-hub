@@ -32,7 +32,7 @@ nerva mcp add NAME --url https://host/mcp            # a remote one; the hub nee
 ```
 
 Both start or call the server once, list its tools and ask which ones to take. Nothing is saved before you
-choose. On the desktop it is Console → Interop → **MCP Servers** → **add a server**.
+choose. On the desktop it is Connect → **MCP servers** → **add a server**.
 
 **Take few tools.** Each one you take is described to the model in every prompt. That costs tokens and makes it
 choose worse. The list shows the cost of each. What you did not take stays hidden, also when the server adds

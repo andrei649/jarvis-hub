@@ -296,7 +296,7 @@ nerva approvals revoke 1a2b3c4d      # it asks again at once
 nerva approvals allow 'cargo test *' --folder /srv/work    # the same card, without a suggestion
 ```
 
-The desktop shows the same lists in **Console → Permissions**; the card is answered in the
+The desktop shows the same lists in **Trust → Permissions**; the card is answered in the
 Decision Inbox.
 
 - **What is proposed.** A command you approved three times or more, with approvals that the signed
@@ -488,7 +488,7 @@ The separate settings-database table retains revisions and cleared-name tombston
 and waiting calls for that name; it does not terminate a program already running.
 Generic settings reset/import/undo cannot install or erase named command authority.
 **Cost:** an approved program runs as the hub's user, with that user's permissions.
-**Revert:** unset + restart, or clear the command in Console → Admin → Settings → Voice → Command providers.
+**Revert:** unset + restart, or clear the command in Settings → All settings → Voice → Command providers.
 **`voice.local_only`:** keeps speech on this machine — only Piper, Kokoro or XTTS speak. It never
 runs the TTS command: a command is the escape hatch for any provider (a cloud one included), and
 the hub cannot check where it sends the text, so availability reports never count it as local.
@@ -1360,8 +1360,7 @@ nothing is sent to the other server or to a cloud unless the owner put it on the
 fallback list or, for the three tasks that may use a cloud, chose one. A `JARVIS_AUX_*_MODEL`
 variable replaces the whole choice, server included. `GET /api/admin/task-models` and
 `GET /api/model/auxiliary` list the last failures of each task since the hub started: provider,
-model, address, reason and time, never the prompt or the server's text. Console → Model Setup →
-Task models shows and edits both; `nerva config task-models --edit` asks for the server too.
+model, address, reason and time, never the prompt or the server's text. Settings → Model setup → Task models shows and edits both; `nerva config task-models --edit` asks for the server too.
 
 **Background routes (H379).** `GET /api/model/auxiliary` lists every task above plus
 image reading, with its provider, model, address, recorded use and why a saved route is
@@ -1395,8 +1394,7 @@ their own rules, and cannot be changed from the panel. An image sent to `frigga`
 or `howard` never goes to a remote model. The policy is checked again before each physical
 request. A cloud failure falls back to the local model, and a local failure never goes
 to a cloud. Use is recorded as `background:<task>` in the cost ledger. The
-`JARVIS_AUX_*` settings name the local model used when a task stays local. Console →
-Admin → Model Panel edits both, along with the main model and ensembles.
+`JARVIS_AUX_*` settings name the local model used when a task stays local. Settings → Model panel edits both, along with the main model and ensembles.
 
 **Fallback lists of background tasks (H635).** `llm.auxiliary_fallbacks` holds
 `{task: rows}`, at most four rows each, apart from the conversation's `llm.local_fallbacks`.
@@ -1708,7 +1706,7 @@ Where others read the answer:
 * The group keeps a conversation of its own, also with `memory.cross_channel_sessions` on.
 
 What you write in a group yourself is read there, a skill you load by name (`/<skill>`) goes into that
-answer, and the model still sees the names and one-line descriptions of your skills, as it does for a guest. `nerva inspect --as group-owner`, or **owner · group** in Console → Admin → Inspector, shows
+answer, and the model still sees the names and one-line descriptions of your skills, as it does for a guest. `nerva inspect --as group-owner`, or **owner · group** in Settings → Inspector, shows
 what such a turn is offered.
 
 ### `JARVIS_CHANNEL_OPEN`
@@ -2776,8 +2774,7 @@ is a separate owner API: GET/PUT/DELETE `/api/admin/llm/provider-selection`.
 The owner supplies the exact signed provider/hash/model and expected revision,
 acknowledges unknown pricing and any required data policy, and receives metadata
 only. Credentials are managed separately at `/api/admin/llm/provider-credentials`.
-The owner does all of it with `nerva provider package` or in Console → Admin →
-Provider packages; `GET /api/llm/provider-packages` lists what the hub still needs,
+The owner does all of it with `nerva provider package` or in Settings → Provider packages; `GET /api/llm/provider-packages` lists what the hub still needs,
 what waits and what is installed
 ([steps](EXTENDING.md#a-model-provider-as-a-package)). Without a digest-pinned
 `NERVA_ACQUISITION_SANDBOX_IMAGE` the hub starts, and staging and answering refuse.
@@ -2980,7 +2977,7 @@ and the kanban workers, which run on the channel `internal`. When the settings s
 cannot be loaded, the hub keeps the last value it loaded. Turns without a channel, such as
 heartbeats and jobs, are not affected.
 
-**Check it:** Console → Admin → Inspector shows the Telegram offer in its two inbound views and in **owner · group**.
+**Check it:** Settings → Inspector shows the Telegram offer in its two inbound views and in **owner · group**.
 From a terminal, `nerva inspect --channel <name>` shows any channel (H030, below). Each
 turn's `tool_profile` event lists what was withheld.
 

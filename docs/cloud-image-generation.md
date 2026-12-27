@@ -1,10 +1,31 @@
-# Approved cloud image generation
+# Make a picture with a service
 
-Images supports one OpenAI `gpt-image-1.5` image per fresh approval. Local ComfyUI remains the default. Select OpenAI cloud to choose a finite size and quality, submit the exact prompt, and open the Decision Inbox to approve, reject or defer. The inbox shows the paid operation and immutable prompt/options; changes require a new proposal. Its Watch image task link returns to the saved task without submitting again. Additional providers remain outside this increment.
+**Build → Images** can ask a picture service for one picture at a time, each after your own yes. A picture made on
+this computer with ComfyUI stays the default ([LOCAL_IMAGE_SETUP.md](LOCAL_IMAGE_SETUP.md)). Choose a service and a
+model, write the exact prompt, and open the request in **Work → Decisions** to approve, reject or defer it. The card
+shows the paid operation with its prompt and options. A change needs a new request. **Watch image task** on the card
+leads back to the picture without asking the service again.
 
-Configure the existing `OPENAI_API_KEY` through the normal server environment, enable the action kernel with enforced signed task mediation, and use a profile with heavy features enabled. Missing configuration fails closed. This implementation does not provision credentials or make an automatic test request.
+| Service | What it needs | Can change a picture of yours |
+| --- | --- | --- |
+| OpenAI | `OPENAI_API_KEY` | with the `gpt-image-2-…` models, from up to 16 pictures |
+| Codex sign-in | the ChatGPT sign-in of the Codex program | as above |
+| FAL | `FAL_KEY` | with the models that have an editing form |
+| OpenRouter | `OPENROUTER_API_KEY` | yes |
+| Krea | `KREA_API_KEY` | no; up to ten pictures as examples of a style |
+| xAI | `XAI_API_KEY` | yes |
+| DeepInfra | `DEEPINFRA_API_KEY`, and the list of its models, which you fetch once with a yes | where that list says so |
 
-Send an authenticated user request to `POST /api/media/generate` with `kind: "image"`, `cloud: true`, and `prompt`. Optional `size` is `1024x1024` (default), `1536x1024`, or `1024x1536`; `quality` is `low` (default), `medium`, or `high`. An explicit `backend: "openai"` is accepted. Seeds, local dimensions, steps, edits, upscaling, additional outputs and arbitrary endpoints are rejected. The model and PNG format are fixed.
+A service answers only when three more things hold: the Action Kernel is on, task mediation is enforced
+(`JARVIS_ACTION_KERNEL=1`, `JARVIS_TASK_MEDIATION=enforce`), and the system profile allows heavy features. When
+something is missing, nothing is sent and the page says what. Nerva stores no key for you here and makes no trial
+request.
+
+A program sends an authenticated request to `POST /api/media/generate` with `kind: "image"`, `cloud: true` and
+`prompt`. `backend` names the service (`openai` when it is left out, `openai-codex`, `fal`, `openrouter`, `krea`,
+`xai`, `deepinfra`) and `model` one of the models that `GET /api/media` lists for it. For OpenAI, `size` is
+`1024x1024` (default), `1536x1024` or `1024x1536`, and `quality` is `low` (default), `medium` or `high`. Options that a
+service does not know are refused, and so is an address of your own.
 
 Known secrets in the exact prompt are screened through the existing broker before queue persistence and again before dispatch. A changed result or failed screening refuses the request; it never silently rewrites the approved prompt.
 
@@ -16,4 +37,4 @@ With `JARVIS_MEDIA_CATALOG=1`, completion adds one stable cloud catalog record, 
 
 A crash, cancellation, timeout or uncertain provider response after dispatch is not automatically replayed: the durable attempt marker preserves uncertainty. Queue completion alone is not proof of a usable image. A new generation requires a new explicit request and approval; do not delete attempt records to retry an ambiguous submission. Error responses omit provider exception text and response bodies.
 
-Verification used an injected HTTP transport and isolated test storage, including actual guarded routes, signed worker approval, generated-artifact retrieval and ZIP export. No live or billed provider call was made. H515 remains partial: broader image controls and providers are not delivered here. The cloud HUD uses the same guarded API and artifact reader; watching stops observation only. Gallery recording remains opt-in.
+Verification used an injected HTTP transport and isolated test storage, including actual guarded routes, signed worker approval, generated-artifact retrieval and ZIP export. No live or billed provider call was made. The cloud HUD uses the same guarded API and artifact reader; watching stops observation only. Gallery recording remains opt-in.

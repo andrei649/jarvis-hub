@@ -18,7 +18,7 @@ Start with instructions only. They need no approval, you can read all of them, a
 
 ## The folder
 
-`nerva config map` shows where your skills live: one folder for each, in `skills` in your data home. **Console → Build → Skills → New skill** makes the folder and the header for you.
+`nerva config map` shows where your skills live: one folder for each, in `skills` in your data home. **Build → Skills → New skill** makes the folder and the header for you.
 
 ```text
 water-plants/
@@ -83,7 +83,7 @@ If the skill does not appear, open it on the Skills page: it says whether the mo
 
 When you can say what the skill should do, or have just done it in a chat, the local model can write a first version for you to correct.
 
-- **Console → Build → Skills → learn a skill**, or **Teach skill** under a reply in a chat: say what it should learn, choose steps to follow or facts to rely on, and press **Draft it for me**. In a chat, **Also use this conversation** is on. The draft fills the form; change any line, then propose it.
+- **Build → Skills → learn a skill**, or **Teach skill** under a reply in a chat: say what it should learn, choose steps to follow or facts to rely on, and press **Draft it for me**. In a chat, **Also use this conversation** is on. The draft fills the form; change any line, then propose it.
 - `/learn` in any of your chats, also `/learn why a service is slow` or `/learn for pepper: how we sort the mail`. The reply shows the whole draft.
 - A link `/v2/chat?learn=how we file invoices` (or `#learn=…`) opens the desktop chat with `/learn how we file
   invoices` written, and says that it came from a link. Nothing is sent before you press **Send**, and a
@@ -110,7 +110,7 @@ What to know:
 
 ## Make one from a document
 
-When the procedure is already written down, let Nerva turn that document into a skill: **Console → Build → Skills → Skills from documents**, or
+When the procedure is already written down, let Nerva turn that document into a skill: **Build → Skills → Skills from documents**, or
 
 ```sh
 nerva skills document make runbook.md --agent pepper     # shows the whole skill, then asks
@@ -253,7 +253,7 @@ Nothing in a header gives a skill a right. What a skill may do comes from its fi
 
 ## Package it and install it
 
-1. **Console → Interop → Marketplace Admin**: publish the folder by name. The package goes into this installation's catalog. Nothing leaves the computer.
+1. **Build → Marketplace admin**: publish the folder by name. The package goes into this installation's catalog. Nothing leaves the computer.
 2. **Marketplace**: choose **review revisions** and approve the revision you published.
 3. Read what the page says before you type `INSTALL`: the files that change, what the package check found, and **what it may do or needs**. The last one names its code, the programs in it, the values and files it asks for, the packages and tools it expects, who is offered it and which words it answers. The code and the programs are read from the files, so a package cannot leave them out. The rest is what the package says of itself.
 4. A skill with code then waits in **Pending Skills**. Approve it there.

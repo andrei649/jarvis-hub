@@ -90,7 +90,7 @@ Howard recalls what you wrote in chats you import. Everything stays on this comp
    recalls only messages from those senders; everyone else's text stays marked as outside text.
 
 The files are read at the next background pass, and again when you change a file or the names. If memory
-writes wait for your approval, so does each of these imports. The same page, and **Console → Provenance**,
+writes wait for your approval, so does each of these imports. The same page, and **Memory → Provenance**,
 shows how many messages the last import read and how many are yours; if none is, it says so and lists the
 senders it found. It also names a WhatsApp file that gave no message.
 
@@ -104,8 +104,7 @@ server is down, Jarvis degrades gracefully with a clear message rather than hang
 ### Several models for one question
 
 A preset of several models (Mixture of Agents) answers a question together: two to six advisors are
-asked at the same time, then one model writes the reply. Make presets in **Console → Admin → MoA
-Committees** or with `nerva moa set council --proposers lm-studio:model-a,ollama:model-b --aggregator local`.
+asked at the same time, then one model writes the reply. Make presets in **Agents → Committees** or with `nerva moa set council --proposers lm-studio:model-a,ollama:model-b --aggregator local`.
 
 - **Ask one.** `/moa council which one is cheaper?` asks the preset for that message only.
   `/model moa:council` sets a conversation to it, the message box offers presets under
@@ -139,7 +138,7 @@ Committees** or with `nerva moa set council --proposers lm-studio:model-a,ollama
 
 ### Integrations: keys, accounts and endpoints, in the HUD
 
-**Console → Start → Integrations** is the one place for what needs your setup: the models in
+**Connect → Integrations** is the one place for what needs your setup: the models in
 use now, the accounts you sign in to (ChatGPT plan, Google, Spotify, Nous), the cloud model
 providers that take a key (native and the ones adopted from Hermes Agent), the search, image,
 video and voice services, your local model servers, your own endpoints, and a link to the
@@ -288,7 +287,7 @@ own, see [Write a skill](SKILL_AUTHORING.md).
 **Guests do not spend your keys.** A guest is a HUD user token, a paired chat sender who is
 not you, a guest API key or a remote room member. A guest's turns use local models and none
 of your keys, MCP servers, search services, skill setup values or secret handles until you
-share that one integration. Use **Console → Trust → Posture → credentials shared with
+share that one integration. Use **Trust → Posture → credentials shared with
 guests** to share it.
 
 - **Every guest:** pick the kind (cloud model provider, MCP server, web search backend,
@@ -365,7 +364,7 @@ client. Each kept conversation also records who spoke in it, and that decides wh
   other client finds no message of your conversations with the tools it is offered, also with only one token
   set up.
 - Conversations that only website visitors, webhooks or other people's MCP clients spoke in
-  are listed apart, under **visitors** in Console → Sessions, so they never crowd out yours.
+  are listed apart, under **visitors** in Work → Sessions, so they never crowd out yours.
   After 7 days without a message each is archived; the next message brings it back. They are
   deleted only when you delete them or have turned retention on.
 - `latest` never opens a conversation that only a guest or a visitor spoke in. Neither of them
@@ -393,7 +392,7 @@ figures are left out. "At least" means that some chats or older runs could not b
 
 ### What cloud models cost, and the daily limit
 
-**Console → Admin → Provider Quota → Daily spend**, or `nerva usage` in a terminal, shows one UTC
+**Settings → Provider quota → Daily spend**, or `nerva usage` in a terminal, shows one UTC
 day. **Requests to cloud providers** has a line for each provider and model: how many requests,
 the tokens as the provider counted them (those read from its cache too) and what they come to. It
 covers chats, tool rounds, background work, image questions, video questions and the approval judge.

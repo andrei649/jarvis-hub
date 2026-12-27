@@ -53,7 +53,7 @@ image intake and execution. Mediation modes are never reduced to make a task run
 The existing generic model tool loop offers `image_generate` to the operator
 owner under its normal profile. The loop itself remains subject to its existing
 enable setting. Inbound and unattended tool profiles do not gain actuation by
-default. HUD V2 also offers **Console → Build → Images** for the instance owner:
+default. HUD V2 also offers **Build → Images** for the instance owner:
 write the exact prompt, choose **Propose image**, then approve that task in the existing
 Decision Inbox. Images uses 512 × 512, 20 steps and a seed chosen at proposal time.
 The Inbox displays the prompt and settings; changing a bound image proposal requires

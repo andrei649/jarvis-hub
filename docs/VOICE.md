@@ -188,7 +188,7 @@ ledger has your consent for exactly that voice. Without one of them a stock voic
 `last_consent_status` in the capabilities, the voice card and `/voice` on Telegram say why. When the refused voice
 was on this machine or a command, Piper and Kokoro are tried before Edge.
 
-To give a consent: **Console → Admin → Support Voice**, turn the switch on, then **ask for consent** beside the
+To give a consent: **Settings → Voice support**, turn the switch on, then **ask for consent** beside the
 voice (a voice that is not listed, for example `elevenlabs:<voice id>`, can be looked up there). That files a card
 in the Decision Inbox; the voice is spoken after you approve it. **revoke** ends it with the next sentence. The list
 keeps every consent with who gave and ended it and when.

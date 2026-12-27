@@ -473,7 +473,7 @@ a message saved in another.
 
 ## Recover one text delivery
 
-In **Console → Jobs → Deliveries**, find the job, run number and destination.
+In **Work → Scheduled jobs → Deliveries**, find the job, run number and destination.
 Each entry names the place the message was sent to and why it was chosen, such as the topic that asked, or the
 home channel with the reason the chat that asked was not used. A retry goes to that recorded place or nowhere.
 Entries from older versions say that the route was not recorded.

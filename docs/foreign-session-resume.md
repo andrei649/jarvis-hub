@@ -23,7 +23,7 @@ structured output.
 
 ## Move one Nerva conversation
 
-1. In the source profile, open **Console → Sessions**. Look in **archived** if necessary. Preview the conversation and choose **download portable JSON**. Keep that file private. Secret redaction is best effort and the text remains readable.
+1. In the source profile, open **Work → Sessions**. Look in **archived** if necessary. Preview the conversation and choose **download portable JSON**. Keep that file private. Secret redaction is best effort and the text remains readable.
 2. Switch to the destination profile and check the hub address. In **Sessions**, choose the file under **Restore portable chats**. Choosing a file sends it to that hub for validation. No chat is created during preview. Check the source ID, turn count, suggested title, archive and pin.
 3. Cancel to discard the preview or confirm to save the copy. A new copy receives a new ID. The panel shows its list and final name. If that name was taken, Nerva appends a number. Open the chat yourself when ready. Importing never sends a message or runs a tool.
 
@@ -55,7 +55,7 @@ Under **Restore portable chats**, choose several `.json` files, or a `.jsonl` fi
 
 ## Delete several conversations and undo it
 
-In **Console → Sessions**, tick the chats and choose **delete selected**, or let a rule find them: **delete empty chats** finds chats with nothing in them, and **delete old chats** finds chats not used for a number of days, from one source if you want. Only the chats you can see count as selected.
+In **Work → Sessions**, tick the chats and choose **delete selected**, or let a rule find them: **delete empty chats** finds chats with nothing in them, and **delete old chats** finds chats not used for a number of days, from one source if you want. Only the chats you can see count as selected.
 
 A review opens first. It names each chat with its message count and last use, marks pinned chats that you ticked yourself, and says which chats are kept and why. A rule never takes a pinned chat, the open chat, or a chat with a schedule or a running task. One review holds up to 200 chats. Nothing is deleted until you confirm. If any chat in the list changed after the review, nothing is deleted and a new review opens. A new message, title, pin, project, note, checklist item, schedule or continued part all count as a change. If a chat changes later, while the delete is running, that chat is kept and named in the result, and the others still go. Deleting a single chat works the same way: it is kept, and you are asked to try again.
 
@@ -107,11 +107,11 @@ nerva sessions prune --older-than 180 --max-tool-calls 0 --only archived
 nerva sessions browse
 ```
 
-`archive` and `prune` with a filter first show which chats they mean and which they keep: a pinned chat, the open one, and one with a schedule or a running task. In chat, the owner can type `/sessions find`, `/sessions stats` and `/sessions pinned` with the same options, and `/sessions pin`, `unpin`, `archive` or `unarchive` with a title or ID (without one, the chat it is typed in). Chat does not delete. In **Console → Sessions**, **delete old chats** has the filter, and its review can archive the chats instead; **statistics** shows the counts.
+`archive` and `prune` with a filter first show which chats they mean and which they keep: a pinned chat, the open one, and one with a schedule or a running task. In chat, the owner can type `/sessions find`, `/sessions stats` and `/sessions pinned` with the same options, and `/sessions pin`, `unpin`, `archive` or `unarchive` with a title or ID (without one, the chat it is typed in). Chat does not delete. In **Work → Sessions**, **delete old chats** has the filter, and its review can archive the chats instead; **statistics** shows the counts.
 
 ## Archive by age, and the default project
 
-Under **Console → Sessions → automatic archive and default project** you set two things. Both are off until you set them. A website visitor's chat is archived after 7 days without use whatever you set.
+Under **Work → Sessions → automatic archive and default project** you set two things. Both are off until you set them. A website visitor's chat is archived after 7 days without use whatever you set.
 
 - **Archive chats not used for N days.** The sweep runs at most once in 24 hours (**Run the data lifecycle sweep at most every** in Settings), also when several Nerva processes share the data folder. It archives, and deletes nothing. It never takes a pinned chat or one that is open. **unarchive** brings a chat back, and its days count anew.
 - **Default project folder.** Pick one of the folders Nerva may open (`JARVIS_FILE_ROOTS`). A folder that is outside them or does not exist is refused. Your chats read that project's instruction files and trusted skills, and `/worktree`, `/diff`, `/review` and `/verify` work there. A relative path given to a file tool still starts at the first of the folders in `JARVIS_FILE_ROOTS`.

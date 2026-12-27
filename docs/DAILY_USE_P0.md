@@ -537,7 +537,7 @@ Prepared routes, pinned jobs, explicit reasoning choices, active residency manag
 
 ### Choose the local model for a side task
 
-Open **Console → Model Setup → Task models** as an administrator. Check the data profile, local backend and the source of each choice. The hub shows a loopback origin when it can identify one. An unavailable backend can still have saved preferences.
+Open **Settings → Model setup → Task models** as an administrator. Check the data profile, local backend and the source of each choice. The hub shows a loopback origin when it can identify one. An unavailable backend can still have saved preferences.
 
 1. Choose a task such as **Review** or **Session titles**. Enter a model ID, or use **List local models** to query the configured local inventories and choose an available ID for the current backend. Listing can contact both configured servers. Check the destination before saving.
 2. Select **Save model**. This changes one task in this profile. It leaves the chat model alone. The next eligible task uses the normal local routing checks. Saving does not download, load or test the model.

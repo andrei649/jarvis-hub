@@ -72,7 +72,7 @@ nerva update rollback                                     # queues a card that r
   what still runs is the installed code itself, including any `.pth` file a wheel ships), and
   Nerva restarts. HEAD and the tree are re-read right before the fast-forward: a checkout that
   moved while the backup ran is not updated. Schema migrations run as each store opens.
-  The log is shown live in Console → Restart / Update and on the Projects page, above the
+  The log is shown live in Settings → Restart and update and on the Projects page, above the
   sessions, installer output included. It goes on after the restart until the update is verified
   or rolled back; the receipt keeps it, with the last 20 lines of each install.
 - **Check after restart.** The restarted hub polls its own `/readyz` and checks it booted from the
@@ -124,7 +124,7 @@ goes back to the version you had:
 
 The receipt then says `cut off while …` with the step: backing up, setting your changes aside,
 writing the new files, installing packages, getting ready to restart, or going back to the previous
-version. `nerva update status` and Console → Restart / Update show it. The update can be asked for
+version. `nerva update status` and Settings → Restart and update show it. The update can be asked for
 again.
 
 If Nerva does not start at all, stop it and run the repair by hand. It works when Nerva's own
@@ -171,7 +171,7 @@ checkpoints before exiting, bounded by `JARVIS_SHUTDOWN_TIMEOUT`.
 
 ### Restart from the HUD: the control gate and the live log (H160)
 
-Console → Restart / Update → **restart…** restarts a hub that `serve.py` started. The request
+Settings → Restart and update → **restart…** restarts a hub that `serve.py` started. The request
 is the owner's (admin, same origin, confirmed) and still crosses the control gate as a
 `host.control` action, whether or not `JARVIS_ACTION_KERNEL` is on:
 
@@ -195,7 +195,7 @@ last 200 lines of a long one.
 
 ### Restart from the HUD while a stop is engaged (H084)
 
-Console → Restart / Update restarts a hub that `serve.py` started. While a stop is engaged
+Settings → Restart and update restarts a hub that `serve.py` started. While a stop is engaged
 it does not: the panel says **not restarted** and names the stop. These are the stops that
 also hold a `/restart` approval card from chat:
 
@@ -225,7 +225,7 @@ Each refusal is written to the audit log (`ops_restart_refused`).
 The same two stops, read the same way, hold the rest of the hub's maintenance:
 
 - **A new request** (`/update` or `/restart` in chat, `nerva update apply`, `nerva update
-  rollback`, the buttons in Console → Restart / Update) queues no approval card. The answer
+  rollback`, the buttons in Settings → Restart and update) queues no approval card. The answer
   names the stop.
 - **An approved card** waits while the stop is on. If the stop is engaged as the card runs,
   the update or rollback refuses before its first change. An update reads the stops again
