@@ -9,6 +9,9 @@ once its turn runs for as long as the typing sign waits, then how it ended.
 * ``waiting``: something it asked for waits for a person;
 * ``not_done``: it was refused, failed, was stopped, or its answer did not get through.
 
+A message that waits behind another answer of its chat is marked as ``working`` too, from when it
+came in (H683): the person sees that it arrived, and its turn takes the sign over.
+
 A message answered at once keeps no sign, its answer stands below it; any other end is shown always.
 Where nobody can say how it ended (the hub closes, an answer was not confirmed or will be sent again),
 ``working`` is taken back and nothing else is claimed. The sign says and does nothing else: it asks for no approval, has no
@@ -40,6 +43,8 @@ CLOSE_WAIT_S = 1.0
 _CURSOR = "turn-signs"
 _CLOSING: set[asyncio.Task] = set()
 _CURRENT: ContextVar[TurnSign | None] = ContextVar("turn_sign", default=None)
+#: The sign a message got while it waited for its turn.
+_WAITED: ContextVar[TurnSign | None] = ContextVar("turn_sign_waited", default=None)
 
 
 class TurnSign:
@@ -49,6 +54,7 @@ class TurnSign:
         self._adapter, self._message, self._after = adapter, message, after
         self.state: str | None = None
         self._shown = False
+        self.taken = False
         self._ended = asyncio.Event()
         self._task = asyncio.create_task(self._begin(), name="turn-sign")
 
@@ -94,12 +100,33 @@ class TurnSign:
 
 
 @contextlib.asynccontextmanager
+async def waited(sign: TurnSign | None):
+    """Around the turn of a message that got *sign* while it waited. A turn that wants no sign, or
+    never comes to one, takes it back."""
+    token = _WAITED.set(sign)
+    try:
+        yield
+    finally:
+        _WAITED.reset(token)
+        if sign is not None and not sign.taken:
+            await sign.close()
+
+
+def _taken_over(adapter: Any, message: tuple[Any, int]) -> TurnSign | None:
+    sign = _WAITED.get()
+    if sign is None or sign.taken or (sign._adapter, sign._message) != (adapter, message):
+        return None
+    sign.taken = True
+    return sign
+
+
+@contextlib.asynccontextmanager
 async def shown(adapter: Any, message: tuple[Any, int] | None, *, after: float):
     """The sign of the turn this block runs, or None when *message* gets none."""
     if message is None:
         yield None
         return
-    sign = TurnSign(adapter, message, after=after)
+    sign = _taken_over(adapter, message) or TurnSign(adapter, message, after=after)
     token = _CURRENT.set(sign)
     try:
         yield sign
@@ -147,4 +174,4 @@ async def clear_left(manager: Any, ready: Any, held: Any) -> int:
 
 
 __all__ = ["DONE", "NOT_DONE", "SETTING", "SILENT", "UNSURE", "WAITING", "WORKING", "TurnSign", "clear_left",
-           "command_ended", "delivered", "ended", "ended_as", "shown"]
+           "command_ended", "delivered", "ended", "ended_as", "shown", "waited"]

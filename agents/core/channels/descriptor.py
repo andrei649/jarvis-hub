@@ -62,6 +62,8 @@ class ChannelDescriptor:
     supports_typing: bool = False
     #: Can the channel put a sign on a person's own message? (:mod:`.turn_sign`)
     supports_reactions: bool = False
+    #: Can the channel take back a message it sent? (``ChannelAdapter.delete_message``)
+    supports_delete: bool = False
     #: The governed kinds (:data:`SEND_KINDS`) this channel sends under. Empty: it cannot be
     #: registered (``ChannelManager.register``), so nothing reaches a transport undeclared.
     send_kinds: tuple[str, ...] = ()

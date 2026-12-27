@@ -12,6 +12,8 @@ orchestrator for routing. What a conversation needs on every channel lives here 
   a channel whose descriptor says it can.
 * **One sign on the message itself** (:meth:`ChannelAdapter.show_turn_sign`): that its turn runs, and
   how it ended, on a channel whose descriptor says it can (:mod:`.turn_sign`).
+* **A message of its own changed or taken back** (:meth:`ChannelAdapter.edit_message`,
+  :meth:`ChannelAdapter.delete_message`); a channel that cannot raises instead of doing nothing.
 * **One reply written in place** (:meth:`ChannelAdapter.begin_stream`) and one line that says a long
   turn still works (:meth:`ChannelAdapter.show_progress`), on a channel that can edit a message.
 * **One conversation at a time** (:meth:`ChannelAdapter.in_session`): the turns of one conversation
@@ -49,6 +51,10 @@ TYPING_AFTER_S = 1.5
 TYPING_EVERY_S = 4.0
 #: At stop, how long the turns already in their conversations' lanes get to finish.
 LANE_DRAIN_BUDGET = 2.0
+
+
+class UnsupportedChannelOperation(RuntimeError):
+    """This channel cannot do what was asked, and says so instead of doing nothing (H683)."""
 
 
 async def _resend_pause(seconds: float) -> None:
@@ -282,6 +288,28 @@ class ChannelAdapter(ABC):
         ``supports_edit`` supplies it (:mod:`.reply_stream` says what a draft does)."""
         return None
 
+    async def edit_message(self, chat: Any, message_id: int, text: str) -> Optional[bool]:
+        """Put *text* in place of the message Nerva sent as *message_id*. None: nobody knows
+        whether it is there, so it must not be sent once more. A channel that cannot raises."""
+        raise UnsupportedChannelOperation(f"{self.channel_id} cannot edit a message")
+
+    async def delete_message(self, chat: Any, message_id: int) -> SendResult:
+        """Take back the message Nerva sent as *message_id*; one that is gone already counts. Who
+        may ask for it is judged by ``ChannelManager.delete_reply``. A channel that cannot raises."""
+        raise UnsupportedChannelOperation(f"{self.channel_id} cannot delete a message")
+
+    def being_written(self, chat: Any, message_id: int) -> bool:
+        """Whether that message is a reply that is still being written in place."""
+        return False
+
+    def answered_message(self) -> Optional[tuple[Any, int]]:
+        """``(chat, message id)`` of the message that the message being handled now is a reply to."""
+        return None
+
+    def message_on_its_way(self) -> bool:
+        """Whether the chat being handled now has a message whose turn is about to begin."""
+        return False
+
     async def show_progress(self, target: Hashable, line: str, *, message_id: Optional[int] = None) -> Optional[int]:
         """Show *line* in *target* as a message that rings no phone, or change the one that shows
         it. Its id; 0 when the platform surely did not take it, None when nobody knows."""
@@ -303,7 +331,8 @@ class ChannelAdapter(ABC):
         """The lane of a message that must not wait for its conversation's running turn, or None.
         H414: a ``/btw`` is asked beside that turn. H065: an approval never waits behind a side
         question's model call. H072: nor does a look at, or a stop of, background work. H060: nor
-        a stop, which must never wait behind the turn it stops."""
+        a stop, which must never wait behind the turn it stops. H683: nor ``/cancel``, for the
+        same reason, nor ``/delete``."""
         from ..commands import side_question_command_name
 
         name = side_question_command_name(text)
@@ -311,7 +340,8 @@ class ChannelAdapter(ABC):
             return None
         return ("approval" if name in {"approve", "deny"}
                 else "background" if name in {"bg", "agents"}
-                else "control" if name in {"stop", "pause", "resume", "queue"}
+                else "control" if name in {"stop", "pause", "resume", "queue", "cancel"}
+                else "delete" if name == "delete"
                 else "side-question")
 
     def run_in_session(self, key: Hashable, turn: Callable[[], Awaitable]) -> asyncio.Task:

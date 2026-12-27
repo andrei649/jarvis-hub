@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from time import time
 
 from .. import held_input, session_commands
-from ..commands import MESSAGE_ARRIVED, side_question_command_name
+from ..commands import MESSAGE_ARRIVED, NOTHING_TO_CANCEL, side_question_command_name
 from ..paths import data_path
 from ..session_runtime import carry_choices
 from ..turn_runtime import SessionState, TurnStopped, note_turn_progress, refusal_reply
@@ -383,6 +383,7 @@ class ChannelSessionLifecycle:
             "steer": "No turn is running in this conversation right now; send your message directly.",
             "bg": "No background task here. Use /bg <instruction> to start one.",
             "queue": "Nothing waits in this chat.",
+            "cancel": NOTHING_TO_CANCEL,
         }.get(name, "There is no conversation here to ask about yet.")
         state = self.store.state(base)
         default = self.orch._session_id_default
@@ -401,8 +402,9 @@ class ChannelSessionLifecycle:
         if selected not in sessions:
             known = state.active or selected == default or base in self.orch._channel_sessions
             if not known or not await self.orch.memory.resume_session(selected):
-                # H060: the emergency stop and its release answer from any chat.
-                if name not in {"agents", "stop", "pause", "resume"}:
+                # H060: the emergency stop and its release answer from any chat. H683: a message
+                # is taken back from the chat, whatever became of its conversation.
+                if name not in {"agents", "stop", "pause", "resume", "delete"}:
                     return none_yet
                 selected = default
         return await self.orch._run_side_question(selected, text, source.channel)

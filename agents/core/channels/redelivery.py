@@ -118,8 +118,9 @@ async def _send(manager: Any, store: Any, channel: str, waiting: delivery_ledger
     """One more try of *waiting*, as the same receipt. True also for one that is given up: it
     says nothing about the next."""
     note = "recovered_maybe_duplicate" if waiting.uncertain else "recovered"
-    delivery = delivery_ledger.Delivery(store, waiting.id, send=True, sent_note=note)
     adapter, reply = manager.get(channel), _opened(waiting.body)
+    delivery = delivery_ledger.Delivery(store, waiting.id, send=True, sent_note=note,
+                                        asker=(reply or {}).get("sender"))
     refusal = ("copy_unreadable" if reply is None
                else "dead_target" if store.is_dead(channel, waiting.target)
                else None if _may_receive(adapter, reply) else "recipient_not_allowed")

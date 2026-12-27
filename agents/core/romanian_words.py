@@ -55,6 +55,10 @@ COMMANDS: dict[str, str] = {
         "activează oprirea de urgență",
     "engage the emergency stop and stop the reply being written in this chat":
         "activează oprirea de urgență și oprește răspunsul care se scrie aici",
+    "stop the reply being written in this chat, and nothing else":
+        "oprește răspunsul care se scrie aici și nimic altceva",
+    "reply to an answer of Nerva's with this to delete it from the chat":
+        "trimite asta ca răspuns la un mesaj al Nervei ca să îl ștergi din conversație",
     "messages that wait unsent in this chat; send, change or drop one":
         "mesajele care așteaptă netrimise aici; trimite, schimbă sau șterge unul",
     "lift the emergency stop":

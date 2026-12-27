@@ -199,7 +199,9 @@ def note_screen(row: list, *, shown: bool, cursor: str = _CURSOR) -> None:
         store = delivery_ledger.store()
         if store is None:
             return
-        rows = [other for other in _on_screen(store, cursor) if other != row]
+        # The message is noted once, also when the hub before this one noted it too (H116: its turn
+        # waited there and runs here).
+        rows = [other for other in _on_screen(store, cursor) if other[1:] != row[1:]]
         store.set_cursor(cursor, json.dumps([*rows, row][-_MAX_SHOWN:] if shown else rows))
     except Exception:
         logger.warning("a progress line on screen could not be noted", exc_info=True)

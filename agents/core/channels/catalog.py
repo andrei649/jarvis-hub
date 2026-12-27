@@ -26,6 +26,7 @@ SHIPPED: dict[str, ChannelDescriptor] = {
         supports_threads=True,
         supports_typing=True,
         supports_reactions=True,
+        supports_delete=True,
         recognises_media=RECOGNISED_KINDS,
         reads_media=tuple(sorted(READABLE_KINDS)),
         send_kinds=(SEND_KIND, REPLY_KIND),

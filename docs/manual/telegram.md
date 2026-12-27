@@ -2,9 +2,9 @@
 summary: Write to Nerva from your phone through a Telegram bot of your own, and answer its requests there.
 pages: /v2/console/channels-config, /v2/console/pairing, /v2/console/decision-inbox
 commands: nerva channels setup, nerva channels status, nerva channels test, nerva channels trial, nerva pairing approve, nerva send
-settings: ambient.quiet_hours_start, ambient.quiet_hours_end, autonomy.interrupt_budget, autonomy.approval_expiry_minutes, autonomy.telegram_tool_cards, channels.unknown_dm, channels.max_inbound_media_bytes, llm.inbound_actuation, sessions.reset_triggers
+settings: ambient.quiet_hours_start, ambient.quiet_hours_end, autonomy.interrupt_budget, autonomy.approval_expiry_minutes, autonomy.telegram_tool_cards, channels.unknown_dm, channels.max_inbound_media_bytes, channels.turn_reactions, commands.user_allowed_commands, llm.inbound_actuation, sessions.reset_triggers
 variables: TELEGRAM_ALLOWED_USER_IDS, TELEGRAM_ALLOWED_CHAT_IDS, TELEGRAM_GROUP_ALLOWED_USER_IDS, TELEGRAM_GROUP_REQUIRE_MENTION, NERVA_CHANNEL_PAIRING
-tests: tests/test_h017_channel_setup.py, tests/test_h111_policy_precedence.py, tests/test_h113_thread_isolation.py, tests/test_h065_chat_approvals.py, tests/test_h108_real_attachment.py, tests/test_h107_media_every_channel.py, tests/test_job_quiet_hours.py, tests/test_tool_profiles.py, tests/test_h116_missed_while_offline.py
+tests: tests/test_h017_channel_setup.py, tests/test_h111_policy_precedence.py, tests/test_h113_thread_isolation.py, tests/test_h065_chat_approvals.py, tests/test_h108_real_attachment.py, tests/test_h107_media_every_channel.py, tests/test_job_quiet_hours.py, tests/test_tool_profiles.py, tests/test_h116_missed_while_offline.py, tests/test_h683_telegram_turn_lifecycle.py
 ---
 # Telegram
 
@@ -19,7 +19,8 @@ You write to a Telegram bot of your own, and Nerva answers there. Nerva fetches 
 - **Reads what you send**: photos, videos, voice notes, PDF, Word, Excel, PowerPoint and text files. They are read on your computer. What was read goes to the model that answers, as if you had typed it.
 - **Sends files and voice notes.** In your own chat a reply can carry up to four files that Nerva made. After `/voice voice` it answers a voice note with one.
 - **Stays quiet at night.** Reminders and results of scheduled jobs from 22 to 7 wait and come in the morning.
-- **Shows how a longer message goes**, with a reaction on it: eyes while Nerva works, then a thumb up, folded hands when something waits for you, or a thumb down when it failed.
+- **Shows how a longer message goes**, with a reaction on it: eyes while Nerva works or the message waits behind another answer, then a thumb up, folded hands when something waits for you, or a thumb down when it failed.
+- **Stops an answer, or takes it back.** `/cancel` ends the answer being written and nothing else. Reply to an answer with `/delete` and it goes from the chat, up to 48 hours later. The conversation saved in Nerva keeps it.
 
 ## Example
 
@@ -65,6 +66,7 @@ The first line lists what waits. The second shows request 4 whole, and the third
 
 - [Files and voice notes in Telegram](../INBOUND_MEDIA.md): what is read, and which folders files may leave from
 - [Where Nerva's own messages go, and what a long turn shows](../SESSION_COMMANDS.md#sethome-and-channels--where-nervas-own-messages-go)
+- [Stop an answer or take it back](../SESSION_COMMANDS.md#stop-an-answer-or-take-it-back-on-telegram): who may, and what stays
 - [Who is answered, by chat, topic and hour](../FLAGS.md#channelsinbound_rules-default-)
 - [Voice](voice.md) and [Tasks and approvals](tasks-and-approvals.md)
 - [When the bot stops answering](../TROUBLESHOOTING.md)

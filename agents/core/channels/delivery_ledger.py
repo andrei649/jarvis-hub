@@ -109,6 +109,10 @@ MAX_TARGET = 128
 #: How long the text of a reply that did not arrive is kept, and of how many at once.
 REPLY_KEEP_S = 24 * 3600
 MAX_KEPT_REPLIES = 500
+#: H683: which messages one reply is made of, and whom it answered, for as long as Telegram lets a
+#: bot delete a message, and of how many messages at once.
+SENT_KEEP_S = 48 * 3600
+MAX_SENT_MESSAGES = 5000
 #: An open row that has not moved for this long belongs to no live send.
 STALE_OPEN_S = 3600
 # WAL promotion can report BUSY immediately during concurrent first opens, even
@@ -422,6 +426,11 @@ class ReliabilityStore:
                 self._conn.execute(
                     "CREATE TABLE IF NOT EXISTS cursors (name TEXT PRIMARY KEY, value TEXT NOT NULL, "
                     "updated REAL NOT NULL)")
+                # H683: asker is the person a reply answered; NULL for a message nobody asked for.
+                self._conn.execute(
+                    "CREATE TABLE IF NOT EXISTS sent_messages (channel TEXT NOT NULL, target TEXT NOT NULL, "
+                    "message_id INTEGER NOT NULL, delivery TEXT NOT NULL, asker TEXT, created REAL NOT NULL, "
+                    "PRIMARY KEY (channel, target, message_id))")
                 # tries: how many starts have read it back (:mod:`.unbegun`).
                 self._conn.execute(
                     "CREATE TABLE IF NOT EXISTS unbegun (name TEXT NOT NULL, update_id INTEGER NOT NULL, "
@@ -559,6 +568,40 @@ class ReliabilityStore:
             self._conn.execute("BEGIN IMMEDIATE")
             self._conn.execute("UPDATE deliveries SET chars=? WHERE id=?", (chars, row_id))
             self._keep(row_id, reply, time.time())
+
+    # ── the messages of a reply, for the person who takes it back (H683) ──
+
+    def note_sent(self, row_id: str, message_ids: list[int], asker: str | None, *,
+                  now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        with self._lock, self._conn:
+            self._conn.executemany(
+                "INSERT OR IGNORE INTO sent_messages (channel, target, message_id, delivery, asker, created) "
+                "SELECT channel, target, ?, id, ?, ? FROM deliveries WHERE id=?",
+                [(number, asker, now, row_id) for number in message_ids])
+            self._conn.execute("DELETE FROM sent_messages WHERE created < ?", (now - SENT_KEEP_S,))
+            self._conn.execute("DELETE FROM sent_messages WHERE rowid NOT IN (SELECT rowid FROM sent_messages "
+                               "ORDER BY created DESC, rowid DESC LIMIT ?)", (MAX_SENT_MESSAGES,))
+
+    def sent_reply(self, channel: str, target: Any, message_id: int, *, now: float | None = None) -> SentReply | None:
+        """The reply *message_id* is a part of, or None: it is none, or too old to be deleted."""
+        now = time.time() if now is None else now
+        where = (_clip(channel, 32), _clip(target))
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT delivery, asker FROM sent_messages WHERE channel=? AND target=? AND message_id=? "
+                "AND created >= ?", (*where, message_id, now - SENT_KEEP_S)).fetchone()
+            parts = [] if row is None else self._conn.execute(
+                "SELECT message_id FROM sent_messages WHERE channel=? AND target=? AND delivery=? ORDER BY message_id",
+                (*where, row[0])).fetchall()
+        return None if row is None else SentReply(row[0], row[1], tuple(number for (number,) in parts))
+
+    def taken_back(self, reply: SentReply, message_ids: list[int]) -> None:
+        """These messages of *reply* are deleted. Its kept text goes too: it is not sent again."""
+        with self._lock, self._conn:
+            self._conn.executemany("DELETE FROM sent_messages WHERE delivery=? AND message_id=?",
+                                   [(reply.delivery, number) for number in message_ids])
+            self._conn.execute("DELETE FROM outbox WHERE id=?", (reply.delivery,))
 
     def withdraw(self, row_id: str) -> None:
         """Remove an open row whose message provably never left and is about to go another way."""
@@ -864,6 +907,15 @@ class KeptReply:
 
 
 @dataclass(frozen=True)
+class SentReply:
+    """The messages one reply is made of, and the sender it answered."""
+
+    delivery: str
+    asker: str | None
+    message_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class WaitingReply:
     """A kept reply claimed for one more try. *uncertain*: an earlier try may have arrived."""
 
@@ -878,8 +930,9 @@ class Delivery:
 
     def __init__(self, store: ReliabilityStore | None, row_id: str | None, *,
                  send: bool, already_sent: bool = False, dead: bool = False,
-                 sent_note: str | None = None) -> None:
+                 sent_note: str | None = None, asker: str | None = None) -> None:
         self.store = store
+        self.asker = asker              # whom a reply sent again answered; else the running turn says
         self.id = row_id
         self.send = send
         self.already_sent = already_sent
@@ -902,8 +955,26 @@ class Delivery:
         return bool(self.send and self.store is not None and self.id is not None
                     and self.store._set_pending_attempting(self.id))
 
-    def finished(self, ok: bool, outcome: SendOutcome | None = None) -> str:
+    def arrived(self, message_ids: list[int]) -> None:
+        """These messages of it are in the chat, whatever becomes of the rest (H683)."""
+        if self.store is None or self.id is None or not message_ids:
+            return
+        from . import turn_key
+
+        try:
+            turn = turn_key.current()
+            row = self.store.get(self.id)
+            of_turn = (turn is not None and row is not None
+                       and (turn.channel, turn.chat) == (row["channel"], row["target"]))
+            self.store.note_sent(self.id, message_ids, self.asker or (turn.sender if of_turn else None))
+        except Exception:
+            logger.warning("Delivery ledger write failed (messages of a reply)", exc_info=True)
+
+    def finished(self, ok: bool, outcome: SendOutcome | None = None, *, card: bool = False) -> str:
+        """How it ended. A *card* stays: it is a question, not an answer someone may take back."""
         outcome = outcome or SendOutcome()
+        if not card:
+            self.arrived(outcome.message_ids)
         if ok:
             state, error = STATE_SENT, self.sent_note
         elif outcome.partial:

@@ -53,6 +53,8 @@ class LiveTurn:
     interrupt_consumed: bool = False
     #: It holds its conversation's lease. Before that it only waits behind another turn.
     began: bool = False
+    #: Who wrote the message it answers, as its surface names people; "" when it names none.
+    asker: str = ""
     #: The conversation its reply goes to, when that is no longer *session_id* (a ``/retry``).
     moved_to: str = ""
 
@@ -163,6 +165,17 @@ def in_conversations(sessions: Iterable[str]) -> list[LiveTurn]:
     wanted, current = set(sessions), asyncio.current_task()
     return [turn for turns in tuple(_live.values()) for turn in tuple(turns)
             if turn.sessions & wanted and turn.task is not current and _stoppable(turn)]
+
+
+def answering(session: str) -> list[LiveTurn]:
+    """H683 — the turns whose answer is being written in *session*. One that still waits for its
+    place is none of them: a ``/cancel`` ends what runs and leaves what comes after it."""
+    return [turn for turn in in_conversations([session]) if turn.began]
+
+
+def stop(turns: list[LiveTurn]) -> int:
+    """End *turns* and nothing else: their conversation is not paused."""
+    return len(_cancel(turns))
 
 
 def running(actor: str | None) -> int:

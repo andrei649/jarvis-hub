@@ -36,6 +36,7 @@ from .backfill import (
     plausible_date,
     stale_order,
 )
+from . import base
 from .base import LANE_DRAIN_BUDGET, ChannelAdapter
 from .catalog import SHIPPED
 from .chat_lanes import ChatLanes
@@ -130,6 +131,8 @@ VOICE_SUFFIX = {"audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/wav": "wav", "au
 #: Seconds between two edits of a streaming draft — Telegram's per-message edit budget is
 #: about one a second; going faster earns a 429 and a frozen message.
 STREAM_EDIT_INTERVAL = 1.2
+#: H683: how long a stopped turn waits for Telegram's answer to the piece it was just showing.
+STOP_SETTLE_S = 1.0
 #: The rest after a 429 that does not say how long.
 SIGNS_REST_S = 5.0
 _STREAM_CURSOR = " ▍"
@@ -142,9 +145,11 @@ TURN_SIGNS = {turn_sign.WORKING: "👀", turn_sign.DONE: "👍", turn_sign.SILEN
 class _TurnScope:
     """One turn of one chat while it runs (see :data:`_RUNNING_TURN`)."""
 
-    __slots__ = ("channel", "chat_id", "running", "message_thread_id", "turn_id", "message_id")
+    __slots__ = ("channel", "chat_id", "running", "message_thread_id", "turn_id", "message_id", "reply_to")
 
-    def __init__(self, channel, chat_id, message_thread_id=None, message_id=None) -> None:
+    def __init__(self, channel, chat_id, message_thread_id=None, message_id=None, reply_to=None) -> None:
+        #: H683: the message that message was a reply to.
+        self.reply_to = reply_to
         self.channel, self.chat_id, self.running = channel, chat_id, True
         #: H105: the message the turn answers (the last one of a burst), when it is known.
         self.message_id = message_id
@@ -305,6 +310,7 @@ class TelegramDraft:
         self._footer: tuple[str, ...] = ()
         self._receipt: Optional[delivery_ledger.Delivery] = None
         self._refused = False
+        self._cut = False
         self.finished = False
 
     @property
@@ -361,7 +367,9 @@ class TelegramDraft:
         """The turn ended without a final text (it was cancelled): close the receipt."""
         if not self.finished and self._receipt is not None:
             self._receipt.unfinished()
+            self._receipt.arrived([self._message_id] if self._message_id is not None else [])
         self.finished = True
+        self._channel.writes(self._chat_id, self._message_id, False)
 
     @property
     def text(self) -> str:
@@ -412,19 +420,44 @@ class TelegramDraft:
                 self._last_shown = shown
             return bool(edited)
 
+    async def _answered(self, call):
+        """What Telegram says to *call*. A turn that is stopped meanwhile waits a moment for it, so
+        that the message it leaves can say so; ``_show_frame`` then passes the stop on."""
+        task = asyncio.ensure_future(call)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if not task.cancelled():
+                try:
+                    await asyncio.wait({task}, timeout=STOP_SETTLE_S)
+                finally:
+                    if not task.done():
+                        task.cancel()
+            if not task.done() or task.cancelled():
+                raise
+            self._cut = True
+            return task.result()
+
     async def _show_frame(self) -> None:
+        await self._draw_frame()
+        if self._cut:
+            self._cut = False
+            raise asyncio.CancelledError
+
+    async def _draw_frame(self) -> None:
         try:
             now = self._clock()
             if self._message_id is None:
                 if not self._open_receipt():
                     return
-                self._message_id = await self._channel._send_message(
+                self._message_id = await self._answered(self._channel._send_message(
                     self._chat_id, self._preview(), plain=to_plain(self._preview_source()),
-                )
+                ))
                 if type(self._message_id) is not int or self._message_id <= 0:
                     self._message_id = None
                     self._uncertain = True
                     return
+                self._channel.writes(self._chat_id, self._message_id, True)
                 self._last_edit = now
                 self._last_shown = self._preview()
                 return
@@ -433,9 +466,9 @@ class TelegramDraft:
             shown = self._preview()
             if shown == self._last_shown:
                 return
-            edited = await self._channel._edit_message(
+            edited = await self._answered(self._channel._edit_message(
                 self._chat_id, self._message_id, shown, plain=to_plain(self._preview_source()),
-            )
+            ))
             if edited is None:
                 # An approved text is known whole, so its final edit may go over this one: that
                 # repeats nothing, and leaving it out would leave half of what was approved.
@@ -499,6 +532,7 @@ class TelegramDraft:
                 outcome.ambiguous = outcome.ambiguous or self._uncertain
                 sent = result_of(sent, outcome)
                 receipt.finished(bool(sent), outcome)
+                receipt.arrived([self._message_id] if self._message_id is not None else [])
                 delivery_ledger.note_target(receipt.store, self._channel.channel_id, str(self._chat_id),
                                             bool(sent), outcome)
             return sent
@@ -509,6 +543,7 @@ class TelegramDraft:
                 receipt.raised(exc)
             raise
         finally:
+            self._channel.writes(self._chat_id, self._message_id, False)
             if watch is not None:
                 delivery_ledger.end_outcome(watch)
             # A draft bypasses the manager; once started, a part of it is in the chat either way.
@@ -544,8 +579,7 @@ class TelegramDraft:
         pieces = chunk(text, self._cap)
 
         async def last_edit() -> bool | None:
-            done = await self._channel._edit_message(
-                self._chat_id, self._message_id, to_telegram_html(pieces[0]), plain=to_plain(pieces[0]))
+            done = await self._channel.edit_message(self._chat_id, self._message_id, pieces[0])
             if done is None:
                 delivery_ledger.note_unconfirmed_ack()
             return done
@@ -716,6 +750,9 @@ class TelegramChannel(ChannelAdapter):
     _held: tuple = ()
     #: Taken before this catch-up began and not handed over: judged again with it.
     _held_before: tuple = ()
+    #: H683: the replies written in place right now, as ``(chat, message id)``.
+    _writing: frozenset = frozenset()
+    _waiting_signs: set | frozenset = frozenset()
     _look_back = False
     #: How far Telegram's clock is ahead of this host's, in seconds, as its last answer said.
     _clock_ahead: float = 0.0
@@ -757,6 +794,7 @@ class TelegramChannel(ChannelAdapter):
         # question) is held for the batch window and handed over as one turn.
         self._batch = Coalescer(*configured())
         self._batch_session_meta: dict = {}
+        self._waiting_signs: set = set()    # H683: the signs of messages that wait for their turn
         self._waiting: set[int] = set()     # H116: the updates taken whose turn has not begun
         #: Until when no typing sign and no reaction goes to a chat that Telegram asked to wait for.
         self._signs_rest: dict = {}
@@ -1348,6 +1386,9 @@ class TelegramChannel(ChannelAdapter):
             if self._menu_refresh_task is menu_task:
                 self._menu_refresh_task = None
         await self.close_lanes(LANE_DRAIN_BUDGET)
+        # A message whose turn never came is not marked as being worked on while the hub is off.
+        signs, self._waiting_signs = self._waiting_signs, set()
+        await asyncio.gather(*(sign.close() for sign in signs))
         self._sticker_captioner.clear()
         if not await self._ephemeral_deletes.aclose(timeout=LANE_DRAIN_BUDGET):
             logger.warning("Telegram ephemeral deletion did not finish within the shutdown budget")
@@ -2006,6 +2047,39 @@ class TelegramChannel(ChannelAdapter):
             logger.debug("Telegram edit failed: %s", type(e).__name__)
             return None if delivery_ledger.classify_send_failure(exc=e).ambiguous else False
 
+    async def edit_message(self, chat, message_id: int, text: str) -> bool | None:
+        return await self._edit_message(chat, message_id, to_telegram_html(text), plain=to_plain(text))
+
+    async def delete_message(self, chat, message_id: int) -> SendResult:
+        async def post() -> bool | SendResult:
+            resp = await self._post(f"{self.api_base}/deleteMessage", json={"chat_id": chat, "message_id": message_id})
+            if resp.status_code == 400:
+                gone = "message to delete not found" in resp.text.lower()
+                return SendResult.sent("already_gone") if gone else SendResult.refused("not_deletable")
+            resp.raise_for_status()
+            return True
+
+        return await self.with_retry(post)
+
+    def writes(self, chat, message_id: int | None, going_on: bool) -> None:
+        """A reply is written in place in *message_id*, or is no longer."""
+        this = {(str(chat), message_id)}
+        self._writing = self._writing | this if going_on else self._writing - this
+
+    def being_written(self, chat, message_id: int) -> bool:
+        return (str(chat), message_id) in self._writing
+
+    def answered_message(self):
+        scope = _RUNNING_TURN.get()
+        if scope is None or scope.channel is not self or not scope.running or type(scope.reply_to) is not int:
+            return None
+        return scope.chat_id, scope.reply_to
+
+    def message_on_its_way(self) -> bool:
+        scope = _RUNNING_TURN.get()
+        return (scope is not None and scope.channel is self and self._lanes is not None
+                and self._lanes.holds(scope.chat_id))
+
     def begin_stream(self, chat_id=None, **kwargs) -> Optional[TelegramDraft]:
         """A draft for a reply that will be written in place; None without a chat."""
         cid = chat_id or kwargs.get("chat_id")
@@ -2053,7 +2127,7 @@ class TelegramChannel(ChannelAdapter):
 
         # H081: a receipt, but no copy: the card itself waits in the decision inbox.
         return await ChannelManager._ledgered(self.channel_id, self, card.get("text"), {"chat_id": chat_id},
-                                              None, lambda: self.with_retry(post), answer=False)
+                                              None, lambda: self.with_retry(post), answer=False, card=True)
 
     def _owner_once_live(self, generation: str | None) -> bool:
         poller = self._poll_task
@@ -2308,17 +2382,32 @@ class TelegramChannel(ChannelAdapter):
     def turn_sign_target(self, options: dict):
         """The message this turn answers, when ``channels.turn_reactions`` wants a sign on it and
         Nerva answers its sender (as for the typing sign)."""
+        scope = _RUNNING_TURN.get()
+        if scope is None or not scope.answers(self, options.get("chat_id")):
+            return None
+        return self._sign_target(options, scope.message_id)
+
+    def _sign_target(self, options: dict, message_id):
         try:
             where = get_value("channels", "turn_reactions", "private")
         except Exception:
             return None                         # a sign never stops a turn
-        scope = _RUNNING_TURN.get()
         in_room = options.get("chat_type", "private") != "private"
         chat_id = self.typing_target(options)
-        if (chat_id is None or scope is None or not scope.answers(self, chat_id) or type(scope.message_id) is not int
+        if (chat_id is None or type(message_id) is not int
                 or where not in ("private", "everywhere") or (in_room and where != "everywhere")):
             return None
-        return chat_id, scope.message_id
+        return chat_id, message_id
+
+    def _sign_while_waiting(self, chat_id, uid, written_at, session_meta: dict):
+        """H683 — the sign of a message whose turn cannot begin yet: another answer is being written
+        in its chat. None when it can, or when its turn would carry no sign."""
+        if self._lanes is None or not self._lanes.holds(chat_id):
+            return None
+        with inbound_policy.written(written_at):
+            target = self._sign_target({**session_meta, "chat_id": chat_id, "sender": uid},
+                                       session_meta.get("_message_id"))
+        return None if target is None else turn_sign.TurnSign(self, target, after=base.TYPING_AFTER_S)
 
     async def show_turn_sign(self, chat, message_id: int, state) -> bool:
         reaction = [{"type": "emoji", "emoji": TURN_SIGNS[state]}] if state is not None else []
@@ -3216,6 +3305,7 @@ class TelegramChannel(ChannelAdapter):
                     channel="telegram", sender=str(uid), chat_id=chat_id,
                     message_thread_id=topic, text=decision.text, chat_type=chat.get("type", "private"))
         session_meta["_message_id"] = msg.get("message_id")
+        session_meta["_reply_to"] = (msg.get("reply_to_message") or {}).get("message_id")
         turn = decision.text
         held = (closed or attachment is not None) and self._held_sender(uid)
         if attachment is not None and (closed or held):
@@ -3317,14 +3407,17 @@ class TelegramChannel(ChannelAdapter):
             mark += (session_meta["message_thread_id"],)
         beside = self.beside_lane(turn)
         arrived = time.perf_counter()
+        sign = None
 
         async def run(spoken):
+            self._waiting_signs.discard(sign)
             self._begun(_updates or (_update_id,))
             token = MESSAGE_ARRIVED.set(arrived)
             try:
-                with (self._keyed_turn(chat_id, uid, session_meta.get("message_thread_id"), _update_id),
-                      inbound_policy.written(_written_at)):
-                    await self._run_turn(chat_id, uid, turn, spoken=spoken, **session_meta)
+                async with turn_sign.waited(sign):
+                    with (self._keyed_turn(chat_id, uid, session_meta.get("message_thread_id"), _update_id),
+                          inbound_policy.written(_written_at)):
+                        await self._run_turn(chat_id, uid, turn, spoken=spoken, **session_meta)
             finally:
                 MESSAGE_ARRIVED.reset(token)
 
@@ -3343,6 +3436,9 @@ class TelegramChannel(ChannelAdapter):
             return
         spoken = mark in self._voice_pending
         self._voice_pending.discard(mark)
+        sign = self._sign_while_waiting(chat_id, uid, _written_at, session_meta)
+        if sign is not None:
+            self._waiting_signs.add(sign)
         await self._in_chat(chat_id, lambda: run(spoken))
 
     def _refused_here(self, chat_id, uid, turn: str, session_meta: dict) -> bool:
@@ -3376,7 +3472,8 @@ class TelegramChannel(ChannelAdapter):
     async def _run_turn(self, chat_id, uid, turn: str, *, spoken: bool = False, **session_meta) -> None:
         # Only this turn's own replies (sent in its context, see _RUNNING_TURN) may take the
         # chat's voice mark, and only while it runs.
-        scope = _TurnScope(self, chat_id, session_meta.get("message_thread_id"), session_meta.pop("_message_id", None))
+        scope = _TurnScope(self, chat_id, session_meta.get("message_thread_id"), session_meta.pop("_message_id", None),
+                           session_meta.pop("_reply_to", None))
         token = _RUNNING_TURN.set(scope)
         topic_token = _TOPIC_REPLY.set(scope)
         owner_source = OwnerReplySource(

@@ -190,7 +190,8 @@ def side_question_command_name(text: str) -> str | None:
     ``/steer`` mid-turn guidance (H414/H395), a look at (or a stop of) background work (H072),
     which would otherwise wait for the very turn it asks about, the owner's ``/approve`` and
     ``/deny`` (H065), which the running turn may be waiting for, or (H060) a stop, its release and
-    a look at what waits, which must not queue behind that turn. Recognition grants no authority."""
+    a look at what waits, which must not queue behind that turn; ``/cancel`` and ``/delete`` (H683) neither. Recognition
+    grants no authority."""
     name = _raw_command_name(text)
     parsed = CommandRegistry.parse(text) if name is not None else None
     if parsed is not None and parsed[0] in BRAKES:
@@ -202,7 +203,7 @@ def side_question_command_name(text: str) -> str | None:
     if name == "bg":
         words = (_COMMAND_RE.fullmatch(text.strip()).group(2) or "").strip().lower()
         return name if words in BACKGROUND_CONTROLS else None
-    if name is None or name in {"btw", "steer", "agents", "processes", "approve", "deny"}:
+    if name is None or name in {"btw", "steer", "agents", "processes", "approve", "deny", "cancel", "delete"}:
         return name
     from .quick_commands import alias_target
 
@@ -221,7 +222,7 @@ CONTROL_COMMANDS = frozenset({
     "help", "commands", "whoami", "status", "approvals", "sessions", "title", "recap", "steer", "usage",
     "pause", "stop", "resume", "restart", "update", "jobs", "remind", "memory", "checkpoints", "rollback",
     "goal", "loop", "proactive", "heartbeat", "bg", "delegations", "context", "platform", "egress", "version",
-    "agents", "processes", "approve", "deny", "queue",
+    "agents", "processes", "approve", "deny", "queue", "cancel", "delete",
 })
 
 
@@ -893,6 +894,102 @@ def _stop_here(ctx: CommandContext, session: str) -> tuple[int, bool]:
         lambda sid: held_input.pause(ctx.orch, sid, scope, surface=surface), named=False)
     code_interruptions.interrupt(session)
     return out
+
+
+NOTHING_TO_CANCEL = "Nothing is being answered in this chat right now."
+#: H683: a message taken in a moment ago begins within this; a ``/cancel`` waits that long for it.
+CANCEL_WAIT_S = 1.0
+
+
+async def _cancel(ctx: CommandContext) -> str:
+    """H683 — ``/cancel``: end the answer being written in this conversation. Unlike ``/stop`` it
+    engages no emergency stop and pauses nothing, so the person who asked may use it on their own
+    answer when the owner lets them; the owner may on any."""
+    from . import code_interruptions, held_input, turn_interrupts
+
+    session = str(getattr(ctx.orch, "session_id", None) or "")
+    adapter = (getattr(ctx.orch, "channels", None) or {}).get(ctx.principal.channel)
+    until = time.monotonic() + CANCEL_WAIT_S
+    while not (found := turn_interrupts.answering(session) if session else []):
+        if adapter is None or adapter.message_on_its_way() is not True:
+            return say(NOTHING_TO_CANCEL, "Nu se răspunde la nimic în conversația aceasta acum.")
+        if time.monotonic() >= until:
+            return say("No answer is being written here right now: the one to your last message has not begun yet, "
+                       "or it is written and on its way. Nothing was stopped.",
+                       "Acum nu se scrie niciun răspuns aici: cel la ultimul mesaj nu a început încă sau este deja "
+                       "scris și pe drum. Nu s-a oprit nimic.")
+        await asyncio.sleep(0.05)
+    if ctx.principal.admin is not True:
+        if not ctx.principal.sender:
+            return say("Nerva cannot tell here whose answer this is. Use the Stop button of the page. Nothing was stopped.",
+                       "Nerva nu poate ști aici al cui este răspunsul. Folosește butonul Stop din pagină. Nu s-a oprit "
+                       "nimic.")
+        found = [turn for turn in found if turn.asker == ctx.principal.sender]
+        if not found:
+            return say("The answer being written here is for somebody else. Only they or the owner can stop it.",
+                       "Răspunsul care se scrie aici este pentru altcineva. Doar acea persoană sau proprietarul "
+                       "îl poate opri.")
+    stopped = turn_interrupts.stop(found)
+    code_interruptions.interrupt(session)
+    await held_input.record(ctx.orch, "chat.cancel", session=session, surface=ctx.principal.channel, stopped=stopped)
+    return say("The answer being written here was stopped. A step it had already started may still finish. "
+               "Nothing else was stopped, and what you write next is answered as usual.",
+               "Răspunsul care se scria aici a fost oprit. Un pas pe care îl începuse se poate termina totuși. "
+               "Nimic altceva nu a fost oprit, iar ce scrii mai departe primește răspuns ca de obicei.")
+
+
+async def _delete(ctx: CommandContext) -> str:
+    """H683 — ``/delete`` as a reply to one of Nerva's answers: every message of that answer goes
+    from the chat. Whose it is, and that it is one, says the delivery ledger, not the message."""
+    from . import held_input
+
+    channel = ctx.principal.channel
+    adapter = (getattr(ctx.orch, "channels", None) or {}).get(channel)
+    if adapter is None or not adapter.descriptor.supports_delete:
+        return say("Nerva can delete its answers only in Telegram: reply to one there with /delete. Nothing was deleted.",
+                   "Nerva își poate șterge răspunsurile doar în Telegram: acolo trimite /delete ca răspuns la unul. "
+                   "Nu s-a șters nimic.")
+    target = adapter.answered_message()
+    if target is None:
+        return say("Send /delete as a reply to the answer of mine that should go. Nothing was deleted.",
+                   "Trimite /delete ca răspuns la mesajul meu care să dispară. Nu s-a șters nimic.")
+    how, gone, parts = await ctx.orch.channel_manager.delete_reply(
+        channel, *target, asker=ctx.principal.sender, owner=ctx.principal.admin is True)
+    if gone:
+        await held_input.record(ctx.orch, "chat.reply.delete", session=getattr(ctx.orch, "session_id", None),
+                                surface=channel, deleted=gone, parts=parts)
+    if how == "deleted":
+        return say("Deleted from this chat. The conversation saved in Nerva still has it.",
+                   "Șters din conversația de aici. Conversația salvată în Nerva încă îl păstrează.")
+    if how == "partly" and not gone:
+        return say("Telegram refused to delete it: a bot may delete its own message for 48 hours only. Nothing was deleted.",
+                   "Telegram a refuzat ștergerea: un bot își poate șterge un mesaj doar 48 de ore. Nu s-a șters nimic.")
+    if how == "unconfirmed" and not gone:
+        return say("Telegram did not confirm that it is deleted. If it is still here, reply to it with /delete once more.",
+                   "Telegram nu a confirmat ștergerea. Dacă mesajul este încă aici, trimite din nou /delete ca răspuns "
+                   "la el.")
+    if how in ("partly", "unconfirmed"):
+        said = say(f"{gone} of the {parts} messages of that answer were deleted.",
+                   f"Din cele {parts} mesaje ale răspunsului au fost șterse {gone}.")
+        return said + (say(" Telegram refused the rest: it lets a bot delete a message for 48 hours only.",
+                           " Restul au fost refuzate de Telegram: un bot poate șterge un mesaj doar 48 de ore.")
+                       if how == "partly" else
+                       say(" Telegram did not confirm the rest: send /delete once more, as a reply to a part that is "
+                           "still here.",
+                           " Restul nu au fost confirmate de Telegram: trimite /delete încă o dată, ca răspuns la o "
+                           "parte rămasă."))
+    return {
+        "being_written": say("That answer is still being written. /cancel stops it; then it can be deleted.",
+                             "Răspunsul acela încă se scrie. /cancel îl oprește; apoi poate fi șters."),
+        "not_yours": say("That answer is for somebody else. Only they or the owner can delete it. Nothing was deleted.",
+                         "Răspunsul acela este pentru altcineva. Doar acea persoană sau proprietarul îl poate șterge. "
+                         "Nu s-a șters nimic."),
+        "refused": say("The rules for sending on this channel do not allow it now. Nothing was deleted.",
+                       "Regulile de trimitere ale canalului nu permit acum. Nu s-a șters nimic."),
+    }.get(how, say("That is no answer of mine from the last 48 hours. A card that asks for a decision stays, and so "
+                   "does anything older. Nothing was deleted.",
+                   "Acela nu este un răspuns al meu din ultimele 48 de ore. O cerere de decizie rămâne, la fel și "
+                   "mesajele mai vechi. Nu s-a șters nimic."))
 
 
 async def _held_input_back(ctx: CommandContext, session: str) -> str:
@@ -2298,6 +2395,8 @@ def build_default_registry() -> CommandRegistry:
     registry.register(SlashCommand("pause", "engage the emergency stop", _pause, tier=ADMIN, usage="[reason|off]"))
     registry.register(SlashCommand("stop", "engage the emergency stop and stop the reply being written in this chat", _pause,
                                    tier=ADMIN, usage="[reason]"))
+    registry.register(SlashCommand("cancel", "stop the reply being written in this chat, and nothing else", _cancel))
+    registry.register(SlashCommand("delete", "reply to an answer of Nerva's with this to delete it from the chat", _delete))
     registry.register(SlashCommand("queue", "messages that wait unsent in this chat; send, change or drop one", _queue,
                                    tier=ADMIN, usage="[send N|edit N <new words>|drop N|hold <message>|resume]", literal=True))
     registry.register(SlashCommand("resume", "lift the emergency stop", _resume_hub, tier=ADMIN))

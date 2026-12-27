@@ -3850,7 +3850,7 @@ class Orchestrator:
                 return waiting.text
             live = turn_interrupts.register(f"channel:{self.session_id}", self.session_id)
             if live is not None:
-                live.began = True
+                live.began, live.asker = True, current_principal().sender or ""
             text = entry.text
             from .turn_notices import open_turn_notices, reset_turn_notices
             from . import code_interruptions

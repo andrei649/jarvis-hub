@@ -3,8 +3,8 @@
 These commands work in any chat that reaches Nerva: the HUD, `nerva chat`, Telegram and the
 other channels. `/plan`, `/loop`, `/proactive`, `/context`, `/compress`, `/sethome`,
 `/channels`, `/verbose`, `/model`, `/reasoning` and `/personality` are owner commands, and so is every
-command in the next section except `/sessions` and `/status`.
-Those two and `/btw` follow the channel's access list (`commands.user_allowed_commands`).
+command in the next section except `/sessions`, `/status`, `/cancel` and `/delete`.
+Those four and `/btw` follow the channel's access list (`commands.user_allowed_commands`).
 
 ## Manage the conversation from chat
 
@@ -33,6 +33,8 @@ that the model answers is an exchange.
 | `/usage`, `/insights [days]` | What this conversation used; totals for the last days (7 unless you say, at most 30). No model is called. |
 | `/rollback`, `/rollback ID` | List checkpoints, preview a restore. `--execute` asks for an approval; nothing is restored before you approve it. |
 | `/stop [reason]` | Engages the emergency stop, ends the reply being written in this conversation and pauses it: [what you write next waits](chat-reconnect.md#after-stop-new-messages-wait). It does not wait for that reply. `/pause` engages the emergency stop only. |
+| `/cancel` | Ends the answer being written in this conversation and nothing else: no emergency stop, no pause. What was written so far stays, with a line that says it was stopped. Messages that wait behind it are answered next. |
+| `/delete` | On Telegram, sent as a reply to an answer of Nerva: [deletes that answer from the chat](#stop-an-answer-or-take-it-back-on-telegram). |
 | `/queue` | The messages that wait unsent here. `/queue send N` sends one, once; `/queue edit N <new words>` changes it; `/queue drop N` removes it; `/queue hold <message>` keeps one unsent; `/queue resume` lets new messages run again. |
 | `/resume` | Lifts the emergency stop and the pause of this conversation. It sends nothing that waits. It does not switch conversations: use `/open`. |
 
@@ -609,7 +611,7 @@ Your own message is marked too, with a reaction that Nerva sets on it:
 
 | Reaction | What it says |
 |---|---|
-| 👀 | Nerva works on this message. It comes with the typing sign, after a second and a half |
+| 👀 | Nerva has this message and works on it, or will when the answer before it is done. It comes a second and a half after the message |
 | 👍 | it was answered, or Nerva chose to say nothing |
 | 🙏 | the turn ended with something that waits for a person: an approval, or a message kept after Stop |
 | 👎 | it was refused, failed, was stopped, was answered only in part, or the answer was not accepted |
@@ -637,6 +639,23 @@ A chat you did not set follows `channels.tool_progress` in Settings (`quiet` as 
 written in place is described at `channels.streaming_replies`: an approved reply of more than 400
 characters to a Telegram chat is written in place too, in at most four steps, and shows nothing
 but the text you approved. With that setting off, both are sent whole.
+
+### Stop an answer or take it back on Telegram
+
+`/cancel` ends the answer that is being written in the chat, at once. Reply to an answer with
+`/delete` and every message it is made of goes from the chat, a voice note included. A file that came
+with it is a message of its own: reply to that one too.
+
+- **Who may.** You, for any answer. Somebody you let in, only for an answer to their own message, and
+  only when you name the commands for them, for example
+  `{"telegram": {"dm": ["cancel", "delete"], "group": ["cancel", "delete"]}}` in
+  `commands.user_allowed_commands`. In a group Nerva knows you by `autonomy.owner_user_ids`.
+- **What stays.** `/delete` works for 48 hours, as long as Telegram lets a bot delete its message, and
+  also after a restart. A card that asks for a decision is not deleted. An answer that is still being
+  written is stopped first, with `/cancel`. The conversation saved in Nerva keeps the answer; `/undo`
+  takes the last exchange out of it.
+- Both are in the audit log, without the words. The browser and the voice channel cannot take an
+  answer back and say so.
 
 ## /verify — check that a project still builds and passes its tests
 

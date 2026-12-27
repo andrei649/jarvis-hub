@@ -929,6 +929,36 @@ class ChannelManager:
                                         lambda: ch.send(response))
         return SendResult.refused("no_channel")
 
+    async def delete_reply(self, channel: str, chat, message_id: int, *, asker: str | None,
+                           owner: bool) -> tuple[str, int, int]:
+        """H683 — take back the reply *message_id* is a part of, every message of it. The person it
+        answered may, and the *owner*. It crosses the contract its send crossed. Answers how that
+        went, how many of its messages are gone, and how many it had: ``deleted``, ``partly``
+        (Telegram refused the rest), ``unconfirmed``, or why nothing was tried: ``unsupported``,
+        ``being_written``, ``unknown`` (no reply of the last days), ``not_yours``, ``refused``."""
+        ch = self.channels.get(channel)
+        if ch is None or not ch.descriptor.supports_delete:
+            return "unsupported", 0, 0
+        if ch.being_written(chat, message_id):
+            return "being_written", 0, 0
+        store = delivery_ledger.store()
+        reply = store.sent_reply(channel, chat, message_id) if store is not None else None
+        if reply is None:
+            return "unknown", 0, 0
+        parts = len(reply.message_ids)
+        if not owner and (asker is None or reply.asker != asker):
+            return "not_yours", 0, parts
+        if self._contract_denial(channel, "", {"chat_id": chat}) is not None:
+            return "refused", 0, parts
+        results = {number: await ch.delete_message(chat, number) for number in reply.message_ids}
+        gone = [number for number, result in results.items() if result]
+        if gone:
+            store.taken_back(reply, gone)
+        if len(gone) == parts:
+            return "deleted", parts, parts
+        refused = any(result.reason == "not_deletable" for result in results.values())
+        return "partly" if refused else "unconfirmed", len(gone), parts
+
     async def send_again(self, channel: str, response, delivery: delivery_ledger.Delivery,
                          **kwargs) -> SendResult:
         """H081 — one more try of a kept reply, as its own receipt (:mod:`.redelivery`)."""
@@ -942,14 +972,16 @@ class ChannelManager:
     @staticmethod
     async def _ledgered(channel: str, adapter, response, kwargs: dict,
                         delivery_key, send, *, require_ack: bool = False,
-                        card_attempt: CardAttempt | None = None, answer: bool = True, reply: bool = False,
+                        card_attempt: CardAttempt | None = None, card: bool = False, answer: bool = True,
+                        reply: bool = False,
                         delivery: delivery_ledger.Delivery | None = None) -> SendResult:
         """H081 — one send with its ledger row: pending, attempting, then sent / failed /
         partial / unknown. A dead target or a duplicate ``delivery_key`` is not sent (a
         duplicate of a delivered send answers True). A caller's own key needs a durable
         claim before transport; any other send gets a key here (:mod:`.turn_key`), goes out
         even when no receipt can be written. *reply*: words, whose text is kept when they
-        belong to a chat's turn (a card is not: its buttons end with the process). *answer*
+        belong to a chat's turn (a card is not: its buttons end with the process). *card*: it asks
+        for a decision, so no ``/delete`` takes it back (H683). *answer*
         False: the caller records the message in its inbox thread itself. *delivery*: the open
         row of an earlier try, instead of a new one. A resend of the common rule
         (``ChannelAdapter.with_retry``) happens inside *send*: it is the same row and the same key."""
@@ -1034,7 +1066,7 @@ class ChannelManager:
             )
             card_attempt.result = result
         if delivery is not None:
-            delivery.finished(ok, outcome)
+            delivery.finished(ok, outcome, card=card)
         if answer and (ok or outcome.partial or outcome.ambiguous):
             turn_answers.note(channel, target, response, confirmed=ok)
         delivery_ledger.note_target(store, channel, target, ok, outcome)
@@ -1075,7 +1107,7 @@ class ChannelManager:
             return type(receipt) is int and receipt > 0
 
         ok = await self._ledgered(channel, ch, response, kwargs, None, transport,
-                                  require_ack=True, card_attempt=attempt)
+                                  require_ack=True, card_attempt=attempt, card=True)
         return receipt if ok else None
 
     async def send_channel_reply(self, channel: str, response, **kwargs) -> SendResult:

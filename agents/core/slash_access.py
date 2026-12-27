@@ -82,7 +82,7 @@ DM_CHAT_TYPES = frozenset({"", "dm", "direct", "private", "im"})
 #: this conversation, start or stop something, or refuse a group in words of their own.
 ROOM_COMMANDS = frozenset({
     *FLOOR, "commands", "status", "approvals", "title", "new", "reset", "topic", "undo", "retry", "branch",
-    "recap", "btw", "steer", "pause", "stop", "queue", "resume", "remind", "voice", "verbose", "personality",
+    "recap", "btw", "steer", "pause", "stop", "cancel", "delete", "queue", "resume", "remind", "voice", "verbose", "personality",
     "model", "moa", "reasoning", "refine", "bundles", "bundle", "reload_skills", "version", "plan", "compress",
     "sethome", "channels", "pet", "hatch", "skin",
     # These answer a group with their own refusal, and say why.
