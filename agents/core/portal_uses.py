@@ -175,9 +175,10 @@ def _day(ago: int) -> str:
     return (datetime.now(UTC) - timedelta(days=ago)).date().isoformat()
 
 
-def usage(orch: Any, *, days: int = 30, limit: int = 100) -> dict[str, Any]:
-    """What asked the account during *days*, for what, and what each request came to."""
-    report = cloud_ledger.account_report(COUNTED_AS, since_day=_day(days - 1), limit=limit)
+def usage(orch: Any, *, days: int = 30, limit: int = 100, before: str = "") -> dict[str, Any]:
+    """What asked the account during *days*, for what, and what each request came to: the newest
+    *limit*, or the *limit* that are older than the request *before*."""
+    report = cloud_ledger.account_report(COUNTED_AS, since_day=_day(days - 1), limit=limit, before=before)
     titles = _titles(orch, {row["session"] for row in report["requests"]})
     for row in report["requests"]:
         row["title"] = titles.get(row["session"], "")

@@ -40,7 +40,7 @@ WEBP = b"RIFF\x10\x00\x00\x00WEBPVP8 " + b"\x00" * 8
 
 class _Task:
     def __init__(self, payload, agent=None):
-        self.kind = "toolrpc.x"
+        self.kind = f"toolrpc.{payload['tool']}"
         self.payload = payload
         self.agent = agent
 

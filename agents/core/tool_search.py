@@ -59,7 +59,8 @@ ranking needs ``snowballstemmer``):
   break ties between tools whose name uses them ("turn on" / "turn off"), the gate yields
   when a tool without the rarest term matches more of the query than every tool with it,
   and the few verbs tool names swap for each other (add/create, remove/delete, show/list)
-  find one another;
+  find one another. "Open pull requests" are listed, not opened, and who writes an email finds
+  the tool that sends it;
 * the expensive work (cleaning, tokenizing) is cached per row content, and schemas are
   cleaned only when ``tool_describe`` asks, so a turn over hundreds of tools stays cheap.
 """
@@ -68,6 +69,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import itertools
 import json
 import math
 import re
@@ -361,11 +363,33 @@ _VERB_GROUPS = tuple(frozenset(_stem(word) for word in group.split()) for group 
     "send post",
 ))
 _OTHER_VERB_WEIGHT = 0.5
+#: Words of a request that also find a tool which says it otherwise, but not the other way round:
+#: who asks to write an email means the tool that sends it, who asks to send one does not mean ``file_write``.
+_ALSO_FINDS = {_stem(word): frozenset(map(_stem, others.split())) for word, others in {
+    "write": "send post compose", "compose": "send post write", "email": "mail gmail", "mail": "email gmail",
+}.items()}
+#: "Open pull requests" and "closed issues" are the ones that are open or closed: to be listed, not opened.
+_STATES = frozenset({"open", "closed", "merged"})
 
 
 def _alternatives(term: str) -> frozenset[str]:
-    """The verbs that may stand for *term* in a tool's name or description."""
-    return frozenset().union(*(group for group in _VERB_GROUPS if term in group)) - {term}
+    """The words that may stand for *term* in a tool's name or description."""
+    return frozenset().union(_ALSO_FINDS.get(term, ()), *(group for group in _VERB_GROUPS if term in group)) - {term}
+
+
+def _states_asked(text: str) -> dict[str, str]:
+    """``{state: noun}`` (stemmed) for each state word that says which ones are meant: before a plural
+    ("open pull requests", not "open a pull request" or "open the page") or after "are" and "is".
+    The noun is given only for "open", which can also be a request to open several."""
+    words, found = _words(text), {}
+    for at, word in enumerate(words):
+        if word not in _STATES:
+            continue
+        phrase = itertools.takewhile(lambda other: other not in _SMALL_WORDS, words[at + 1: at + 4])
+        noun = next((other for other in phrase if other.endswith("s") and not other.endswith(("ss", "us", "is"))), "")
+        if noun or (at and words[at - 1] in ("are", "is", "still")):
+            found[_stem(word)] = _stem(noun) if word == "open" else ""
+    return found
 
 
 def _query_terms(text: str) -> tuple[list[str], list[str]]:
@@ -480,7 +504,7 @@ class ToolCatalog:
         df = self._doc_freq.get(term, 0)
         return math.log(1.0 + (len(self.entries) - df + 0.5) / (df + 0.5))
 
-    def _bm25(self, query: list[str], entry: CatalogEntry) -> float:
+    def _bm25(self, query: list[str], entry: CatalogEntry, spellings: Mapping[str, Iterable[str]]) -> float:
         counts = Counter(entry.tokens)
         norm = 1.0 - _BM25_B + _BM25_B * (len(entry.tokens) / (self._avg_len or 1.0))
 
@@ -488,7 +512,7 @@ class ToolCatalog:
             freq = counts.get(term, 0)
             return self._idf(term) * freq * (_BM25_K1 + 1.0) / (freq + _BM25_K1 * norm) if freq else 0.0
 
-        return sum(weight(term) or _OTHER_VERB_WEIGHT * max(map(weight, _alternatives(term)), default=0.0)
+        return sum(weight(term) or _OTHER_VERB_WEIGHT * max(map(weight, spellings.get(term, ())), default=0.0)
                    for term in query)
 
     def search(self, query: str, limit: int = DEFAULT_SEARCH_LIMIT) -> list[CatalogEntry]:
@@ -499,7 +523,8 @@ class ToolCatalog:
 
         Small words are not known terms: they never gate and never count toward enough,
         and count at all only for a tool whose name joins one to a known term. A verb is
-        known, and carried, through the other verbs of its group too. The rarest-term gate
+        known, and carried, through the other verbs of its group too. "Open" or "closed" before
+        a plural says which ones are meant, and stands for "list". The rarest-term gate
         is dropped only when some tool without that term covers strictly more known terms
         than every tool with it, and what covers more then comes first: so "priority", which
         only an unrelated tool carries, does not hide the DNS tools from "create a DNS
@@ -515,6 +540,13 @@ class ToolCatalog:
         exact = self._by_name.get(text)
         content, small = _query_terms(text)
         spellings = {term: {term} | _alternatives(term) for term in content}
+        for state, noun in _states_asked(text).items():
+            # A tool that is named for it ("open_tabs") is asked to do it; else the plural is to be listed.
+            its_own_tool = noun and any({state, noun} <= entry.name_tokens for entry in self.entries)
+            if state in spellings and not its_own_tool:
+                del spellings[state]
+                spellings["list"] = spellings.get("list", {"list"} | _alternatives("list")) | {state}
+        content = list(spellings)
         spread = {term: self._doc_freq.get(term, 0) or sum(self._doc_freq.get(other, 0) for other in spelled)
                   for term, spelled in spellings.items()}
         known = [term for term in content if spread[term] > 0]
@@ -541,7 +573,7 @@ class ToolCatalog:
             named = {word for word in small if any(
                 word in entry.name_tokens and not entry.name_tokens.isdisjoint(known) for entry in self.entries)}
             terms = known + [word for word in small if word in named]
-            scored = [(-covered, -round(self._bm25(terms, entry), 9), entry.name, entry)
+            scored = [(-covered, -round(self._bm25(terms, entry, spellings), 9), entry.name, entry)
                       for covered, _gated, entry in matched]
             scored.sort(key=lambda item: item[:3])
             found = [entry for *_rank, entry in scored]

@@ -339,7 +339,7 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     # changed), ``local_guard_failed`` / ``kernel_error`` (the kernel raised or gave no
     # verdict).
     "tool.rpc": ("image_task_required", "tool_not_allowed", "permission_revoked",
-                 "approval_class_mismatch", "trusted_execution_required", "kernel_denied",
+                 "approval_class_mismatch", "approval_tool_mismatch", "trusted_execution_required", "kernel_denied",
                  "cloud_worker_required", "approved_payload_changed", "backend_binding_changed",
                  "mediation_execution_required", "local_image_disabled", "kernel_required",
                  "heavy_features_paused"),
@@ -491,7 +491,7 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "roompeer.call": ("membership_revoked", "principal_mismatch", "tool_not_granted",
                       "room_reauthorization_required", "room_gone", "kernel_denied",
                       "tool_unavailable", "tool_not_offerable", "tool_not_allowed",
-                      "approval_class_mismatch", "trusted_execution_required"),
+                      "approval_class_mismatch", "approval_tool_mismatch", "trusted_execution_required"),
     # The owner's irreversible requests: ``irreversible.execute`` and every apply function
     # answer ``refused`` when they declined; ``failed`` from them is a real failure.
     "backup.restore": (),

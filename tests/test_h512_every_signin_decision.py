@@ -13,6 +13,7 @@ the owner's own reader (``GET /api/admin/audit``):
   hide, because the count is written even when nothing follows;
 * no row, and no byte of the database, holds a secret, cookie, CSRF value or typed text.
 """
+import itertools
 import json
 import sys
 import threading
@@ -427,6 +428,25 @@ def test_a_guessed_secret_is_never_merged_and_a_merged_refusal_hides_no_admissio
     auth_audit.submit_auth_event("auth_success", tier="user", reason="credential", client="10.0.0.9")
     assert _chain(trail) == [("invalid", "10.0.0.9", 0)] * 4 + [
         ("origin", "10.0.0.9", 0), ("credential", "10.0.0.9", 0)]
+
+
+@pytest.mark.parametrize("wrong", ["guest", "owner"])
+def test_a_wrong_guest_token_beside_the_owners_right_one_is_counted_and_a_wrong_owner_one_is_a_row_each(
+        trail, monkeypatch, wrong):
+    """The one header secret whose refusals are merged although each differs: it gains nothing."""
+    guest = "synthetic-h512-guest-" + "g" * 24
+    monkeypatch.setattr(web, "USER_TOKEN", guest)
+    c, sent = _browser(LAN_HTTPS, app=web.app), itertools.count()
+
+    def send():
+        stale = f"synthetic-h512-wrong-{next(sent)}"
+        return c.get("/api/toolrpc/tools", headers={**OWNER_HEADER, "X-User-Token": stale} if wrong == "guest"
+                     else {"X-Admin-Token": stale, "X-User-Token": guest})
+
+    rows = _refuse_again(trail, send, 200, 10)
+    rows = [row for kind, row in rows if kind == "auth_failure"]
+    assert {(row["tier"], row["reason"]) for row in rows} == {("user" if wrong == "guest" else "admin", "invalid")}
+    assert [row.get("repeated") for row in rows] == ([None, 9] if wrong == "guest" else [None] * 11)
 
 
 def test_racing_refusals_are_one_row_and_an_exact_count(trail):

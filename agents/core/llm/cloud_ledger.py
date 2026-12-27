@@ -64,6 +64,10 @@ class LedgerUnavailable(RuntimeError):
     """The file cannot be read or written, so a limit cannot be kept."""
 
 
+class UnknownRequest(LookupError):
+    """A page of an account's requests was asked for from a request that is not in its record."""
+
+
 class OverLimit(Exception):
     """The request does not fit. ``str()`` is the sentence for the owner."""
 
@@ -803,22 +807,37 @@ def day_report(day: str, last: str | None = None) -> dict:
 _COUNTS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
 
 
-def account_report(providers: tuple[str, ...], *, since_day: str, limit: int) -> dict:
+def account_report(providers: tuple[str, ...], *, since_day: str, limit: int, before: str = "") -> dict:
     """H385: what used an account since *since_day*: sums by agent and purpose, and the last *limit*
     requests with their conversation. ``cost_usd`` is None where nobody knows the price; a request
-    whose counts never came shows the most it can have cost as ``set_aside_usd``."""
+    whose counts never came shows the most it can have cost as ``set_aside_usd``.
+
+    *before* is the ``id`` of a request: the page holds what is older than it. ``older`` counts what
+    is older than the page. Sums and total are of the whole period on every page. A request made
+    while somebody reads moves nothing, since a page starts at a request and not at a number."""
     conn = _open_file(make=False)
     if conn is None:
-        return {"requests": [], "sums": [], "total": 0}
+        if before:
+            raise UnknownRequest(before)
+        return {"requests": [], "sums": [], "total": 0, "older": 0}
     marks = ",".join("?" * len(providers))
     where = f"FROM requests WHERE provider IN ({marks}) AND day >= ?"    # nosec B608 - only question marks
     asked = (*providers, since_day)
+    page, start = where, asked
     try:
         with closing(conn):
+            if before:
+                last = conn.execute(f"SELECT at FROM requests WHERE provider IN ({marks}) AND id = ?",  # nosec B608
+                                    (*providers, before)).fetchone()
+                if last is None:
+                    raise UnknownRequest(before)
+                # Two requests can share a moment: the order below puts those by id.
+                page, start = f"{where} AND (at < ? OR (at = ? AND id > ?))", (*asked, last[0], last[0], before)
             rows = conn.execute(
                 "SELECT at, provider, model, session, agent, purpose, state, input_tokens, output_tokens,"
-                f" cache_read_tokens, cache_write_tokens, cost_usd, bound_usd {where} ORDER BY at DESC, id LIMIT ?",  # nosec B608
-                (*asked, limit)).fetchall()
+                f" cache_read_tokens, cache_write_tokens, cost_usd, bound_usd, id {page} ORDER BY at DESC, id LIMIT ?",  # nosec B608
+                (*start, limit)).fetchall()
+            left = conn.execute(f"SELECT COUNT(*) {page}", start).fetchone()[0]    # nosec B608
             sums = conn.execute(
                 "SELECT purpose, agent, COUNT(*), SUM(state='refused'), SUM(input_tokens), SUM(output_tokens),"
                 " SUM(cache_read_tokens), SUM(cache_write_tokens), COALESCE(SUM(CASE WHEN state='settled' THEN cost_usd"
@@ -828,8 +847,8 @@ def account_report(providers: tuple[str, ...], *, since_day: str, limit: int) ->
     except sqlite3.Error as exc:
         raise LedgerUnavailable(type(exc).__name__) from exc
     return {
-        "total": total,
-        "requests": [{"at": row[0], "provider": row[1], "model": row[2], "session": row[3], "agent": row[4],
+        "total": total, "older": max(0, left - len(rows)),
+        "requests": [{"id": row[13], "at": row[0], "provider": row[1], "model": row[2], "session": row[3], "agent": row[4],
                       "purpose": row[5], "state": row[6], **dict(zip(_COUNTS, row[7:11], strict=True)),
                       "cost_usd": row[11], "set_aside_usd": row[12] if row[6] == OPEN else None} for row in rows],
         "sums": [{"purpose": row[0], "agent": row[1], "requests": row[2], "refused": row[3],
@@ -861,6 +880,6 @@ def days() -> list[str]:
         raise LedgerUnavailable(type(exc).__name__) from exc
 
 
-__all__ = ["LedgerUnavailable", "OverLimit", "account_report", "admit", "admit_sync", "answered", "day_report", "days",
+__all__ = ["LedgerUnavailable", "OverLimit", "UnknownRequest", "account_report", "admit", "admit_sync", "answered", "day_report", "days",
            "declare_price", "does_not_fit", "dollars", "follow", "forget_session", "in_flight", "never_sent", "note_route", "refused_midway",
            "set_path", "settle", "standing"]

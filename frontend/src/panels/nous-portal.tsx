@@ -21,9 +21,9 @@ type Status = { step: 'allow' | 'sign_in' | 'model' | 'try' | 'use'; terms: stri
   tried: { answer: string; cost_usd?: number | null } | null; places: Places; choose_with: string | null; tools: string;
   renewal: { failures: number; stopped: boolean } | null };
 type Login = { login_id: string; user_code: string; verification_uri?: string; verification_uri_complete?: string; interval?: number };
-type Used = { at: number; session: string; title: string; agent: string; purpose: string; model: string; state: string;
+type Used = { id: string; at: number; session: string; title: string; agent: string; purpose: string; model: string; state: string;
   input_tokens: number; output_tokens: number; cache_read_tokens: number; cost_usd: number | null; set_aside_usd: number | null };
-type Usage = { total: number; days: number; cost_usd: number; requests: Used[] };
+type Usage = { total: number; older: number; days: number; cost_usd: number; requests: Used[] };
 type Ended = { portal: string; conversations: Array<{ session: string; title: string; now: string }>; channels: string[];
   agents: string[]; fallback: boolean; still_named: string[] };
 
@@ -46,20 +46,20 @@ function usedIn(p: Places): string {
     p.fallback ? 'the fallback list' : '', p.pictures ? 'pictures' : ''].filter(Boolean).join(' · ') || 'nothing yet';
 }
 
-function UsageTable({ usage }: { usage: Usage }) {
+function UsageTable({ usage, more }: { usage: Usage; more: React.ReactNode }) {
   if (!usage.total) return <p style={small}>Nothing used the account in the last {usage.days} days.</p>;
   return <>
     <p style={small}>The last {usage.days} days: {usage.total} {usage.total === 1 ? 'request' : 'requests'}, {usd(usage.cost_usd)}</p>
     <div style={{ overflowX: 'auto' }}><table aria-label="what used Nous Portal" style={{ width: '100%', textAlign: 'left', ...small }}>
       <thead><tr><th>When</th><th>For what</th><th>Agent</th><th>Conversation</th><th>Model</th><th>Tokens in / out</th><th>Cost</th></tr></thead>
-      <tbody>{usage.requests.map((r, i) => <tr key={i}>
+      <tbody>{usage.requests.map((r) => <tr key={r.id}>
         <td>{showDateTime(r.at * 1000)}</td><td>{r.purpose || 'not recorded'}</td><td>{r.agent || '-'}</td>
         <td>{r.title || r.session || '-'}</td><td style={mono}>{r.model}</td>
         <td>{r.input_tokens} / {r.output_tokens}{r.cache_read_tokens ? ` · ${r.cache_read_tokens} from the cache` : ''}</td>
         <td>{r.state === 'refused' ? 'refused' : r.state === 'open' ? `not confirmed, up to ${usd(r.set_aside_usd)}` : usd(r.cost_usd)}</td>
       </tr>)}</tbody>
     </table></div>
-    {usage.total > usage.requests.length && <p style={quiet}>and {usage.total - usage.requests.length} older</p>}
+    {usage.older > 0 && <><p style={quiet}>and {usage.older} older</p>{more}</>}
   </>;
 }
 
@@ -130,6 +130,9 @@ export function NousPortal({ onChanged }: { onChanged?: () => void } = {}) {
   const fallback = (on: boolean) => run('fallback', () => apiPost<Status>('/api/admin/nous-portal/fallback', { on }, { admin: true }), take);
   const showUsage = () => usage ? setUsage(null)
     : void run('usage', () => apiGet<Usage>('/api/admin/nous-portal/usage', { admin: true }), setUsage);
+  const showOlder = (from: Usage) => run('older', () => apiGet<Usage>(
+    `/api/admin/nous-portal/usage?before=${encodeURIComponent(from.requests[from.requests.length - 1].id)}`, { admin: true }),
+    (next) => setUsage((now) => now === from ? { ...next, requests: [...from.requests, ...next.requests] } : now));
   const withdraw = () => run('withdraw', () => apiPost<Ended>('/api/admin/nous-portal/withdraw', {}, { admin: true }),
     (r) => { stop(); setLogin(null); setModels(null); setUsage(null); setAsked(null); setEnded(r); void load(); onChanged?.(); });
 
@@ -194,7 +197,7 @@ export function NousPortal({ onChanged }: { onChanged?: () => void } = {}) {
         </>}
         <p style={quiet}>{s.tools}</p>
         <button className="tool-btn" aria-expanded={!!usage} disabled={!!busy} onClick={showUsage}>{usage ? 'hide what used it' : 'what used it'}</button>
-        {usage && <UsageTable usage={usage} />}
+        {usage && <UsageTable usage={usage} more={button('older', 'show older', () => void showOlder(usage))} />}
       </div>}
       {ended && <div role="status" style={{ ...small, marginTop: 6 }}>
         Withdrawn. At the portal: {ended.portal}

@@ -162,10 +162,15 @@ async def portal_fallback(body: Fallback):
 
 
 @router.get(BASE + "/usage", dependencies=_READ)
-async def portal_usage(days: int = Query(default=30, ge=1, le=400), limit: int = Query(default=100, ge=1, le=500)):
-    """What used the account, and for what: conversation, agent, purpose, tokens, cache and cost."""
+async def portal_usage(days: int = Query(default=30, ge=1, le=400), limit: int = Query(default=100, ge=1, le=500),
+                       before: str = Query(default="", max_length=64)):
+    """What used the account, and for what: conversation, agent, purpose, tokens, cache and cost.
+    ``before`` is the id of a listed request: the answer goes on with what is older than it."""
     try:
-        return nocache_json(await asyncio.to_thread(portal_uses.usage, get_orch(), days=days, limit=limit))
+        return nocache_json(await asyncio.to_thread(portal_uses.usage, get_orch(), days=days, limit=limit, before=before))
+    except cloud_ledger.UnknownRequest:
+        return nocache_json({"error": "No request of this account has that id; list the newest again and go on from there",
+                             "reason": "unknown_request"}, status_code=404)
     except cloud_ledger.LedgerUnavailable:
         return nocache_json({"error": "The record of cloud requests cannot be read", "reason": "ledger_unavailable"},
                             status_code=503)

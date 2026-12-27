@@ -470,6 +470,7 @@ def test_refusal_vocabulary_is_per_kind_and_names_refusals_only():
         # A room member's approved call is checked by the room, then by the tool server.
         "tool_not_allowed": {"tool.rpc", "roompeer.call"},
         "approval_class_mismatch": {"tool.rpc", "roompeer.call"},
+        "approval_tool_mismatch": {"tool.rpc", "roompeer.call"},
         "trusted_execution_required": {"tool.rpc", "roompeer.call"},
         "membership_revoked": {"roompeer.confirm", "roompeer.call"},
         "room_gone": {"roompeer.confirm", "roompeer.call"},

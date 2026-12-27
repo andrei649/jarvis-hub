@@ -15,7 +15,8 @@ const reply = (body: unknown, status = 200) => ({ ok: status < 400, status, json
 function hub(state: { now: any }, handler: (path: string, body: any) => unknown = () => reply({}, 404)) {
   const calls: Array<{ path: string; method: string; body: any }> = [];
   global.fetch = vi.fn(async (input, init = {}) => {
-    const path = new URL(String(input), 'http://localhost').pathname;
+    const url = new URL(String(input), 'http://localhost');
+    const path = url.pathname + url.search;
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ path, method: init.method || 'GET', body });
     if (path === '/api/admin/integrations') return reply({ integrations: [], search: {}, video: {} });
@@ -76,7 +77,7 @@ describe('Nous Portal for chat in Integrations', () => {
   it('lists what used it, and after a withdrawal says who answers now', async () => {
     const state = { now: { ...ready, places: { ...places, conversations: ['c1'] } } as any };
     hub(state, (path) => {
-      if (path === '/usage') return reply({ total: 1, days: 30, cost_usd: 0.001, requests: [{ at: 1798150000, session: 'c1', title: 'Boat plans',
+      if (path === '/usage') return reply({ total: 1, older: 0, days: 30, cost_usd: 0.001, requests: [{ id: 'r1', at: 1798150000, session: 'c1', title: 'Boat plans',
         agent: 'jarvis', purpose: 'chat', model: MODEL.id, state: 'settled', input_tokens: 1000, output_tokens: 10, cache_read_tokens: 600,
         cost_usd: 0.001, set_aside_usd: null }] });
       if (path !== '/withdraw') return reply({}, 404);
@@ -93,11 +94,43 @@ describe('Nous Portal for chat in Integrations', () => {
     const table = await within(card).findByRole('table', { name: 'what used Nous Portal' });
     for (const said of ['chat', 'jarvis', 'Boat plans', '$0.001000']) expect(within(table).getByText(said)).toBeTruthy();
     expect(within(table).getByText(/600 from the cache/)).toBeTruthy();
+    expect(within(card).queryByRole('button', { name: 'show older' })).toBeNull();
     press(card, 'withdraw');
     press(card, 'yes, withdraw');
     await within(card).findByText(/Boat plans: answered by Nerva's own routing from now on/);
     expect(within(card).getByText(/the portal ended the sign-in/)).toBeTruthy();
     expect(within(card).getByText('not allowed')).toBeTruthy();
+  });
+
+  it('goes on to the older requests until the first one', async () => {
+    const all = ['newest', 'middle', 'first one'].map((title, i) => ({ id: `r&${i}`, at: 1798150000 - i, session: `c${i}`, title,
+      agent: 'jarvis', purpose: 'chat', model: MODEL.id, state: 'settled', input_tokens: 1, output_tokens: 1, cache_read_tokens: 0,
+      cost_usd: 0.001, set_aside_usd: null }));
+    let broken = true;
+    const calls = hub({ now: ready }, (path) => {
+      const at = all.findIndex((r) => path === `/usage?before=${encodeURIComponent(r.id)}`) + 1;
+      if (path !== '/usage' && !at) return reply({}, 404);
+      if (at === 1 && broken) { broken = false; return reply({ error: 'The record of cloud requests cannot be read' }, 503); }
+      return reply({ total: 3, older: 2 - at, days: 30, cost_usd: 0.003, requests: [all[at]] });
+    });
+    render(<IntegrationsPanel />);
+    const card = await line();
+    await within(card).findByText('ready');
+    press(card, 'details');
+    press(card, 'what used it');
+    await within(card).findByText('and 2 older');
+    press(card, 'show older');
+    await within(card).findByText(/The record of cloud requests cannot be read/);       // and what is listed stays
+    expect(within(card).getByText('newest')).toBeTruthy();
+    press(card, 'show older');
+    await within(card).findByText('and 1 older');
+    press(card, 'show older');
+    await within(card).findByText('first one');
+    const rows = within(within(card).getByRole('table', { name: 'what used Nous Portal' })).getAllByRole('row').slice(1);
+    expect(rows.map((row) => within(row).getByText(/newest|middle|first one/).textContent)).toEqual(['newest', 'middle', 'first one']);
+    expect(within(card).queryByRole('button', { name: 'show older' })).toBeNull();
+    expect(within(card).getByText(/The last 30 days: 3 requests/)).toBeTruthy();
+    expect(calls.filter((c) => c.path.includes('before=')).length).toBe(3);
   });
 
   it.each([['the text changed', { ...ready, step: 'allow', allowed: false, terms_changed: true, model: null }],

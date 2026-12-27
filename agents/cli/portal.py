@@ -42,6 +42,8 @@ def register_parser(verbs):
     fallback.add_argument("state", choices=("on", "off"))
     usage = ops.add_parser("usage", help="what used the account, and for what: conversation, agent, purpose, tokens, cost")
     usage.add_argument("--days", type=int, default=30)
+    usage.add_argument("--before", default="", metavar="ID", help="go on with the requests older than this one; each list "
+                                                                  "that leaves some out ends with the command for them")
     usage.add_argument("--json", action="store_true")
     ops.add_parser("setup", help="all steps, one after the other")
     withdraw = ops.add_parser("withdraw", help="end it: delete the sign-in, ask the portal to end it, take it out everywhere")
@@ -193,7 +195,9 @@ def _try(ctx, client, *, as_json: bool = False) -> None:
 
 
 def _usage(ctx, client, ns) -> None:
-    report = client.get(f"{BASE}/usage?days={ns.days}")
+    from urllib.parse import quote
+
+    report = client.get(f"{BASE}/usage?days={ns.days}" + (f"&before={quote(ns.before, safe='')}" if ns.before else ""))
     if ns.json:
         ctx.dump(report)
         return
@@ -214,8 +218,11 @@ def _usage(ctx, client, ns) -> None:
             row["state"], _usd(row["cost_usd"]))
         ctx.say(f"  {when}  {_line(row['purpose'] or 'not recorded')}{' · ' + _line(row['agent']) if row['agent'] else ''}"
                 f"{where} · {_line(row['model'])} · {row['input_tokens']:,}/{row['output_tokens']:,} tokens · {cost}")
-    if report["total"] > len(report["requests"]):
-        ctx.say(f"  … and {report['total'] - len(report['requests']):,} older ones")
+    if report.get("older"):
+        days = f" --days {report['days']}" if report["days"] != 30 else ""
+        ctx.say(f"  … and {report['older']:,} older: nerva portal usage{days} --before {_line(report['requests'][-1]['id'])}")
+    elif not report["requests"]:
+        ctx.say("  Nothing older.")
 
 
 def _withdraw(ctx, client, yes: bool) -> bool:

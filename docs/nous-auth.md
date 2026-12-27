@@ -80,8 +80,9 @@ account, your internet address and that text. Picture requests (below) carry no 
 
 On your side, each request is recorded with its conversation, agent and purpose (`chat`, `try`,
 `pictures`, `subagent`, `job`, …), its tokens, the part read from the portal's cache, and its cost:
-`nerva portal usage`, or **what used it** on the page. Both list the newest 100 requests of the last 30
-days; the command also adds up all requests of the period by purpose and agent (`--days N`). The record holds no text. It is kept for 400
+`nerva portal usage`, or **what used it** on the page. Both list the requests of the last 30
+days, the newest 100 first; **show older**, or the command that the list ends with (`--before ID`), goes on from there
+to the first. The command also adds up all requests of the period by purpose and agent (`--days N`). The record holds no text. It is kept for 400
 days; when you delete a conversation, its id is removed from the record. Requests from before this
 version are listed without a conversation.
 

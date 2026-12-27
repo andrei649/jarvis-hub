@@ -1500,6 +1500,16 @@ class ToolRPCServer:
         if not isinstance(raw_args, Mapping):
             record_tool_refused()
             return {"status": "failed", "reason": "bad_args", "tool": name}
+        # The card's kind is what the rules, the risk tier and the person read; one filed for
+        # another tool than it holds runs neither. The owner's own request can say both apart.
+        kind = str(getattr(task, "kind", None) or "")
+        if kind.lower().startswith("toolrpc") and kind != f"toolrpc.{name}":
+            record_tool_refused()
+            self._record("toolrpc.approval_tool_mismatch", f"{kind} approved, {name} in the card",
+                         agent=effective_actor)
+            return {"status": "failed", "reason": "approval_tool_mismatch", "tool": name,
+                    "detail": f"Nothing ran. The request was filed as {kind}, but the tool in it is {name}. "
+                              f"File it again as toolrpc.{name}."}
         args = dict(raw_args)
         spec = self._tools.get(name)
         if name and (gone := self.taken_away(task, name)) is not None:
