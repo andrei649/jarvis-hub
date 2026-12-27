@@ -17833,6 +17833,7 @@ export interface paths {
         /**
          * Resolve Session
          * @description Return a recap or the selected chat view without changing the shared default.
+         *     With ``suggest``, the sessions the text could mean (H189). A POST: a title is the owner's words.
          */
         post: operations["resolve_session_sessions_resolve_post"];
         delete?: never;
@@ -27961,6 +27962,12 @@ export interface components {
              * @default false
              */
             view: boolean;
+            /**
+             * Suggest
+             * @description Answer {sessions, total}: every session the text could mean, best first, instead of one. Over the whole store, archived ones included.
+             * @default false
+             */
+            suggest: boolean;
         };
         /** RestartBody */
         RestartBody: {

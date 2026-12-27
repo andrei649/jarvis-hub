@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agents.cli import nerva
+from agents.cli import nerva, owner_time
 from agents.core.autonomy.policy import ACT
 from agents.core.kernel import Action, authorize, dogfood
 from agents.core.kernel.metrics import KERNEL_METRICS, KernelMetrics
@@ -211,6 +211,7 @@ def test_the_owner_reads_and_marks_it_with_one_command(box, monkeypatch):
     assert code == 0 and "No evidence yet" in out and "JARVIS_UNIFIED_ACTION_API" in out
     monkeypatch.setattr(dogfood.time, "time", lambda: box.now)
     box.at(TODAY - timedelta(days=2))
+    denied_at = box.now
     box.hub().record("payment", "deny", "kill-switch engaged\x1b[2J for scope 'global'")
     box.at(TODAY)
     box.hub().record("payment", "grant")
@@ -218,7 +219,7 @@ def test_the_owner_reads_and_marks_it_with_one_command(box, monkeypatch):
     assert code == 0
     assert "Days in a row that count: 1 of 28, since 2026-12-24" in out
     assert "2026-12-23  no data" in out and "\x1b" not in out
-    assert "#1  2026-12-22 10:00  payment  not reviewed" in out and "for scope 'global'" in out
+    assert f"#1  {owner_time.shown(denied_at)}  payment  not reviewed" in out and "for scope 'global'" in out
     assert "nerva kernel mark expected 1" in out
     assert "python scripts/soak_report.py --start" in out and "workflow" not in out
     assert _cli("mark", "expected", "1")[0] == 0
