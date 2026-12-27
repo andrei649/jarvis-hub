@@ -960,10 +960,10 @@ function App({ floating = false }: {
     const updateBubble=(change:(message:any)=>any)=>setMessages((messages)=>messages.map(message=>message._turnId===id?change(message):message));
     let receivedFrame=false;
     // H181: said while the owner looks elsewhere, once for this turn in this browser.
-    const tellAway = (kind: NoteKind, about = '', cards: number[] = []) => {
+    const tellAway = (kind: NoteKind, about = '', cards: number[] = [], at: Pick<GuidanceTurn, 'session' | 'instance'> = guidance) => {
       if (demo || textTurns.current.get(id)?.stopping) return;   // the owner stopped it here
-      const at = { session: guidance.session, instance: guidance.instance };
-      void notifyOwner(cards.length ? cards.map(card => ({ kind, key: String(card), card, ...at })) : { kind, key: wireTurnId + about, ...at }, lang);
+      const { session, instance } = at;
+      void notifyOwner(cards.length ? cards.map(card => ({ kind, key: String(card), card, session, instance })) : { kind, key: wireTurnId + about, session, instance }, lang);
     };
     const incomplete=(reason?: ReconnectEnd)=>{
       tellAway('failed');
@@ -1178,8 +1178,11 @@ function App({ floating = false }: {
         }
         if (notes.length) setMessages((m) => [...m, ...notes]);
         const cards = approvalIds(evt.pending_approvals);
-        if (cards.length) tellAway('approval', '', cards);
-        else tellAway(incomplete || ['failed','unavailable','timeout'].includes(evt.outcome?.completion?.kind) ? 'failed' : 'finished');
+        // a command such as /retry answers in another conversation than the one it was sent from
+        const at = typeof evt.session_id === 'string' && evt.session_id !== guidance.session
+          ? { session: evt.session_id, instance: evt.session_instance || null } : guidance;
+        if (cards.length) tellAway('approval', '', cards, at);
+        else tellAway(incomplete || ['failed','unavailable','timeout'].includes(evt.outcome?.completion?.kind) ? 'failed' : 'finished', '', [], at);
         settle(finalText);
       }
     };

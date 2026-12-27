@@ -173,10 +173,12 @@ no conversation, request or message, because a lock screen shows it to anyone.
 
 Each reply, question or decision is announced once in a browser, also when several tabs are open. A
 new announcement about a conversation takes the place of the earlier one. It goes away
-when you open the conversation yourself, when every decision it stood for was made, or when you sign in as
-somebody else.
+when you open the conversation yourself, when the decision was made (one that stands for several goes away when
+no decision waits any more), or when you sign in as somebody else.
 
 - A Nerva page must stay open. With none open, nothing is shown, although the hub goes on with the reply.
+- A reply is announced by the tab that waits for it. If you open another conversation in that tab, the hub goes on with
+  the reply, but nothing announces it.
 - Browsers allow this over `https` or on the computer that runs Nerva (`localhost`). Over plain `http` on
   your local network they do not, and the settings say so.
 - Safari and Firefox may show no buttons on the notification. A click on it does the same.

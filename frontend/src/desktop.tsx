@@ -201,7 +201,8 @@ export function useDesktopDecisionNotifications(enabled: boolean) {
           for (const task of fresh) seen.add(String(task.id));
           void notifyOwner(fresh.map((task) => ({ kind: 'approval' as const, key: String(task.id), card: task.id })), language.current);
           // decided meanwhile, here or elsewhere: nothing waits behind that notification any more
-          void closeNotes((note) => note.open === 'decisions' && (note.card ? !waiting.has(note.card) : !waiting.size));
+          // (a full list is only the first hundred, so what it leaves out may still wait)
+          if (pending.length < 100) void closeNotes((note) => note.open === 'decisions' && (note.card ? !waiting.has(note.card) : !waiting.size));
         } else {
           for (const task of pending) {
             const id = String(task?.id ?? '');

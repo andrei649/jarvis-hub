@@ -117,6 +117,17 @@ it('says that a reply is ready, and a click returns to its conversation once', a
   expect(requests.filter(request => request.method !== 'GET')).toEqual([]);
 });
 
+it('leads to the conversation that holds the reply when a command moved it to another one', async () => {
+  await openChat('alpha');
+  end = { ...end, session_id: 'beta', session_instance: 'b1', text: 'beta answer' };   // /retry answers in a copy
+  await finishTurn('/retry');
+  await waitFor(() => expect(location.search).toBe('?session=beta&instance=b1'));
+  await click(tray[0], 'chat');
+  expect(opened).toEqual([]);
+  expect(page.focus).toHaveBeenCalledTimes(1);
+  expect(location.search).toBe('?session=beta&instance=b1');
+});
+
 it('opens the conversation in a new window when no open page shows it, and leaves the others alone', async () => {
   await openChat('alpha');
   await finishTurn();
@@ -242,6 +253,11 @@ it('says a new decision once in two windows, several together, and takes back on
   await vi.advanceTimersByTimeAsync(DECISION_POLL_MS + 100);
   await waitFor(() => expect(tray.map(note => note.title)).toEqual(['Nerva needs 2 decisions']));
   expect(tray[0].data.card).toBeUndefined();
+  // the hub lists the first hundred: what is missing from a full list may still wait
+  pending = Array.from({ length: 100 }, (_, i) => ({ id: i + 100, title: 'z' }));
+  Object.assign(tray[0], { tag: 'nerva:decision:3' }).data.card = 3;
+  await vi.advanceTimersByTimeAsync(DECISION_POLL_MS + 100);
+  expect(tray.map(note => note.data.card)).toContain(3);
   pending = [];
   await vi.advanceTimersByTimeAsync(DECISION_POLL_MS + 100);
   await waitFor(() => expect(tray).toEqual([]));
