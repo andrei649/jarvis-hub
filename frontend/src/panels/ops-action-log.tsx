@@ -85,9 +85,9 @@ export const actionName = (kind: string) => NAMES[kind] || kind;
 const OUTCOMES: Record<string, string> = {
   'update:verified': 'Update finished: Nerva runs the new version',
   'update:rolled_back': 'Update did not go through: Nerva is back on the version before it. The log says why',
-  'update:rollback_incomplete': 'Update did not go through, and going back is not complete: see "action needed" in Console, Restart / Update',
+  'update:rollback_incomplete': 'Update did not go through, and going back is not complete: see "action needed" in Settings, Restart and update',
   'rollback:rolled_back': 'Rollback finished: Nerva runs the version before the update',
-  'rollback:rollback_incomplete': 'Rollback is not complete: see "action needed" in Console, Restart / Update',
+  'rollback:rollback_incomplete': 'Rollback is not complete: see "action needed" in Settings, Restart and update',
 };
 /** The hub that answers now may serve other pages than the ones this tab has loaded. */
 const newPages = (a: OpsAction) => a.status !== 'running' && `${a.kind}:${a.result?.result || ''}` in OUTCOMES;

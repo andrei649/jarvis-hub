@@ -2,7 +2,7 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { SystemUpdatePanel, ago } from './system-update';
+import { SystemUpdatePanel, ago, restartWords } from './system-update';
 import { CONSOLE_PANELS } from '../console-routes';
 
 const CHECK = { version: '1.0.0', install: 'git', restart: 'self', branch: 'main', commit: 'abc123def456',
@@ -156,6 +156,8 @@ describe('Restart / Update panel', () => {
     body = { ...CHECK, in_progress: { ...body.last_receipt, result: null, phase: 'restarting', restart_evidence: { ...evidence, after: null, ready_at: null } } };
     render(<SystemUpdatePanel />);
     expect(await screen.findByText(/no new process has answered yet/)).toBeTruthy();
+    // the release before this record asked for its restart without writing it down
+    expect(restartWords({ ...evidence, requested_at: null, by: null, before: null })).toMatch(/^who asked for it is not on record; process 41 /);
   });
 
   it('shows where updates come from and asks for another branch with a card (H173)', async () => {

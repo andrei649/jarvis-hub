@@ -328,7 +328,7 @@ def _left_behind(note: dict) -> dict | None:
         if isinstance(home, str) and home and receipt_id and home != str(data_root()):
             record = _read_json(Path(home) / "update" / "current.json")
             if record is not None and record.get("id") == receipt_id:
-                return {"home": home, "receipt": receipt_id}
+                return {"home": home, "receipt": receipt_id, "cut_off": cut_off(record)}
     return None
 
 
@@ -340,8 +340,9 @@ def _refuse_on_top() -> None:
 
 
 def _left_words(left: dict) -> str:
-    return (f"the update of the Nerva on {left['home']} has not ended: start that Nerva, or run "
-            "`nerva update repair` for it")
+    # a repair ends what was cut off; what waits for a start, only that start can end
+    return (f"the update of the Nerva on {left['home']} has not ended: start that Nerva"
+            + (", or run `nerva update repair` for it" if left.get("cut_off") else " and let it check its version"))
 
 
 @contextmanager

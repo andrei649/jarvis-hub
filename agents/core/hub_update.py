@@ -432,6 +432,8 @@ def check() -> dict:
         return body
     code, branch, _ = _git("rev-parse", "--abbrev-ref", "HEAD")
     body["branch"] = branch if code == 0 and branch != "HEAD" else None
+    if code == 0 and branch == "HEAD":
+        reasons.append("the checkout is on no branch, so nothing can move it forward: switch to one first")
     code, commit, _ = _git("rev-parse", "--short=12", "HEAD")
     body["commit"] = commit if code == 0 else None
     code, status, _ = _git("status", "--porcelain", "--untracked-files=no")

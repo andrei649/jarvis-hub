@@ -472,6 +472,10 @@ class OracleBridgePlugin:
     # ── Git operations ────────────────────────────────────────────
 
     def _git_pull(self) -> tuple[bool, str]:
+        from agents.core import hub_update_apply
+
+        if busy := hub_update_apply._busy():       # H013: not into the files an update is moving
+            return False, busy
         try:
             result = child_network.run(
                 "oracle", ["git", "pull", "--rebase"],

@@ -45,7 +45,7 @@ const at = (seconds: number | null | undefined) => (seconds == null ? 'at an unk
 const started = (s: Start | null) => (s ? `process ${s.pid} (start ${s.start})` : 'an unknown process');
 /** What the receipt says about the restart: who asked, and which process answered (H013). */
 export function restartWords(r: Restart): string {
-  const asked = r.by === 'nerva' ? `asked for ${at(r.requested_at)} by ${started(r.before)}${r.manager ? ` under ${r.manager}` : ''}` : `left to you ${at(r.requested_at)}`;
+  const asked = r.by === 'nerva' ? `asked for ${at(r.requested_at)} by ${started(r.before)}${r.manager ? ` under ${r.manager}` : ''}` : r.by === 'owner' ? `left to you ${at(r.requested_at)}` : 'who asked for it is not on record';
   if (!r.after) return `${asked}; no new process has answered yet`;
   const same = r.new_process === false ? ', which is the same start: Nerva did not restart' : '';
   return `${asked}; ${started(r.after)} started ${at(r.after.started_at)} from ${short(r.after.commit)}${same}${r.ready_at ? `, ready ${at(r.ready_at)}` : ''}`;

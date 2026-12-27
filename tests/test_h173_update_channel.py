@@ -229,6 +229,17 @@ def test_a_checkout_ahead_or_apart_is_never_called_behind_and_never_reset(upd): 
     assert "not_fast_forward" in hub_update_apply.plan()["refused"] and _head(upd) == mine
 
 
+def test_a_checkout_on_no_branch_is_offered_no_update_the_plan_would_refuse(upd):  # noqa: F811
+    beta = _publish_on(upd, "beta", "1.1.0")
+    assert _accept(upd, _follow(upd, "beta"))["status"] == "ok"
+    _pin(beta)
+    assert _check(upd)["can_apply"] is True
+    _run(upd.work, "checkout", "-q", "--detach", env=upd.env)
+    seen = _check(upd)
+    assert "detached_head" in hub_update_apply.plan()["refused"]
+    assert seen["can_apply"] is False and any("on no branch" in why for why in seen["apply_refused"])
+
+
 def test_a_shallow_clone_says_the_number_is_unknown_and_still_finds_the_update(upd, monkeypatch, tmp_path):  # noqa: F811
     _publish_on(upd, "main", "1.0.1")
     shallow = tmp_path / "shallow"

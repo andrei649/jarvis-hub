@@ -66,7 +66,7 @@ nerva update channel set origin/beta                      # queues a card: take 
   ignored); re-pin trust through its own card.
 - **Update channel.** Updates come from the branch the checkout follows. To follow another branch of
   a remote the checkout knows, ask for it with `nerva update channel set <remote>/<branch>` or in
-  Console → Restart / Update; it is an approval card. From then on "check now", the plan, the update
+  Settings → Restart and update; it is an approval card. From then on "check now", the plan, the update
   from the approval card and `UPDATE.bat` all look at that branch. The choice is
   `<data root>/update/channel.json`, outside the code: an update, a rollback and a backup restore
   keep it. It does not change what is trusted, and the checkout stays on its own branch and is only
@@ -120,13 +120,14 @@ nerva update channel set origin/beta                      # queues a card: take 
   profile's hub, or a command at this computer, runs the same files: it is refused
   (`update_in_progress`) with the process that holds the lock and since when, and a Nerva that is
   started meanwhile does not start. The system frees the lock when that process ends, so there is no
-  lock file to delete. When that process was cut off, the profile it ran for has to be started, or
-  repaired, before another profile can update. `nerva update rollback --offline`, `apply --offline`
+  lock file to delete. While the update of one profile has not ended, no other profile can update: start
+  that profile once, or, when its update was cut off, repair it. A repository sync does not pull
+  while the lock is held. `nerva update rollback --offline`, `apply --offline`
   and `repair` also keep any hub from starting on this data until they have finished.
 - **Proof of the restart.** The receipt records which process asked for the restart and when, which
   service manager runs Nerva, which process started in its place and from which commit, and when it
   answered ready. A restart on macOS and Linux keeps the process number, so every start has an
-  identifier of its own. `nerva update status` and Console → Restart / Update show it, and say "no new process
+  identifier of its own. `nerva update status` and Settings → Restart and update show it, and say "no new process
   has answered yet" until one has. After a rollback the record names the start and its commit; it
   does not wait for ready.
 - **Dirty tree.** Uncommitted changes refuse the update; `nerva update apply --stash` stashes them

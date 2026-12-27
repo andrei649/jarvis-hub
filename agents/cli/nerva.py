@@ -6797,8 +6797,10 @@ def _restart_words(seen: Any) -> str | None:
     manager = f" under {_plain(seen['manager'], 32)}" if seen.get("manager") else ""
     if seen.get("by") == "nerva":
         text = f"asked for {_report_when(seen.get('requested_at'))} by {_start_words(seen.get('before'))}{manager}"
-    else:
+    elif seen.get("by") == "owner":
         text = f"left to you {_report_when(seen.get('requested_at'))}"
+    else:                                # the release before this record did not write it down
+        text = "who asked for it is not on record"
     after = seen.get("after")
     if not isinstance(after, Mapping):
         return f"{text}; no new process has answered yet"

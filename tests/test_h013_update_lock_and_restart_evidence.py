@@ -241,3 +241,47 @@ def test_a_lock_that_cannot_be_taken_refuses_the_update_by_name(upd, monkeypatch
     done = _accept(upd, queued["task_id"])
     assert (done["status"], done["reason"]) == ("refused", "update_lock_unavailable")
     assert _head(upd) == before and time.time() - hub_update_apply.receipts()[-1]["ended_at"] < 60
+
+
+def test_the_way_out_of_an_update_another_nerva_left_is_one_that_works(upd, monkeypatch, tmp_path):  # noqa: F811
+    """A repair ends an update that was cut off. One that only waits for its start needs that start."""
+    other = tmp_path / "other"
+    record = other / "update" / "current.json"
+    record.parent.mkdir(parents=True)
+    hub_update_apply.lock_path().write_text(json.dumps(
+        {"pid": 1, "kind": "update", "receipt": "abc", "since": 1.0, "home": str(other)}), encoding="utf-8")
+    said = {}
+    for phase in ("restarting", "fast_forwarded"):
+        record.write_text(json.dumps({"id": "abc", "kind": "update", "phase": phase}), encoding="utf-8")
+        said[phase] = hub_update_apply.lock_status()["left"]
+        assert "has not ended: start that Nerva" in said[phase]
+    assert "repair" not in said["restarting"] and "`nerva update repair` for it" in said["fast_forwarded"]
+
+
+def test_an_update_begun_by_a_release_without_this_record_is_not_said_to_be_left_to_the_owner(upd, monkeypatch):  # noqa: F811
+    _applied(upd, monkeypatch)
+    receipt = hub_update_apply.current()
+    receipt.pop("restart_evidence")
+    hub_update_apply._save_current(receipt)
+    monkeypatch.setattr(hub_update_apply, "verify_after_restart", lambda: None)
+    hub_update_apply.on_boot()
+    said = _nerva(upd, "update", "status")[1]
+    assert "left to you" not in said
+    assert f"restart: who asked for it is not on record; process {os.getpid()} (start " in said
+
+
+def test_a_repository_sync_does_not_pull_into_an_update(upd, monkeypatch):  # noqa: F811
+    from agents.core.plugins import oracle_bridge
+
+    pulls = []
+    monkeypatch.setattr(oracle_bridge.child_network, "run", lambda *a, **_kw: pulls.append(a) or subprocess.CompletedProcess(a, 0, "", ""))
+    bridge = object.__new__(oracle_bridge.OracleBridgePlugin)
+    handle = install_identity._open_hub_lock(hub_update_apply.lock_path())     # another process, as the system sees it
+    install_identity._file_lock(handle, blocking=False)
+    try:
+        done, why = bridge._git_pull()
+        assert done is False and "updating this install" in why and pulls == []
+    finally:
+        install_identity._file_unlock(handle)
+        handle.close()
+    assert bridge._git_pull() == (True, "") and len(pulls) == 1
