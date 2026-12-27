@@ -300,6 +300,29 @@ async def test_a_cancelled_picture_still_gives_the_model_back(studio):
     assert CHAT in studio.computer.held and not gpu_handoff.record_path().exists()
 
 
+async def test_a_picture_cancelled_while_the_model_is_being_unloaded_gives_it_back_too(studio):
+    studio.chat_model()
+    plain, told, read = studio.orch.lmstudio._exec_fn, asyncio.Event(), asyncio.Event()
+
+    async def slow(argv, timeout, detach):
+        if argv[1] == "unload":
+            told.set()                          # the program runs on, whoever waits for it
+            await read.wait()
+        return await plain(argv, timeout, detach)
+
+    studio.orch.lmstudio._exec_fn = slow
+    await studio.approved(prompt="a blue boat")
+    run = asyncio.create_task(studio.worker.tick())
+    await asyncio.wait_for(told.wait(), 10)
+    run.cancel()
+    await asyncio.wait([run], timeout=5)
+    assert run.done() and gpu_handoff.record_path().exists()
+    read.set()
+    await asyncio.gather(*gpu_handoff._going_on)
+    assert studio.log == [f"unload {CHAT}", "free", f"load {CHAT}"] and CHAT in studio.computer.held
+    assert not gpu_handoff.record_path().exists() and gpu_handoff.busy_reason() == ""
+
+
 async def test_a_model_that_will_not_go_stops_the_picture_before_anything_is_sent(studio):
     from agents.core.autonomy.remediation import ExecResult
 
@@ -412,6 +435,22 @@ async def test_a_waiting_answer_goes_before_the_next_picture_and_one_from_elsewh
     assert studio.log == [*first, f"asked {CHAT}", *first]
 
 
+async def test_a_model_that_ollama_runs_in_its_cloud_does_not_wait_and_holds_up_no_picture(studio):
+    from agents.core.llm.egress import llm_async_client
+
+    client = llm_async_client("ollama", base_url=studio.box.ollama.url)
+    gpu_handoff._card.picture, gpu_handoff._card.origins = object(), frozenset({origin_of(studio.box.ollama.url)})
+    asked = {"messages": [], "prompt": "hello", "stream": False}
+    assert (await asyncio.wait_for(client.post("/api/generate", json={"model": "gpt-oss:120b-cloud", **asked}), 5)).is_success
+    async with client.stream("POST", "/api/generate", json={"model": "gpt-oss:120b-cloud", **asked}):
+        assert gpu_handoff._card.answering == {}
+    held = asyncio.create_task(client.post("/api/generate", json={"model": "gpt-oss:120b", **asked}))
+    await _until(lambda: gpu_handoff._card.waiting == 1)
+    gpu_handoff._card.picture = None
+    await held
+    await client.aclose()
+
+
 async def test_an_answer_with_little_time_left_goes_ahead_and_a_busy_model_refuses_the_picture(studio, monkeypatch):
     studio.chat_model()
     monkeypatch.setattr("agents.core.llm.turn_retry.turn_seconds_left", lambda: 1.0)
@@ -517,6 +556,29 @@ async def test_a_hub_killed_with_the_model_unloaded_loads_it_at_its_next_start(s
     assert not gpu_handoff.record_path().exists()
     await Orchestrator._warm_local_models(studio.orch, False)               # and then never again
     assert studio.log == ["free", f"load {CHAT}"]
+
+
+async def test_a_hub_started_again_while_the_picture_is_still_drawn_waits_for_it(studio, monkeypatch):
+    from agents.core.orchestrator import Orchestrator
+
+    studio.chat_model()
+    studio.comfy.finish.clear()
+    killed = pytest.MonkeyPatch()
+    killed.setattr(gpu_handoff.GpuHandoff, "_finish", _killed)
+    await studio.approved(prompt="a blue boat")
+    run = asyncio.create_task(studio.worker.tick())
+    await _until(lambda: "prompt" in studio.log)
+    run.cancel()
+    await asyncio.wait([run])
+    killed.undo()
+    monkeypatch.setattr(gpu_handoff, "_card", gpu_handoff._Card())          # the new process
+    studio.log.clear()
+    start = asyncio.create_task(Orchestrator._warm_local_models(studio.orch, False))
+    await asyncio.sleep(0.5)
+    assert studio.log == [] and not start.done()
+    studio.comfy.finish.set()
+    await start
+    assert studio.log == ["drawn", "free", f"load {CHAT}"] and CHAT in studio.computer.held
 
 
 async def _killed(_self, *, wait=True):

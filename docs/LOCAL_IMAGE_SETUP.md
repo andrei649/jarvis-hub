@@ -45,14 +45,15 @@ picture needs that memory. Around one approved picture Nerva does this:
 3. It sends the picture to ComfyUI. A chat question asked meanwhile waits, and the
    answer says how long it waited. It goes ahead after half of its own time limit;
    the server then loads the model beside the picture, which can fail for lack of
-   memory. Models in the cloud never wait.
+   memory. Models in the cloud do not wait; one that Ollama passes on is known by its
+   tag (`cloud` or `-cloud`).
 4. It has ComfyUI free its memory (`POST /free`) and loads the same models again, with
    the context size they had. An Ollama model keeps the time it had left; an idle limit
    (TTL) in LM Studio is not kept. The picture shows once the models are back.
 
 This also happens when the picture fails or is stopped, and at the next start when
-the hub was ended in between. When ComfyUI's answer was lost, the reload waits up to
-two minutes for its queue to be empty.
+the hub was ended in between. When ComfyUI's answer was lost or the hub was ended, the
+reload waits up to two minutes for ComfyUI's queue to be empty.
 
 A model that does not unload stops the picture before anything is sent, and so does a
 ComfyUI that does not answer. When Nerva may not control the server (`llm.control_enabled`

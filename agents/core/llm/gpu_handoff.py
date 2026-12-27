@@ -90,12 +90,13 @@ async def until_free() -> None:
 
 def _asks_a_model_here(request: Any) -> str:
     """The origin of the server on this computer that *request* asks for an answer, or ""."""
-    from ..turn_usage import _generation_request
+    from ..turn_usage import _generation_request, _wire_model
+    from .howard_model import cloud_name
 
-    if not _generation_request(request):
-        return ""
     url = str(request.url)
-    return local_keys.origin_of(url) if local_fitness.on_this_computer(url) else ""
+    if not _generation_request(request) or not local_fitness.on_this_computer(url) or cloud_name(_wire_model(request) or ""):
+        return ""                                       # the last: Ollama here passes it on to its cloud
+    return local_keys.origin_of(url)
 
 
 async def _wait_for_turn(origin: str) -> None:
@@ -250,6 +251,7 @@ class GpuHandoff:
         self._job = job
         self._has_card = False
         self._gone: list[Loaded] = []
+        self._telling: asyncio.Task | None = None
         self._started = 0.0
         self.receipt: dict[str, Any] = {}
 
@@ -299,15 +301,17 @@ class GpuHandoff:
         if models:
             await asyncio.to_thread(self._write, models)
         for row in models:
-            told = await self._tell("unload", row)
+            self._gone.append(row)                           # it may be going whatever is answered: put back what is not there
+            # A task of its own: the server goes on with the unload when the picture is cancelled.
+            self._telling = asyncio.create_task(self._tell("unload", row))
+            told = await asyncio.shield(self._telling)
             if told.get("status") == "ok":
-                self._gone.append(row)
                 self.receipt["unloaded"].append(row.model)
             elif told.get("status") in ("disabled", "blocked") or told.get("program_missing"):
+                self._gone.remove(row)
                 note = f"{row.model} stayed loaded: {str(told.get('reason') or 'its server cannot be controlled')[:200]}"
                 self.receipt["why"] = "; ".join(filter(None, (self.receipt["why"], note)))
             else:
-                self._gone.append(row)                       # it may be going all the same: put back whatever is not there
                 logger.warning("the picture was not started: %s did not unload (%s)", row.model, told.get("reason"))
                 raise NotHandedOver("gpu_unload_failed")
         if models and not self._gone:                        # nothing to give back, so nobody has to wait
@@ -358,6 +362,8 @@ class GpuHandoff:
 
     async def _give_back(self) -> None:
         try:
+            if self._telling is not None:
+                await asyncio.wait([self._telling])
             if self._program is not None:
                 await self._program.settled(DRAIN_SECONDS)
                 await self._program.release()
@@ -425,7 +431,8 @@ def for_picture(orch, *, program=None, job: str = "") -> GpuHandoff | None:
 
 async def finish_interrupted(orch) -> dict | None:
     """At start: load again what a picture unloaded before the hub was stopped in the middle.
-    One attempt; the record goes, whatever came of it."""
+    One attempt, and the record goes, whatever came of it. Only when a model answers all the time
+    (:data:`BUSY_SECONDS`) is it left for the next start."""
     path = record_path()
     if not path.exists() or (found := _controllers(orch)) is None:
         return None
@@ -464,7 +471,8 @@ def _program_at(address: str):
     from ..media_backends.registry import local_endpoint
     from ..paths import data_path
 
-    return ComfyUIBackend(ComfyUIConfig(local_endpoint(address), "unused.safetensors", data_path("media", "generated")))
+    return ComfyUIBackend(ComfyUIConfig(local_endpoint(address), "unused.safetensors", data_path("media", "generated")),
+                          unfinished=True)
 
 
 # ── in words ─────────────────────────────────────────────────────────────────────

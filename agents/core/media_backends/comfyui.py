@@ -520,12 +520,13 @@ def validate_png(data: bytes, *, max_dimension=2048):
 
 
 class ComfyUIBackend:
-    def __init__(self, config: ComfyUIConfig, *, transport=None):
+    def __init__(self, config: ComfyUIConfig, *, transport=None, unfinished=False):
         self.config = config
         self._transport = transport
         # What is known of the one job this instance sends: "" not sent, "sent" its answer is
         # not known, "running", "over". It decides how long the memory is waited for.
-        self._job = ""
+        # *unfinished*: a hub that was ended may have left a job there.
+        self._job = "sent" if unfinished else ""
         self._prompt_id = None
 
     @property
