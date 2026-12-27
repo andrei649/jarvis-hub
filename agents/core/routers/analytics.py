@@ -116,16 +116,31 @@ async def get_session_usage(session_id: str = Query("default", min_length=1, max
 @router.get("/api/analytics/insights", dependencies=[Depends(admin_guard)])
 async def get_usage_insights(days: int = Query(30, ge=1, le=365)):
     """H417 — what the hub measured over the last ``days`` UTC days: calls, tokens and
-    estimated cost by day and model, chats and messages, which tools replies called and in
-    which order, the hours and weekdays messages came in, how agents' runs went, the skills
+    estimated cost by day and model with the source of the counts, what the cloud providers'
+    own counts come to and what of it is not confirmed (``cloud_requests``, H143), chats and messages, which tools replies called and in
+    which order, how the calls of each tool ended by day (``tool_outcomes``, H047), the hours and weekdays messages came in, how agents' runs went, the skills
     used and what was learned (``observability/usage_insights.py``). Read-only, no model.
-    ``missing`` names a store that could not be read; its part is null, never a zero."""
+    ``missing`` names a store that could not be read; its part is null, never a zero.
+    ``monitoring`` is the answer of ``/api/analytics/monitoring``."""
     from agents.core.observability.usage_insights import insights
 
     orch = get_orch()
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
     return nocache_json(await insights(orch, days))
+
+
+@router.get("/api/analytics/monitoring", dependencies=[Depends(admin_guard)])
+async def get_monitoring():
+    """H047 — is the measuring itself working? For each record the figures are read from: kept
+    or not, since when, when last written, and what is wrong with it
+    (``observability/monitoring.py``). Read-only; nothing of it leaves this computer."""
+    from agents.core.observability.monitoring import monitoring
+
+    orch = get_orch()
+    if not orch:
+        return nocache_json({"error": "not initialized"}, status_code=503)
+    return nocache_json(await asyncio.to_thread(monitoring, orch))
 
 
 @router.get("/api/analytics/model-tiers")

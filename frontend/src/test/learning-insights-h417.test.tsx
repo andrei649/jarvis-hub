@@ -29,12 +29,15 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); });
 const sent = (path) => calls.filter((c) => c.method === 'POST' && c.path === path).map((c) => c.body);
 
-const day = (name, tokens) => ({ day: name, calls: tokens ? 1 : 0, input_tokens: tokens, output_tokens: 0, cost_usd: 0, unpriced_calls: 0, unmeasured_calls: 0, recorded: !!tokens, messages: 0 });
+const day = (name, tokens) => ({ provider_usage_calls: tokens ? 1 : 0, estimated_calls: 0, usage_source_unknown_calls: 0, legacy_usd: 0,
+  tokens_recorded: !!tokens, tokens_by_place: { local: tokens, cloud: 0, unknown: 0 }, day: name, calls: tokens ? 1 : 0, input_tokens: tokens, output_tokens: 0, cost_usd: 0, unpriced_calls: 0, unmeasured_calls: 0, recorded: !!tokens, messages: 0 });
 const FOUND = {
   days: 30, from: '2026-11-25', to: '2026-12-24', missing: [],
-  usage: { calls: 12, input_tokens: 5000, output_tokens: 900, cost_usd: 0.25, unpriced_calls: 2, unmeasured_calls: 0 },
+  usage: { calls: 12, input_tokens: 5000, output_tokens: 900, cost_usd: 0.25, unpriced_calls: 2, unmeasured_calls: 0,
+    provider_usage_calls: 12, estimated_calls: 0, usage_source_unknown_calls: 0, legacy_usd: 0, recorded_days: 2, days_without_tokens: 0 },
   by_day: [day('2026-12-23', 1000), day('2026-12-24', 4900)],
-  by_model: [{ route: 'local', model: 'qwen3.6:27b', locality: 'local', calls: 10, input_tokens: 4000, output_tokens: 800, cost_usd: 0, unpriced_calls: 0 }],
+  by_model: [{ route: 'local', model: 'qwen3.6:27b', locality: 'local', calls: 10, input_tokens: 4000, output_tokens: 800, cost_usd: 0, unpriced_calls: 0,
+    provider_usage_calls: 10, estimated_calls: 0, usage_source_unknown_calls: 0 }],
   chats: { chats: 3, messages: 40, replies: 20, unread: 1, skipped: 0, complete: false },
   tools: { calls: 9, different: 2, replies_with_tools: 6, complete: false, top: [{ tool: 'file_read', calls: 7, chats: 2 }, { tool: 'terminal_run', calls: 2, chats: 1 }],
     one_after_another: [{ first: 'file_read', then: 'terminal_run', times: 2 }] },

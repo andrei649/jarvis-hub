@@ -124,13 +124,14 @@ def test_the_command_tree_is_discoverable_and_complete():
         "doctor", "extensions", "status", "config", "approvals", "kernel", "tools", "inspect", "logs", "estop", "jobs", "sessions", "chat", "acp", "send", "completion",
         "prompt-size", "desktop", "security", "todo", "skills", "company", "auth", "checkpoints", "kanban", "project", "secrets", "support",
         "uninstall", "backup", "channels", "pairing", "hooks", "webhook", "provider", "model", "goal", "memory", "agents", "profile",
-        "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "outside", "peers", "sync", "processes", "usage", "insights", "browser", "pets", "skin", "import", "update", "service", "trial", "portal",
+        "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "outside", "peers", "sync", "processes", "usage", "insights", "monitoring", "browser", "pets", "skin", "import", "update", "service", "trial", "portal",
         "accounts",
     }
     assert tree["channels"] == ["activate", "deactivate", "setup", "status", "test", "trial"]      # H017, H018, H151
     assert tree["portal"] == ["allow", "fallback", "login", "model", "models", "setup", "status", "terms", "try", "usage",
                               "withdraw"]      # H385
     assert tree["accounts"] == ["connect", "disconnect", "list", "test-spotify"]      # H188, H601
+    assert tree["monitoring"] == ["status"]      # H047
     assert tree["trial"] == ["list", "record", "remove", "report", "return-path"]
     assert tree["processes"] == ["list", "restart", "show", "stop"]      # H302
     assert tree["peers"] == ["add", "answer", "approve", "ask", "callback", "cancel", "connect", "inbox", "list", "refuse", "remove",

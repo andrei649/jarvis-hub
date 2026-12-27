@@ -14,7 +14,8 @@ This is that destination. One in-process, thread-safe, bounded ring buffer, read
 through ``GET /api/admin/tool-events`` and ``nerva tools``.
 
 In memory on purpose. This is live observability, not the durable record — the signed
-audit log is that — so it resets on restart and can never grow without bound. The
+audit log is that — so it resets on restart and can never grow without bound. How each
+call ended is also counted by day, which does outlast a restart (``tool_stats.py``, H047). The
 events the runtime emits already carry only bounded identifiers, machine reasons and
 counts, never a tool's arguments and never its result; :func:`_bounded` re-applies
 those limits here rather than trusting them, because a future emitter that forgets is
@@ -31,6 +32,8 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
+
+from agents.core.observability.tool_stats import TOOL_STATS
 
 logger = logging.getLogger("jarvis.tool_events")
 
@@ -98,7 +101,9 @@ def _bounded(event: Any) -> dict[str, Any]:
 class ToolEventLog:
     """Bounded, thread-safe. The runtime hands events over from a worker thread."""
 
-    def __init__(self, max_events: int = MAX_EVENTS) -> None:
+    def __init__(self, max_events: int = MAX_EVENTS, *, outcomes: Any = None) -> None:
+        self._outcomes = outcomes       # H047 — counts how calls ended, by day, on disk
+        self._started = datetime.now(UTC)
         self._events: deque[dict[str, Any]] = deque(maxlen=max(1, int(max_events)))
         self._counts: Counter[str] = Counter()
         self._seq = 0
@@ -121,9 +126,18 @@ class ToolEventLog:
             self._coalesce_heartbeat(row)
             self._events.append(row)
             self._counts[str(row.get("event", "unknown"))] += 1
+        self._counted(row)
         self._observed(row)
         self._traced(row)
         self._live(row)
+
+    def _counted(self, row: dict[str, Any]) -> None:
+        if self._outcomes is None:
+            return
+        try:
+            self._outcomes.count(row)
+        except Exception:
+            logger.warning("the end of a tool call could not be counted", exc_info=True)
 
     @staticmethod
     def _live(row: dict[str, Any]) -> None:
@@ -216,6 +230,13 @@ class ToolEventLog:
         with self._lock:
             return dict(self._counts)
 
+    def health(self) -> dict[str, Any]:
+        """What this trail holds of what it was given, and since when."""
+        with self._lock:
+            return {"since": self._started.isoformat(timespec="seconds"), "kept": len(self._events),
+                    "seen": self._seq, "limit": self._events.maxlen,
+                    "last": self._events[-1]["at"] if self._events else None}
+
     def clear(self) -> None:
         with self._lock:
             self._events.clear()
@@ -225,4 +246,4 @@ class ToolEventLog:
 
 
 #: The process-wide log. One per process, like the egress monitor next door.
-TOOL_EVENTS = ToolEventLog()
+TOOL_EVENTS = ToolEventLog(outcomes=TOOL_STATS)

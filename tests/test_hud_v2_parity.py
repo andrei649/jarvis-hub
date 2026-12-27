@@ -571,6 +571,7 @@ MACHINE_FACING: dict[str, str] = {
     "/api/admin/llm/builtin-models":
         "H031: `nerva model` (agents/cli/model_picker.py) lists and picks a built-in cloud provider's "
         "model; the desktop does the same in the settings rows and the Model Panel",
+    "/api/analytics/monitoring": "H047: `nerva monitoring status`; the Usage page reads the same answer inside /api/analytics/insights",
     "/api/curator/list-unmanaged": "H027: owner `nerva curator list-unmanaged`; the panel reads the same from usage",
     "/api/security/dependencies/audit": (
         "H022: admin-guarded OSV lookup for `nerva security [audit]`; the host CLI "

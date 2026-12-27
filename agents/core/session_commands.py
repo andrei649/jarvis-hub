@@ -840,6 +840,12 @@ def _insights(orch, days: int) -> list[str]:
 
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _WEEKDAYS_RO = ("lunea", "marțea", "miercurea", "joia", "vinerea", "sâmbăta", "duminica")
+#: What ``observability.monitoring`` keeps, by its names there.
+_RECORDS_RO = {
+    "cost_ledger": "registrul costurilor", "tool_outcomes": "cum s-au încheiat apelurile de unelte",
+    "run_history": "rulările agenților", "network_ledger": "conexiunile de rețea", "tool_trail": "evenimentele uneltelor",
+    "traces": "urmele tururilor", "computer_watch": "supravegherea memoriei și a discurilor", "hub_parts": "părțile hubului",
+}
 
 
 def _measured(found: dict) -> list[str]:
@@ -856,12 +862,28 @@ def _measured(found: dict) -> list[str]:
         top = ", ".join(f"{row['tool']} ({row['calls']:,})" for row in tools["top"][:3])
         used = ("" if tools["complete"] else say("at least ", "cel puțin ")) + _count(tools["calls"], "call")
         lines.append(say(f"Tools: {used}, mostly {top}.", f"Unelte: {used}, mai ales {top}."))
+    ended = found["tool_outcomes"]
+    if ended is None:
+        lines.append(say("How tool calls ended could not be read.",
+            "Nu s-a putut citi cum s-au încheiat apelurile de unelte."))
+    elif ended["calls"]:
+        worst = [row for row in ended["by_tool"] if row["failed"]]
+        worst.sort(key=lambda row: (-row["failed"], row["tool"]))
+        of = say("of", "din")
+        named = ", ".join(f"{row['tool']} ({row['failed']:,} {of} {row['calls']:,})" for row in worst[:3])
+        lines.append(say("Tool calls that failed: ", "Apeluri de unelte eșuate: ")
+                     + f"{ended['failed']:,} {of} {ended['calls']:,}" + (f": {named}." if named else "."))
     if activity is not None and sum(activity["by_hour"]):
         day = max(range(7), key=activity["by_weekday"].__getitem__)
         hour = max(range(24), key=activity["by_hour"].__getitem__)
         hours = (f"{hour:02}:00", f"{(hour + 1) % 24:02}:00", activity["timezone"])
         lines.append(say("Most messages came in on a {} and between {} and {} ({}).".format(_WEEKDAYS[day], *hours),
                          "Cele mai multe mesaje au venit {}, între {} și {} ({}).".format(_WEEKDAYS_RO[day], *hours)))
+    bad = [row["name"] for row in found["monitoring"]["records"] if row["status"] == "degraded"]
+    if bad:
+        lines.append(say(f"The hub's own measuring needs a look: {', '.join(name.replace('_', ' ') for name in bad)} (`nerva monitoring status`).",
+            f"Măsurarea proprie a hubului trebuie verificată: {', '.join(_RECORDS_RO.get(name, name.replace('_', ' ')) for name in bad)} "
+            "(`nerva monitoring status`)."))
     return lines
 
 

@@ -368,6 +368,8 @@ def build_parser() -> argparse.ArgumentParser:
     configure_usage(verbs)
     from .insights_cmd import register_parser as configure_insights
     configure_insights(verbs)
+    from .insights_cmd import register_monitoring as configure_monitoring
+    configure_monitoring(verbs)
     from .portal import register_parser as configure_portal
     configure_portal(verbs)
     from .browser_cmd import register_parser as configure_browser
@@ -11361,6 +11363,12 @@ def cmd_insights(ns: argparse.Namespace, ctx: Context) -> int:
     return run_insights(ns, ctx)
 
 
+def cmd_monitoring(ns: argparse.Namespace, ctx: Context) -> int:
+    from .insights_cmd import run_monitoring
+
+    return run_monitoring(ns, ctx)
+
+
 def cmd_browser(ns: argparse.Namespace, ctx: Context) -> int:
     from .browser_cmd import run as run_browser
 
@@ -11422,6 +11430,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     "processes": cmd_processes,
     "usage": cmd_usage,
     "insights": cmd_insights,
+    "monitoring": cmd_monitoring,
     "browser": cmd_browser,
     "memory": cmd_memory,
     "agents": cmd_agents,

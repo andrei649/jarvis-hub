@@ -929,9 +929,11 @@ def purge_data(source_root: Optional[str] = None, *, backup_first: bool = True,
     # The disk-backed store has no live cache to re-persist after this deletion.
     from .artifact_store import BinaryArtifactStore
     from .observability.egress_monitor import EGRESS_MONITOR
+    from .observability.tool_stats import TOOL_STATS
     # The egress ledger's write-behind queue must not put back what this erases: events
     # recorded before the forget are dropped and the writer stays off the file until done.
-    with BinaryArtifactStore(root).forget(), EGRESS_MONITOR.forgetting(root):
+    # The counts of tool calls (H047) are written behind too.
+    with BinaryArtifactStore(root).forget(), EGRESS_MONITOR.forgetting(root), TOOL_STATS.forgetting(root):
 
         if backup_first:
             # AUDIT-2c. Three deliberate changes from the old call, each closing a way the

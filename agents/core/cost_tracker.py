@@ -558,10 +558,18 @@ def period_report(days: int) -> dict:
     has nothing for) and ``by_model`` (one row for a model, its route and where it ran).
 
     A day's cost is the ledger's own total. It can be more than its rows add up to, since the
-    oldest days were kept as an amount only; ``cost_usd`` of the period is the sum of the days."""
+    oldest days were kept as an amount only; ``cost_usd`` of the period is the sum of the days.
+
+    H143 — where the token counts came from is counted per call: ``provider_usage_calls`` (the
+    provider said them), ``estimated_calls`` (counted here) and ``usage_source_unknown_calls``
+    (recorded before that was kept). ``legacy_usd`` is the part of a day's cost nothing else is
+    known of. ``tokens_recorded`` is false for a day that has only such an amount or only calls
+    nobody measured: its tokens are not known, which is not zero. ``tokens_by_place`` splits a
+    day's tokens by where the model ran."""
     from datetime import date, timedelta
 
-    fields = ("calls", "input_tokens", "output_tokens", "cost_usd", "unpriced_calls")
+    sources = ("provider_usage_calls", "estimated_calls", "usage_source_unknown_calls")
+    fields = ("calls", "input_tokens", "output_tokens", "cost_usd", "unpriced_calls", *sources)
     with _lock:
         if _state["failed"]:
             raise CostMeterUnavailable()
@@ -575,24 +583,52 @@ def period_report(days: int) -> dict:
                     slots = _daily_rows.get(day, {})
                     row = {"day": day, **dict.fromkeys(fields, 0),
                            "unmeasured_calls": _daily_unmeasured.get(day, 0),
-                           "recorded": day in _daily or day in _daily_rows or day in _daily_unmeasured}
-                    for key, slot in slots.items():
+                           "recorded": day in _daily or day in _daily_rows or day in _daily_unmeasured,
+                           "tokens_recorded": bool(slots), "tokens_by_place": {"local": 0, "cloud": 0, "unknown": 0}}
+                    for key, kept in slots.items():
                         route, model, locality = json.loads(key)
+                        slot = {**dict.fromkeys(sources, 0), **kept}
+                        # A row from before the source was kept says nothing about its calls.
+                        slot["usage_source_unknown_calls"] = (
+                            slot["calls"] - slot["provider_usage_calls"] - slot["estimated_calls"])
+                        row["tokens_by_place"][locality] += slot["input_tokens"] + slot["output_tokens"]
                         total = by_model.setdefault((route, model, locality), {
                             "route": route, "model": model, "locality": locality, **dict.fromkeys(fields, 0)})
                         for name in fields:
                             row[name] += slot[name]
                             total[name] += slot[name]
-                    row["cost_usd"] = round(max(row["cost_usd"], _daily.get(day, 0.0)), 6)
+                    detailed, row["cost_usd"] = row["cost_usd"], round(max(row["cost_usd"], _daily.get(day, 0.0)), 6)
+                    row["legacy_usd"] = round(max(0.0, row["cost_usd"] - detailed), 6)
                     by_day.append(row)
         except StoreLockError as exc:
             raise CostMeterUnavailable() from exc
     for row in by_model.values():
         row["cost_usd"] = round(row["cost_usd"], 6)
-    totals = {name: sum(row[name] for row in by_day) for name in (*fields, "unmeasured_calls")}
-    totals["cost_usd"] = round(totals["cost_usd"], 6)
+    totals = {name: sum(row[name] for row in by_day) for name in (*fields, "unmeasured_calls", "legacy_usd")}
+    for name in ("cost_usd", "legacy_usd"):
+        totals[name] = round(totals[name], 6)
+    totals["recorded_days"] = sum(row["recorded"] for row in by_day)
+    totals["days_without_tokens"] = sum(row["recorded"] and not row["tokens_recorded"] for row in by_day)
     rows = sorted(by_model.values(), key=lambda row: (-row["calls"], row["model"], row["route"], row["locality"]))
     return {"totals": totals, "by_day": by_day, "by_model": rows}
+
+
+def ledger_health() -> dict:
+    """H047 — is the ledger itself kept? ``ok`` is false once a call could not be recorded or
+    the file cannot be read; ``since`` is its first day and ``last_write`` the file's own time."""
+    with _lock:
+        ok, since = not _state["failed"], None
+        try:
+            with locked_store(_store_path()):
+                _current_unlocked()
+                since = min(set(_daily) | set(_daily_rows) | set(_daily_unmeasured), default=None)
+        except (CostMeterUnavailable, StoreLockError):
+            ok = False
+    try:
+        written = _store_path().stat().st_mtime
+    except OSError:
+        written = None
+    return {"ok": ok, "since": since, "last_write": written}
 
 
 def daily_spend() -> dict[str, float]:

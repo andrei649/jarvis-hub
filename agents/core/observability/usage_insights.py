@@ -5,12 +5,17 @@ session history. Nerva measured the same things in five places and showed them i
 together. This reads them, writes nothing and asks no model:
 
 * the cost ledger (``cost_tracker.period_report``): calls, tokens and estimated cost, by day
-  and by model;
+  and by model, and how many of the token counts are a provider's own (H143);
+* the ledger of cloud requests (``cloud_ledger``, H143): what the providers' own counts come to,
+  and how much more it can be for the requests no provider confirmed;
 * the saved chats: messages, which tools a reply called and in which order, and at which
   hour and weekday messages came in;
+* the counts of tool calls (``tool_stats``, H047): how the calls of each tool ended, by day,
+  scheduled work and deleted chats included;
 * the run history: how each agent's runs went;
 * the usage sidecar: skills used in the period, uses apart from views;
-* the journey (``read_journey``): how much was learned in the period.
+* the journey (``read_journey``): how much was learned in the period;
+* the state of these records themselves (``monitoring.py``, H047).
 
 What is counted is named with it. The period is whole UTC days, as the ledger keeps them;
 hours and weekdays are on the owner's clock. A deleted chat is not in the chat figures, an
@@ -172,6 +177,20 @@ def _usage(days: int) -> dict:
     return cost_tracker.period_report(days)
 
 
+def _cloud(since: datetime, now: datetime) -> dict:
+    from agents.core.llm import cloud_ledger
+
+    found = cloud_ledger.day_report(since.date().isoformat(), now.date().isoformat())
+    return {name: found[name] for name in ("requests", "cost_usd", "unconfirmed_requests", "unconfirmed_usd",
+                                           "unpriced_requests", "charged_requests")}
+
+
+def _outcomes(days: int) -> dict:
+    from agents.core.observability.tool_stats import TOOL_STATS
+
+    return TOOL_STATS.report(days)
+
+
 def _agents(orch, since: datetime) -> list[dict]:
     rows = orch.run_history.agents(since=since.timestamp())
     keep = ("agent_id", "runs", "ok_rate", "avg_latency_ms", "complete")
@@ -210,6 +229,7 @@ def _learned(entries: list[dict], since: datetime) -> dict:
 
 async def insights(orch, days: int = DEFAULT_DAYS) -> dict:
     """The whole answer for the last *days* UTC days (module doc)."""
+    from agents.core.observability.monitoring import monitoring
     from agents.core.routers.dashboard import read_journey
 
     since, now = period(days)
@@ -224,7 +244,9 @@ async def insights(orch, days: int = DEFAULT_DAYS) -> dict:
             return None
 
     usage = await part("usage", _usage, days)
+    cloud = await part("cloud_requests", _cloud, since, now)
     chats = await part("chats", _chats, orch, since, now) or {}
+    outcomes = await part("tool_outcomes", _outcomes, days)
     agents = await part("agents", _agents, orch, since)
     skills = await part("skills", _skills, orch, since)
     learned = None
@@ -246,8 +268,11 @@ async def insights(orch, days: int = DEFAULT_DAYS) -> dict:
     return {
         "days": days, "from": since.date().isoformat(), "to": now.date().isoformat(),
         "usage": usage and usage["totals"], "by_model": usage and usage["by_model"], "by_day": by_day,
+        "cloud_requests": cloud,
         "chats": chats.get("chats"), "tools": chats.get("tools"), "activity": chats.get("activity"),
+        "tool_outcomes": outcomes,
         "agents": agents, "skills": skills, "learned": learned, "missing": missing,
+        "monitoring": await asyncio.to_thread(monitoring, orch),
     }
 
 

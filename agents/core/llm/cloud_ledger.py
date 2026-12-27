@@ -745,8 +745,9 @@ _SUMS = ("requests", "confirmed_requests", "refused_requests", "unconfirmed_requ
          "charged_requests")
 
 
-def day_report(day: str) -> dict:
-    """The requests of one UTC day by provider and model, as the providers counted them."""
+def day_report(day: str, last: str | None = None) -> dict:
+    """The requests of one UTC day by provider and model, as the providers counted them;
+    with *last*, of the days from *day* to *last* together (H143)."""
     rows = []
     conn = _open_file(make=False)
     if conn is not None:
@@ -758,7 +759,8 @@ def day_report(day: str) -> dict:
                     " bound_usd IS NULL ELSE 0 END), SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens),"
                     " SUM(cache_write_tokens), COALESCE(SUM(CASE WHEN state='settled' THEN cost_usd END), 0.0),"
                     " COALESCE(SUM(CASE WHEN state='open' THEN bound_usd END), 0.0), SUM(basis='charged')"
-                    " FROM requests WHERE day=? GROUP BY provider, model ORDER BY provider, model", (day,)).fetchall()
+                    " FROM requests WHERE day BETWEEN ? AND ? GROUP BY provider, model ORDER BY provider, model",
+                    (day, last or day)).fetchall()
         except sqlite3.Error as exc:
             raise LedgerUnavailable(type(exc).__name__) from exc
         rows = [{"provider": row[0], "model": row[1], **dict(zip(_SUMS, row[2:], strict=True))} for row in found]

@@ -380,15 +380,33 @@ client. Each kept conversation also records who spoke in it, and that decides wh
 ### What you use Nerva for, in figures
 
 **Home → Usage and cost** begins with **Insights** for the last 7, 30, 90 or 365 days: model calls, tokens
-and estimated cost by day and model; which tools replies called and which one follows another; at which hour
+and estimated cost by day and model; which tools replies called and which one follows another; how often each
+tool failed, why and on which day; at which hour
 and on which day messages came in; how often each agent's runs ended without an error; the skills used, with
 uses apart from views; and how many facts and skills were learned. `nerva insights --days 30` prints the same
 in a terminal, and `/insights 7` in a chat gives the short version.
+
+Under **Models and cost** each day and each model has a row, and a click on a heading sorts by it. The page says
+what the figures rest on: how many calls carry the provider's own token count and how many were estimated here,
+which calls have no known price, which nobody measured, and which days have no record. The cost is worked out from
+the tokens and the published prices. Beside it stands what the cloud providers' own counts come to, request by
+request, and how much more it can be for the requests that no provider confirmed. A day whose tokens were never
+kept says "not recorded" and is never shown as zero.
 
 Every figure is read from this hub's own records and no model is asked. The period is whole UTC days; hours
 and weekdays are on your clock (**Settings → General → Timezone**). A chat you deleted is no longer counted,
 and one imported from another assistant never is. When something could not be read, it is named and its
 figures are left out. "At least" means that some chats or older runs could not be counted.
+
+**Tool failures** are counted when a call that a model asked for ends, by day, also for scheduled work and for chats
+you deleted later. Counting begins with the version that has it, and the page says since when. A call that was
+refused counts as failed. A call that waits for your approval counts as neither, and what became of it after you
+approved is in the Decision Inbox. Calls that a script made while it ran are not counted one by one. Only the
+tool's name, the day, how the calls ended and the short reason are kept, for 400 days.
+
+**Monitoring**, at the end of the page and with `nerva monitoring status`, says whether each of these records is
+being kept, since when, when it was last written, and what to do when it is not. The command exits with 1 when
+something needs a look. Nerva sends its measurements to no collector.
 
 ### What cloud models cost, and the daily limit
 

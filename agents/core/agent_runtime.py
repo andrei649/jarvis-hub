@@ -2540,7 +2540,7 @@ class AgentToolRuntime:
             result = {"ok": True, "status": "already_answered", "tool": call.name, "same_as": same_as,
                       "notice": _REPLAYED_NOTICE.format(call=same_as)}
             prepared, content = self._prepare_result(result, call.name, spent)
-            await self._emit_result(event_sink, call, agent_id, prepared, result)
+            await self._emit_result(event_sink, call, agent_id, prepared, result, repeat=True)
             return prepared, content
         if overflow:
             return await self._local_failure(
@@ -2908,20 +2908,16 @@ class AgentToolRuntime:
         agent_id: str,
         result: dict[str, Any],
         whole: Any,
+        *,
+        repeat: bool = False,
     ) -> None:
         """*result* is what the model reads; *whole* is the same answer before it was cut to
-        size, because a room's masks (D18) cannot see half a key."""
+        size, because a room's masks (D18) cannot see half a key. *repeat*: the call was
+        answered with an earlier one's result, so the tool did not run (H047 counts it apart)."""
         failed = _is_failed_result(result)
         status = "ok" if not failed else _bounded_identity(_failure_reason(result))
-        await self._emit(
-            event_sink,
-            self._event(
-                call,
-                agent_id,
-                "tool_failed" if failed else "tool_result",
-                status,
-            ),
-        )
+        event = self._event(call, agent_id, "tool_failed" if failed else "tool_result", status)
+        await self._emit(event_sink, {**event, "repeat": True} if repeat else event)
         await room_tool_log.note(call.name, whole, agent=agent_id, status=status)
 
     @staticmethod
