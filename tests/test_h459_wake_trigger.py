@@ -213,7 +213,67 @@ def test_systemd_gets_a_timer_that_is_caught_up_after_a_restart(ran, tmp_path, m
         timer.arm(AT, ["x"])
 
 
+class Launchd:
+    """launchd as far as an agent's name goes: ``bootout`` answers at once, and the agent is out a few questions later;
+    one that was set under the same name in between goes out with it."""
+
+    def __init__(self, asked=3):
+        self.calls, self.agents, self.ending, self.asked = [], {}, {}, asked
+
+    def _later(self):
+        for name in [name for name, left in self.ending.items() if left <= 0]:
+            del self.ending[name], self.agents[name]
+        self.ending = {name: left - 1 for name, left in self.ending.items()}
+
+    def run(self, argv, may_fail=False):
+        self.calls.append(list(argv))
+        self._later()
+        name = Path(argv[-1]).name.removesuffix(".plist")
+        if argv[1] == "bootstrap":
+            self.agents[name] = plistlib.loads(Path(argv[-1]).read_bytes())
+        elif name in self.agents:
+            self.ending.setdefault(name, self.asked)
+
+    def answers(self, argv):
+        self._later()
+        return Path(argv[-1]).name in self.agents
+
+
+@pytest.fixture
+def launchd(ran, monkeypatch):
+    service = Launchd()
+    monkeypatch.setattr(jobs_wake, "_run", service.run)
+    monkeypatch.setattr(jobs_wake, "_answers", service.answers)
+    monkeypatch.setattr(jobs_wake.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(jobs_wake.LaunchdTimer, "_now", staticmethod(lambda: AT - timedelta(days=1)))
+    return service
+
+
+def test_another_time_is_kept_although_launchd_still_ends_the_agent_of_the_first(launchd, tmp_path):
+    timer = jobs_wake.LaunchdTimer(tmp_path / "data")
+    timer.arm(AT, ["/python", "jobs"])
+    timer.arm(AT + timedelta(minutes=5), ["/python", "jobs"])
+    for _question in range(20):                              # what was being ended has ended
+        launchd.answers(["launchctl", "print", "gui/501/x"])
+    ((_name, agent),) = launchd.agents.items()
+    assert agent["StartCalendarInterval"]["Minute"] == (AT + timedelta(minutes=5)).astimezone().minute
+
+
+def test_an_agent_that_launchd_does_not_end_or_does_not_keep_is_a_problem_with_a_name(launchd, tmp_path, monkeypatch):
+    timer = jobs_wake.LaunchdTimer(tmp_path / "data")
+    timer.arm(AT, ["/python", "jobs"])
+    launchd.asked = 10**9
+    monkeypatch.setattr(jobs_wake.LaunchdTimer, "OUT_SECONDS", 0.0)
+    with pytest.raises(WakeRefused, match="still ending ai.nerva.nerva-wake-"):
+        timer.arm(AT, ["/python", "jobs"])
+    monkeypatch.setattr(jobs_wake, "_answers", lambda argv: False)
+    with pytest.raises(WakeRefused, match="does not have it"):
+        timer.arm(AT, ["/python", "jobs"])
+
+
 def test_launchd_gets_an_agent_in_the_computers_own_time(ran, tmp_path, monkeypatch):
+    known = iter([False, True] * 9)                          # out before it is set, and there after
+    monkeypatch.setattr(jobs_wake, "_answers", lambda argv: next(known))
     monkeypatch.setattr(jobs_wake.LaunchdTimer, "_now", staticmethod(lambda: AT - timedelta(days=1)))
     timer = jobs_wake.LaunchdTimer(tmp_path / "data")
     timer.arm(AT, ["/python", "jobs"])
@@ -232,6 +292,8 @@ def test_launchd_gets_an_agent_in_the_computers_own_time(ran, tmp_path, monkeypa
 
 
 def test_a_hub_that_launchd_started_never_takes_its_own_agent_out_which_would_end_it(ran, tmp_path, monkeypatch):
+    known = iter([False, True] * 9)
+    monkeypatch.setattr(jobs_wake, "_answers", lambda argv: next(known))
     monkeypatch.setattr(jobs_wake.LaunchdTimer, "_now", staticmethod(lambda: AT - timedelta(days=1)))
     timer, folder = jobs_wake.LaunchdTimer(tmp_path / "data"), tmp_path / "home/Library/LaunchAgents"
     timer.arm(AT, ["/python", "jobs"])

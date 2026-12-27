@@ -27,6 +27,7 @@ import plistlib
 import subprocess  # nosec B404 - fixed argv: the operating system's timer service from its system folder, no shell
 import sys
 import threading
+import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from html import escape
@@ -111,6 +112,14 @@ def _run(argv: Sequence[str], *, may_fail: bool = False) -> None:
         raise WakeRefused(f"{Path(argv[0]).name} answered {done.returncode}: {said}")
 
 
+def _answers(argv: Sequence[str]) -> bool:
+    """Whether the command ran and ended well."""
+    try:
+        return subprocess.run(list(argv), capture_output=True, timeout=_COMMAND_SECONDS, check=False).returncode == 0  # nosec B603
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 class _Files:
     """The files of one timer, named after the data folder, so that two hubs keep apart."""
 
@@ -187,6 +196,9 @@ class LaunchdTimer(_Files):
     The agent that starts the hub becomes the hub, and an agent that is taken out of launchd is ended. So a hub that a
     timer started sets the next time with an agent of another name, and leaves its own where it is."""
 
+    #: launchd kills a program that has not ended 20 seconds after it was asked to.
+    OUT_SECONDS = 25.0
+
     def _paths(self) -> tuple[Path, Path]:
         folder = Path(os.path.expanduser("~/Library/LaunchAgents"))
         return folder / f"ai.nerva.{self.name}.plist", folder / f"ai.nerva.{self.name}-2.plist"
@@ -208,6 +220,23 @@ class LaunchdTimer(_Files):
     def _domain(self) -> str:
         return f"gui/{os.getuid()}" if hasattr(os, "getuid") else "gui/0"
 
+    def _known(self, path: Path) -> bool:
+        from agents.cli.service_install import LAUNCHCTL
+
+        return _answers([LAUNCHCTL, "print", f"{self._domain()}/{path.stem}"])
+
+    def _take_out(self, path: Path) -> None:
+        """Take an agent out of launchd and wait until it is out: ``bootout`` answers while the program still ends, and
+        an agent that is set under the same name before that goes away with the old one."""
+        from agents.cli.service_install import LAUNCHCTL
+
+        _run([LAUNCHCTL, "bootout", f"{self._domain()}/{path.stem}"], may_fail=True)
+        limit = time.monotonic() + self.OUT_SECONDS
+        while self._known(path):
+            if time.monotonic() > limit:
+                raise WakeRefused(f"launchd is still ending {path.stem}")
+            time.sleep(0.2)
+
     @staticmethod
     def _now() -> datetime:
         return datetime.now(UTC)
@@ -224,8 +253,10 @@ class LaunchdTimer(_Files):
             "RunAtLoad": True,          # no ProcessType: a "Background" one is slowed down, and the job has a time
             "StartCalendarInterval": {"Month": local.month, "Day": local.day, "Hour": local.hour, "Minute": local.minute},
         }, sort_keys=False))
-        _run([LAUNCHCTL, "bootout", f"{self._domain()}/{path.stem}"], may_fail=True)
+        self._take_out(path)
         _run([LAUNCHCTL, "bootstrap", self._domain(), str(path)])
+        if not self._known(path):
+            raise WakeRefused(f"launchd took {path.stem} and does not have it")
         for other in self._paths():
             if other != path:
                 self._drop(other)

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- On a Mac, the timer that starts Nerva for its next scheduled job is kept when the time changes shortly after it was set. macOS was still ending the timer of the earlier time and took the new one out with it.
 - The guides name each page of the app by the place it has now (**Connect → Integrations**, **Settings → Provider check**), not by the old Console groups. The guide to pictures lists all seven services with the key each needs, and the guide to web search says that a key alone sends nothing to Exa, Brave or Parallel.
 - `nerva doctor` runs again when a variable is set under both spellings with different values, which is one of the faults it is there to explain.
 - Somebody who uses your hub with their own sign-in finds the shared facts also when many of your own messages match the question better. Those were left out of the answer before, and nothing took their place.
