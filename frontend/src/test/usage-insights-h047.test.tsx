@@ -3,11 +3,12 @@
    the figures are read from are being kept. H143 — it shows tokens and cost by period, with where
    the counts come from and what is not certain. */
 import React from 'react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ConsolePanel } from '../gap';
 
 let answer, asked;
+afterEach(() => { document.documentElement.lang = 'en'; });
 beforeEach(() => {
   localStorage.setItem('hud.admin_token', 'owner');
   asked = [];
@@ -146,4 +147,21 @@ it('lists each day and model with its source, sorts them, and never shows an unk
   const bars = screen.getByRole('img', { name: 'Tokens by day. Most: 2026-12-25, 5,100 tokens.' });
   expect([...bars.children].map((bar) => bar.getAttribute('title'))).toEqual(['2026-12-20: tokens not recorded', '2026-12-23: nothing recorded',
     '2026-12-25: 100 on this computer or your network, 5,000 in the cloud', '2026-12-26: 3,000 on this computer or your network', '2026-12-27: 1,800 on this computer or your network']);
+});
+
+it('says the figures, their certainty and the monitoring in Romanian on a Romanian page (H284)', async () => {
+  document.documentElement.lang = 'ro';
+  answer = (days) => insights(days, { ...PERIOD, tool_outcomes: TOOLS, monitoring: { status: 'degraded', exported: false,
+    records: [record('cost_ledger'), record('tool_outcomes', { status: 'degraded' })] } });
+  render(<ConsolePanel panelId="usage" />);
+  const certain = (await screen.findByRole('region', { name: 'Cât de sigure sunt aceste cifre' })).textContent;
+  expect(certain).toContain('80% din apeluri au jetoanele numărate chiar de furnizor (8 din 10). Numărate aici, ca estimare: 1.');
+  expect(certain).toContain('26 de zile din 30 nu au înregistrări');
+  expect(certain).toContain('$0.50 pentru 7 cereri. Pentru 2, furnizorul a spus chiar el suma. 1 cerere fără confirmare, care poate adăuga până la $0.25.');
+  const byDay = screen.getByRole('table', { name: 'Jetoane și cost pe zile' });
+  expect(column(byDay, 4)).toEqual(['numărate de furnizor', '1 estimate aici · 1 cu sursă necunoscută', 'numărate de furnizor', 'neînregistrat']);
+  const failures = screen.getByRole('region', { name: 'Eșecuri ale uneltelor' });
+  expect(failures.textContent).toContain('2 din 200 de apeluri de unelte au eșuat (1.0%). Încă 3 au așteptat aprobarea ta');
+  expect(within(failures).getAllByRole('columnheader').map((head) => head.textContent.replace(/ [↓↑]$/, ''))).toEqual(['Unealtă', 'Apeluri', 'Eșuate', 'Rata de eșec', 'Ultimul eșec și motivul']);
+  expect(within(screen.getByRole('region', { name: 'Monitorizare' })).getByRole('alert').textContent).toBe('De verificat: Cum s-au încheiat apelurile de unelte.');
 });

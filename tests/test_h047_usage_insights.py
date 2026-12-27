@@ -371,6 +371,18 @@ def test_the_terminal_and_the_chat_say_the_same_figures(hub):
         return await hub.orch.commands.dispatch("/insights 7", orch=hub.orch, principal=owner)
 
     assert "Tool calls that failed: 1 of 2: file_read (1 of 2)." in hub.client.portal.call(ask).reply
+    from agents.core import owner_language
+
+    hub.patch.setattr(owner_language, "of_the_pages", lambda: owner_language.ROMANIAN)
+    reply = hub.client.portal.call(ask).reply
+    assert "Apeluri de unelte eșuate: 1 din 2: file_read (1 din 2)." in reply and "Tool calls" not in reply
+
+
+def test_every_record_of_the_monitoring_has_a_romanian_name_in_the_chat():
+    from agents.core import session_commands
+    from agents.core.observability import monitoring
+
+    assert set(session_commands._RECORDS_RO) == set(monitoring._SOURCES)
 
 
 def test_a_guest_reads_neither(hub):

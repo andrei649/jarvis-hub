@@ -843,6 +843,7 @@ _WEEKDAYS_RO = ("lunea", "marțea", "miercurea", "joia", "vinerea", "sâmbăta",
 #: What ``observability.monitoring`` keeps, by its names there.
 _RECORDS_RO = {
     "cost_ledger": "registrul costurilor", "tool_outcomes": "cum s-au încheiat apelurile de unelte",
+    "size_comparison": "estimările de jetoane față de numărătoarea furnizorilor",
     "run_history": "rulările agenților", "network_ledger": "conexiunile de rețea", "tool_trail": "evenimentele uneltelor",
     "traces": "urmele tururilor", "computer_watch": "supravegherea memoriei și a discurilor", "hub_parts": "părțile hubului",
 }

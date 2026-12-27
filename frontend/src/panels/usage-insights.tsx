@@ -1,6 +1,6 @@
 /* H417 — what the hub measured over a period (GET /api/analytics/insights, admin): tokens and
    estimated cost, the tools replies called, how tool calls ended and whether the measuring itself
- works (H047), when messages came in, how agents' runs went, the
+   works (H047), when messages came in, how agents' runs went, the
    skills used and what was learned. Every figure is the hub's own record. A store that could not
    be read is named and its part left out: nothing is shown as zero that nobody counted. */
 import React, { useState } from 'react';
@@ -29,7 +29,7 @@ const usd = (value: number) => `$${value.toFixed(value > 0 && value < 0.01 ? 6 :
 const least = (whole: boolean) => (whole ? '' : 'at least ');
 
 /** A rate as people read it; one that is not zero never reads 0%. */
-const share = (rate: number | null) => (rate === null ? 'none ended' : rate > 0 && rate < 0.001 ? 'under 0.1%' : `${(100 * rate).toFixed(rate > 0 && rate < 0.1 ? 1 : 0)}%`);
+const share = (rate: number | null) => (rate === null ? say('none ended') : rate > 0 && rate < 0.001 ? say('under 0.1%') : `${(100 * rate).toFixed(rate > 0 && rate < 0.1 ? 1 : 0)}%`);
 
 type Ended = { calls: number; failed: number; waiting: number; repeated: number; failure_rate: number | null };
 type EndedTool = Ended & { tool: string; last_failed: string | null; reasons: { reason: string; count: number }[] };
@@ -53,7 +53,7 @@ function source(row: Counted): string {
   if (!row.calls) return '';
   if (row.provider_usage_calls === row.calls) return 'provider’s own count';
   if (row.estimated_calls === row.calls) return 'estimated here';
-  return [[row.provider_usage_calls, 'provider’s own'], [row.estimated_calls, 'estimated here'], [row.usage_source_unknown_calls, 'source not known']]
+  return [[row.provider_usage_calls, say('provider’s own')], [row.estimated_calls, 'estimated here'], [row.usage_source_unknown_calls, 'source not known']]
     .filter(([count]) => count).map(([count, words]) => `${n(count as number)} ${words}`).join(' · ');
 }
 
@@ -83,7 +83,7 @@ function DayBars({ rows }: { rows: UsageDay[] }) {
     <div role="img" aria-label={`Tokens by day. Most: ${top.day}, ${n(tokensOf(top))} tokens.`}
       style={{ display: 'flex', alignItems: 'flex-end', gap: 2, height: 72, borderBottom: '1px solid var(--panel-line)', margin: '4px 0 2px' }}>
       {rows.map((row) => <span key={row.day} style={{ flex: 1, minWidth: 1, height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}
-        title={`${row.day}: ${row.tokens_recorded ? PLACES.filter(([place]) => row.tokens_by_place[place]).map(([place, words]) => `${n(row.tokens_by_place[place])} ${words}`).join(', ') || '0 tokens'
+        title={`${row.day}: ${row.tokens_recorded ? PLACES.filter(([place]) => row.tokens_by_place[place]).map(([place, words]) => `${n(row.tokens_by_place[place])} ${words}`).join(', ') || counted(0, 'token')
           : row.recorded ? 'tokens not recorded' : 'nothing recorded'}`}>
         {row.tokens_recorded ? PLACES.map(([place, , color]) => <span key={place} style={{ background: color,
           height: row.tokens_by_place[place] ? `max(2px, ${100 * row.tokens_by_place[place] / most}%)` : 0 }} />)
@@ -116,7 +116,7 @@ function Usage({ usage, cloud, byDay, byModel, days }: { usage: Totals; cloud: C
     ]} />}
     {byModel.length > 0 && <SortTable<UsageModel> label="Tokens and cost by model" rows={byModel} rowKey={(row) => `${row.route}|${row.model}|${row.locality}`} first="calls" limit={8} columns={[
       { key: 'model', head: 'Model', value: (row) => row.model, ident: true, show: (row) => (row.model === 'other' && row.route === 'other' ? 'other models, counted together' : row.model) },
-      { key: 'place', head: 'Where', value: (row) => row.locality },
+      { key: 'place', head: 'Where', value: (row) => say(row.locality) },
       { key: 'calls', head: 'Calls', value: (row) => row.calls, show: (row) => n(row.calls) },
       { key: 'tokens', head: 'Tokens in / out', value: tokensOf, show: (row) => `${n(row.input_tokens)} / ${n(row.output_tokens)}` },
       { key: 'cost', head: 'Cost', value: (row) => row.cost_usd, show: (row) => <>{usd(row.cost_usd)}{row.unpriced_calls > 0 && ` · ${n(row.unpriced_calls)} unpriced`}</> },
@@ -155,7 +155,7 @@ function Monitoring({ found }: { found: { status: string; records: Kept[] } }) {
     <h3>Monitoring</h3>
     {bad.length ? <p role="alert" style={{ color: 'var(--amber)' }}>Needs a look: {bad.map((row) => RECORDS[row.name] || row.name).join(', ')}.</p>
       : <p>Every record is being kept.</p>}
-    {found.records.map((row) => <Row key={row.name}><span>{RECORDS[row.name] || row.name}: {row.status === 'ok' ? 'working' : row.status}
+    {found.records.map((row) => <Row key={row.name}><span>{RECORDS[row.name] || row.name}: {row.status === 'ok' ? 'working' : say(row.status)}
       {row.detail && <span style={QUIET}> · {row.detail}</span>}</span>
       <span style={{ marginLeft: 'auto' }}>{row.last ? `last ${showDateTime(row.last)}` : row.since ? `since ${showDateTime(row.since)}` : ''}</span></Row>)}
     <p style={QUIET}>These records stay on this computer. Nerva sends its measurements to no collector.</p>

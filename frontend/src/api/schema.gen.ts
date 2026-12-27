@@ -13634,12 +13634,36 @@ export interface paths {
         /**
          * Get Usage Insights
          * @description H417 — what the hub measured over the last ``days`` UTC days: calls, tokens and
-         *     estimated cost by day and model, chats and messages, which tools replies called and in
-         *     which order, the hours and weekdays messages came in, how agents' runs went, the skills
+         *     estimated cost by day and model with the source of the counts, what the cloud providers'
+         *     own counts come to and what of it is not confirmed (``cloud_requests``, H143), chats and messages, which tools replies called and in
+         *     which order, how the calls of each tool ended by day (``tool_outcomes``, H047), the hours and weekdays messages came in, how agents' runs went, the skills
          *     used and what was learned (``observability/usage_insights.py``). Read-only, no model.
          *     ``missing`` names a store that could not be read; its part is null, never a zero.
+         *     ``monitoring`` is the answer of ``/api/analytics/monitoring``.
          */
         get: operations["get_usage_insights_api_analytics_insights_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/analytics/monitoring": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Monitoring
+         * @description H047 — is the measuring itself working? For each record the figures are read from: kept
+         *     or not, since when, when last written, and what is wrong with it
+         *     (``observability/monitoring.py``). Read-only; nothing of it leaves this computer.
+         */
+        get: operations["get_monitoring_api_analytics_monitoring_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -52023,6 +52047,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_monitoring_api_analytics_monitoring_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

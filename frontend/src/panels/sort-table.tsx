@@ -1,6 +1,7 @@
 /* A table a person can put in another order: each heading is a button that sorts by its column
    (H047, H143). A value that is not known (null) stays at the end in either order. */
 import React, { useState } from 'react';
+import { say } from '../romanian/words';
 import { MONO } from '../theme/type';
 
 export type Column<R> = {
@@ -35,7 +36,7 @@ export function SortTable<R>({ label, rows, columns, first, rowKey, limit = 12 }
         <thead><tr>{columns.map((item) => <th key={item.key} scope="col"
           aria-sort={item.key !== column.key ? 'none' : sort.down ? 'descending' : 'ascending'} style={{ padding: '2px 6px 2px 0' }}>
           <button type="button" className="tool-btn" onClick={() => setSort({ key: item.key, down: item.key === column.key ? !sort.down : true })}>
-            {item.head}{item.key === column.key && <span aria-hidden="true">{sort.down ? ' ↓' : ' ↑'}</span>}</button></th>)}</tr></thead>
+            {say(item.head)}{item.key === column.key && <span aria-hidden="true">{sort.down ? ' ↓' : ' ↑'}</span>}</button></th>)}</tr></thead>
         <tbody>{shown.map((row) => <tr key={rowKey(row)}>{columns.map((item) => <td key={item.key}
           style={{ ...(item.ident ? { ...MONO, overflowWrap: 'anywhere' } : {}), padding: '2px 6px 2px 0', verticalAlign: 'top' }}>
           {item.show ? item.show(row) : item.value(row)}</td>)}</tr>)}</tbody>
