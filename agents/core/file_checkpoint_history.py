@@ -273,6 +273,21 @@ def _state(parent: int, name: str, *, max_bytes: int,
         os.close(fd)
 
 
+def _set_mode(parent: int, temp: str, mode: int) -> None:
+    """Give the file just made the mode the old one had.
+
+    A Windows drive seen from WSL (and other mounts like it) gives every file the owner and the mode
+    of the mount: the file we have just made is then reported as another user's and ``chmod`` is not
+    permitted. There the mount decides, for the old file as for the new one, so nothing is widened.
+    On any other refusal the change stops.
+    """
+    try:
+        os.chmod(temp, mode, dir_fd=parent, follow_symlinks=False)
+    except PermissionError:
+        if os.stat(temp, dir_fd=parent, follow_symlinks=False).st_uid == os.geteuid():
+            raise
+
+
 def _replace(parent: int, name: str, data: bytes, mode: int) -> None:
     if sys.platform == "win32":
         win_replace(parent, name, data, mode)
@@ -284,7 +299,7 @@ def _replace(parent: int, name: str, data: bytes, mode: int) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(temp, mode, dir_fd=parent, follow_symlinks=False)
+        _set_mode(parent, temp, mode)
         os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
         os.fsync(parent)
     except BaseException:

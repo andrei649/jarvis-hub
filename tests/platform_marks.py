@@ -159,3 +159,9 @@ def unlink_reparse_link(link: Path) -> None:
         os.rmdir(link)
     else:
         link.unlink()
+
+#: A mount that owns its files is told apart by the file's user, which only POSIX has.
+posix_file_owner = pytest.mark.skipif(
+    os.name == "nt",
+    reason="windows-lane os-posix-api: a file's owning user and chmod are POSIX; Windows has its own replace",
+)
