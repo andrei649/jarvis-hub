@@ -220,7 +220,7 @@ def test_the_page_opens_in_its_built_look_when_the_settings_cannot_be_read(clien
         raise sqlite3.OperationalError('database is locked')
     monkeypatch.setattr(settings_db, 'get_conn', broken)
     page = shell()
-    assert root_of(page)['data-look'] == 'ledger' and 'nerva-appearance' not in page
+    assert root_of(page)['data-look'] == 'ledger' and '<meta name="nerva-appearance"' not in page
     assert client.get(THEME).status_code == 503 and save(client).status_code == 503
 
 

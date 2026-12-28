@@ -1511,7 +1511,8 @@ _NOT_A_SKILL = {
     ("file_checkpoint_history.py", "FileCheckpointHistory.prune"): "the checkpoint store",
     ("file_checkpoint_history.py", "_locked"): "the checkpoint store",
     **{("file_browser.py", name): "never in a folder the hub loads code from" for name in (
-        "Upload.close", "Upload.commit", "_sweep_stale_upload", "apply_payload", "make_dir")},
+        "Upload.close", "Upload._publish", "_rename_no_replace", "_sweep_stale_upload",
+        "apply_payload", "make_dir")},
     ("acquisition_reality.py", "_prove_isolation"): "a probe's temporary folders",
     ("acquisition_reality.py", "_run_s2"): "a probe's temporary folders",
     ("ai_graph.py", "cmd_build"): "the map of the repository",

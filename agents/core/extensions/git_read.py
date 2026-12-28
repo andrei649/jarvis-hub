@@ -329,12 +329,14 @@ def _apply(base: bytes, delta: bytes, room: int) -> bytes:
 
 def _name(kind: str, body: bytes) -> str:
     # Git's own name of an object; what the owner approves is pinned by SHA-256 (submission.py).
+    # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 - git names its objects so
     return hashlib.sha1(f"{kind} {len(body)}\0".encode("ascii") + body, usedforsecurity=False).hexdigest()
 
 
 def unpack(pack: bytes) -> dict[str, tuple[str, bytes]]:
     """object id -> (kind, bytes) of a whole pack, or a refusal. Bounded in count and in size."""
     if (len(pack) < 32 or pack[:8] != b"PACK\0\0\0\2"
+            # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 - git names its objects so
             or hashlib.sha1(pack[:-20], usedforsecurity=False).digest() != pack[-20:]):
         raise _broken()
     count = int.from_bytes(pack[8:12], "big")

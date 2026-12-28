@@ -542,6 +542,8 @@ DOORS = {
     "GET /v1/responses/{response_id}": (_v1("get", "/v1/responses/r1"), "user", "invalid", ""),
     "DELETE /v1/responses/{response_id}": (_v1("delete", "/v1/responses/r1"), "user", "invalid", ""),
     "GET /v1/models": (_v1("get", "/v1/models"), "user", "invalid", ""),
+    "GET /v1/nous/models": (_v1("get", "/v1/nous/models"), "user", "invalid", ""),
+    "POST /v1/nous/chat/completions": (_v1("post", "/v1/nous/chat/completions", _CHAT), "user", "invalid", ""),
     "POST /api/room-peers/peer/accept": (_peer_accept, "service", "invalid", "room_peer"),
     "POST /api/room-peers/peer/call": (_peer_grant("/api/room-peers/peer/call", {
         "v": 1, "op": "dispatch", "tool": "room_read", "args": {}}), "service", "invalid", "room_peer"),

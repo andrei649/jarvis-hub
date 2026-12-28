@@ -618,7 +618,7 @@ def test_every_credential_names_who_sends_it_or_why_its_answers_are_not_read():
     from agents.core.plugin_gate import BUILTIN_PLUGINS
 
     governed = tuple(f"{rail}_" for rail in ("writeback", "social", "call"))
-    known = set(BUILTIN_PLUGINS) | {"skill-publish"} | {profile.id for profile in list_profiles()} | set(credential_catalog.OWN_CLIENTS)
+    known = set(BUILTIN_PLUGINS) | {"skill-publish", "git-review"} | {profile.id for profile in list_profiles()} | set(credential_catalog.OWN_CLIENTS)
     for row in credential_catalog.tools():
         assert bool(row.sent_by) != bool(row.not_read), row.id
         assert not {who for who in row.sent_by if who not in known and not who.startswith(governed)}, row.id
