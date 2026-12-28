@@ -510,6 +510,35 @@ def test_a_step_that_is_never_answered_ends_the_fill_behind_it_and_lets_the_rest
     vault.assert_never_shown(OLD)
 
 
+@pytest.mark.parametrize("lost", [("click", {"selector": "#sign-in"}), ("navigate", {"url": ELSEWHERE})],
+                         ids=["a click", "a navigation"])
+@pytest.mark.parametrize("named_by", ["a later step", "the owner"])
+def test_a_step_whose_answer_was_lost_no_longer_matters_once_the_page_is_named_again(vault, monkeypatch, lost, named_by):
+    browser = _LoginBrowser(vault)
+    vault.store(OLD)
+    vault.step(browser, lost[0], **lost[1])
+    assert len(browser.pick_up()) == 1
+    monkeypatch.setattr(browser_broker, "_STEP_ANSWER_S", 0.0)
+    # A step that does not say where the browser is leaves that open.
+    vault.step(browser, "snapshot")
+    browser.answer(*browser.pick_up())
+    early = vault.fill(browser)
+    browser.work()
+    assert _error(vault, early) == ("failed", "vault_fill_page_unknown")
+    if named_by == "the owner":
+        path = f"/api/browser/broker/sessions/{browser.sid}"
+        assert vault.call("POST", f"{path}/takeover", {}).status_code == 200
+        assert vault.call("POST", f"{path}/handback", {"current_url": LOGIN}).status_code == 200
+    else:
+        vault.step(browser, "navigate", url=LOGIN)
+        browser.answer(*browser.pick_up(), url=LOGIN)
+    asked = vault.fill(browser)
+    assert asked.status_code == 200, asked.text
+    browser.work()
+    assert _error(vault, asked) == ("completed", "") and browser.field == OLD
+    vault.assert_never_shown(OLD)
+
+
 async def test_page_credential_vault_repeat_sign_in_needs_the_owner_and_no_transcript_holds_the_value(
     vault, tmp_path, monkeypatch,
 ):

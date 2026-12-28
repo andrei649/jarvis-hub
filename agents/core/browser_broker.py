@@ -26,7 +26,7 @@ Security invariants (Nerva > Hermes/OpenClaw):
      handed over (`vault_secret_not_found`). It is handed over only once every step before it is
      answered and the page the browser last named is still on the approved site
      (`vault_fill_origin_mismatch`; `vault_fill_page_unknown` when an answer never came, or
-     when the owner took the browser meanwhile and nobody named its page since). A value that was handed over is masked in what a
+     when the owner took the browser meanwhile, and nobody named its page since). A value that was handed over is masked in what a
      browser reports back (page content, addresses, errors), as text, HTML, JSON or a URL
      writes it; another encoding (base64) is not recognised. An uploaded artifact (a
      screenshot, a DOM dump) is kept as it was sent.
@@ -49,7 +49,7 @@ import secrets
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 from urllib.parse import unquote, urlparse
@@ -421,6 +421,7 @@ class _BrokerCommand:
     plan_id: str = ""               # a step of an approved plan: only that plan reads its output
     started: bool = False           # the browser was told to go on with it
     handed_at: float = 0.0          # when the browser picked it up
+    passed: bool = False            # it may never be answered, but the page was named after it
 
 
 @dataclass
@@ -783,6 +784,7 @@ class BrowserControlBroker:
                 )
                 sess.current_url = sess.reported_url = clean_url
                 sess.overtaken = set()
+                self._pass_locked(sess, self._commands.values())
             sess.takeover_active = False
             sess.takeover_owner = None
             sess.takeover_expires_at = None
@@ -1265,7 +1267,8 @@ class BrowserControlBroker:
         sess.expires_at = now + sess.lease_ttl_s
 
     def has_news(self, session_id: str, *, controller_token: str) -> bool:
-        """Whether a poll would hand something over now. It does not renew the lease."""
+        """Whether something is queued for a poll, a vault fill that still waits for an answer too. It does
+        not renew the lease."""
         with self._lock:
             sess = self._require_controller_auth_locked(session_id, controller_token)
             return not self._is_takeover_active_locked(sess, time.time()) and self._default_queue.waiting(session_id)
@@ -1288,18 +1291,30 @@ class BrowserControlBroker:
         now = time.time()
         return any(not cmd.handed_at or now - cmd.handed_at < _STEP_ANSWER_S for cmd in self._steps_before_locked(fill))
 
+    @staticmethod
+    def _pass_locked(sess: _ControllerSession, before: Iterable[_BrokerCommand]) -> None:
+        """The page was named after these steps: one whose answer was lost says nothing about it any more."""
+        for cmd in before:
+            if cmd.session_id == sess.session_id and cmd.handed_at:
+                cmd.passed = True
+
     def _note_address_locked(self, sess: _ControllerSession, cmd: _BrokerCommand, said: Any) -> None:
         """*cmd* is over, and the browser said it is at *said*. A navigation that did not work leaves
         the page where it was."""
         address = said.strip() if isinstance(said, str) else ""
         args = cmd.step.get("args") or {}
+        opened = str(args.get("url") or "") if cmd.status == "completed" and cmd.step.get("action") == "navigate" else ""
+        rows = list(self._commands.values())
+        at = next((i for i, other in enumerate(rows) if other is cmd), len(rows))
+        if address or opened:
+            self._pass_locked(sess, rows[:at])
         if address:
             sess.reported_url = _page_address(_origin_of(address) if sess.runs_plans else address, self._filled)
             if not self._is_takeover_active_locked(sess, time.time()):
                 sess.overtaken = set()          # while the owner has it, this was where the page was before
-        elif cmd.status == "completed" and cmd.step.get("action") == "navigate" and args.get("url"):
-            sess.reported_url = str(args["url"])[:2000]
-        ahead = [str(other.step["args"]["url"])[:2000] for other in self._commands.values()
+        elif opened:
+            sess.reported_url = opened[:2000]
+        ahead = [str(other.step["args"]["url"])[:2000] for other in rows[at:]
                  if other.session_id == sess.session_id and other.status == "queued"
                  and other.step.get("action") == "navigate" and (other.step.get("args") or {}).get("url")]
         sess.current_url = ahead[-1] if ahead else sess.reported_url
@@ -1316,8 +1331,9 @@ class BrowserControlBroker:
             return command
         why, value = "vault_secret_not_found", None
         with self._lock:
-            # A step before it was never answered, or the owner has had the browser since it was asked for.
-            unknown = bool(self._steps_before_locked(stored)) or stored.command_id in sess.overtaken
+            # A step before it was never answered and nobody named the page after that step, or the owner
+            # has had the browser since it was asked for.
+            unknown = any(not cmd.passed for cmd in self._steps_before_locked(stored)) or stored.command_id in sess.overtaken
             address = sess.reported_url
         try:
             there = _normalize_https_origin(address, allow_private_urls=sess.allow_private_urls)
