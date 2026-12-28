@@ -64,6 +64,7 @@ def host(tmp_path, monkeypatch):
                     "the microphone was not opened")
         now = channel.pipeline
         now.words, now.answer, now.sound = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        now.speaks = asyncio.Event()
 
         async def record():
             await now.words.wait()
@@ -74,6 +75,7 @@ def host(tmp_path, monkeypatch):
             return "nothing much"
 
         async def play(_clip):
+            now.speaks.set()
             await now.sound.wait()
             return True
 
@@ -117,7 +119,8 @@ async def test_an_answer_that_outlives_its_microphone_says_nothing_about_the_nex
         new = await host.open_microphone(old)
         assert hub_state() == "armed"
     old.answer.set()
-    await until(lambda: hub_state() == "speaking", "the answer was not spoken")
+    await until(old.speaks.is_set, "the answer was not spoken")
+    assert hub_state() == ("speaking" if ends_while == "off" else "armed")
     if ends_while == "listening":
         await host.say_the_wake_word()                     # somebody asks the next thing over it
     old.sound.set()
@@ -131,6 +134,32 @@ async def test_an_answer_that_outlives_its_microphone_says_nothing_about_the_nex
         await until(lambda: hub_state() == "armed", "the new pipeline did not go back to its wake word")
     await host.channel.stop()
     assert (listening.snapshot()["state"], hub_state()) == ("off", "off")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("does", ["listening", "thinking", "speaking"])
+async def test_an_old_answer_that_comes_late_does_not_talk_over_what_the_new_pipeline_does(host, does):
+    await host.channel.start()
+    old = await host.open_microphone()
+    await host.say_the_wake_word()
+    old.words.set()
+    await until(lambda: hub_state() == "thinking", "the question was not taken")
+    give_away_and_take_back()
+    new = await host.open_microphone(old)
+    await host.say_the_wake_word()                         # the next question, before the old one is answered
+    if does != "listening":
+        new.words.set()
+    if does == "speaking":
+        new.answer.set()
+    await until(lambda: hub_state() == does, "the new pipeline did not come so far")
+    said = []
+    listening.subscribe(lambda now: said.append((now["state"], now["sources"].get("hub"))))
+    old.answer.set()
+    await until(old.speaks.is_set, "the old answer was not spoken")
+    old.sound.set()
+    await until(lambda: not old._exchanges, "the old answer did not end")
+    assert (said, hub_state()) == ([], does)
+    await host.channel.stop()
 
 
 @pytest.mark.asyncio
@@ -225,6 +254,26 @@ async def test_a_no_to_a_card_that_was_refused_before_is_remembered(house, monke
     for _ in range(3):
         await house.controller.tick()
     assert len(house.queue.list()) == asked == 2, json.dumps([task.title for task in house.queue.list()])
+
+
+@pytest.mark.asyncio
+async def test_a_card_that_was_refused_before_is_found_again_after_a_crash_while_it_is_asked(house, monkeypatch):
+    """The question is in the owner's queue and the board does not know it yet, when the hub ends."""
+    tid = await house.add("sweep")
+    with monkeypatch.context() as refusing:
+        refusing.setattr(house.orch.autonomy, "govern_enqueue",
+                         lambda **_kw: (_ for _ in ()).throw(TaskQueueError("refused")))
+        await house.controller.tick()
+    with monkeypatch.context() as crashing:
+        crashing.setattr(dispatch_store, "bind", lambda *_: (_ for _ in ()).throw(ValueError("the hub ended")))
+        await house.controller.tick()
+    house.restart()
+    await house.controller.tick()
+    asked, = house.queue.list()
+    assert records(house, tid) == [("queued", 1, None)]
+    house.approve(asked.id)
+    await house.controller.approved_tick()
+    assert house.status(tid) == "done" and len(house.queue.list()) == 1
 
 
 # ── the ledger ───────────────────────────────────────────────────────────────

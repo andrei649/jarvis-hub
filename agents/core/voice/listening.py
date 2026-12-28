@@ -108,13 +108,13 @@ class ListeningState:
             self._sources[source] = (state, self._clock())
             return True
 
-    def after_letting_go(self, source: str) -> None:
-        """What still ran when *source* let its microphone go has ended: its last thinking or speaking is
-        over. What the one that has the microphone now says of itself stays."""
+    def set_unless_held(self, source: str, state: str) -> bool:
+        """What one that let its microphone go still does. False, and nothing changes, while another has
+        the microphone of *source*: what that one says of itself stays."""
         with self._lock:
-            state, held = self._sources.get(source, ("off", 0.0))[0], source in self._held
-        if state in ("thinking", "speaking"):
-            self.set_state(source, "armed" if held else "off")
+            if source in self._held:
+                return False
+        return self.set_state(source, state)
 
     def _expire_locked(self) -> None:
         now = self._clock()
@@ -162,16 +162,19 @@ def set_state(source: str, state: str) -> bool:
 
 
 @contextlib.asynccontextmanager
-async def holding(source: str, state: str) -> AsyncIterator[None]:
+async def holding(source: str, state: str, *, unless_held: bool = False) -> AsyncIterator[None]:
     """*source* is in *state* for as long as the block runs, also past :data:`STALE_SECONDS` (H105:
     a long answer is still being thought about), or until the source says something else: a microphone
-    let go, armed again or hearing the next words is not talked over. The caller sets what comes after it."""
+    let go, armed again or hearing the next words is not talked over. The caller sets what comes after it.
+    With *unless_held* nothing is said while the microphone of *source* is open (:func:`set_unless_held`)."""
     async def again() -> None:
         await asyncio.sleep(REFRESH_SECONDS)
         while STATE.refresh(source, state):
             await asyncio.sleep(REFRESH_SECONDS)
 
-    set_state(source, state)
+    if not (set_unless_held if unless_held else set_state)(source, state):
+        yield
+        return
     refresh = asyncio.create_task(again(), name="listening-state")
     try:
         yield
@@ -179,8 +182,8 @@ async def holding(source: str, state: str) -> AsyncIterator[None]:
         refresh.cancel()
 
 
-def after_letting_go(source: str) -> None:
-    STATE.after_letting_go(source)
+def set_unless_held(source: str, state: str) -> bool:
+    return STATE.set_unless_held(source, state)
 
 
 def set_held(source: str, held: bool) -> None:
@@ -206,6 +209,6 @@ def satellite_source(satellite_id: object) -> str:
 
 
 __all__ = [
-    "HUB", "MIC_OPEN", "ORDER", "STALE_SECONDS", "STATE", "STATES", "ListeningState", "after_letting_go", "holding", "satellite_source",
-    "set_held", "set_state", "snapshot", "subscribe", "unsubscribe",
+    "HUB", "MIC_OPEN", "ORDER", "STALE_SECONDS", "STATE", "STATES", "ListeningState", "holding", "satellite_source",
+    "set_held", "set_state", "set_unless_held", "snapshot", "subscribe", "unsubscribe",
 ]

@@ -144,6 +144,11 @@ class VoicePipeline:
         self._let_go = True
         logger.info("Voice pipeline stopped")
 
+    def _says(self, state: str) -> None:
+        """Say what the hub does. A pipeline that was stopped answers to the end, and the microphone may be
+        another's by now: then only that one speaks for it."""
+        (listening.set_unless_held if self._let_go else listening.set_state)(listening.HUB, state)
+
     def _forget_recording(self) -> None:
         if self._recording is not None:
             self._recording.frames, self._recording.started = [], False
@@ -181,10 +186,7 @@ class VoicePipeline:
         finally:
             self._exchanges -= 1
             self._interruption = self._understood = None
-            if self._let_go:                 # it answered to the end, and the microphone may be another's by now
-                listening.after_letting_go(listening.HUB)
-            else:
-                listening.set_state(listening.HUB, "armed" if self.detector.running else "off")
+            self._says("armed" if self.detector.running else "off")
 
     async def _what_was_said(self) -> Optional[str]:
         interruption, self._interruption = self._interruption, None
@@ -196,7 +198,7 @@ class VoicePipeline:
         """Answer what somebody said: *text*, or what is in *recording*, if anything is."""
         if not text and not recording:
             return
-        async with listening.holding(listening.HUB, "thinking"), self._heard_to_work():
+        async with listening.holding(listening.HUB, "thinking", unless_held=self._let_go), self._heard_to_work():
             text = text or await self._understand(recording)
             if not text:
                 return
@@ -407,7 +409,7 @@ class VoicePipeline:
     async def _sound(self, path: str, words: str) -> bool:
         """Play *path* beside the open microphone. False when it could not be played."""
         with self.replying():
-            async with listening.holding(listening.HUB, "speaking"):
+            async with listening.holding(listening.HUB, "speaking", unless_held=self._let_go):
                 self._said = (*self._said[-9:], (str(words), float("inf")))
                 try:
                     return await self._play_audio(path) is not False
@@ -480,7 +482,7 @@ class VoicePipeline:
         if not clip:
             return ""
         self._cue_beside("stop")
-        listening.set_state(listening.HUB, "thinking")
+        self._says("thinking")
         try:
             words = (await self.stt.transcribe_async(clip) or "").strip()
         finally:
