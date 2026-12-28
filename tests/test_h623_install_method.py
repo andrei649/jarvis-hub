@@ -134,6 +134,44 @@ def test_a_system_folder_is_worked_on_as_its_owner_and_its_service_is_stopped_fi
     assert how.start == [start]
 
 
+@pytest.mark.skipif(WINDOWS, reason="windows-lane os-posix-api: systemd units and launch agents name POSIX paths")
+@pytest.mark.parametrize("timer", ["SystemdTimer", "LaunchdTimer"])
+def test_the_timer_for_scheduled_jobs_is_not_taken_for_what_starts_nerva(tmp_path, monkeypatch, timer):
+    """``jobs.wake`` writes a unit that names this folder too. Starting it starts no hub, and with it counted
+    as the service the owner was not told to stop Nerva first."""
+    from datetime import UTC, datetime, timedelta
+
+    from agents.core.autonomy import jobs_wake
+
+    root, units = _tree(tmp_path / "nerva", git="folder"), tmp_path / "units"
+    units.mkdir()
+    monkeypatch.setattr(jobs_wake, "_repo", lambda: root)
+    monkeypatch.setattr(jobs_wake, "_run", lambda *_a, **_k: None)
+    kind = getattr(jobs_wake, timer)
+    monkeypatch.setattr(kind, "_paths", lambda self, paths=kind._paths: tuple(units / path.name for path in paths(self)))
+    monkeypatch.setattr(kind, "_systemctl", staticmethod(lambda: ["systemctl", "--user"]), raising=False)
+    monkeypatch.setattr(kind, "_take_out", lambda *_: None, raising=False)
+    monkeypatch.setattr(kind, "_known", lambda *_: True, raising=False)
+    kind(tmp_path / "data").arm(datetime.now(UTC) + timedelta(hours=1), [sys.executable, str(root / "wake")])
+    assert any(str(root) in path.read_text(encoding="utf-8") for path in units.iterdir())
+    how = install_method.detect(root, env=NO_CONTAINER, windows=False, frozen=False, unit_dirs=(str(units),))
+    assert how.services == [] and how.start[0].endswith("./start.sh")
+    assert len(how.update) == 1 and "stop Nerva before" in how.note
+
+
+@pytest.mark.skipif(WINDOWS, reason="windows-lane os-posix-api: systemd units and launch agents name POSIX paths")
+@pytest.mark.parametrize("name", ["R&D nerva", "50% nerva", "it's nerva"])
+def test_a_service_is_found_however_its_file_spells_the_folder(tmp_path, name):
+    from agents.cli import service_install
+
+    root, units = _tree(tmp_path / name, git="folder"), tmp_path / "units"
+    units.mkdir()
+    (units / "ai.nerva.hub.plist").write_bytes(service_install.launchd_plist("/usr/bin/python3", root, tmp_path))
+    (units / "own.service").write_text(f"[Service]\nWorkingDirectory={service_install._systemd_path(str(root))}\n", encoding="utf-8")
+    how = install_method.detect(root, env=NO_CONTAINER, windows=False, frozen=False, unit_dirs=(str(units),))
+    assert [unit["name"] for unit in how.services] == ["ai.nerva.hub", "own.service"]
+
+
 def test_the_fix_of_a_row_is_for_what_the_row_says(tmp_path, capsys):
     """A lock comes back from git or from the archive, and an update that runs now is left alone."""
     for name in ("requirements", "requirements-beta", "requirements-dev"):
@@ -289,6 +327,14 @@ def test_the_real_installers_run_twice_on_each_supported_system():
                  "agents/core/install_method.py", "requirements-beta.lock"):
         assert name in when["pull_request"]["paths"], name
         assert (REPO / name).is_file()
+
+
+def test_on_windows_the_acceptance_run_types_into_a_cmd_that_finds_the_systems_own_tools(tmp_path, monkeypatch):
+    """The job starts in Git's shell, whose ``tar`` comes first and opens no ``.zip``; the archive steps need the system's."""
+    monkeypatch.setattr(install_acceptance, "WINDOWS", True)
+    monkeypatch.setenv("SYSTEMROOT", str(tmp_path / "Windows"))
+    monkeypatch.setenv("PATH", "/git/usr/bin")
+    assert install_acceptance._env(tmp_path / "home")["PATH"].split(os.pathsep) == [str(tmp_path / "Windows/System32"), "/git/usr/bin"]
 
 
 def test_every_method_and_system_has_its_support_tier_written_down():

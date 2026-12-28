@@ -27,6 +27,7 @@ path when the package around it is damaged.
 
 from __future__ import annotations
 
+import html
 import importlib
 import importlib.util
 import os
@@ -133,9 +134,11 @@ def _owner(root: Path, windows: bool) -> tuple[str, bool]:
 
 
 def _services(root: Path, folders=UNIT_DIRS) -> list[dict]:
-    """The systemd units and launch agents whose text names this folder."""
+    """The systemd units and launch agents that start the hub from this folder. The timer for scheduled
+    jobs (``jobs.wake``) and other one-off units name it too, and none of them is a hub to stop or start."""
     found = []
-    named = re.compile(re.escape(str(root)) + r"(?![^/\"'<\s])")
+    names = {str(root), str(root).replace("%", "%%"), html.escape(str(root), quote=False)}  # as it is, for systemd, in a plist
+    named = re.compile(f"(?:{'|'.join(map(re.escape, sorted(names)))})" + r"(?![^/\"'<\s])")
     for folder in (Path(os.path.expanduser(item)) for item in folders):
         try:
             files = sorted(path for path in folder.iterdir() if path.suffix in (".service", ".plist"))
@@ -146,7 +149,8 @@ def _services(root: Path, folders=UNIT_DIRS) -> list[dict]:
                 text = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            if named.search(text):
+            one_off = ".nerva-wake-" in path.name or re.search(r"(?m)^\s*Type\s*=\s*oneshot\s*$", text)
+            if named.search(text) and not one_off:
                 user = "user" in folder.parts or folder.name == "LaunchAgents"
                 found.append({"name": path.name if path.suffix == ".service" else path.stem,
                               "file": str(path), "scope": "user" if user else "system"})

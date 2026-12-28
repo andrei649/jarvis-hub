@@ -74,6 +74,8 @@ def _env(home: Path) -> dict[str, str]:
         for name, folder in (("USERPROFILE", home), ("APPDATA", home / "AppData/Roaming"), ("LOCALAPPDATA", home / "AppData/Local")):
             folder.mkdir(parents=True, exist_ok=True)
             env[name] = str(folder)
+        # Git's own shell puts its tools first, and its tar opens no .zip: an owner's cmd finds the system's
+        env["PATH"] = os.pathsep.join([str(Path(os.environ["SYSTEMROOT"]) / "System32"), env["PATH"]])
     return env
 
 
