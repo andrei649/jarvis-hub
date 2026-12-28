@@ -22,10 +22,13 @@ Always in this order — each step assumes the ones before it passed. Stop at th
 that fails and fix that one; the later steps would only report its consequences.
 
 1. **Check the install.** `nerva doctor` (or `python scripts/doctor.py` when the CLI itself
-   will not start). Any `FAIL` row (`python`, `venv`, `locks_in_sync`, `update_finished`,
-   `bind_is_loopback`, `data_root_writable`) means the hub cannot start — fix it first. `python_too_old:…` →
-   install Python 3.12+. `venv_missing` or a `lock_stale:` / `lock_missing:` row: re-run
-   `python scripts/bootstrap.py`. `source_missing:…` → a `requirements*.txt` the lock is
+   will not start). Any `FAIL` row (`python`, `venv`, `packages`, `locks_in_sync`, `update_finished`,
+   `bind_is_loopback`, `data_root_writable`) means the hub cannot start — fix it first. Where the fix depends on
+   how Nerva was installed, the row has `fix:` lines: copy them as they are. `python_too_old:…` →
+   install Python 3.12+. `venv_missing`, `venv_broken` (the Python it was made with is gone),
+   `packages_incomplete` (a package is missing or damaged) or a `lock_stale:` / `lock_missing:` row: the
+   `fix:` line, or re-run `python scripts/bootstrap.py`. `versions_differ` is only a warning: the packages are
+   whole but not the pinned ones, as after `./install.sh --unlocked`. `source_missing:…` → a `requirements*.txt` the lock is
    built from is gone from the checkout: restore it (`git status` shows it deleted), then
    re-run the bootstrap.
 2. **Is the hub up?** The `readyz` row: `server_not_running` → start it with
@@ -70,7 +73,10 @@ that fails and fix that one; the later steps would only report its consequences.
 |---|---|---|
 | `runtime_resolves` ok: `resident` or `cloud_selected` | the route works: the local model is loaded, or the cloud provider accepted the key | nothing to fix here — look further down this table |
 | `nerva doctor` row `python` FAIL (`python_too_old:…`) | interpreter below the 3.12 floor | install Python 3.12+, then `python scripts/bootstrap.py` |
-| row `venv` FAIL (`venv_missing`) or `locks_in_sync` FAIL | no `.venv`, or a `requirements*.lock` out of sync with its `.txt` | `python scripts/bootstrap.py` (re-creates the venv from the locks) |
+| row `venv` FAIL (`venv_missing` / `venv_broken`), `packages` FAIL (`packages_incomplete`) or `locks_in_sync` FAIL | no `.venv`, one whose Python is gone (after an upgrade of the system's Python), a package that is missing or lost a file, or a `requirements*.lock` out of sync with its `.txt` | the `fix:` line under the row; it fits how this copy was installed |
+| row `install_method` warns (`unknown`) | the folder is no checkout, no unpacked release and no other install Nerva knows, or its installer is missing | run the doctor of the copy you use (`--root` names the folder), or install again ([INSTALL.md](INSTALL.md)) |
+| row `install_method` warns (`data_in_program_folder`) | Homebrew or winget installed this copy and your data is in its folder, which the next upgrade deletes | before that upgrade follow the `fix:` lines: they copy the data and `.env` out, and `NERVA_USER_HOME` then names the new place |
+| row `install_method` warns (`detector_unavailable`) | a file of Nerva itself is missing or cut short | `python scripts/update_repair.py --files`; a copy without git: unpack its release archive over the folder again |
 | row `update_finished` FAIL (`update_cut_off`), or warned (`update_running` / `data_root_unknown`) | the computer or Nerva stopped in the middle of an update; the row names the step. `update_running`: one is being applied now. `data_root_unknown`: the settings name two data folders, so nobody can say where the record of an update lies | start Nerva again, which goes back to the version before it, or run `python scripts/update_repair.py` with Nerva stopped ([UPGRADE.md](UPGRADE.md#when-an-update-was-cut-off-h624-h695)). While one runs, wait for it. For `data_root_unknown` do what the row `data_root_writable` says, then run `doctor` again |
 | `Missing dependencies: …` and `Damaged step: the packages` when Nerva starts | packages of the `.venv` are gone, often after an install that was cut off | `python scripts/update_repair.py` installs the pinned ones; your data is not touched |
 | row `bind_is_loopback` FAIL (`non_loopback_without_token`) | `JARVIS_HOST` names a LAN address and no token is set: the hub refuses to boot | unset `JARVIS_HOST`, or set `JARVIS_ADMIN_TOKEN` before exposing it |

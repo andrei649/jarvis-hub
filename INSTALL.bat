@@ -12,6 +12,12 @@ REM       (stdlib-only, tested; refuses Python < 3.12 with a named reason;
 REM        never writes a bind other than 127.0.0.1; never asks for a cloud key)
 REM    4. START.bat (unless you answer N within 15s)
 REM
+REM  INSTALL.bat --no-start   install only: asks nothing, does not wait for a
+REM                           key, and ends with 0 only when it worked.
+REM  Run it again any time: it reuses .venv, and makes a new one when the
+REM  Python in it does not start any more.
+REM  NERVA_REPO_URL names another repository to fetch the code from.
+REM
 REM  Check-up any time:  .venv\Scripts\python scripts\doctor.py
 REM ============================================================
 setlocal enabledelayedexpansion
@@ -25,6 +31,13 @@ echo ============================================================
 echo.
 
 set "REPO_URL=https://github.com/andrei649/jarvis-hub.git"
+if defined NERVA_REPO_URL set "REPO_URL=%NERVA_REPO_URL%"
+set "RC=1"
+set "START=1"
+set "FORWARD="
+for %%A in (%*) do (
+  if /I "%%~A"=="--no-start" (set "START=0") else set "FORWARD=!FORWARD! %%A"
+)
 
 REM --- 1. Python 3.12+ -----------------------------------------
 echo [1/3] Checking Python 3.12+...
@@ -64,7 +77,7 @@ if exist "scripts\bootstrap.py" (
       goto :end
     )
     echo   Cloning from GitHub...
-    git clone --depth 1 %REPO_URL%
+    git clone --depth 1 "!REPO_URL!" jarvis-hub
     if !errorlevel! neq 0 ( echo   [ERROR] Clone failed. Check your internet/repo access. & goto :end )
     cd jarvis-hub
   )
@@ -74,7 +87,7 @@ echo.
 REM --- 3. Bootstrap: venv + locked deps + smoke ----------------
 echo [3/3] Bootstrapping ^(.venv + hash-pinned dependencies + install smoke^)...
 echo ------------------------------------------------------------
-!PY! scripts\bootstrap.py %*
+!PY! scripts\bootstrap.py!FORWARD!
 set "RC=!errorlevel!"
 echo ------------------------------------------------------------
 echo.
@@ -92,6 +105,7 @@ echo   Phone/LAN:  docs\PHONE_ACCESS.md  ^(loopback only by default^)
 echo   Update:     UPDATE.bat
 echo ============================================================
 echo.
+if "!START!"=="0" goto :end
 choice /C YN /T 15 /D Y /M "Start Nerva now"
 if !errorlevel!==1 (
   endlocal
@@ -102,7 +116,9 @@ goto :end
 
 REM ============================================================
 :end
-echo.
-echo Press any key to close...
-pause >nul
-endlocal
+if "!START!"=="1" (
+  echo.
+  echo Press any key to close...
+  pause >nul
+)
+endlocal & exit /b %RC%

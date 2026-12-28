@@ -11,7 +11,9 @@ can drive it with fakes — no network, no real subprocess beyond ``python -c``)
 
 1. ``check_python``      — refuses anything below :data:`PYTHON_FLOOR` (3.12) with a
                             named reason (``python_too_old:3.11<3.12``).
-2. ``ensure_venv``       — creates ``.venv`` once; idempotent on re-runs.
+2. ``ensure_venv``       — creates ``.venv`` once; idempotent on re-runs. One whose Python
+                            does not start any more is kept beside it under another name
+                            and made again (H623).
 3. ``pip_install_locked``— ``pip install --require-hashes -r requirements-beta.lock``
                             (the hash-pinned lock, never the loose ``.txt``, unless the
                             operator passes ``--unlocked``).
@@ -44,6 +46,7 @@ import platform
 import shutil
 import subprocess  # nosec B404 - fixed argv only, no shell; the installer runs pip and the smoke test
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -149,21 +152,49 @@ def _anchor_macos_venv(venv_dir: Path, python: str = sys.executable) -> dict:
         return {"ok": False, "anchored": False, "reason": "anchor_load_failed"}
 
 
+def python_problem(python: Path, run=subprocess.run) -> str:
+    """Why *python* does not start, or ``""``. ``-I -S``: nothing that is installed in the venv runs."""
+    try:
+        proc = run([str(python), "-I", "-S", "-c", "pass"], check=False, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return f"the Python in {VENV_DIR} does not start ({type(exc).__name__})"
+    rc = getattr(proc, "returncode", 1)
+    return f"the Python in {VENV_DIR} does not start (exit {rc})" if rc else ""
+
+
+def _set_aside(venv_dir: Path, problem: str) -> None:
+    """Keep a venv that cannot be used under another name: nothing in it is deleted."""
+    aside = venv_dir.with_name(f"{venv_dir.name}.damaged-{time.strftime('%Y%m%d-%H%M%S')}")
+    try:
+        os.replace(venv_dir, aside)
+    except OSError as exc:
+        raise BootstrapError("venv_in_use", f"{problem}, and it cannot be moved aside "
+                             f"({type(exc).__name__}): stop Nerva and run this again") from exc
+    print(f"[WARN] {problem}: kept as {aside.name}, making a new one", file=sys.stderr)
+
+
 def ensure_venv(root: Path, python: str = sys.executable, run=subprocess.run) -> tuple:
     """Create ``<root>/.venv`` with *python* unless it already exists.
 
     Returns ``(venv_python_path, created)``. Idempotent: a second call is a no-op
-    that still returns the interpreter path. Raises :class:`BootstrapError`
+    that still returns the interpreter path. A venv whose interpreter does not start
+    is set aside and made again (``venv_in_use`` when it cannot be moved). Raises :class:`BootstrapError`
     (``venv_create_failed``) when ``python -m venv`` exits non-zero or leaves no
     interpreter behind.
     """
     root = Path(root)
     target = venv_python(root)
+    if os.path.islink(target) and not target.exists():     # that Python was removed or upgraded away
+        _set_aside(root / VENV_DIR, f"the Python {VENV_DIR} was made with is gone")
     if os.path.lexists(root / VENV_DIR):
         _preflight_venv(root / VENV_DIR)
     if target.exists():
-        _anchor_macos_venv(root / VENV_DIR, python=python)
-        return target, False
+        problem = python_problem(target, run=run)
+        if not problem:
+            _anchor_macos_venv(root / VENV_DIR, python=python)
+            return target, False
+        _set_aside(root / VENV_DIR, problem)
     proc = run([python, "-m", "venv", str(root / VENV_DIR)], check=False)
     rc = getattr(proc, "returncode", 1)
     if rc != 0:

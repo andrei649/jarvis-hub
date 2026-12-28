@@ -61,6 +61,7 @@ from pathlib import Path
 from typing import Any
 from urllib.request import getproxies
 
+from agents.core import install_method
 from agents.core.env_config import env_str, other_spelling
 
 logger = logging.getLogger("jarvis.hub_update")
@@ -369,15 +370,28 @@ def clean_line(line: str) -> str:
     return line[:MAX_LINE_CHARS]
 
 
-def _install_kind() -> str:
+def _container() -> tuple[str, str]:
+    """The container this hub runs in, for :mod:`agents.core.install_method`; an unknown host is no claim."""
     try:
         from agents.core.host_identity import identity
 
-        if identity().container:
-            return "container"
+        return identity().container, identity().container_evidence
     except Exception:  # noqa: BLE001 — an unknown host is not a container claim
         logger.debug("host identity unavailable", exc_info=True)
-    return "git" if (repo_root() / ".git").exists() else "not_git"
+        return "", ""
+
+
+def _install_kind() -> str:
+    """``container``, ``git`` or ``not_git``: what the updater can do. :func:`installed` says more."""
+    method, _ = install_method.method_of(repo_root(), container=_container())
+    return method if method in ("container", "git") else "not_git"
+
+
+def installed() -> install_method.Install:
+    """H623 — how this copy was installed, with the commands that update and repair it."""
+    from agents.core.paths import data_root
+
+    return install_method.detect(repo_root(), container=_container(), data=data_root())
 
 
 def _fetched_age() -> float | None:
@@ -413,7 +427,7 @@ def check() -> dict:
     trust = hub_update_apply.trust_status()
     body["trust"] = trust
     reasons = []
-    if not trust["configured"]:
+    if install == "git" and not trust["configured"]:
         reasons.append("no trusted signature key or pinned commit is configured, so no commit can be "
                        "verified: pin one first (`nerva update trust`), or update by hand (docs/UPGRADE.md)")
     in_flight = hub_update_apply.current()
@@ -425,9 +439,11 @@ def check() -> dict:
         reasons.append("an update or rollback is in progress")
     elif kept := hub_update_apply._kept_from(body["lock"]):
         reasons.append(kept)
-    if install == "container":
-        reasons.append("a container is updated by pulling a new image, not from inside it")
+    how = installed()
+    body["install_method"] = how.to_dict()
     if install != "git":
+        reasons.append("a container is updated by building or pulling a new image, not from inside it"
+                       if install == "container" else how.why_not())
         body["apply_refused"] = reasons
         return body
     code, branch, _ = _git("rev-parse", "--abbrev-ref", "HEAD")

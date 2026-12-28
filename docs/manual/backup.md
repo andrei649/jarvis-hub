@@ -53,6 +53,8 @@ python3 scripts/update_repair.py --update
 nerva doctor
 ```
 
+`nerva doctor` says how Nerva was installed. When something is damaged, copy its `fix:` line: it is the command for your copy.
+
 To uninstall, press **show what would be removed**, choose one of the three, type the name shown and accept the card under **Decisions**. Within about a minute Nerva stops and the list is removed. The receipt, `nerva-uninstall-….txt` beside your data folder, says what went. With Nerva stopped, `./uninstall.sh --confirm` or `UNINSTALL.bat` does it from a terminal.
 
 ## Limits
@@ -63,7 +65,7 @@ To uninstall, press **show what would be removed**, choose one of the three, typ
 - A restore keeps the keys and hooks of the computer it runs on. Only the box on the page changes that; a restore in a terminal always leaves the old keys out. Files made after the copy stay, unless you add `--exact`.
 - **forget me…** also deletes the backups in the data folder. It keeps settings, keys, skills, connected servers and the audit log, and one encrypted copy beside the data folder in case it was a mistake. Delete that folder, whose name ends in `-forget-archives`, when you are sure. Backups that you copied elsewhere stay as they are.
 - An uninstall leaves Nerva's own folder with the source code, your `.env` file and the folder with your backup keys: delete them yourself. Uninstalling with your data erases what **forget me…** erases. In a container, as a Windows service or sign-in task, while the desktop app runs Nerva or while a timer starts it for scheduled jobs (`jobs.wake`) it cannot remove itself; the page says what to do.
-- An update needs an installation made with git, and stops when you changed files of the program. From **Settings → Restart and update**, or with `nerva update apply`, you first say whose signature Nerva may trust. Until you do, `UPDATE.bat` takes the newest version without checking a signature.
+- Nerva updates itself only when it was installed with git, and stops when you changed files of the program. For any other installation the page and `nerva doctor` show the commands. From **Settings → Restart and update**, or with `nerva update apply`, you first say whose signature Nerva may trust. Until you do, `UPDATE.bat` takes the newest version without checking a signature.
 - An older version may not read data that a newer one has changed. To go back further than one update, restore the backup from before it as well.
 
 ## More

@@ -40,9 +40,7 @@ python -m pytest                           # optional: confirm green before rely
 # 2. restart the server (see "Restart" below)
 ```
 
-From a **release bundle** instead of git: download `jarvis-<ver>.tar.gz`, verify it
-(`sha256sum -c SHA256SUMS`, and `gpg --verify` if signed — see [RELEASE.md](RELEASE.md)),
-unpack, and re-run the install step.
+From a **release bundle** instead of git: [below](#from-a-release-archive).
 
 **From Nerva itself (git checkouts, H624):** pin trust once, then plan, apply, and roll back.
 
@@ -136,8 +134,30 @@ nerva update channel set origin/beta                      # queues a card: take 
   the restart marker) so the new code can be checked; containers update by image.
 - **Not done by the updater:** rebuilding the HUD when a version changes `frontend/` and does not
   carry the built pages (the plan says so), the desktop shell (it shows the pages of the hub, and is
-  installed on its own), release bundles (below), and binding trust to a branch or tag
+  installed on its own), release archives (above), and binding trust to a branch or tag
   pattern the owner pins (any trusted commit that fast-forwards HEAD is accepted).
+
+### From a release archive
+
+A copy that was unpacked from an archive has no history, so nothing can move it forward and Nerva
+says so. The new version is unpacked over it. `python scripts/doctor.py` prints these commands with
+your folder in them:
+
+1. Stop Nerva, and make a backup (Settings → Backup).
+2. Download `jarvis-<version>.tar.gz` (Windows: `.zip`) and `SHA256SUMS` from the
+   [releases](OFFICIAL_SOURCES.md) and check them (`sha256sum -c SHA256SUMS`, and `gpg --verify` if
+   signed, see [RELEASE.md](RELEASE.md)).
+3. Unpack it over the folder:
+   ```bash
+   tar -xzf jarvis-<version>.tar.gz --strip-components=1 -C ~/nerva
+   ```
+   ```bat
+   tar -xf jarvis-<version>.zip --strip-components=1 -C "C:\nerva"
+   ```
+4. Run the installer again: `./install.sh --no-start` or `INSTALL.bat --no-start`.
+
+Your data (`memory_logs/`), `.env` and `.venv` are not in the archive and stay. Files of the program
+that you changed yourself are replaced, and files that the new version no longer has stay behind.
 
 ### When an update was cut off (H624, H695)
 

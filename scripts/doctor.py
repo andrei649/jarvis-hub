@@ -11,7 +11,11 @@ Checks (``DoctorReport.checks``; each row is ``{name, status, reason, detail}``,
 name                severity   what a red row means
 ==================  =========  ==========================================================
 python              required   interpreter below the 3.12 floor (``python_too_old:3.11<3.12``)
-venv                required   no ``.venv`` interpreter — run the bootstrap
+venv                required   no ``.venv`` interpreter, or one that does not start (the Python it
+                               was made with is gone). A container or the packaged app has none
+packages            required   a package of ``requirements-beta.lock`` is missing or damaged in the
+                               hub's interpreter, read as files (H623); ``warn`` when only
+                               versions differ (an ``--unlocked`` install)
 locks_in_sync       required   a ``requirements*.lock`` is stale or missing for its ``.txt``
                                (same rule as ``scripts/lock_deps.sh --check``)
 update_finished     required   an update was cut off (the detail names the step it was at);
@@ -19,6 +23,11 @@ update_finished     required   an update was cut off (the detail names the step 
 bind_is_loopback    required   ``JARVIS_HOST`` is set to a non-loopback address without a
                                token — ``boot_guards.assert_safe_bind`` would refuse to boot
 data_root_writable  required   the runtime-data root cannot be created/written
+install_method      advisory   H623: how this copy was installed (git checkout, release archive,
+                               container, packaged app, Homebrew, winget), what showed it, whose
+                               folder it is, the services that start it, and the commands that
+                               update it. ``warn`` when no method fits (``unknown``) or an upgrade
+                               by the package manager would delete data (``data_in_program_folder``)
 runtimes            advisory   no local model runtime answers on loopback (reachability
                                only — a runtime that answers may not hold the model)
 readyz              advisory   no server answering ``/readyz`` at the hub's address (not
@@ -131,7 +140,8 @@ would be noise, not signal. ``--json`` prints the whole report.
 Every failed or warned row links the section of ``docs/TROUBLESHOOTING.md`` that names
 its fix (``help_for``: a ``see …`` line, ``help`` in ``--json``), H631 — the symptom
 table, the recovery sequence, the local-model-server failure modes or the "feels dumber"
-checklist.
+checklist. A row whose fix depends on how Nerva was installed also carries the exact
+commands for this copy: ``fix`` lines, ``data.fix`` in ``--json`` (H623).
 
 Stdlib-only, like the bootstrap: the doctor must run in a broken install.
 
@@ -184,8 +194,8 @@ WILDCARD_HOSTS = frozenset({"0.0.0.0", "::", "[::]"})  # nosec B104 — compared
 # stdlib-only; ``tests/test_doctor.py`` pins the two sets equal so they cannot drift.
 LOOPBACK_HOSTS = frozenset({"", "127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"})
 
-REQUIRED = ("python", "venv", "locks_in_sync", "update_finished", "bind_is_loopback", "data_root_writable")
-ADVISORY = ("runtimes", "readyz", "running_hub", "runtime_resolves", "provider_keys", "voice", "config_sources", "model_roles",
+REQUIRED = ("python", "venv", "packages", "locks_in_sync", "update_finished", "bind_is_loopback", "data_root_writable")
+ADVISORY = ("install_method", "runtimes", "readyz", "running_hub", "runtime_resolves", "provider_keys", "voice", "config_sources", "model_roles",
             "task_mediation", "smoke",
             "data_root_private", "host_resources", "ocr", "search_indexes", "ai_graph", "no_compromised_pkg",
             "way_out", "host_not_root", "sshd_no_passwords", "container_storage")
@@ -203,6 +213,8 @@ TROUBLESHOOTING_DOC = "docs/TROUBLESHOOTING.md"
 HELP_SECTIONS = {
     "python": "recovery-sequence",
     "venv": "recovery-sequence",
+    "packages": "recovery-sequence",
+    "install_method": "symptom-cause-fix",
     "locks_in_sync": "recovery-sequence",
     "update_finished": "symptom-cause-fix",
     "bind_is_loopback": "symptom-cause-fix",
@@ -292,11 +304,118 @@ def check_python(version_info=None) -> Check:
     return _result("python", ok, reason)
 
 
-def check_venv(root: Path) -> Check:
+def check_venv(root: Path, how=None) -> Check:
+    """Is there an interpreter in ``.venv``, and does it start? It is started without ``site``
+    (``-I -S``), so no package and no ``.pth`` file of the venv runs."""
     target = bootstrap.venv_python(root)
+    if how is not None and how.method in ("container", "packaged") and not target.exists():
+        return _result("venv", True, f"not_used:{how.method}", "it brings its own Python")
     if target.exists():
-        return _result("venv", True, "venv_ok", str(target))
-    return _result("venv", False, "venv_missing", "run scripts/bootstrap.py")
+        why = "" if _is_this_python(root) else bootstrap.python_problem(target)
+        return _result("venv", False, "venv_broken", why) if why else _result("venv", True, "venv_ok", str(target))
+    if os.path.islink(target):            # the link is there and what it points to is not
+        return _result("venv", False, "venv_broken", f"{target} points to a Python that is gone")
+    return _result("venv", False, "venv_missing", f"no Python at {target}")
+
+
+def _is_this_python(root: Path) -> bool:
+    try:
+        return os.path.samefile(sys.prefix, Path(root) / bootstrap.VENV_DIR)
+    except OSError:
+        return False
+
+
+def check_packages(root: Path, venv: Check, how=None) -> Check:
+    """H623 — are the packages of the lock in the hub's interpreter, whole? Read as files, as pip
+    recorded them: an install that was cut off, or a file that went missing, still "has" a venv."""
+    own = how is not None and how.method == "container" and venv.reason.startswith("not_used")
+    if venv.status != OK or (venv.reason.startswith("not_used") and not own):
+        return Check("packages", SKIP, "no_environment", "see the venv row" if venv.status != OK else "part of the app")
+    try:
+        lock = (root / bootstrap.LOCK_FILE).read_text(encoding="utf-8")
+        where = {} if own else _hub_packages(root)
+        bad = update_repair.package_problems(lock, where.get("path"))
+    except (OSError, UnicodeDecodeError) as exc:
+        return Check("packages", SKIP, "lock_unreadable", type(exc).__name__)
+    if where.get("gap"):
+        return Check("packages", SKIP, "hub_packages_partly_read", where["gap"])
+    if not bad:
+        return _result("packages", True, "packages_ok", f"as {bootstrap.LOCK_FILE} pins them")
+    shown = ", ".join(f"{name} ({what})" for name, what in sorted(bad.items())[:8]) + (", ..." if len(bad) > 8 else "")
+    if all(what.startswith("version") for what in bad.values()):
+        return Check("packages", WARN, "versions_differ", f"{len(bad)} not as {bootstrap.LOCK_FILE} pins them: {shown}")
+    return _result("packages", False, "packages_incomplete", f"{len(bad)} not as {bootstrap.LOCK_FILE} pins them: {shown}")
+
+
+def _install_method_module():
+    """``agents/core/install_method.py``, by its path when the package around it is damaged."""
+    try:
+        from agents.core import install_method
+
+        return install_method
+    except Exception:  # noqa: BLE001  (a broken install must still get its report)
+        path = Path(__file__).resolve().parent.parent / "agents" / "core" / "install_method.py"
+        spec = importlib.util.spec_from_file_location("_nerva_doctor_install_method", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module          # its dataclass looks its own module up
+        spec.loader.exec_module(module)
+        return module
+
+
+def installed(root: Path, env=None):
+    """How *root* was installed, or None when even the file that knows cannot be loaded."""
+    try:
+        data = resolve_data_root(root, env)
+    except RuntimeError:
+        data = None
+    try:
+        return _install_method_module().detect(root, env=os.environ if env is None else env, data=data)
+    except Exception:  # noqa: BLE001  (a broken install must still get its report)
+        return None
+
+
+def check_install_method(how) -> Check:
+    """H623 — how this copy was installed, and what updates it."""
+    if how is None:
+        return Check("install_method", WARN, "detector_unavailable",
+                     "agents/core/install_method.py cannot be loaded: this copy is damaged")
+    whose = {"user": "a user's own folder", "system": "a system folder", "container": "a container"}[how.scope]
+    started = f"; started by {', '.join(unit['name'] for unit in how.services)}" if how.services else ""
+    data = {"install": how.to_dict()}
+    if how.method == "unknown":
+        return Check("install_method", WARN, "unknown", how.evidence, data)
+    if how.data_at_risk:
+        data["fix"] = how.before_update
+        return Check("install_method", WARN, "data_in_program_folder",
+                     f"{how.method}: an upgrade replaces {how.root} and would delete {', '.join(how.data_at_risk)}", data)
+    return Check("install_method", OK, how.method, f"{how.evidence}; {whose}{started}", data)
+
+
+def _fix_for(check: Check, how, root: Path) -> list:
+    """The commands that put a failed row right on this kind of install; empty when it does not
+    depend on the install, or nothing certain is known."""
+    if check.name == "python":
+        get = {"nt": "winget install -e --id Python.Python.3.12"}.get(
+            os.name, "brew install python@3.12" if sys.platform == "darwin" else "install Python 3.12 or newer "
+            "with the package manager of this system (https://www.python.org/downloads/)")
+        return [get, *how.install] if how.install else how.repair
+    if check.name == "locks_in_sync":
+        if how.method != "git":
+            return [f"unpack the release archive of this version over {how.root} again (docs/UPGRADE.md)"] if how.method == "archive" else []
+        names = [name for src, lock, why in lock_status(root) if why != "ok" for name in (src, lock)]
+        return [f'git -C "{root}" checkout HEAD -- {" ".join(names)}']
+    if check.name == "readyz" and check.reason == "server_not_running":
+        return how.start
+    if check.name == "update_finished" and check.reason != "update_cut_off":
+        return []                          # one that runs is left alone
+    return how.repair if check.name in ("venv", "packages", "update_finished", "smoke") else []
+
+
+def add_fixes(checks: list, how, root: Path) -> None:
+    """Give each failed or warned row the commands that fit how this copy was installed."""
+    for check in checks if how is not None else []:
+        if check.status in (FAIL, WARN) and "fix" not in check.data and (steps := _fix_for(check, how, root)):
+            check.data["fix"] = list(steps)
 
 
 def lock_status(root: Path, sources=LOCK_SOURCES) -> list:
@@ -2054,13 +2173,17 @@ def run_doctor(root: Path = REPO_ROOT, *, env=None, opener=None,
     to_hub = opener or hub_open
     readyz = check_readyz(to_hub, env=env)
     config = check_config_sources(root, env, opener=to_hub, readyz=readyz)
+    how = installed(root, env)
+    venv = check_venv(root, how)
     checks = [
         check_python(version_info),
-        check_venv(root),
+        venv,
+        check_packages(root, venv, how),
         check_locks(root),
         check_unfinished_update(root, env),
         check_bind(env),
         check_data_root(root, env),
+        check_install_method(how),
         check_runtimes(opener or urllib.request.urlopen),
         readyz,
         check_running_hub(root, to_hub, readyz=readyz, env=env),
@@ -2080,6 +2203,7 @@ def run_doctor(root: Path = REPO_ROOT, *, env=None, opener=None,
         check_way_out(env),
         *check_host_posture(root, env),   # H501: advisory, never a FAIL
     ]
+    add_fixes(checks, how, root)
     ok = all(c.status != FAIL for c in checks)
     return DoctorReport(ok=ok, root=str(root), checks=checks)
 
@@ -2092,6 +2216,10 @@ def format_report(report: DoctorReport) -> str:
         lines.append(f"[{mark}] {c.name:<19} {c.reason}{tail}")
         if help_for(c):
             lines.append(f"         see {help_for(c)}")
+        lines.extend(f"         fix: {step}" for step in (c.data or {}).get("fix", []))
+        if c.name == "install_method" and c.status == OK:
+            lines.extend(f"         update: {step}" for step in c.data["install"]["update"])
+            lines.extend(f"         note: {note}" for note in [c.data["install"]["note"]] if note)
         lines.extend(f"         - {step}" for step in (c.data or {}).get("steps", []))
         lines.extend(_provider_lines((c.data or {}).get("providers", [])))
         labels = c.data.get("labels", {}) if c.data else {}

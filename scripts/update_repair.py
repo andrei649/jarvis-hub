@@ -637,7 +637,9 @@ def main(argv: list[str] | None = None, *, root: Path = REPO_ROOT, say: Callable
             say(f"update: cut off while {step_of(record)}; run this without --check to put it right")
             return 1
         say("files: Nerva's own modules do not load, and git finds nothing cut off to put back. "
-            "`git status` lists the files that differ from the version you have")
+            "`git status` lists the files that differ from the version you have" if git is not None else
+            "files: Nerva's own modules do not load. This copy is no git checkout: unpack the release archive of your "
+            "version over this folder again (docs/UPGRADE.md), then run this again")
         return 1
     command = [str(python), str(root / "scripts" / "nerva.py"), "update"]
     code = subprocess.call([*command, "repair", *(["--check"] if args.check else [])], cwd=root)  # nosec B603

@@ -44,6 +44,8 @@ def healthy_root(tmp_path, monkeypatch):
     venv_py = bootstrap.venv_python(tmp_path)
     venv_py.parent.mkdir(parents=True)
     venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
+    # a stand-in that no system would start; tests/test_h623_install_method.py starts and breaks a real one
+    monkeypatch.setattr(bootstrap, "python_problem", lambda _python: "")
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "data"))
     monkeypatch.delenv("JARVIS_HOST", raising=False)
     monkeypatch.delenv("JARVIS_PORT", raising=False)
@@ -647,8 +649,9 @@ def test_report_serialises(healthy_root):
     assert all(("help" in c) == (c["status"] in (doctor.FAIL, doctor.WARN) and c["name"] in doctor.HELP_SECTIONS)
                for c in payload["checks"])
     # H273: the configuration table carries data (names and layers), and so do the task mediation
-    # row (DRA-59: what is missing before it can be turned on) and the row on reading scans
-    assert [c["name"] for c in payload["checks"] if "data" in c] == ["config_sources", "task_mediation", "ocr"]
+    # row (DRA-59: what is missing before it can be turned on) and the row on reading scans; H623: how
+    # this copy was installed
+    assert [c["name"] for c in payload["checks"] if "data" in c] == ["install_method", "config_sources", "task_mediation", "ocr"]
     buf = io.StringIO()
     print(doctor.format_report(report), file=buf)
     assert "Nerva doctor" in buf.getvalue()

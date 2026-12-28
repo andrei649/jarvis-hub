@@ -203,7 +203,7 @@ def apply_offline(say: Say, *, stash: bool = False, check: Callable[[Path], str 
     """Update to the newest commit of the followed branch: ``{"status": "updated"|"up_to_date"|
     "failed", "plan", "receipt"}``. Raises :class:`UpdateRefused` before anything changed."""
     if hub_update._install_kind() != "git":
-        raise UpdateRefused("not_a_git_checkout", "this install is updated the way it was installed")
+        raise UpdateRefused("not_a_git_checkout", hub_update.installed().refusal())
     with hub_update_apply.alone("update", say):
         damaged = [part for part in diagnose()["parts"] if not part["ok"]]
         if damaged:

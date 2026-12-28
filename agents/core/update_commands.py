@@ -56,8 +56,10 @@ _REFUSALS = {
                             "then ask again."),
     "no_trust_configured": "Update request refused: no trusted update target is configured.",
     "dirty_tree": "Update request refused: the checkout has uncommitted changes.",
-    "not_a_git_checkout": "Update request refused: this install is not a Git checkout.",
-    "container": "Update request refused: this install is a container.",
+    "not_a_git_checkout": ("Update request refused: this install is not a Git checkout. `python scripts/doctor.py` on its "
+                           "computer says how to update it."),
+    "container": ("Update request refused: this install is a container. Build or pull the new image on the computer "
+                  "that runs it (docs/INSTALL.md, Docker)."),
     "restart_manual": "Update request refused: this hub cannot restart itself safely.",
     "update_in_progress": "Update request refused: an update is already pending or running (in progress).",
     "up_to_date": "Update request refused: the local target is already up to date.",

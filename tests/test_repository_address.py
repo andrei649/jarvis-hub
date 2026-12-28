@@ -17,6 +17,7 @@ WRITTEN_OUT = {
     "agents/web/brain.html": "a static page",
     "install.sh": "runs before Python is there",
     "INSTALL.bat": "runs before Python is there",
+    "install.ps1": "runs before Python is there",
     "deploy/systemd/jarvis-hub.service": "a unit file",
     "deploy/systemd/jarvis-runtime.service": "a unit file",
 }

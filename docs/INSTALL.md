@@ -53,7 +53,15 @@ Double-click **`INSTALL.bat`** (inside the checkout, or anywhere — it clones f
 when `git` is present). It checks for Python 3.12 (offers `winget` when missing),
 runs `scripts\bootstrap.py`, and after **[DONE]** asks *Start Nerva now?* — the
 default after 15 s is yes, and `START.bat` opens `http://127.0.0.1:8080/v2` once the
-server is ready.
+server is ready. `INSTALL.bat --no-start` installs only, asks nothing, and ends with 0 when it worked.
+
+In PowerShell, from a checkout or without one (it then fetches the code into `nerva` in your home
+folder, or `$env:NERVA_DIR`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1        # -NoStart, -SkipSmoke, -Unlocked, -Dev
+irm https://raw.githubusercontent.com/andrei649/jarvis-hub/main/install.ps1 | iex
+```
 
 No Node, no Docker, no 7,000-test run: WorldView is opt-in (`set JARVIS_WORLDVIEW=1`
 before running `INSTALL.bat`).
@@ -107,11 +115,11 @@ Stdlib-only, so it runs before any dependency exists, and tested with fakes
 | step | what | named failure |
 |---|---|---|
 | `python` | floor check `>= 3.12` | `python_too_old:<have><<want>` |
-| `venv` | `python -m venv .venv` once; re-runs reuse it | `venv_create_failed` |
+| `venv` | `python -m venv .venv` once; re-runs reuse it. One whose Python does not start any more (the system's Python was upgraded or removed) is kept as `.venv.damaged-<time>` and made again | `venv_create_failed`, `venv_in_use`, `venv_ownership_refused` |
 | `deps` | `pip install --require-hashes -r requirements-beta.lock` (`--unlocked` → `requirements-beta.txt`) | `pip_install_failed`, `requirements_missing`, `requirements_lock_unreadable` |
 | `clock` | starts the activation clock in the data folder the hub will use: the time to your first accepted action counts from here. Stays on this computer; a re-run or an update never resets it | never fails the install: `not_started:<why>` is a note, and the hub's first start makes a clock marked as inferred |
 | `runtimes` | loopback probes for Ollama / LM Studio + an accelerator hint; report only | never fails (`no_local_runtime` is a note) |
-| `smoke` | `scripts/install_smoke.py --json` in the venv, with `JARVIS_HOST=127.0.0.1` pinned and cloud keys scrubbed from the child environment | `smoke_failed`, `smoke_output_unparseable` |
+| `smoke` | `scripts/install_smoke.py --json` in the venv, on a temporary data folder, with `JARVIS_HOST=127.0.0.1` pinned and cloud keys scrubbed from the child environment | `smoke_failed`, `smoke_output_unparseable` |
 
 `python scripts/bootstrap.py --json` prints the whole report; exit status is 1 on the
 first failed step. Flags: `--skip-smoke`, `--unlocked`, `--root <checkout>`.
@@ -135,13 +143,21 @@ python scripts/doctor.py --smoke    # also run the install smoke (~30 s)
 ```
 
 Changes nothing; one named reason per row. Required rows (`FAIL` → exit 1): `python`,
-`venv`, `locks_in_sync` (same rule as `scripts/lock_deps.sh --check`),
+`venv` (it is there and its Python starts), `packages` (every package of the lock is there and whole,
+read as files), `locks_in_sync` (same rule as `scripts/lock_deps.sh --check`),
 `update_finished` (an update that was cut off), `bind_is_loopback` (what `boot_guards.assert_safe_bind` would refuse),
-`data_root_writable`. Advisory rows (`warn`, never exit 1): `runtimes`
+`data_root_writable`. Advisory rows (`warn`, never exit 1): `install_method`, `runtimes`
 (`no_local_runtime`), `readyz` (`server_not_running` / `readyz_status:503` /
 `readyz_bad_reply` / `hub_url_invalid`),
 `runtime_resolves`, `smoke` (`skipped` unless `--smoke`). Paste the `--json` output into
 a bug report.
+
+`install_method` says how this copy was installed (a git checkout, a release archive, a container, the
+packaged app, Homebrew or winget), what showed it, whose folder it is and what starts it, and prints
+the commands that update it. A failed `python`, `venv`, `packages`, `locks_in_sync`, `update_finished`,
+`smoke` or `readyz` row then has `fix:` lines with the commands for that kind of install, ready to be
+copied (`data.fix` in `--json`). The kinds, and the two ways to lay out an install, are in
+[`COMPATIBILITY.md`](COMPATIBILITY.md#where-nerva-is-installed).
 
 `runtimes` only proves a model runtime answers on loopback. `runtime_resolves` is the
 strict check: it asks the running hub which route a Jarvis turn would take (the same
@@ -374,6 +390,10 @@ by the service manager.
 |---|---|
 | `python_too_old:3.11<3.12` | install Python 3.12+ and re-run; on Linux `python3.12` is picked automatically when present |
 | `pip_install_failed` on an exotic platform | `./install.sh --unlocked` (installs from the loose `.txt`; hashes are not verified — say so in any bug report) |
+| `venv_missing` / `venv_broken` | run the `fix:` command of the row, or the installer again: the environment is made again, and a broken one is kept beside it |
+| `packages_incomplete` | a package is missing or lost a file: the `fix:` command puts back the pinned ones |
+| `venv_in_use` | the broken `.venv` could not be moved because a program uses it: stop Nerva and run the installer again |
+| `data_in_program_folder` | Homebrew or winget would delete your data with the old version: follow the `fix:` lines before the next upgrade |
 | `smoke_failed` | run `python scripts/doctor.py --smoke` and read the last stderr line it quotes |
 | `non_loopback_without_token` | you set `JARVIS_HOST` to a LAN address without `JARVIS_USER_TOKEN`; see [`PHONE_ACCESS.md`](PHONE_ACCESS.md) |
 | `lock_stale:requirements-beta.lock` | a checkout mid-edit: `./scripts/lock_deps.sh` (needs `uv`) or `git checkout -- requirements-beta.lock` |

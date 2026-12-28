@@ -50,7 +50,7 @@ The owner's primary path. Run **ENV-001..ENV-005 on a clean Windows 11 VM/user p
 already-installed RTX box, or you are testing an upgrade rather than an install.
 
 #### ENV-001 — `INSTALL.bat` on a machine with nothing installed  🖥⏱
-- **Surface:** `INSTALL.bat` (repo root) · **Tier:** n/a · **Auto:** ❌ (no test executes any installer script)
+- **Surface:** `INSTALL.bat` (repo root) · **Tier:** n/a · **Auto:** partly (`.github/workflows/h623-install-native.yml` runs it with Python and git present, twice; a machine without them and the double-click are yours)
 - **Why it matters:** this is the *only* install path the product promises a non-technical owner ("Just double-click"). If it needs a terminal, the promise is broken.
 - **Prereq:** clean Windows 11 with `winget` available and **no** Python/Git. Start a stopwatch.
 - **Steps:** 1) Download/copy only `INSTALL.bat` into an empty folder. 2) Double-click it. 3) Read every line it prints; note each `[MISSING]`/`[OK]`. 4) When it installs Python it says `CLOSE this window and run INSTALL.bat AGAIN (PATH refresh)`: do so. 5) Without git it stops at `[2/3]` and names `winget install Git.Git`: install it and re-run until it completes.
@@ -75,10 +75,10 @@ already-installed RTX box, or you are testing an upgrade rather than an install.
 - **Evidence:** elapsed time of the bootstrap phase; the exact closing banner.
 
 #### ENV-004 — `install.ps1` (PowerShell path) equals `INSTALL.bat`  🖥
-- **Surface:** `install.ps1` · **Auto:** ❌
-- **Steps:** 1) On a second clean profile: `powershell -ExecutionPolicy Bypass -File install.ps1`. 2) Compare its 4 numbered steps against `INSTALL.bat`'s outcome.
-- **Expected:** `[1/4] Python <ver>` → `[2/4] Creating .venv and installing JARVIS dependencies...` → `[3/4] Running the JARVIS offline test suite...` (the full suite, many minutes) → `[4/4] Done.` → same end state (`.venv` + deps). `[FAIL] dependency install failed` and exit 1 on a pip failure.
-- **FAIL if:** it does not create `.venv` or silently continues after a pip failure → **MAJOR**.
+- **Surface:** `install.ps1` · **Auto:** ✅ `.github/workflows/h623-install-native.yml` (Windows PowerShell 5.1, twice, from an empty folder)
+- **Steps:** 1) On a second clean profile: `powershell -ExecutionPolicy Bypass -File install.ps1`. 2) In an empty folder: `irm https://raw.githubusercontent.com/andrei649/jarvis-hub/main/install.ps1 | iex`. 3) Compare the outcome with `INSTALL.bat`'s.
+- **Expected:** `[1/3] Using <python>` → `[2/3] Fetching the code into …` (only without a checkout) → `[3/3] Bootstrapping …` with the same step lines as ENV-003 → `Nerva is installed in <folder>`, then Nerva starts (`-NoStart` leaves that out). A failure ends with `The install stopped (exit 1)` under the named reason; no full test suite unless `-Dev`.
+- **FAIL if:** it does not create `.venv`, continues after a failed step, or installs from `requirements-beta.txt` without `-Unlocked` → **MAJOR**.
 
 #### ENV-005 — `START.bat` boot + auto-open  🖥👁
 - **Surface:** `START.bat` · **Auto:** ❌
@@ -570,12 +570,9 @@ poller of the second instance must not open a tab pointed at the first).
    is bound at import (`DB_PATH = data_path("settings.db")`), so a `.env` value split the state across two
    roots. The load now records `JARVIS_HOME`, `JARVIS_MEMORY_DIR` and `JARVIS_APP_ROOT` from a file with a
    note and keeps them out of the environment: set them in the process environment.
-3. **No installer enforces the declared Python 3.12 floor.** `docs/COMPATIBILITY.md` calls 3.12 a
-   *hard* floor, but `install.sh:13-17` only checks that `python3` exists and then prints the version;
-   `install.ps1:22-28` does the same; `INSTALL.bat:28-48` installs Python 3.12 via winget **only when
-   no python is on PATH at all** — an existing 3.10/3.11 is used as-is. `requirements-beta.txt` even
-   carries a `python_version < "3.12"` numpy marker, so a 3.11 install partially succeeds. Run 1 hit
-   exactly this (its shell had 3.10 and could not run the suite).
+3. **Closed (H623, 2026-12-28): every installer refuses a Python below 3.12.** `scripts/bootstrap.py` names the
+   reason (`python_too_old:3.11<3.12`) for `install.sh` and `INSTALL.bat`, and `install.ps1`, which went its own
+   way with the loose requirements until then, looks for 3.12 or newer and hands over to the same program.
 4. **Three different backend test counts are in circulation.** `install.sh:53-54` says "The full
    ~3,800-test offline suite runs with `--dev`"; `docs/MANUAL_TESTING.md`'s preamble says **5,406**
    while its own §J and `project-status.json` → `tests.backend` (the generated,

@@ -6,7 +6,8 @@
    it runs. With update trust pinned (H624) it plans and requests an update to the default
    target (the pinned commit, else the branch updates come from, which the owner can choose: H173) or to a tag or commit the owner types, showing
    the target's signature status; otherwise the hub says why, and the steps are in
-   docs/UPGRADE.md. "Restart" asks the hub to restart itself; where the owner's approval mode
+   docs/UPGRADE.md. A copy that is no git checkout updates another way: the panel then shows
+   the commands for how it was installed (H623). "Restart" asks the hub to restart itself; where the owner's approval mode
    asks first it becomes an approval card, and a hub that was not started by serve.py says it
    cannot. The log of whatever runs is the hub's own, live, and goes on after a restart
    (ops-action-log.tsx). */
@@ -20,7 +21,10 @@ import { showDateTime } from '../clock';
 
 export const OPS_UPDATE_PATH = '/api/admin/ops/update';
 
-type Check = { version: string; install: string; restart: 'self' | 'manual'; branch: string | null; commit: string | null;
+/** How this copy was installed, and the commands that fit it (H623, agents/core/install_method.py). */
+type Install = { method: string; evidence: string; root: string; scope: 'user' | 'system' | 'container'; update: string[]; repair: string[];
+  before_update: string[]; data_at_risk: string[]; note: string; services: { name: string }[] };
+type Check = { version: string; install: string; install_method?: Install; restart: 'self' | 'manual'; branch: string | null; commit: string | null;
   upstream: string | null; behind: number | null; ahead: number | null; fetched_seconds_ago: number | null;
   dirty: boolean | null; can_apply: boolean; apply_refused: string[]; manual_steps: string };
 type Action = { id: string; kind: string; status: 'running' | 'ok' | 'failed' };
@@ -50,6 +54,27 @@ export function restartWords(r: Restart): string {
   if (!r.after) return `${asked}; no new process has answered yet`;
   const same = r.new_process === false ? ', which is the same start: Nerva did not restart' : '';
   return `${asked}; ${started(r.after)} started ${at(r.after.started_at)} from ${short(r.after.commit)}${same}${r.ready_at ? `, ready ${at(r.ready_at)}` : ''}`;
+}
+const METHODS: Record<string, string> = { git: 'git checkout', archive: 'unpacked release archive', container: 'container', packaged: 'packaged app',
+  homebrew: 'Homebrew', winget: 'winget', unknown: 'not known' };
+function Steps({ title, steps }: { title: string; steps: string[] }) {
+  if (!steps.length) return null;
+  return (<>
+    <div style={{ marginTop: 4 }}>{title}</div>
+    <ol aria-label={title} style={{ margin: 0, paddingInlineStart: 20 }}>{steps.map((s) => <li key={s} style={{ ...mono, overflowWrap: 'anywhere' }}>{s}</li>)}</ol>
+  </>);
+}
+/** What updates and repairs a copy that Nerva cannot move forward itself. */
+function OtherWay({ how }: { how: Install }) {
+  return (
+    <div role="region" aria-label="how to update this copy" style={{ fontSize: 'var(--n-fs-meta)', marginTop: 6 }}>
+      {how.data_at_risk.length > 0 && <div style={{ color: 'var(--amber)' }}>An update by {METHODS[how.method]} deletes this folder, with your data in it: {how.data_at_risk.join(', ')}</div>}
+      <Steps title="First take your data out" steps={how.before_update} />
+      <Steps title="To update" steps={how.update} />
+      <Steps title="To repair" steps={how.repair} />
+      {how.note && <div style={noteS}>{how.note}</div>}
+    </div>
+  );
 }
 const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 12) : '—');
 
@@ -155,6 +180,7 @@ export function SystemUpdatePanel({ retryMs }: { retryMs?: number }) {
   };
   const flight = c?.in_progress || null;
   const last = c?.last_receipt || null;
+  const how = c?.install_method;
 
   return (<>
     <Card title="RESTART / UPDATE" live={c ? 'live' : undefined} onReload={reload}
@@ -162,7 +188,7 @@ export function SystemUpdatePanel({ retryMs }: { retryMs?: number }) {
       {e && <div role="status" style={{ color: 'var(--amber)', fontSize: 'var(--n-fs-meta)' }}>not loaded · {String(e)}</div>}
       {c && (
         <dl style={{ margin: 0, fontSize: 'var(--n-fs-meta)', display: 'grid', gridTemplateColumns: 'max-content 1fr', gap: '2px 8px' }}>
-          <dt>Install</dt><dd style={{ margin: 0 }}>{c.install}</dd>
+          <dt>Install</dt><dd style={{ margin: 0 }}>{how ? `${METHODS[how.method] || how.method} · ${how.root}` : c.install}{how?.services.length ? ` · started by ${how.services.map((s) => s.name).join(', ')}` : ''}</dd>
           <dt>Branch</dt><dd style={{ margin: 0, ...mono }}>{c.branch || '—'}{c.upstream ? ` → ${c.upstream}` : ''}</dd>
           {c.follows && <><dt>Updates from</dt><dd style={{ margin: 0 }}><span style={mono}>{c.follows.label || '—'}</span> · {c.follows.source === 'owner'
             ? `chosen by you${c.follows.set_at ? `, ${at(c.follows.set_at)}` : ''}` : 'the branch this checkout follows'}</dd></>}
@@ -179,6 +205,7 @@ export function SystemUpdatePanel({ retryMs }: { retryMs?: number }) {
           {(flight || last)?.restart_evidence && <><dt>Last restart</dt><dd style={{ margin: 0 }}>{restartWords((flight || last)!.restart_evidence!)}</dd></>}
         </dl>
       )}
+      {how && c?.install !== 'git' && <OtherWay how={how} />}
       {c?.can_apply && !flight && <div style={{ fontSize: 'var(--n-fs-meta)', marginTop: 6 }}><Tag c="var(--green)">update available</Tag> plan it below, then request it: it runs once you accept its approval card</div>}
       <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
         <button className="tool-btn" disabled={busy || c?.install !== 'git'} onClick={fetchNow}>check now</button>

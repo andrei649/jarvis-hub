@@ -7,6 +7,7 @@ guard.
 
 import io
 import json
+import os
 import subprocess
 import sys
 import urllib.error
@@ -31,8 +32,9 @@ class FakeProc:
 class FakeRunner:
     """Records argv lists; creates the venv interpreter file when asked to."""
 
-    def __init__(self, *, venv_rc=0, pip_rc=0, smoke_rc=0, smoke_stdout=None, smoke_stderr=""):
+    def __init__(self, *, python_rc=0, venv_rc=0, pip_rc=0, smoke_rc=0, smoke_stdout=None, smoke_stderr=""):
         self.calls = []
+        self.python_rc = python_rc
         self.venv_rc = venv_rc
         self.pip_rc = pip_rc
         self.smoke_rc = smoke_rc
@@ -49,6 +51,8 @@ class FakeRunner:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("#!/bin/sh\n", encoding="utf-8")
             return FakeProc(self.venv_rc)
+        if argv[1:4] == ["-I", "-S", "-c"]:                    # does the venv's own Python start
+            return FakeProc(self.python_rc)
         if argv[1:4] == ["-m", "pip", "install"]:
             return FakeProc(self.pip_rc)
         if argv[1].endswith("install_smoke.py"):
@@ -124,7 +128,39 @@ def test_ensure_venv_is_idempotent(root):
 
     py2, created2 = bootstrap.ensure_venv(root, python="/usr/bin/python3", run=runner)
     assert (py2, created2) == (py, False)
-    assert len(runner.calls) == 1  # second call did not spawn anything
+    # the second call only asks whether that Python starts, with nothing of the venv loaded
+    assert [call["argv"][1:] for call in runner.calls[1:]] == [["-I", "-S", "-c", "pass"]]
+
+
+@pytest.mark.parametrize("how", ["does not start", "is gone"])
+def test_a_venv_whose_python_does_not_start_is_kept_aside_and_made_again(root, capsys, how):
+    """H623 — running the installer again repairs it, as after an upgrade of the system's Python."""
+    py, _ = bootstrap.ensure_venv(root, run=FakeRunner())
+    (root / ".venv" / "mine.txt").write_text("mine", encoding="utf-8")
+    runner = FakeRunner(python_rc=127)
+    if how == "is gone":
+        if os.name == "nt":
+            pytest.skip("windows-lane os-posix-api: a venv holds a link to its Python only on POSIX")
+        py.unlink()
+        py.symlink_to(root / "no" / "python3.12")
+    assert bootstrap.ensure_venv(root, run=runner) == (py, True)
+    (aside,) = root.glob(".venv.damaged-*")
+    assert (aside / "mine.txt").read_text(encoding="utf-8") == "mine" and py.is_file()
+    assert how in capsys.readouterr().err
+    # a Python that is gone is not asked, and nothing in the old venv ran otherwise
+    assert [call["argv"][1:3] for call in runner.calls] == ([] if how == "is gone" else [["-I", "-S"]]) + [["-m", "venv"]]
+
+
+def test_a_broken_venv_that_is_in_use_is_refused_by_name(root, monkeypatch):
+    bootstrap.ensure_venv(root, run=FakeRunner())
+
+    def held(*_args):
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(bootstrap.os, "replace", held)
+    with pytest.raises(bootstrap.BootstrapError) as ei:
+        bootstrap.ensure_venv(root, run=FakeRunner(python_rc=1))
+    assert ei.value.reason == "venv_in_use" and "stop Nerva" in ei.value.detail
 
 
 def test_ensure_venv_names_the_failure(root):
@@ -414,7 +450,7 @@ def test_cli_json_reports_named_lock_refusal_and_failure_status(root, monkeypatc
     original = bootstrap.bootstrap
 
     def run(root_, **kwargs):
-        return original(root_, **kwargs, run=lambda *a, **k: pytest.fail("pip reached"),
+        return original(root_, **kwargs, run=lambda argv, **k: FakeProc(0) if argv[1] == "-I" else pytest.fail("pip reached"),
                         opener=lambda *a, **k: pytest.fail("network reached"))
 
     monkeypatch.setattr(bootstrap, "bootstrap", run)

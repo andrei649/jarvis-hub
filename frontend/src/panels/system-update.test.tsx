@@ -45,6 +45,24 @@ describe('Restart / Update panel', () => {
     expect(CONSOLE_PANELS).toContainEqual({ id: 'restart-update', label: 'Restart / Update', group: 'Admin', component: 'SystemUpdatePanel' });
   });
 
+  it('shows a copy that is no git checkout the commands of its own way, and what an update would delete (H623)', async () => {
+    const how = { method: 'homebrew', evidence: 'x', root: '/opt/homebrew/Caskroom/nerva/1.0.0', scope: 'user', services: [{ name: 'ai.nerva.hub' }],
+      data_at_risk: ['/opt/homebrew/Caskroom/nerva/1.0.0/memory_logs'], before_update: ['stop Nerva', 'cp -Rp memory_logs away'],
+      update: ['brew upgrade --cask nerva'], repair: ['python3 scripts/update_repair.py --files'], note: 'stop it first' };
+    hub(() => ({ status: 200, body: { ...CHECK, install: 'not_git', branch: null, commit: null, upstream: null, install_method: how } }));
+    const { rerender } = render(<SystemUpdatePanel />);
+    const region = await screen.findByRole('region', { name: 'how to update this copy' });
+    expect(screen.getByText('Homebrew · /opt/homebrew/Caskroom/nerva/1.0.0 · started by ai.nerva.hub')).toBeTruthy();
+    expect(region.textContent).toContain('with your data in it: /opt/homebrew/Caskroom/nerva/1.0.0/memory_logs');
+    const order = ['First take your data out', 'To update', 'To repair'].map((name) => screen.getByRole('list', { name }));
+    expect(order.map((list) => list.textContent)).toEqual(['stop Nervacp -Rp memory_logs away', 'brew upgrade --cask nerva', 'python3 scripts/update_repair.py --files']);
+    expect(screen.getByText('check now').disabled).toBe(true);
+    hub(() => ({ status: 200, body: { ...CHECK, install_method: { ...how, method: 'git', data_at_risk: [], before_update: [] } } }));
+    rerender(<SystemUpdatePanel key="git" />);
+    expect(await screen.findByText(/^git checkout · /)).toBeTruthy();       // it moves forward from here: no steps to type
+    expect(screen.queryByRole('region', { name: 'how to update this copy' })).toBeNull();
+  });
+
   it('labels the local comparison when an interrupted fetch left no timestamp', async () => {
     hub(() => ({ status: 200, body: { ...CHECK, behind: 0, fetched_seconds_ago: null } }));
     render(<SystemUpdatePanel />);

@@ -9,6 +9,8 @@
 *.yml text eol=lf
 *.yaml text eol=lf
 *.sh text eol=lf
+# cmd.exe can miss a label in a batch file with LF line ends, and a release archive is made on Linux.
+*.bat text eol=crlf
 
 # Vendored Hermes tree is verified byte-for-byte against MANIFEST.json / SKILLS_CATALOG.json
 # (including .txt and extensionless LICENSE files); never convert line endings on checkout.

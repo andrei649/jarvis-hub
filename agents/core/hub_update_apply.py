@@ -1110,7 +1110,7 @@ def request_channel(orch: Any, branch: str | None, remote: str = "origin", *, re
     from agents.core.autonomy import irreversible
 
     if hub_update._install_kind() != "git":
-        raise UpdateRefused("not_a_git_checkout", "this install is updated the way it was installed")
+        raise UpdateRefused("not_a_git_checkout", hub_update.installed().refusal())
     try:
         before = tracked()
     except UpdateRefused:                    # unreadable: this request is what puts it right

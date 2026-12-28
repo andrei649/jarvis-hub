@@ -54,9 +54,14 @@ def _quiet_optional_cli_warnings() -> None:
 
 
 @contextmanager
-def _temporary_env(updates: dict[str, str]) -> Iterator[None]:
+def _temporary_env(updates: dict[str, str | None]) -> Iterator[None]:
+    """*updates* while the block runs; a variable given as None is not set in it."""
     previous = {key: os.environ.get(key) for key in updates}
-    os.environ.update(updates)
+    for key, value in updates.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
     try:
         yield
     finally:
@@ -78,7 +83,17 @@ class SmokeResult:
     elapsed_seconds: float
 
 
-async def _build_fake_orchestrator(state_dir: Path, reply: str):
+def _only_here(state_dir: Path) -> dict[str, str | None]:
+    """The environment of the whole smoke. Its hub writes a conversation, costs and settings, and the
+    owner's data folder may be full of real ones: every name that leads there is replaced (H623)."""
+    return {
+        "JARVIS_HOME": str(state_dir), "NERVA_HOME": None,
+        **{f"{spelling}_{name}": None for spelling in ("JARVIS", "NERVA") for name in ("PROFILE", "MEMORY_DIR", "USER_HOME")},
+        "JARVIS_LLM_WARMUP": "0", "NERVA_LLM_WARMUP": None, "JARVIS_TESTING": "1", "NERVA_TESTING": None,
+    }
+
+
+async def _build_fake_orchestrator(reply: str):
     _ensure_paths()
     from agents.core.config import JarvisConfig
     from agents.core.llm.base import LLMBackend
@@ -110,26 +125,21 @@ async def _build_fake_orchestrator(state_dir: Path, reply: str):
             return self.reply
 
     fake = FakeBackend(reply)
-    with _temporary_env({
-        "JARVIS_HOME": str(state_dir),
-        "JARVIS_LLM_WARMUP": "0",
-        "JARVIS_TESTING": "1",
-    }):
-        orch = Orchestrator(JarvisConfig())
+    orch = Orchestrator(JarvisConfig())
 
-        async def _fake_detect() -> None:
-            router = orch.llm_router
-            router._backend = fake
-            router._backend_name = FAKE_BACKEND_NAME
-            router._detected_model = FAKE_MODEL
-            router._local_model = FAKE_MODEL
-            router._local_available = True
-            router._ollama_available = False
-            router._cloud_available = False
-            router._claude_available = False
+    async def _fake_detect() -> None:
+        router = orch.llm_router
+        router._backend = fake
+        router._backend_name = FAKE_BACKEND_NAME
+        router._detected_model = FAKE_MODEL
+        router._local_model = FAKE_MODEL
+        router._local_available = True
+        router._ollama_available = False
+        router._cloud_available = False
+        router._claude_available = False
 
-        orch.llm_router.detect = _fake_detect
-        await orch.load_agents()
+    orch.llm_router.detect = _fake_detect
+    await orch.load_agents()
     return orch, fake
 
 
@@ -149,10 +159,18 @@ async def run_install_smoke(
         state_dir = Path(owned_tmp.name)
     else:
         state_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        with _temporary_env(_only_here(state_dir)):      # from the first import to the last write
+            return await _smoke(reply, user_text, started)
+    finally:
+        if owned_tmp is not None:
+            owned_tmp.cleanup()
 
+
+async def _smoke(reply: str, user_text: str, started: float) -> SmokeResult:
     orch = None
     try:
-        orch, fake = await _build_fake_orchestrator(state_dir, reply)
+        orch, fake = await _build_fake_orchestrator(reply)
         from fastapi.testclient import TestClient
 
         from agents import web
@@ -191,8 +209,6 @@ async def run_install_smoke(
     finally:
         if orch is not None:
             await orch.aclose()
-        if owned_tmp is not None:
-            owned_tmp.cleanup()
 
 
 def run_dev_suite() -> int:
