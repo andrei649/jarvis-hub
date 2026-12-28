@@ -131,8 +131,9 @@ async def test_the_real_pyright_is_installed_checks_an_edit_and_answers_inside_t
     wrote = await tools.write_file(
         {"path": str(root / "app.py"), "content": "from lib import total\n\nname: str = total([1])\n"}, approved=True)
     report = wrote["lsp_diagnostics"]
-    assert report["status"] == "ok", (report, round(time.monotonic() - begun, 1), manager.status()["broken"],
-                                      manager.status()["servers"], list(heard))
+    # A string, so that pytest shows all of it: a tuple is cut in the middle.
+    assert report["status"] == "ok", "\n".join(map(str, [
+        report, f"waited {time.monotonic() - begun:.1f}", manager.status()["broken"], manager.status()["servers"], *heard]))
     assert [item["location"] for item in report["new"]] == ["app.py:3:13-22"] and '"int"' in report["new"][0]["message"]
     found = await manager.definition(root / "app.py", 3, 14, root)
     assert [place["location"] for place in found["places"]] == ["lib.py:4:5-9"] and found["elsewhere"] == 0
