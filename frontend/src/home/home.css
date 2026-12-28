@@ -9,7 +9,9 @@
      1100–1339  the same, tighter: docket minmax(480px, 43.5%)
      ≤ 1099     one column: the band, the docket, the conversation; the page scrolls
 
-   The page itself never scrolls above 1099px; each register scrolls inside. A hairline sits in
+   Above 1099px each register scrolls inside; the page itself scrolls only in a window too low for the
+   conversation, its Stop and the message box together (the spread keeps 25rem, 28rem with
+   recovered text above the box). A hairline sits in
    the middle of each gutter between two registers. Roles only, nothing under --n-fs-meta.
    Classes owned here: n-home (__bandrow __more --popover __more-toggle __more-list), n-spread
    (--home, __cell --day --talk --docket --record), n-chatpage (--floating, __talk).
@@ -99,6 +101,11 @@
 @media (max-width: 1339px) {
   .n-spread { padding-top: var(--n-s-3); }
   .n-spread--home { grid-template-columns: minmax(0, 1fr) minmax(480px, 43.5%); }
+}
+@media (min-width: 1100px) {
+  .n-frame__page:has(> .n-home) { overflow-y: auto; }
+  .n-spread--home { min-height: 25rem; }
+  .n-spread--home:has(.n-history-recovery) { min-height: 28rem; }
 }
 /* one column: the docket before the conversation; the page scrolls as a whole */
 @media (max-width: 1099px) {

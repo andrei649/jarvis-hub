@@ -6,6 +6,7 @@
 - A stored password that waits for a paired browser is handed over only after the browser has answered the steps before it (when an answer is lost: has named its page since), and only when the page it named last is still on the site you approved. A page that did not open or led elsewhere does not get it, nor does one that you used yourself meanwhile without saying where it is now.
 - A guest no longer reads what plays on a device when you marked it private. They read only that the device is in use.
 - The Creative page says in plain words how many targets and subtitle lines it takes, instead of naming a file of the program.
+- On Home in a window at least 1100 pixels wide, and in the floating window, **Stop this reply**, the text field and **Send** stay on screen together while messages wait on the hub or a long reply runs. The list of waiting messages scrolls in its own place. In a very low window Home itself scrolls.
 - When Nerva finishes an answer after another page took its microphone and gave it back, the sign for an open microphone keeps saying what the microphone does now.
 - A card whose worker Nerva's rules refuse no longer leaves one more record on the board every minute.
 - A browser plan can be approved with `/approve` in a chat, also one for a browser that you lent. Before, the hub's own checksums on the request looked like a secret, so the chat sent you to the Decision Inbox.

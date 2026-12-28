@@ -1074,6 +1074,10 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
         {lang === 'ro' ? 'Instrucțiunea recurentă poate adăuga răspunsuri.' : 'The recurring instruction may add replies.'}{' '}
         <button type="button" disabled={turnActive} onClick={() => chatWindow.refresh()}>{lang === 'ro' ? 'Actualizează mesajele salvate' : 'Refresh saved messages'}</button>
       </div>}
+      {/* What waits above the message box. On Home and in the floating window this part scrolls when the
+          conversation and the message box need the room (talk.css). What failed, and why no recipient can be
+          written to, stay below it, in view. */}
+      <div className="n-composer__above">
       {!demo && <HeldOnHub held={hubHeld} lang={lang} agent={agent} agents={agents} busy={heldBusy || recipientStatus !== 'ready'} onSend={onSendHubHeld}
         editing={heldEdit} onEdit={setHeldEdit} saving={savingEdit} onSaveEdit={shown => { void saveHeldEdit(shown); }} onSteer={steerHeld}/>}
       {heldEdit?.where === 'hub' && !editOver && !editedOnHub && <HeldEditLeft draft={heldEdit} lang={lang} onDiscard={() => setHeldEdit(null)}
@@ -1111,10 +1115,6 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
         </div>)}
         <p>{s.heldLifetime}</p>
       </section>}
-      {heldProblem && <p className="n-composer__why" role="alert">{s[`heldProblem_${heldProblem}`]}</p>}
-      {val && unconfirmedEdit === draftEdit.current && <p className="n-composer__why" role="alert">{lang === 'ro'
-        ? 'Nu am confirmarea că îndrumarea a intrat în coadă. Verifică răspunsul înainte să retrimiți.'
-        : 'Queuing this correction could not be confirmed. Check the reply before sending again.'}</p>}
       {missingChat && <div className="n-composer__staged" data-staged="missing-chat">
         <p role="status">{missingChat.failed
           ? lang==='ro' ? 'Nu am putut deschide altă conversație. Poți alege una din istoric.' : 'Could not open another chat. You can choose one from history.'
@@ -1198,9 +1198,6 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
       {currentHistory && <div className="chat-history-selected" role="status"><strong>{historySourceLabel({ ...currentHistory.reference, role: currentHistory.role })}</strong>
         <pre style={{fontFamily:'inherit'}}>{currentHistory.reference.excerpt}</pre><button type="button" className="tool-btn" disabled={historySending}
           onClick={() => { setHistoryReference(null); setHistoryError(''); }}>{lang === 'ro' ? 'Elimină pasajul' : 'Remove passage'}</button></div>}
-      {historyError && <p role="alert">{historyError} <button type="button" className="tool-btn"
-        onClick={event => { setHistoryReference(null); setHistoryOpener({ node: event.currentTarget, scope: historyScope }); setHistoryError(''); }}>
-        {lang === 'ro' ? 'Revizuiește din nou' : 'Review again'}</button></p>}
       {boardResultForChat && !canStartAttachment && <p role="status">
         {lang === 'ro' ? 'Încheie ciorna curentă pentru a deschide rezultatul sarcinii.' : 'Finish or clear this draft to review the task result.'}
         <button type="button" className="tool-btn" onClick={onBoardResultReviewed}>{lang === 'ro' ? 'Închide' : 'Dismiss'}</button></p>}
@@ -1208,9 +1205,6 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
         <p role="status">Finish or clear this draft to review the saved project in a text message.
           <button type="button" className="tool-btn" onClick={onProjectReviewed}>Dismiss</button></p>}
       <VaultNoteReview draft={vault}/>
-      {skillWarning && <p role="status" id={skillWarningId}>{skillWarning}</p>}
-      {recipientStatus !== 'ready' && <p id={recipientHintId} role="status" className="n-composer__recipient"
-        data-recipient-state={hold ? 'unconfirmed' : recipientStatus} data-recipient-reason={recipientStatus === 'choose' && recipientRefusal ? recipientRefusal.reason : undefined}>{recipientHint}</p>}
       {selectedTurn && !demo && blenderMode && <div className="n-composer__staged" data-staged="blender">
         <p>{s.blenderOn}</p>
         <details><summary>{lang === 'ro' ? 'Revizuiește instrucțiunea trimisă' : 'Review instruction to send'}</summary>
@@ -1218,6 +1212,17 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
         {blenderTooLong && <p role="alert" id={blenderAlertId}>{lang === 'ro' ? 'Instrucțiunea depășește 4.096 de caractere. Scurtează descrierea sau dezactivează modul Blender.'
           : 'The instruction exceeds 4,096 characters. Shorten your description or turn off Blender mode.'}</p>}
       </div>}
+      </div>
+      {heldProblem && <p className="n-composer__why" role="alert">{s[`heldProblem_${heldProblem}`]}</p>}
+      {val && unconfirmedEdit === draftEdit.current && <p className="n-composer__why" role="alert">{lang === 'ro'
+        ? 'Nu am confirmarea că îndrumarea a intrat în coadă. Verifică răspunsul înainte să retrimiți.'
+        : 'Queuing this correction could not be confirmed. Check the reply before sending again.'}</p>}
+      {historyError && <p role="alert">{historyError} <button type="button" className="tool-btn"
+        onClick={event => { setHistoryReference(null); setHistoryOpener({ node: event.currentTarget, scope: historyScope }); setHistoryError(''); }}>
+        {lang === 'ro' ? 'Revizuiește din nou' : 'Review again'}</button></p>}
+      {skillWarning && <p role="status" id={skillWarningId}>{skillWarning}</p>}
+      {recipientStatus !== 'ready' && <p id={recipientHintId} role="status" className="n-composer__recipient"
+        data-recipient-state={hold ? 'unconfirmed' : recipientStatus} data-recipient-reason={recipientStatus === 'choose' && recipientRefusal ? recipientRefusal.reason : undefined}>{recipientHint}</p>}
       {showPill && (
         <div style={{display:'flex',alignItems:'center',gap:8,padding:'5px 10px',marginBottom:6,borderRadius:8,fontSize:'var(--n-fs-meta)',background:'var(--void-2)',border:'1px solid var(--panel-line)',color:voice.error?'var(--amber)':'var(--accent-light)'}}>
           {!voice.error && <VoiceOrb status={voice.status} level={voice.level||0} motion={motion} density="compact" showLabel={false} className="vorb-inline" />}

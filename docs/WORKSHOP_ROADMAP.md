@@ -72,15 +72,18 @@ Start with **SW-01** in the [active backlog](../BACKLOG.md#daily-use-after-herme
 
 **Try SW-02 locally.** [Preview a Hermes profile](hermes-preview.md) to see counts, skipped inputs and skill name conflicts. With a disposable database copy and an offline destination, review a visible text conversation, transfer it twice and undo the untouched import. Check the reported omissions. Hidden sessions, model-only rows and marked display events stay out. To bring over all six kinds and take them back, follow [the whole move](hermes-preview.md#whole-move) on a profile you can lose. The same steps on your own copy are [yours to do](OWNER_TASKS.md#step-sw-02).
 
-**Try SW-03 in desktop Chat.** Send two low-risk text requests, type a third draft and use [Stop this reply](design/HUD_V2_REMAINING.md) on just one response. Check the other reply and the draft. If a conversation disappears during a send, open the current chat and restore the refused plain text into an empty composer. Verify the recipient before sending. For short interruptions, try [Reconnect text replies](chat-reconnect.md) under Options. Enable **Hold follow-ups**, stop a reply with two questions waiting and send just one. Check activity after an incomplete reply. Recovery after a restart remains a separate trial.
+**Try SW-03 in desktop Chat.** Send two low-risk text requests, type a third draft and use [Stop this reply](design/HUD_V2_REMAINING.md) on just one response. Check the other reply and the draft. If a conversation disappears during a send, open the current chat and restore the refused plain text into an empty composer. Verify the recipient before sending. For short interruptions, try [Reconnect text replies](chat-reconnect.md) under Options. While a reply runs, send two more questions, stop the reply and press **Send this message** under one of them. No option is needed: after a Stop, what was waiting stays under [Messages waiting on the hub](chat-reconnect.md#after-stop-new-messages-wait). Check activity after an incomplete reply. Then restart the hub: the other question must still wait there, unsent.
 
 **Check interrupted work in SW-03.** On an updated desktop, try
 [encrypted browser copies](chat-reconnect.md#recover-unsent-text) for unsent
 questions and the separate hub option for visible reply fragments and
 [tool outcomes](chat-reconnect.md#check-what-an-interrupted-tool-did).
 Stop a disposable action and reopen. Check its actual effect against the
-display before deciding whether to repeat it. Keep attachment recovery,
-unmatched actions and the full Workshop export trial open.
+display before deciding whether to repeat it. A
+[browser trial](../frontend/e2e/sw03-finish-and-resume.spec.ts) takes one piece of
+work from a file in the chat to an exported Workshop card, through a Stop and a
+killed hub. Still open are recovering the contents of an attachment, actions without
+a saved outcome, and [your own run](OWNER_TASKS.md#step-sw-03) with your model and files.
 
 **Suggested comparison tasks.** Resume a long chat after an outage, turn a file into a corrected Workshop export, retrieve and correct a remembered fact while keeping a vault note private, run a trusted procedure against a test tool, and recover a scheduled result after one destination fails. Substitute a real priority such as Telegram or coding when needed. Use synthetic equivalents until real access is explicitly authorized. Keep separate results for simulated and live runs. Record task, build, model, input class, result, minutes, retries, interventions and incident. Avoid copying personal prompts into this repository.
 
