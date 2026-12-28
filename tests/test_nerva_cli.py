@@ -214,7 +214,8 @@ def test_the_command_tree_is_discoverable_and_complete():
                               "reload", "retired", "set", "task-models", "unset"]
     # H484: `mode` shows or sets the approval dial (auto|ask|off) through the admin route.
     assert tree["approvals"] == [
-        "accept", "allow", "consent", "defer", "edit", "list", "mode", "reject", "revoke", "rules", "suggest"]
+        "accept", "allow", "consent", "defer", "edit", "list", "mode", "reject", "revoke", "rules", "suggest",
+        "test"]
     assert tree["checkpoints"] == [
         "clear", "clear-legacy", "diff", "list", "prune", "restore", "status",
     ]

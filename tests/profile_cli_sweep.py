@@ -216,6 +216,7 @@ h approvals defer 1 --payload {}
 h approvals edit 1 --payload {}
 h approvals consent 1 --choice session --revision @sha --reason why
 h approvals suggest
+h approvals test "cargo test parser"
 h approvals suggest --apply 1
 h approvals rules
 h approvals allow "cargo test *" --target local-host --agent jarvis --folder /srv/work

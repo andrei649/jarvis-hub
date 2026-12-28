@@ -1,10 +1,10 @@
 ---
 summary: See what Nerva wants to do before it does it, say yes or no, take a yes back, and stop everything at once.
 pages: /v2, /v2/work, /v2/console/decision-inbox, /v2/console/permissions, /v2/console/kill-switch, /v2/trust, /v2/console/audit-anchors
-commands: nerva approvals list, nerva approvals accept, nerva approvals reject, nerva approvals mode, nerva approvals allow, nerva approvals rules, nerva approvals revoke, nerva checkpoints list, nerva checkpoints diff, nerva checkpoints restore, nerva estop engage, nerva estop resume, nerva kernel explain
+commands: nerva approvals list, nerva approvals accept, nerva approvals reject, nerva approvals mode, nerva approvals allow, nerva approvals rules, nerva approvals revoke, nerva approvals test, nerva approvals suggest, nerva checkpoints list, nerva checkpoints diff, nerva checkpoints restore, nerva estop engage, nerva estop resume, nerva kernel explain
 settings: autonomy.mode, autonomy.mode_floor, autonomy.agent_modes, autonomy.approval_expiry_minutes, system.autonomy_tick, security.unattended_policy
 variables: NERVA_ACTION_KERNEL, NERVA_TASK_MEDIATION, NERVA_TERMINAL_CHECKPOINTS, NERVA_FILE_TOOLS
-tests: tests/test_h065_chat_approvals.py, tests/test_h484_approval_mode.py, tests/test_h482_command_rules.py, tests/test_h066_chat_edit_permission.py, tests/test_h011_checkpoint_owner_pipeline.py, tests/test_estop.py, tests/test_audit_hardening.py, frontend/src/docket/Docket.test.tsx
+tests: tests/test_h065_chat_approvals.py, tests/test_h484_approval_mode.py, tests/test_h482_command_rules.py, tests/test_h020_what_a_command_becomes.py, tests/test_h066_chat_edit_permission.py, tests/test_h011_checkpoint_owner_pipeline.py, tests/test_estop.py, tests/test_audit_hardening.py, frontend/src/docket/Docket.test.tsx
 ---
 # Tasks and approvals
 
@@ -52,6 +52,15 @@ nerva approvals revoke RULE
 ```
 
 The rule is for the agent `jarvis` unless you name another with `--agent`. For `rm *` the first command answers "It always asks."
+
+To see beforehand what would happen with a command, and which rule fits what you approved so far:
+
+```bash
+nerva approvals test "sh -c 'cd app && cargo test'"
+nerva approvals suggest
+```
+
+The first runs nothing. It shows the commands inside the line (`reads as: cargo test`), each check, and the rule that covers it or the one you could ask for. The second lists rules for commands you approved three times or more, in whatever way they were written. `--apply 1` files a request for the first one, and it counts only after your yes.
 
 To take back a change to a file, list the changes, look at the newest one, then ask for the text from before:
 

@@ -604,6 +604,11 @@ def build_parser() -> argparse.ArgumentParser:
         "mode", help="show or set how much runs without asking: auto|ask|off (owner)")
     approvals_mode.add_argument("value", nargs="?", metavar="auto|ask|off")
     approvals_mode.add_argument("--json", action="store_true")
+    # H020 — what the checks would do with one command. Nothing runs, is filed or is kept.
+    approvals_test = approvals_verbs.add_parser(
+        "test", help="how the checks read a terminal command, what they answer, and which rule covers it (never run)")
+    approvals_test.add_argument("command", metavar="COMMAND", help="one command line, in quotes")
+    approvals_test.add_argument("--json", action="store_true")
     # H482 — terminal commands that run without asking, one narrow class at a time.
     approvals_suggest = approvals_verbs.add_parser(
         "suggest", help="command rules your own approvals suggest; --apply files cards for you to answer (owner)")
@@ -4931,7 +4936,71 @@ def _cmd_approvals_rules(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK
 
 
+def _cmd_approvals_test(ns: argparse.Namespace, ctx: Context) -> int:
+    """H020: `kernel explain` for the request a chat would file, and the command rules beside it."""
+    from agents.core.autonomy.command_rules import (
+        CommandRuleRefused,
+        alike_words,
+        plain_words,
+        rule_for,
+        rules_covering,
+    )
+
+    from .chat_prompts import card_safe
+
+    result = explain_action("toolrpc.terminal_run", environ=ctx.environ, payload={
+        "tool": "terminal_run", "args": {"command": ns.command}})
+    rules, unread, pattern, never = None, "", None, ""
+    if result["floor_refusal"] is None:
+        try:
+            reply = ctx.client().get(_COMMAND_RULES)
+            listed = reply.get("rules") if isinstance(reply, Mapping) else None
+            if isinstance(listed, list):
+                rules = [dict(rule) for rule in rules_covering(
+                    (rule for rule in listed if isinstance(rule, Mapping)), ns.command)]
+            else:
+                unread = "the hub did not report them"
+        except HubUnavailable:
+            unread = "the hub is not reachable"
+        except HubError as exc:
+            unread = f"HTTP {exc.status}"
+    try:
+        if result["floor_refusal"] is not None:
+            never = "It is refused whoever approves it."
+        else:
+            pattern = rule_for(ns.command)
+    except CommandRuleRefused as exc:
+        never = str(exc)
+    if ns.json:
+        ctx.dump({**result, "rules": rules, "rules_unread": unread or None, "rule_to_ask_for": pattern,
+                  "no_rule": never or None})
+        return EXIT_OK
+    ctx.say("approvals test: " + _plain(ns.command, width=len(ns.command)))
+    _say_gates(ctx, result)
+    ctx.say(f"  → {result['verdict']}")
+    for rule in rules or []:
+        ctx.say(f"  rule {card_safe(rule.get('id'))[:8]}: {card_safe(rule.get('pattern'))}")
+        ctx.say(f"    not used now, so it asks: {card_safe(rule['paused'])}" if rule.get("paused") else
+                "    it runs without asking, when your own message started a clean chat, "
+                f"{_rule_place(rule)}; anywhere else it waits")
+    if unread:
+        ctx.say(f"  the rules in force were not read: {unread}")
+    if never:
+        ctx.say(f"  no rule can cover it: {never}")
+    elif not rules:
+        if rules is not None:
+            ctx.say("  no command rule in force covers it")
+        ctx.say(f"  to stop asking for commands like it: nerva approvals allow {shlex.quote(pattern)}")
+        if alike_words(ns.command) != plain_words(ns.command):
+            ctx.say("    a rule covers the program by its name only: with a path in front the command still asks")
+    ctx.say("  (nothing was run, filed or kept; the gates come from this computer's data folder, "
+            "the rules from the running hub)")
+    return EXIT_OK
+
+
 def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
+    if ns.action == "test":
+        return _cmd_approvals_test(ns, ctx)
     if ns.action == "mode":
         return _cmd_approvals_mode(ns, ctx)
     if ns.action == "suggest":
@@ -5798,6 +5867,23 @@ def _terminal_floor(payload: Mapping[str, Any]) -> tuple[bool, str | None]:
     return screened, None
 
 
+#: How many of the commands inside one line `kernel explain` and `approvals test` print.
+_READINGS = 12
+
+
+def _normalized(command: Any) -> list[str]:
+    """The commands *command* comes down to, as the terminal floor and the approval card read them
+    (``command_spellings.read``): quotes, escapes and paths resolved, wrappers and ``sh -c`` opened."""
+    from agents.core.environments.command_spellings import Unreadable, read
+    from agents.core.environments.terminal_contract import _command_name
+
+    try:
+        found = read(command).commands
+    except (Unreadable, RecursionError):
+        return []
+    return list(dict.fromkeys(shlex.join([_command_name(words[0]), *words[1:]]) for words in found))
+
+
 def explain_action(
     kind: str,
     *,
@@ -5907,7 +5993,21 @@ def explain_action(
     if terminal:
         result["floor_refusal"] = floor_refusal
         result["command_risk"] = risk
+        # H020: too long, or not a command at all, is refused before anybody reads it.
+        result["normalized"] = _normalized(request["command"] if "command" in request else request["argv"]) \
+            if risk is not None else []
     return result
+
+
+def _say_gates(ctx: Context, result: Mapping[str, Any]) -> None:
+    """The gates in order, then the commands the terminal checks found in the line."""
+    for step in result["path"]:
+        ctx.say(f"  {step['gate']:14s} {step['result']}")
+    found = result.get("normalized") or []
+    for line in found[:_READINGS]:
+        ctx.say("  reads as: " + _plain(line, width=len(line)))
+    if len(found) > _READINGS:
+        ctx.say(f"  … and {len(found) - _READINGS} more (--json lists them)")
 
 
 _KERNEL_MARKS = {"": "not reviewed", "expected": "expected", "wrong": "a false denial"}
@@ -5992,8 +6092,7 @@ def cmd_kernel(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.dump(result)
         return EXIT_OK
     ctx.say(f"kernel explain: {ns.kind}")
-    for step in result["path"]:
-        ctx.say(f"  {step['gate']:14s} {step['result']}")
+    _say_gates(ctx, result)
     if ns.kind == "toolrpc.terminal_run" and ns.command is not None:
         ctx.say("  command:       " + _plain(ns.command, width=len(ns.command)))
     if result["effects"]:

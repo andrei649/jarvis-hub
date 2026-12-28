@@ -243,6 +243,49 @@ def test_repeated_approvals_propose_one_narrow_rule_and_only_the_owners_answer_p
 
 
 @helper_program_posix
+def test_three_spellings_of_one_approved_command_are_one_reviewable_rule(hub, monkeypatch):
+    """H020: a path in front of the program, quotes and spaces do not make another command, neither
+    for a yes nor for a no, and asking what would happen files and changes nothing."""
+    monkeypatch.setattr("agents.core.autonomy.command_rules.STANDARD_FOLDERS", (f"{hub.root.parent / 'bin'}/",))
+    spelled = ["cargo test parser", f"{hub.root.parent / 'bin'}/cargo test  parser", "c''argo \"test\" parser"]
+    hub.approve_by_hand(*spelled)
+    assert hub.ran() == [["cargo", "test", "parser"]] * 3
+    item = hub.suggested()["cargo test parser"]
+    assert item["times"] == 3 and sorted(item["examples"]) == sorted(spelled)
+    assert list(hub.suggested()) == ["cargo test parser"]
+
+    before = len(hub.queue.list(limit=500)), hub.state(), hub.ran()
+    code, out, _err = hub.nerva("approvals", "test", "c''argo test parser")
+    assert code == 0 and "reads as: cargo test parser" in out and "QUEUE" in out
+    assert "no command rule in force covers it" in out and "nerva approvals allow 'cargo test *'" in out
+    assert (len(hub.queue.list(limit=500)), hub.state(), hub.ran()) == before     # nothing filed, changed or run
+
+    rule = hub.allow("cargo test *")
+    _code, out, _err = hub.nerva("approvals", "test", "cargo  test 'lexer'")
+    assert f"rule {rule['id'][:8]}: cargo test *" in out and str(hub.root) in out
+    assert hub.run("cargo  test 'lexer'")["ok"] is True                            # and so it does
+    found = json.loads(hub.nerva("approvals", "test", "cargo test lexer", "--json")[1])
+    assert [row["id"] for row in found["rules"]] == [rule["id"]] and found["normalized"] == ["cargo test lexer"]
+    # The rule is for the command as it is written: with a path in front it is another program file, and asks.
+    path = f"{hub.root.parent / 'bin'}/cargo test lexer"
+    assert "no command rule in force covers it" in hub.nerva("approvals", "test", path)[1]
+    hub.asks(path)
+    worker = hub.worker.policy
+    monkeypatch.setattr(worker, "mode", "ask")
+    out = hub.nerva("approvals", "test", "cargo test lexer")[1]
+    assert "not used now, so it asks" in out
+
+
+@helper_program_posix
+def test_a_no_to_one_spelling_counts_for_all_of_them(hub, monkeypatch):
+    monkeypatch.setattr("agents.core.autonomy.command_rules.STANDARD_FOLDERS", (f"{hub.root.parent / 'bin'}/",))
+    hub.approve_by_hand("cargo test a", "cargo test b", "cargo test c")
+    assert "cargo test *" in hub.suggested()
+    hub.decide(hub.asks(f"{hub.root.parent / 'bin'}/cargo test nightly"), "reject")
+    assert hub.suggested() == {}
+
+
+@helper_program_posix
 def test_a_declined_suggestion_and_a_revoked_rule_are_not_offered_again(hub):
     hub.approve_by_hand(*["npm run lint"] * 3)
     item = hub.suggested()["npm run lint"]                          # always the same: no star at all

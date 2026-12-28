@@ -72,6 +72,9 @@ TASK_KIND = "toolrpc.terminal_run"
 RUN_WAIT_SECONDS = 600.0
 #: Approvals of one class before it is suggested, and how much history is read for it.
 SUGGEST_AFTER, HISTORY = 3, 1000
+#: Where a program's own file normally is. A yes or a no to ``/usr/bin/git push`` counts for
+#: ``git push`` when a rule is suggested; a rule in force covers only the name as it is written.
+STANDARD_FOLDERS = ("/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/")
 _MAX_TITLE = 380   # `nerva approvals list` shows 400 characters of a title
 
 #: Why a pattern or a request is refused, in words for the owner.
@@ -216,6 +219,16 @@ def plain_words(command: object) -> tuple[str, ...] | None:
     except ValueError:
         return None
     return words if words and all(words) else None
+
+
+def alike_words(command: object) -> tuple[str, ...] | None:
+    """:func:`plain_words`, the same for every spelling of one command: a program written with
+    the path of its standard folder is read by its name."""
+    words = plain_words(command)
+    if words is None:
+        return None
+    folder, slash, name = words[0].rpartition("/")
+    return (name, *words[1:]) if slash and name and folder + slash in STANDARD_FOLDERS else words
 
 
 def _program(word: str) -> str:
@@ -408,6 +421,37 @@ def suggested_head(words: tuple[str, ...]) -> tuple[str, ...]:
             named += 1
         size += 1
     return words[:size]
+
+
+def rule_for(command: str) -> str:
+    """The narrowest rule the owner could ask for to cover commands like this one, or
+    :class:`CommandRuleRefused` with why there can be none. Reads nothing and files nothing."""
+    words = alike_words(command)
+    if words is None:
+        raise CommandRuleRefused("pattern_shape")
+    head = suggested_head(words)
+    wide = Pattern(head, True)
+    star = len(words) > len(head) and _star_allowed(head) and wide.matches(words)
+    pattern = str(parse_pattern(str(wide if star else Pattern(words, False))))
+    if _flagged(command):
+        raise CommandRuleRefused("flagged")
+    return pattern
+
+
+def rules_covering(rules: Iterable[Mapping[str, Any]], command: str) -> list[Mapping[str, Any]]:
+    """The *rules*, as :meth:`CommandRules.state` lists them, whose pattern covers *command*. Where
+    each one works, and whether it is paused, is in the row."""
+    words = plain_words(command)
+    if words is None or words_refusal(words) is not None or _flagged(command):
+        return []
+    found = []
+    for rule in rules:
+        try:
+            if parse_pattern(rule.get("pattern")).matches(words):
+                found.append(rule)
+        except CommandRuleRefused:
+            continue             # a pattern that is no longer allowed covers nothing
+    return found
 
 
 # ── rules, requests and suggestions ──────────────────────────────────────────
@@ -670,7 +714,7 @@ class CommandRules:
             args = task.payload.get("args") if isinstance(task.payload, Mapping) else None
             if not isinstance(args, Mapping):
                 continue
-            words = plain_words(args.get("command"))
+            words = alike_words(args.get("command"))
             if words is None:
                 continue
             if isinstance(task.human_decision, Mapping) and task.human_decision.get("action") in {"reject", "deny"}:
@@ -758,4 +802,5 @@ class CommandRules:
 
 
 __all__ = ["DECIDER", "DECISION", "NEVER_PROGRAMS", "PAUSED", "REFUSALS", "CommandRuleRefused",
-           "CommandRules", "Pattern", "parse_pattern", "plain_words", "star_word", "words_refusal"]
+           "CommandRules", "Pattern", "alike_words", "parse_pattern", "plain_words", "rule_for", "rules_covering",
+           "star_word", "words_refusal"]

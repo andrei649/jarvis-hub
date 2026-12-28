@@ -326,6 +326,7 @@ asks. When you have approved the same kind of command several times, Nerva can p
 it. A rule starts only with your approval of its card, and it ends when you revoke it.
 
 ```
+nerva approvals test 'cargo test a'  # how the checks read it, what they answer, which rule covers it; never runs it
 nerva approvals suggest              # what your own approvals speak for; changes nothing
 nerva approvals suggest --apply 1    # files a card for number 1
 nerva approvals accept 42            # your answer; from now on the command runs
@@ -340,7 +341,9 @@ Decision Inbox.
 - **What is proposed.** A command you approved three times or more, with approvals that the signed
   audit log records too. When the log does not verify, nothing is proposed. It is the exact command
   if it was always the same, else the program, its subcommand and options and a last `*`. One
-  command of the class that you refused keeps the class out, and a proposal you declined or a rule
+  command of the class that you refused keeps the class out. For both, `/usr/bin/git push`, `g''it push`
+  and `git  push` are one command, but a rule in force covers a program only by its name: with a path
+  in front the command asks. A proposal you declined or a rule
   you revoked is not proposed again for the same place. Only the last 1000 terminal requests are read.
 - **What a rule covers.** One agent, one target, one folder, one pattern. `*` stands for further
   words that are not options and that name nothing outside the folder: `cargo test *` covers
@@ -476,10 +479,12 @@ such. The same findings are on the Docket, the Decision Inbox, Telegram, an ACP 
 
 To ask what the floor does to a command without running it:
 `nerva kernel explain terminal.exec --command "sudo -u root rm -rf /"` prints
-`terminal floor refused: hardline_denied:recursive_root_removal` and a DENY verdict, the
+`terminal floor refused: hardline_denied:recursive_root_removal`, the commands inside the line
+(`reads as: rm -rf /`) and a DENY verdict, the
 refusal the runner itself gives, in every spelling the floor reads (`sh -c '…'`, `r"m" -rf /`,
 a wrapper and its options), and a `command risk` line with the words the approval card would
-carry. `toolrpc.terminal_run` previews the same command as a chat would ask for it. A command the floor lets through previews the approval queue; a
+carry. `toolrpc.terminal_run` previews the same command as a chat would ask for it, and
+`nerva approvals test "COMMAND"` is that preview with your command rules beside it. A command the floor lets through previews the approval queue; a
 local or SSH target can still refuse it after approval (shell syntax such as `|`, for one),
 so the preview never promises that a command will run.
 **Cost:** approved commands really run on your machine, as you. Rollback is `none`
