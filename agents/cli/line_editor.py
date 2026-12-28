@@ -1323,10 +1323,10 @@ class PosixTerminal:
         t.tcsetattr(self._fd, t.TCSANOW, mode)         # what was typed already stays
 
     def leave(self) -> None:
-        before, self._before = self._before, None
-        if before is not None:
+        if self._before is not None:
             with contextlib.suppress(OSError, self._termios.error):
-                self._termios.tcsetattr(self._fd, self._termios.TCSADRAIN, before)
+                self._termios.tcsetattr(self._fd, self._termios.TCSADRAIN, self._before)
+            self._before = None                        # only now: a signal in between leaves it to the next call
         if threading.current_thread() is threading.main_thread():
             handlers, self._handlers = self._handlers, {}
             for number, handler in handlers.items():

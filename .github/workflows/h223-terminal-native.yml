@@ -3,7 +3,7 @@ name: H223 terminal chat (macOS, Linux and Windows native)
 # `nerva chat -i` in a real terminal of each supported system, with its own line editor (H224): keys, mouse,
 # waiting messages and the external editor (H225). A turn's tools on the screen while it runs, Ctrl+C that ends the turn and not the chat,
 # a chat that was killed or whose window was closed and that goes on afterwards.
-# A skipped case is not a pass, so this job fails on any but the five that send POSIX signals, on Windows.
+# A skipped case is not a pass, so this job fails on any but the six that need POSIX signals and terminals, on Windows.
 
 on:
   pull_request:
@@ -73,6 +73,6 @@ jobs:
           suite = root if root.tag == 'testsuite' else root.find('testsuite')
           counts = {key: int(suite.get(key, '-1')) for key in ('tests', 'failures', 'errors', 'skipped')}
           print('H223 native JUnit:', counts)
-          signals = 5 if os.name == 'nt' else 0
+          signals = 6 if os.name == 'nt' else 0
           assert counts['tests'] >= 150 and counts['skipped'] == signals and counts['failures'] == counts['errors'] == 0
           PY

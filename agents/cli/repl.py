@@ -2526,6 +2526,8 @@ class Repl:
                 self.open_file = None
                 forget(self.told)              # one that was not named waits for the next start
             if self._ed is not None:
+                if code not in (0, 130):       # what ended it may have come while the terminal was given back
+                    self._ed.rest()
                 self.talk.close()
             if self._pictures is not None:
                 shutil.rmtree(self._pictures, ignore_errors=True)

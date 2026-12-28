@@ -922,6 +922,39 @@ def test_the_program_is_suspended_like_any_other_and_comes_back_with_the_draft(h
         chat.shows("ENDED 0")
 
 
+@pseudo_terminal_posix
+def test_a_program_told_to_end_while_it_gives_the_terminal_back_still_gives_it_back(tmp_path):
+    import pty
+    import termios
+
+    master, slave = pty.openpty()
+    with os.fdopen(slave, encoding="utf-8") as inp:
+        started, told = termios.tcgetattr(slave), []
+        terminal = L.PosixTerminal(inp, io.StringIO())
+
+        class Told:
+            """termios, with the signal at the worst moment: just before the settings are put back."""
+
+            def __getattr__(self, name):
+                return getattr(termios, name)
+
+            def tcsetattr(self, fd, when, modes):
+                if when == termios.TCSADRAIN and not told:
+                    told.append(termios.tcgetattr(fd)[3])
+                    raise R._Ended(15)
+                termios.tcsetattr(fd, when, modes)
+
+        terminal._termios = Told()
+        out = io.StringIO()
+        chat = R.Repl(Context(environ={"XDG_CONFIG_HOME": str(tmp_path)}, inp=inp, out=out, err=out,
+                              client_factory=lambda env: FakeHub()), terminal=terminal, history=False)
+        os.write(master, b"/keys\r")
+        assert chat.run() == 128 + 15
+        assert told and told[0] != started[3]
+        assert termios.tcgetattr(slave) == started
+    os.close(master)
+
+
 def test_readline_can_be_chosen_and_a_dumb_terminal_gets_it(hub, tmp_path):
     for env in ({"NERVA_CHAT_EDITOR": "readline"}, {"TERM": "dumb"}):
         ctx = Context(environ=env, inp=sys.stdin, out=io.StringIO(), err=io.StringIO())

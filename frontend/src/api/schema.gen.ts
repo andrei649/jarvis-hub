@@ -7468,6 +7468,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/plugins/extension-packages/{extension_id}/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Extension Package Rollback
+         * @description Bring a kept earlier version of an extension back (H571). It runs only after an activation.
+         */
+        post: operations["extension_package_rollback_api_plugins_extension_packages__extension_id__rollback_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/extension-packages/{extension_id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Extension Package Files
+         * @description The three files of an installed extension, as they were signed, so that a pack can carry them (H571).
+         */
+        get: operations["extension_package_files_api_plugins_extension_packages__extension_id__files_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/plugins/extension-packages/git/preview": {
         parameters: {
             query?: never;
@@ -27988,6 +28028,10 @@ export interface components {
             } | null;
             /** Updates */
             updates?: string | null;
+            /** Pack */
+            pack?: string | null;
+            /** Publisher */
+            publisher?: string | null;
         };
         /** FactBody */
         FactBody: {
@@ -28261,6 +28305,10 @@ export interface components {
             pins: components["schemas"]["Pins"];
             /** Updates */
             updates?: string | null;
+            /** Pack */
+            pack?: string | null;
+            /** Publisher */
+            publisher?: string | null;
         };
         /**
          * GoalProposalBody
@@ -30853,6 +30901,16 @@ export interface components {
             text?: string | null;
             /** Expected Session Instance */
             expected_session_instance?: string | null;
+        };
+        /**
+         * RollbackBody
+         * @description Both by the hash the owner saw: what is installed now, and the kept version that comes back.
+         */
+        RollbackBody: {
+            /** Package Hash */
+            package_hash: string;
+            /** To */
+            to: string;
         };
         /** RollbackSkillBody */
         RollbackSkillBody: {
@@ -45328,6 +45386,72 @@ export interface operations {
             query?: {
                 package_hash?: string | null;
             };
+            header?: never;
+            path: {
+                extension_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extension_package_rollback_api_plugins_extension_packages__extension_id__rollback_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                extension_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RollbackBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extension_package_files_api_plugins_extension_packages__extension_id__files_get: {
+        parameters: {
+            query?: never;
             header?: never;
             path: {
                 extension_id: string;
