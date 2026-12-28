@@ -7,8 +7,10 @@ whole project (tests/support/project_language_server.py); it runs as a process o
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import threading
 import time
 
 import pytest
@@ -347,6 +349,34 @@ async def test_two_edits_at_the_same_time_each_have_a_report_of_their_own(projec
     results = await approve(project.orch, *cards)
     for n, result in enumerate(results):
         assert places(result["result"]["lsp_diagnostics"]) == [f"pkg/f{n}.py:1:9-17"]
+
+
+async def test_an_edit_that_begins_while_another_file_is_checked_leaves_that_check_alone(project, monkeypatch):
+    """What is open is compared with the disk in a thread; a check that starts meanwhile holds its file."""
+    manager, first, second = project.manager, project.root / "a.py", project.root / "b.py"
+    first.write_text("a = 1\n", encoding="utf-8")
+    ticket = await manager.before_edit(first, "a = 1\n", project.root)
+    slow = "# SLOW\nUSE(nobody)\n"                         # answered only with the next change of any file
+    first.write_text(slow, encoding="utf-8")
+    [client] = manager.clients.values()
+    compare, compared, go_on = lsp_client._same_on_disk, threading.Event(), threading.Event()
+
+    def held(uri, text):
+        same = compare(uri, text)
+        compared.set()
+        go_on.wait(10)
+        return same
+
+    monkeypatch.setattr(lsp_client, "_same_on_disk", held)
+    other = asyncio.create_task(manager.before_edit(second, None, project.root))
+    await asyncio.to_thread(compared.wait, 10)
+    check = asyncio.create_task(manager.after_edit(ticket, slow))
+    while [state.text for state in client._docs.values()] != [slow]:
+        await asyncio.sleep(0.01)
+    go_on.set()
+    await manager.after_edit(await other, "b = 1\n")
+    report = await check
+    assert report["status"] == "ok" and places(report) == ["a.py:2:5-10"]
 
 
 async def test_no_more_than_a_few_files_are_held_open_and_the_closed_ones_are_still_right(project, monkeypatch):

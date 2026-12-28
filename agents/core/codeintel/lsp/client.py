@@ -566,7 +566,8 @@ class LspClient:
         delete, a branch change or the owner's own edit that text is old, and what the server
         says of every file that uses it is wrong. So each open document that differs from its
         file is closed, and it and the files in :attr:`disk_changes` are named as changed.
-        True when there was one.
+        True when there was one. A file that is neither open nor in there can change unseen:
+        no server here is told of what other programs do to it, and pyright does not look itself.
         """
         held = {uri: self._docs[uri].text or "" for uri in self._open() if not self._busy(uri)}
         stale = await asyncio.to_thread(lambda: [uri for uri, text in held.items() if not _same_on_disk(uri, text)])
@@ -576,6 +577,9 @@ class LspClient:
             if self._inside_root(path):
                 changed[path_to_uri(path)] = None
         for uri in stale:
+            state = self._docs.get(uri)
+            if self._busy(uri) or state is None or (state.text or "") != held[uri]:
+                continue            # an edit took it up while the files were read, and sends its new text
             await self.close(uri)
             changed[uri] = None
         await self.files_changed(list(changed))

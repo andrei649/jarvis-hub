@@ -4659,6 +4659,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/codeintel/lsp/definition": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Lsp Definition
+         * @description Ask the file's language server where the name at a line and column is defined. Starts
+         *     the server when it is not running, under the same conditions as an edit does.
+         */
+        post: operations["lsp_definition_api_codeintel_lsp_definition_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/codeintel/lsp/stop": {
         parameters: {
             query?: never;
@@ -27471,6 +27492,15 @@ export interface components {
             /** Truncated */
             truncated: boolean;
         };
+        /** LspPlaceBody */
+        LspPlaceBody: {
+            /** Path */
+            path: string;
+            /** Line */
+            line: number;
+            /** Column */
+            column: number;
+        };
         /** LspServerBody */
         LspServerBody: {
             /** Server */
@@ -39445,6 +39475,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["LspStartBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    lsp_definition_api_codeintel_lsp_definition_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LspPlaceBody"];
             };
         };
         responses: {

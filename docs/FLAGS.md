@@ -2363,7 +2363,9 @@ an edited line, injection-scanned; a result carrying any is `tainted`, so the lo
 data). `other_files` has what the edit broke in files edited earlier, and `earlier: true` marks what
 appeared since the last report for another reason: a rollback, your own change, a check that timed
 out. Up to 20 files are held open in the server; one that differs from the disk is closed before the
-next check, and rollbacks and deletes are announced to it. An edit that ran after its turn had ended
+next check, and rollbacks and deletes are announced to it. What another program changes in a file that
+is not open is not: pyright then goes on with what it read before, until `nerva lsp stop`. An edit
+that ran after its turn had ended
 (you approved it later) puts its first five mistakes in the next turn's observation of that request,
 and an editor connected over ACP gets every place as a location it can open. A server that stops
 reading is ended after one timeout. No server for the file type, or `JARVIS_LSP=0`: the result is
@@ -2374,7 +2376,8 @@ contract and kernel checks. Servers run in the sandbox of the system: `bwrap` on
 a `sandbox-exec` profile on macOS, an AppContainer in a job on Windows (`isolation` in `nerva lsp
 status`: `bwrap`, `seatbelt`, `appcontainer`). Each lets a server read the system's folders, its own
 runtime and the workspace, and write a private state dir; there is no network, and the owner's home
-and the data root stay closed. The memory limit is not proved on macOS. Each sandbox is tried before
+and the data root stay closed. The macOS and Windows sandboxes have
+not run on such a computer yet, and the memory limit is not proved on macOS. Each sandbox is tried before
 it counts; without a working one no server starts unless the owner sets `JARVIS_LSP_REQUIRE_SANDBOX=0`.
 On Windows, trusting a workspace writes a read permission for its container on that folder, which
 `nerva lsp untrust` takes off again, and only servers that Nerva installed from npm can start; the
