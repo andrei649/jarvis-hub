@@ -18,6 +18,8 @@ from types import SimpleNamespace
 import pytest
 
 from agents.core import code_tools, estop, job_toolsets, remote_kernel, settings_db
+from agents.core.acp.render import card_tool_call
+from agents.core.autonomy import approval_contract
 from agents.core.principal import Principal
 from agents.core.remote_kernel import Machine, RemoteDockerBackend
 from agents.core.sandbox import Sandbox
@@ -32,6 +34,11 @@ pytestmark = fake_docker_posix
 def hub(tmp_path_factory):
     with booted_with_stand_ins(tmp_path_factory.mktemp("h305").resolve()) as hub:
         yield hub
+        hub.chat = "h305-last"
+        hub.on_loop(hub.orch.new_session, hub.chat)
+        hub.begin("left = 1")
+        assert len(hub.boxes()) == 1
+    assert hub.boxes() == []                                                   # the hub ended it when it closed
 
 
 @pytest.fixture(autouse=True)
@@ -47,7 +54,7 @@ def fresh(hub, request):
         (hub.ctl / name).unlink(missing_ok=True)
     setting(hub, execute_code_target=MACHINE, execute_code_sessions=True)
     os.environ["JARVIS_TERMINAL_SSH_HOSTS"] = json.dumps({MACHINE: hub.row})
-    os.environ["JARVIS_TERMINAL_SSH_HOST"] = "1"
+    os.environ["JARVIS_TERMINAL_SSH_HOST"] = os.environ["JARVIS_ACTION_KERNEL"] = "1"
     hub.on_loop(hub.orch.session_kernels.shutdown)
     assert hub.boxes() == []
 
@@ -79,6 +86,7 @@ def test_a_script_runs_on_the_approved_machine_and_keeps_its_state(hub):
 
     (row,) = hub.status()
     assert (row["backend"], row["machine"], row["alive"], row["cells_run"]) == ("ssh-docker", MACHINE, True, 2)
+    assert hub.get("/sandbox/kernels")["kernel"]["machine"] == MACHINE
     trail = Path(os.environ["JARVIS_HOME"], "environments", "target-audit.jsonl").read_text(encoding="utf-8").splitlines()
     audit = [json.loads(line) for line in trail]
     assert (audit[-1]["target"], audit[-1]["capability"], audit[-1]["correlation_id"]) == (MACHINE, "terminal.exec", "execute_code:jarvis")
@@ -87,6 +95,24 @@ def test_a_script_runs_on_the_approved_machine_and_keeps_its_state(hub):
     assert hub.answers(call("print('x' in globals())", reset=True)) == [] and hub.boxes() == []
     fresh = hub.approve(*hub.waiting())
     assert fresh["stdout"] == "False\n" and fresh["state_lost"] is True and fresh["continuity"] == "reset"
+
+
+def test_every_place_that_can_approve_shows_the_whole_request(hub):
+    """The digest of a real image looks like a key to the scanner, and code may hold what ends a quoted block."""
+    code = "print('''\n```\nx''')\n" + "y = 1  # a line of it\n" * 500 + "print('LAST')"
+    short = hub.ask_code("x = 41\nprint(x)")
+    row = {row["field"]: row["value"] for row in hub.get(f"/api/autonomy/tasks/{short}/preview")["effects"]}
+    assert row["image"] == IMAGE and IMAGE in hub.nerva("approvals", "list")[1]
+    lines, partial = approval_contract.scope_lines(approval_contract.view(hub.orch, str(short)))      # Telegram and /approve
+    assert partial is None, lines
+    assert "image: python" in lines and any("digest of the image" in line for line in lines)
+    hub.client.post(f"/autonomy/tasks/{short}/decision", headers={"X-Admin-Token": "d05-owner"}, json={"action": "reject"})
+
+    long = hub.ask_code(code)
+    (card,) = [row for row in hub.get("/autonomy/approvals")["pending"] if row["id"] == long]
+    shown = card_tool_call(card)["content"][-1]["content"]["text"]                                     # an editor
+    assert code in shown and IMAGE in shown and "without another question" in shown
+    assert shown.startswith("````\n") and shown.endswith("\n````")
 
 
 def test_the_container_is_the_closed_one_and_nothing_of_the_owner_reaches_it(hub):
@@ -349,8 +375,8 @@ def test_a_guest_and_an_agent_without_the_machine_are_refused(hub):
         remote.machine("friday")
 
 
-@pytest.mark.parametrize("sessions", [True, False])
-def test_code_on_this_computer_asks_the_owner_too_and_then_runs(hub, monkeypatch, sessions):
+@pytest.mark.parametrize(("sessions", "switch"), [(True, "1"), (False, "1"), (True, "0"), (False, "0")])
+def test_code_on_this_computer_asks_the_owner_too_and_then_runs(hub, monkeypatch, sessions, switch):
     """The interpreter is a plain one here, not a container; the question and what follows the yes are the hub's own."""
     class Plain(PipeKernelBackend):
         async def probe(self, handle):
@@ -361,6 +387,7 @@ def test_code_on_this_computer_asks_the_owner_too_and_then_runs(hub, monkeypatch
     box.is_isolated = lambda: True
     box.carries_context = lambda: True
     monkeypatch.setattr(hub.orch, "sandbox", box)
+    os.environ["JARVIS_ACTION_KERNEL"] = switch                                # off is what Nerva comes with
     monkeypatch.setattr(hub.orch.session_kernels._backend, "local", Plain(
         lambda key, token, rpc_dir="": [sys.executable, "-c", WORKER_SOURCE], name="plain"))
     setting(hub, execute_code_target="", execute_code_sessions=sessions)
@@ -369,10 +396,16 @@ def test_code_on_this_computer_asks_the_owner_too_and_then_runs(hub, monkeypatch
     assert shown["runs on"] == "this computer" and (shown["your yes covers"] == "this code, once") is not sessions
     ran = hub.approve(card)
     assert ran["ok"] is True and ran["stdout"] == "41\n", ran
+    inside = "print(jarvis_tool_call('file_write', {'path': 'new.txt', 'content': 'x'})['reason'])"      # its card is its own
+    asked = hub.run(inside) if sessions else hub.approve(hub.ask_code(inside))
+    assert asked["stdout"] == "approval_required\n", asked
     if sessions:
         assert hub.run("print(x + 1)")["stdout"] == "42\n" and "machine" not in hub.status()[0]
     else:
+        monkeypatch.setattr(box, "active_backend", lambda: "wasm")
         assert hub.answers(call("print(1)")) == [] and len(hub.waiting()) == 1     # each script is a question of its own
+        waits = hub.orch.autonomy_queue.get(*hub.waiting())
+        assert "WebAssembly" in waits.payload["args"]["image"]                     # no image is named that is not used
     assert hub.log() == []
 
     # A call that approved code sets off somewhere else has no yes of its own.

@@ -362,7 +362,8 @@ Each needs a real token/account and a live round-trip (send → receive → repl
   show the container **gone**, not orphaned. Engage ESTOP mid-session: the cell refuses
   `estop_engaged` and `docker ps` shows no kernel left alive. Unset the image digest and
   restart: sessions must stay off with a warning, and the tool's schema must lose
-  `reset`. The CI job `sandbox-isolation` runs these against a real daemon.
+  `reset`. The CI job `sandbox-isolation` checks kept state, a reset, a time limit, the stop
+  switch and the isolation against a real daemon; the rest is checked here.
 - [ ] **A session on another machine (H305, H540)** ❌🔑 — Declare a machine for SSH, pull
   the image there, name the machine in `llm.execute_code_target`. Ask for a script: the
   card names the machine, the account and the image, and `docker ps` there shows nothing

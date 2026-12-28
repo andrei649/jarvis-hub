@@ -21,7 +21,7 @@ from tests.test_h066_chat_edit_permission import Model
 from tests.test_h302_background_processes import OWNER, USER
 from tests.test_h302_background_processes import Hub as ProgramHub
 
-IMAGE = "python@sha256:" + "a" * 64
+IMAGE = "python@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76"
 MACHINE = "far-box"
 
 SSH = """#!/bin/sh
@@ -194,7 +194,6 @@ def booted(home: Path, *, row: dict, known_hosts: str, image: str = IMAGE, ssh: 
             hub.new_chat(hub.chat)
             yield hub
             estop.disengage()
-            client.portal.call(hub.orch.session_kernels.shutdown)
     model.stop()
     os.environ.clear()
     os.environ.update(before)

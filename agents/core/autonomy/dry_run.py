@@ -143,8 +143,8 @@ def agent_request(task: Union[dict, object]) -> list[tuple[str, str]] | None:
 
 def code_request(task: Union[dict, object]) -> list[tuple[str, str]] | None:
     """All that a card to run code the model wrote approves (H305), one ``(name, text)`` a line,
-    the code last and whole, else None. What looks like a secret is masked; a character that nobody could see is
-    refused before there is a card (``code_requests``)."""
+    the code last and whole, else None. What looks like a secret is masked, but not the image: its digest looks like
+    one. A character that nobody could see is refused before there is a card (``code_requests``)."""
     from ..code_requests import card_rows
     from ..security.scanner import SecretScanner
 
@@ -154,7 +154,7 @@ def code_request(task: Union[dict, object]) -> list[tuple[str, str]] | None:
     if not isinstance(args, dict):
         return None
     mask = SecretScanner().redact
-    return [(name, mask(text)) for name, text in card_rows(args)]
+    return [(name, text if name == "image" else mask(text)) for name, text in card_rows(args)]
 
 
 def clip_request(task: Union[dict, object]) -> list[tuple[str, str]] | None:

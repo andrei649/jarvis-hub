@@ -212,7 +212,7 @@ def card_tool_call(card: dict[str, Any], *, diff: dict[str, Any] | None = None,
     *diff* is ``{"path", "oldText", "newText"}`` when the real before/after was drawn;
     *note* is one line of Nerva's own words shown above the content (why there is no diff,
     say)."""
-    from agents.core.autonomy.dry_run import browser_request
+    from agents.core.autonomy.dry_run import browser_request, code_request
     from agents.core.autonomy.file_undo import undo_label
     from agents.core.child_terminal import CARD, card_facts
     from agents.core.environments import terminal_sessions
@@ -247,6 +247,10 @@ def card_tool_call(card: dict[str, Any], *, diff: dict[str, Any] | None = None,
         command, plan = _command_text(args), browser_request(card)
         if plan is not None:            # uncut: the card asks the owner to read every step
             content.append(text_block("```\n" + "\n".join(f"{name}: {text}" for name, text in plan) + "\n```"))
+        elif (code := code_request(card)) is not None:         # H305: uncut too, and the code cannot end the block
+            shown = "\n".join(f"{name}:\n{text}" if name == "code" else f"{name}: {text}" for name, text in code)
+            fence = "`" * max(3, 1 + max(map(len, re.findall("`+", shown)), default=0))
+            content.append(text_block(f"{fence}\n{safe_block(shown, len(shown))}\n{fence}"))
         elif command is not None:
             content.append(text_block("```\n" + safe_block(command) + "\n```"))
             if tool == "terminal_run" and (facts := _command_facts(args)):

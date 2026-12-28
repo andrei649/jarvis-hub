@@ -360,6 +360,26 @@ def _plan_fields(card: dict) -> list[tuple[str, Any]] | None:
     return shown
 
 
+_IMAGE = re.compile(r"([A-Za-z0-9][A-Za-z0-9./:_-]*)@sha256:[0-9A-Fa-f]{64}")
+_CODE_CLASS = re.compile(r"code\.[0-9a-f]{56}")
+
+
+def _code_card(card: dict) -> tuple[dict, list[str]]:
+    """A card to run code (H305) without the two digests of the hub, which look like keys as well, and what
+    those are. The code that approves the card stands for them too."""
+    args, request = dict(card["args"]), dict(card.get("request", {}))
+    if card.get("store") != "task" or card["tool"] != "execute_code_run" or "kind" in request:
+        return card, []
+    unread = []
+    if type(args.get("image")) is str and (image := _IMAGE.fullmatch(args["image"])):
+        args["image"] = image[1]
+        unread.append("the digest of the image")
+    if type(request.get("class")) is str and _CODE_CLASS.fullmatch(request["class"]):
+        del request["class"]
+        unread.append("the checksum of these lines")
+    return {**card, "args": args, "request": request}, unread
+
+
 def scope_lines(card: dict, *, value_limit: int = _MAX_VALUE, limit: int = _MAX_SCOPE) -> tuple[list[str], str | None]:
     """What the request asks for, one line each, and why that is not the whole request (or
     None when it is). A name is as much a part of it as a value: both are shown whole or the
@@ -372,6 +392,7 @@ def scope_lines(card: dict, *, value_limit: int = _MAX_VALUE, limit: int = _MAX_
     if inside is not None:        # H402: the copy itself is named below, in ``request.child_tree``
         card = {**card, "args": {("folder_in_the_copy" if key == "cwd" else key): inside if key == "cwd" else value
                                  for key, value in card["args"].items()}}
+    card, unread = _code_card(card)
     named = fields(card, _masked)
     if named is None:
         named = _plan_fields(card)
@@ -382,6 +403,8 @@ def scope_lines(card: dict, *, value_limit: int = _MAX_VALUE, limit: int = _MAX_
         named = [(_quoted(name) if _hidden(name) else name, value) for name, value in named]
     named += [(f"request.{key if _PLAIN_NAME.fullmatch(key) else _quoted(key)}", value)
               for key, value in ((str(key), value) for key, value in card.get("request", {}).items())]
+    if unread:
+        named.append(("not shown, but covered by the approval code", ", ".join(unread)))
     lines, size = [], 0
     secret, long = (say("it holds something that looks secret", "conține ceva ce pare secret"),
                     say("it is too long to show here", "e prea lungă ca să fie arătată aici"))

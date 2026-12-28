@@ -65,7 +65,7 @@ def _refuse(reason: str, detail: str) -> ToolRPCValidationError:
 class CodeRequests:
     def __init__(self, server: Any, *, settings: Callable[[str, object], object], registry: Callable[[], Any], image: str,
                  cell_seconds: float, idle_seconds: float, queue: Callable[[], Any]) -> None:
-        self._server, self._settings, self._registry, self._queue = server, settings, registry, queue
+        self._server, self._settings, self._registry, self._cards = server, settings, registry, queue
         self.image, self.cell_seconds, self.idle_seconds = image, int(cell_seconds), int(idle_seconds)
         self._waiting: dict[KernelKey, int] = {}
         self._asked: dict[int, _Asked] = {}
@@ -158,7 +158,7 @@ class CodeRequests:
     def _open(self, card: int) -> bool:
         """Whether that request still waits, or was accepted and has not run to its end."""
         try:
-            task = self._queue().get(card)
+            task = self._cards().get(card)
         except Exception:
             logger.warning("a waiting request for code could not be read", exc_info=True)
             return True                                # no second card on top of one that may still wait

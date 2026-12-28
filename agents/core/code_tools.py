@@ -51,7 +51,7 @@ import logging
 import os
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from time import monotonic
 
 from . import code_interruptions
@@ -832,7 +832,8 @@ class CodeExecutionTool:
                  *(f"a token in place of {name}" for name in context.get("credential_names") or ())]
         return self._requests.terms(
             invocation, machine=self._requests.machine(invocation.agent) if elsewhere else None, covers=KEPT if kept else ONCE,
-            image=self._requests.image if kept else str(getattr(sandbox, "docker_image", "")),
+            image=(self._requests.image if kept else "none, it is a WebAssembly sandbox"
+                   if getattr(sandbox, "active_backend", str)() == "wasm" else str(getattr(sandbox, "docker_image", ""))),
             given=", ".join(given) or "nothing of this computer")
 
     @staticmethod
@@ -1169,7 +1170,9 @@ class CodeExecutionTool:
         try:
             checker = (getattr(self._authorizer, "revalidate", self._authorizer)
                        if revalidate else self._authorizer)
-            decision = checker(Action(
+            # In a context of its own: the kernel leaves its answer for the request that is queued next, and the
+            # next one here is another action (the card of this code, or one that a tool in it files).
+            decision = copy_context().run(checker, Action(
                 kind="tool.rpc", agent=invocation.agent,
                 title="Run one code cell in the session kernel",
                 payload={"tool": TOOL, "target": TOOL, "session": invocation.session_id},
@@ -1264,7 +1267,7 @@ def register_code_tools(
         risk="sensitive",
         rollback=ROLLBACK,
         available=available,
-        **({} if requests is None else {"schema_overrides": lambda: {"description": said + requests.note()}}),
+        schema_overrides=None if requests is None else lambda: {"description": said + requests.note()},
     )
     return [TOOL]
 
