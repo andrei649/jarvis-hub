@@ -1,5 +1,5 @@
-"""H244: what identifies an agent at a glance — its picture, its folder, what it is for and how
-many skills it can use.
+"""H244: what identifies an agent at a glance — its picture, its folder, what it is for, how
+many skills it can use and what the registry says of it.
 
 The picture is one the owner gives it: a PNG, JPEG or WebP. It is decoded and written again as a
 small PNG, so what is kept is its pixels and nothing the file carried beside them (a place, a
@@ -139,9 +139,34 @@ def description(orch: Any, agent: str, role: str = "") -> str:
     return description_in(text) or role or _saved_role(orch, agent) or archetype_in(text)
 
 
+def _said(ask: Any, agent: str) -> str | None:
+    try:
+        said = ask(agent)
+    except Exception:  # noqa: BLE001 — a card says the rest of what the hub knows
+        return None
+    return said if type(said) is str else None
+
+
+def registry_facts(orch: Any, agent: str) -> dict[str, Any]:
+    """``channel``, ``heartbeat`` and ``plugins`` as the registry holds them; ``heartbeat_file``, what
+    the agent's HEARTBEAT file says, for the scheduler follows that instead; and ``policy``, the
+    model policy that the router keeps to: the registry's, or the stricter one of an agent that may
+    not leave this computer. A fact that the hub does not have is None."""
+    row = (getattr(getattr(orch, "config", None), "agents", None) or {}).get(agent)
+    live = (getattr(orch, "agents", None) or {}).get(agent)
+    held = vars(row) if row is not None else getattr(live, "config", None) or {}
+    beat, plugins = held.get("heartbeat"), held.get("plugins")
+    return {"channel": str(held["channel"]) if held.get("channel") else None,
+            "heartbeat": "no" if beat is False else str(beat) if beat and beat is not True else None,
+            "heartbeat_file": _said(getattr(getattr(orch, "heartbeat_scheduler", None), "file_schedule", None), agent),
+            "policy": _said(getattr(getattr(orch, "llm_router", None), "get_agent_policy", None), agent),
+            "plugins": [str(name) for name in plugins] if isinstance(plugins, list) else None}
+
+
 def card(orch: Any, agent: str, role: str = "") -> dict[str, Any]:
-    """``path`` (the folder of the persona in use), ``description`` (:func:`description`), ``skill_count``
-    and ``picture`` (its digest, so a page asks for the picture only when it changed; None without one)."""
+    """``path`` (the folder of the persona in use), ``description`` (:func:`description`), ``skill_count``,
+    ``picture`` (its digest, so a page asks for the picture only when it changed; None without one)
+    and what the registry says (:func:`registry_facts`)."""
     from .agent import soul_path_for
 
     skills = getattr(orch, "skills", None)
@@ -149,4 +174,4 @@ def card(orch: Any, agent: str, role: str = "") -> dict[str, Any]:
     data = _read(agent)
     return {"path": str(soul_path_for(agent).parent), "description": description(orch, agent, role),
             "skill_count": len(mine(agent)) if callable(mine) else 0,
-            "picture": _digest(data) if data is not None else None}
+            "picture": _digest(data) if data is not None else None, **registry_facts(orch, agent)}

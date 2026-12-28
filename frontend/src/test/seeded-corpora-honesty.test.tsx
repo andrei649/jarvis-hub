@@ -24,6 +24,9 @@
  *                        so a 503 from /bench/stats kept the 4.2s p50 while
  *                        /api/quality (200) stamped the LIVE badge
  *
+ *   DOSSIER            — the sample model, channel, heartbeat, plugins, persona and
+ *                        number of memory facts shown on the page of a live agent
+ *
  * Rule under test: every number comes from the backend or renders as an
  * honest empty state. Demo mode keeps its labelled fiction corpus untouched.
  */
@@ -168,11 +171,16 @@ vi.mock('../api/actions', () => ({
   getEstopStatus: vi.fn(() => Promise.resolve({ engaged: false, state: null })),
   engageEstop: vi.fn(),
   resumeEstop: vi.fn(),
+  getAgentSoul: vi.fn(() => Promise.reject(new Error('no hub'))),
+  getAgentHistory: vi.fn(() => Promise.resolve({ runs: [] })),
 }));
+vi.mock('../agent-config', () => ({ AgentConfig: () => null }));
 vi.mock('../gap', () => ({ RoomsPanel: () => null }));
 
 import { ObserveMode } from '../modes2';
 import { AdminMode } from '../modes3';
+import { Dossier } from '../modes';
+import { getAgentSoul } from '../api/actions';
 
 const SEED_FICTION_OBSERVE = ['tr-8f3a', 'gemma-4-26b', 'athena'];
 const SEED_FICTION_ADMIN = ['sk-ant', 'jarvis-prime', '02:30 today',
@@ -242,5 +250,80 @@ describe('AdminMode over the honest corpus shows no seed fiction', () => {
     render(<AdminMode t={{ admin: 'Admin' }} />);
     expect(screen.getByText('sk-a…2f · data-home .env')).toBeTruthy();
     expect(screen.getByText('****')).toBeTruthy();                 // no layer known: the mask alone
+  });
+});
+
+describe("an agent's page shows the roster row of a live hub, and its samples in Demo only", () => {
+  // GET /api/agents, one row (agents/core/agent_card.py)
+  const ROW = { id: 'jarvis', name: 'Jarvis', tier: 'CNS', role: 'Head of the house', status: 'ready', rosterSource: 'api',
+    model: 'the-listed-model', answers: { provider: 'ollama', model: 'qwen3-8b', local: true }, skill_count: 5,
+    channel: 'telegram', heartbeat: '3h', heartbeat_file: null, policy: 'local', plugins: ['gmail'] };
+  const SAMPLE = V2.DOSSIER.jarvis;
+  const page = () => document.querySelector('.dossier').textContent;
+  // The Runtime part as {label: value}.
+  const runtime = () => {
+    const title = [...document.querySelectorAll('.dsec .dl')].find((one) => one.textContent === 'Runtime');
+    return Object.fromEntries([...title.parentElement.querySelectorAll('[data-fact]')]
+      .map((one) => [one.dataset.fact, one.lastElementChild.textContent]));
+  };
+  const open = async (row, props = {}) => {
+    render(<Dossier id="jarvis" agents={row ? [row] : []} onClose={() => {}} onOpen={() => {}} {...props} />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  };
+  const SAMPLES = [SAMPLE.model, 'gemma-4-26b', SAMPLE.personality, SAMPLE.soul, SAMPLE.archetype, 'Memory facts', '12h', 'cloud-llm', 'Collaborates with'];
+
+  it('takes every value from the row, and says that the persona was not read', async () => {
+    await open(ROW);
+    expect(runtime()).toEqual({ Model: 'qwen3-8b', Channel: 'telegram', Heartbeat: '3h', Policy: 'local', Skills: '5' });
+    expect([...document.querySelectorAll('.dep-link')].map((one) => one.textContent)).toEqual(['gmail']);
+    expect(page()).toContain('Head of the house · CNS');
+    expect(page()).toContain('The persona was not read · no answer from the hub');
+    for (const sample of SAMPLES) expect(page()).not.toContain(sample);
+  });
+
+  it('leaves out what the hub does not give, for a row of an older hub and for an agent it does not list', async () => {
+    await open({ id: 'jarvis', name: 'Jarvis', model: '' });
+    expect(runtime()).toEqual({});
+    for (const sample of SAMPLES) expect(page()).not.toContain(sample);
+    cleanup();
+    await open(null);
+    expect(document.querySelector('.dossier-head .nm').textContent).toBe('Jarvis');
+    expect(page()).toContain('The hub says nothing of how this agent runs.');
+    for (const sample of SAMPLES) expect(page()).not.toContain(sample);
+  });
+
+  it.each([
+    ['cron:0 6 * * 1-5', 'cron 0 6 * * 1-5 (its HEARTBEAT file)'], ['interval:7200', 'every 2 h (its HEARTBEAT file)'],
+    ['interval:5400', 'every 90 min (its HEARTBEAT file)'], ['off', 'off (its HEARTBEAT file)'],
+    ['refused', 'not scheduled: its HEARTBEAT file was refused'],
+  ])('says the heartbeat that runs when the file of the agent says %s', async (heartbeat_file, said) => {
+    await open({ ...ROW, heartbeat_file });
+    expect(runtime().Heartbeat).toBe(said);
+  });
+
+  it('says that no model can answer, and that an agent has no plugins', async () => {
+    await open({ ...ROW, answers: null, plugins: [] });
+    expect(runtime().Model).toBe('—');
+    expect(screen.getByText('none')).toBeTruthy();
+  });
+
+  it('never shows the persona of the agent that was open before', async () => {
+    getAgentSoul.mockImplementation((id) => (id === 'jarvis' ? Promise.resolve({ soul: 'You are the first one.', description: 'Opens doors' }) : Promise.reject(new Error('no hub'))));
+    try {
+      const rows = [ROW, { ...ROW, id: 'friday', name: 'Friday' }];
+      const props = { agents: rows, onClose: () => {}, onOpen: () => {} };
+      const view = render(<Dossier id="jarvis" {...props} />);
+      await screen.findByText('You are the first one.');
+      view.rerender(<Dossier id="friday" {...props} />);
+      await screen.findByText(/The persona was not read/);
+      expect(page()).not.toContain('You are the first one.');
+      expect(page()).not.toContain('Opens doors');
+    } finally { getAgentSoul.mockImplementation(() => Promise.reject(new Error('no hub'))); }
+  });
+
+  it('keeps the samples in Demo', async () => {
+    await open(V2.AGENTS.find((one) => one.id === 'jarvis'), { demo: true });
+    expect(runtime()).toEqual({ Model: SAMPLE.model, Channel: 'voice', Heartbeat: '12h', Policy: 'auto', Skills: '3', 'Memory facts': '22' });
+    for (const sample of [SAMPLE.personality, SAMPLE.soul, SAMPLE.archetype, 'cloud-llm', 'Collaborates with']) expect(page()).toContain(sample);
   });
 });

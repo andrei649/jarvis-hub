@@ -2386,7 +2386,7 @@ function App({ floating = false }: {
       {sessionDialog}
       {provModal && <ProvModal prov={provModal} onClose={() => setProvModal(null)} />}
       {dossier && <RouteBoundary overlay><Dossier id={dossier} onClose={() => setDossier(null)} onOpen={setDossier} agents={agents}
-        onChanged={() => refreshNow.current()} onWriteTo={canWriteTo(dossier) ? writeTo : undefined} lang={lang} /></RouteBoundary>}
+        onChanged={() => refreshNow.current()} onWriteTo={canWriteTo(dossier) ? writeTo : undefined} lang={lang} demo={demo} /></RouteBoundary>}
       {firstRun && (!offerSetup || setupRequested) && <RouteBoundary overlay><FirstRunGate onClose={() => setFirstRun(false)}
         scope={<SettingsScope lang={frameLang} demo={demo} route={route} />} /></RouteBoundary>}
       <PointerOverlay enabled={!demo} />

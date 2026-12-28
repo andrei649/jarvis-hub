@@ -116,6 +116,15 @@ describe('the fixed visible set', () => {
     expect(voice.textContent).toBe('Voice · speech-to-text on this machine');
     expect(voice.getAttribute('title')).toBe('hands-free voice');
     view.rerender(<InputBar t={V2.I18N.en} agent="jarvis" onSubmit={vi.fn()} voice={{ caps: { stt: false } }} cfg={{ mode: 'ptt' }} onCfg={vi.fn()} />);
+    const notReady = within(frame()).getByRole('button', { name: 'Voice · speech recognition is not ready on this computer' });
+    expect(notReady.getAttribute('title')).toBe('speech recognition is not ready on this computer');
+    view.rerender(<InputBar t={V2.I18N.ro} lang="ro" agent="jarvis" onSubmit={vi.fn()} voice={{ caps: { stt: false, stt_error: 'model.bin is missing' } }} />);
+    expect(within(frame()).getByRole('button', { name: 'Voce · recunoașterea vorbirii nu e gata pe acest calculator' }).getAttribute('title'))
+      .toBe('recunoașterea vorbirii nu e gata pe acest calculator: model.bin is missing');
+    // a muted microphone comes first, and a hub that has not said is not "not ready"
+    view.rerender(<InputBar t={V2.I18N.en} agent="jarvis" onSubmit={vi.fn()} voice={{ caps: { stt: false } }} micMuted />);
+    expect(within(frame()).getByRole('button', { name: 'Voice · mic muted' }).getAttribute('title')).toBe('mic muted — unmute NERVA');
+    view.rerender(<InputBar t={V2.I18N.en} agent="jarvis" onSubmit={vi.fn()} voice={{ caps: null }} cfg={{ mode: 'ptt' }} onCfg={vi.fn()} />);
     expect(within(frame()).getAllByRole('button')[1].textContent).toBe('Voice');
     expect(within(frame()).getAllByRole('button')[1].getAttribute('title')).toBe('push-to-talk');
   });

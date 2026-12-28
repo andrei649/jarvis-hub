@@ -216,6 +216,7 @@ class HeartbeatScheduler:
         # Entries whose HEARTBEAT file explicitly sets `enabled: false` — never
         # scheduled and never replaced by an `agents.yaml` interval fallback.
         self._disabled: set[str] = set()
+        self._from_registry: set[str] = set()   # scheduled by the agents.yaml interval, with no file
         self._owner = None      # H451: this process's claim on the profile's scheduler
 
     def load_all(self):
@@ -260,6 +261,7 @@ class HeartbeatScheduler:
                         logger.info(f"Heartbeat disabled via file: {target_id}")
                     else:
                         self._disabled.discard(target_id)
+                        self._from_registry.discard(target_id)
                         self._heartbeat_configs[target_id] = config
                         logger.info(f"Loaded heartbeat: {target_id} — {config.get('cadence', 'unknown')}")
                 elif agent_dir.name in self._blocked:
@@ -426,7 +428,19 @@ class HeartbeatScheduler:
                 "cadence": f"interval:{seconds}",
                 "interval_seconds": seconds,
             }
+            self._from_registry.add(agent_id)
             logger.info(f"Loaded heartbeat from config: {agent_id} — {interval_str} ({seconds}s)")
+
+    def file_schedule(self, agent_id: str) -> Optional[str]:
+        """What the agent's HEARTBEAT file says, which the scheduler follows over the registry's
+        interval: its cadence, ``off``, or ``refused`` by the injection scan. None without a file."""
+        if agent_id in self._blocked:
+            return "refused"
+        if agent_id in self._disabled:
+            return "off"
+        if agent_id in self._from_registry:
+            return None
+        return str((self._heartbeat_configs.get(agent_id) or {}).get("cadence") or "") or None
 
     def _parse_interval(self, interval_str: str) -> int:
         """Convert a human-readable interval string to seconds."""

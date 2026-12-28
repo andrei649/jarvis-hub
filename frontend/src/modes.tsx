@@ -11,6 +11,7 @@ import { AgentCard, AgentPicture } from './agent-card';
 import { AgentConfig } from './agent-config';
 import { AgentReadinessLine, mayAnswer, modelNow, readinessDot } from './agent-readiness';
 import { LABEL } from './theme/type';
+import { notDone } from './panel-kit';
 import { PageSection } from './pages/PageSection';
 import { fmt } from './frame/strings';
 import { talkStrings } from './home/talk/strings';
@@ -102,26 +103,42 @@ function AgentsMode({ agents, onOpen, t, onChanged = undefined }) {
   );
 }
 
+/** When this agent's heartbeat runs, as the hub says it: its HEARTBEAT file where it has one, for
+    the scheduler follows that, else the registry's interval ("no": none). */
+function heartbeatOf(a): string | undefined {
+  const file = a.heartbeat_file;
+  if (typeof file !== 'string' || !file) return a.heartbeat;
+  if (file === 'refused') return 'not scheduled: its HEARTBEAT file was refused';
+  const [, kind, when] = /^(cron|interval):(.*)$/.exec(file) || [];
+  const seconds = kind === 'interval' ? Number(when) : NaN;
+  const said = kind === 'cron' ? `cron ${when}` : !(seconds > 0) ? file
+    : seconds % 3600 === 0 ? `every ${seconds / 3600} h` : `every ${Math.round(seconds / 60)} min`;
+  return `${said} (its HEARTBEAT file)`;
+}
+
 /* `onWriteTo` (PHASE_B_PLAN.md §2.1, §6): App passes it only for an agent it takes as the recipient.
    "Write to <Agent>" makes that agent the one the owner writes to and closes the Dossier; opening
    the Dossier itself never changes the recipient. Its words are the conversation's own
    (home/talk/strings.ts `writeTo`), in the owner's language (`lang`). */
-function Dossier({ id, onClose, onOpen, agents = undefined, onChanged = undefined, onWriteTo = undefined, lang = 'en' }) {
-  // Soul + run-history are LIVE (as v1 does): GET /api/agents/{id}/soul reads the
-  // on-disk SOUL.md, /api/agents/{id}/history rolls up recent runs. The seed dossier
-  // (archetype/personality/runtime) is the static fallback for fields with no single
-  // backend source; the real SOUL.md overrides the seeded soul blurb when it loads.
-  const d = V2.DOSSIER[id] || {};
+function Dossier({ id, onClose, onOpen, agents = undefined, onChanged = undefined, onWriteTo = undefined, lang = 'en', demo = false }) {
+  // Everything here is the hub's: the roster row (GET /api/agents: model, channel, heartbeat, policy,
+  // plugins), the SOUL.md on disk (/api/agents/{id}/soul) and the recent runs (/history). What the hub
+  // does not give is left out, and what could not be read says so. The sample dossier fills the gaps
+  // in Demo only.
+  const d = (demo && V2.DOSSIER[id]) || {};
   // Bolt Optimization: O(1) Map lookup for agent details instead of O(N) array search
   // H202: the live roster row wins (a renamed agent's name), and an agent the owner
   // created — which the seed corpus never knew — still has a dossier.
   const live = Array.isArray(agents) ? agents.find((x) => x && x.id === id) : undefined;
+  // Of an agent that the roster does not hold only the shipped name is known.
   const seed = V2_AGENTS_MAP.get(id);
-  const a = live ? { ...(seed || {}), ...live } : seed;
-  const [soul,setSoul]=useState(null);   // real SOUL.md text (null = not loaded → seed)
+  const a = demo ? (live || seed) && { ...(seed || {}), ...live } : live || (seed && { id, name: seed.name });
+  const [soul,setSoul]=useState(null);   // real SOUL.md text (null = not read)
+  const [soulError,setSoulError]=useState('');       // why it was not read
   const [description,setDescription]=useState('');   // H156: the front-matter description
   const [editing,setEditing]=useState(false);        // H156: the persona editor is open
-  const [runs,setRuns]=useState(null);   // real run history ([] = none, null = unloaded)
+  const [runs,setRuns]=useState(null);   // real run history ([] = none, null = not read)
+  const [runsError,setRunsError]=useState('');       // why it was not read
   const [renamed,setRenamed]=useState('');           // H202: the name a rename just saved
   const [picture,setPicture]=useState(undefined);    // H244: the picture a change here just saved
   useEffect(() => {
@@ -130,21 +147,36 @@ function Dossier({ id, onClose, onOpen, agents = undefined, onChanged = undefine
     setEditing(false);
     setRenamed('');
     setPicture(undefined);
-    getAgentSoul(id).then((r) => { if(alive && r && r.soul) { setSoul(r.soul); setDescription(r.description || ''); } }).catch(() => {});
-    getAgentHistory(id).then((r) => { if(alive && r && Array.isArray(r.runs)) setRuns(r.runs); }).catch(() => {});
+    // Nothing of the agent that was open before stays under this one's name.
+    setSoul(null); setSoulError(''); setDescription('');
+    setRuns(null); setRunsError('');
+    getAgentSoul(id).then((r) => {
+      if(!alive) return;
+      if(typeof r?.soul === 'string') { setSoul(r.soul); setDescription(r.description || ''); }
+      else setSoulError('The persona was not read · the answer holds no persona');
+    }).catch((err) => { if(alive) setSoulError(notDone('The persona was not read', err, { read: true })); });
+    getAgentHistory(id).then((r) => {
+      if(!alive) return;
+      if(Array.isArray(r?.runs)) setRuns(r.runs);
+      else setRunsError('The recent runs were not read · the answer holds no list of runs');
+    }).catch((err) => { if(alive) setRunsError(notDone('The recent runs were not read', err, { read: true })); });
     return () => { alive = false; };
   }, [id]);
   if(!a) return null;
-  const deps = (V2.COLLAB.filter(([x,y])=>x===id||y===id).map(([x,y])=>x===id?y:x));
+  const deps = demo ? V2.COLLAB.filter(([x,y])=>x===id||y===id).map(([x,y])=>x===id?y:x) : [];
   const soulText = soul != null ? soul : (d.soul || '');
-  const plugins = d.plugins || [];
+  const plugins = a.plugins || d.plugins;
+  // Without an answer from any model the row says so with a dash; any other gap is left out.
+  const runtime = [['Model', a.answers===undefined ? d.model||a.model : modelNow(a) || '—'], ['Channel', a.channel ?? d.channel],
+    ['Heartbeat', heartbeatOf(a) ?? d.heartbeat], ['Policy', a.policy ?? d.policy], ['Skills', a.skill_count ?? d.skills],
+    ['Memory facts', d.memory_facts]].filter(([,v])=>v != null && v !== '');
   return (
     <>
       <div className="dossier-scrim" onClick={onClose}></div>
       <div className="dossier">
         <div className="dossier-head">
           <span className="big-glyph"><AgentPicture id={id} digest={picture === undefined ? a.picture : picture} size={46}><Glyph id={id} size={46}/></AgentPicture></span>
-          <div><div className="nm">{renamed || a.name}</div><div className="ar">{d.archetype || a.role} · {a.tier}</div></div>
+          <div><div className="nm">{renamed || a.name}</div><div className="ar">{[d.archetype || a.role, a.tier].filter(Boolean).join(' · ')}</div></div>
           {onWriteTo && <button type="button" className="tool-btn" data-dossier="write-to" style={{ marginLeft: 'auto' }}
             onClick={() => { onWriteTo(id); onClose(); }}>{fmt(talkStrings(lang).writeTo, { agent: renamed || a.name })}</button>}
           <button className="close" onClick={onClose} aria-label="Close dossier" style={onWriteTo ? { marginLeft: 0 } : undefined}><span aria-hidden="true">✕</span></button>
@@ -165,35 +197,37 @@ function Dossier({ id, onClose, onOpen, agents = undefined, onChanged = undefine
             {soul!=null && !editing && <button className="tool-btn" style={{marginLeft:8}} onClick={()=>setEditing(true)}>Edit persona</button>}</div>
             {editing
               ? <SoulEditor id={id} live={soul || ''} onApplied={(t)=>{ setSoul(t); getAgentSoul(id).then((r)=>{ if(r && r.soul){ setSoul(r.soul); setDescription(r.description || ''); } }).catch(()=>{}); }} onCancel={()=>setEditing(false)}/>
-              : <div className="dtx soul">{soulText}</div>}
+              : soulText ? <div className="dtx soul">{soulText}</div>
+              : soulError ? <div className="dtx" role="alert" style={{color:'var(--red)'}}>{soulError}</div>
+              : <div className="dtx" role="status">{soul==null ? 'Reading the persona…' : 'The persona is empty.'}</div>}
           </div>
           {d.personality && <div className="dsec"><div className="dl">Personality</div><div className="dtx">{d.personality}</div></div>}
           <div className="dsec"><div className="dl">Runtime</div>
             <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'10px 16px'}}>
-              {[['Model',a.answers===undefined ? d.model||a.model : modelNow(a)],['Channel',d.channel],['Heartbeat',d.heartbeat],['Policy',d.policy||a.policy],['Skills',a.skill_count ?? d.skills],['Memory facts',d.memory_facts]].map(([k,v])=>(
-                <div key={k} style={{fontFamily:'var(--font-mono)',fontSize:'var(--n-fs-label)'}}>
+              {runtime.map(([k,v])=>(
+                <div key={k} data-fact={k} style={{fontFamily:'var(--font-mono)',fontSize:'var(--n-fs-label)'}}>
                   <span style={{...LABEL, color:'var(--ink-2)',fontSize:'var(--n-fs-meta)',display:'block'}}>{k}</span>
-                  <span style={{color:'var(--accent-light)'}}>{v != null && v !== '' ? v : '—'}</span>
+                  <span style={{color:'var(--accent-light)',overflowWrap:'anywhere'}}>{v}</span>
                 </div>
               ))}
             </div>
+            {runtime.length===0 && <div className="dtx">The hub says nothing of how this agent runs.</div>}
           </div>
-          {/* Recent runs — REAL data from /api/agents/{id}/history. Shown only when the
-              backend actually returns runs (empty/unreachable → section hidden). */}
-          {runs != null && runs.length > 0 && (
-            <div className="dsec"><div className="dl">Recent runs · {runs.length}</div>
-              {runs.slice(0,5).map((r,i)=>(
+          {/* Recent runs — REAL data from /api/agents/{id}/history: none and not read are two answers. */}
+          <div className="dsec"><div className="dl">Recent runs{runs?.length ? ` · ${runs.length}` : ''}</div>
+              {runsError ? <div className="dtx" role="alert" style={{color:'var(--red)'}}>{runsError}</div>
+                : !runs?.length && <div className="dtx" role="status">{runs ? 'No runs yet.' : 'Reading the recent runs…'}</div>}
+              {runs?.slice(0,5).map((r,i)=>(
                 <div key={i} style={{display:'flex',justifyContent:'space-between',fontFamily:'var(--font-mono)',fontSize:'var(--n-fs-meta)',color:'var(--ink-2)',padding:'3px 0',borderBottom:'1px solid var(--panel-line)'}}>
                   <span>{r.kind || r.title || r.action || 'run'}</span>
                   <span style={{color:(r.ok===false||r.status==='error')?'var(--red)':'var(--green)'}}>{r.status || (r.ok===false?'fail':'ok')}{r.latency_ms!=null?' · '+r.latency_ms+'ms':''}</span>
                 </div>
               ))}
-            </div>
-          )}
-          {plugins.length>0 && <div className="dsec"><div className="dl">Plugins</div><div className="dep-links">{plugins.map(p=><span key={p} className="dep-link" style={{cursor:'default'}}>{p}</span>)}</div></div>}
-          <div className="dsec"><div className="dl">Collaborates with</div>
-            <div className="dep-links">{deps.map(dep=>{ const da=V2_AGENTS_MAP.get(dep); return <span key={dep} className="dep-link" onClick={()=>onOpen(dep)}><Glyph id={dep} size={12}/>{da?da.name:dep}</span>; })}</div>
           </div>
+          {plugins && <div className="dsec"><div className="dl">Plugins</div>{plugins.length ? <div className="dep-links">{plugins.map(p=><span key={p} className="dep-link" style={{cursor:'default'}}>{p}</span>)}</div> : <div className="dtx">none</div>}</div>}
+          {deps.length>0 && <div className="dsec"><div className="dl">Collaborates with</div>
+            <div className="dep-links">{deps.map(dep=>{ const da=V2_AGENTS_MAP.get(dep); return <span key={dep} className="dep-link" onClick={()=>onOpen(dep)}><Glyph id={dep} size={12}/>{da?da.name:dep}</span>; })}</div>
+          </div>}
         </div>
       </div>
     </>

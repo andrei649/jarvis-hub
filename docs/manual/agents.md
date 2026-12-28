@@ -4,7 +4,7 @@ pages: /v2/agents, /v2/chat, /v2/console/agent-autonomy, /v2/console/sub-agents,
 commands: nerva agents list, nerva agents create, nerva agents rename, nerva agents retire, nerva agents restore, nerva agents config, nerva inspect
 settings: llm.agent_overrides, llm.delegate_task, llm.tool_loop_enabled, autonomy.subagent_timeout_seconds, autonomy.subagent_model, autonomy.subagent_worktrees, autonomy.heartbeat_weather_news, autonomy.heartbeat_channels
 variables: NERVA_PUBLIC_PROFILE, NERVA_DEEP_MODEL
-tests: tests/test_agent_roster_routes.py, tests/test_h260_agent_overrides.py, tests/test_soul_edit_route.py, tests/test_agent_chat_routing.py, tests/test_agent_opinions.py, tests/test_subagents_h20_6.py, tests/test_h402_child_tree_terminal.py, tests/test_heartbeat_rounds.py, frontend/src/test/agent-roster.test.tsx, frontend/src/test/soul-edit.test.tsx
+tests: tests/test_agent_roster_routes.py, tests/test_h260_agent_overrides.py, tests/test_soul_edit_route.py, tests/test_agent_chat_routing.py, tests/test_agent_opinions.py, tests/test_subagents_h20_6.py, tests/test_h402_child_tree_terminal.py, tests/test_heartbeat_rounds.py, frontend/src/test/agent-roster.test.tsx, frontend/src/test/soul-edit.test.tsx, frontend/src/test/seeded-corpora-honesty.test.tsx, frontend/src/test/agent-page-runs.test.tsx, tests/test_h244_agent_card.py
 ---
 # The agents
 
@@ -17,6 +17,7 @@ An agent is a persona with a subject of its own: how it speaks, what it looks af
 - **A message finds its agent by its words.** Written to Jarvis, "How did I sleep?" goes to Hercules. Begin with a name to choose: "Frigga, what is for dinner?" Jarvis still writes the final answer, so it stands under his name. To talk to an agent directly, pick it under **To** beside the message box. **Options → Compare agents** shows two answers side by side.
 - **You can change each one.** On the page **Agents**, open an agent. **Edit persona** shows the text that it lives by. **Preview** counts the changed lines and checks them, **Apply** uses the text from the next message on. Every earlier text is kept under **Agents → Prompts**, where ⟲ brings one back.
 - **You can add your own**, up to 32, empty or from a template: researcher, coder, analyst, assistant, ops. You can rename an agent, turn it off, or retire it. Nothing of a retired agent is deleted, and **Restore**, under **Show retired agents**, brings it back.
+- **The page of an agent says how it runs**: under **Runtime** the model, the channel, the heartbeat and the model policy, then its last runs and its plugins. A fact that Nerva does not have is left out. What could not be read says so, with the reason.
 - **One can have its own model**, everywhere or only in one place such as Telegram or scheduled jobs.
 - **Helpers for one task.** **Agents → Sub-agents** starts a copy of an agent with one task and nothing of your conversation. You see what it does, and can **steer** or **stop** it.
 

@@ -874,6 +874,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
   const showPill = voice && (voice.active || voice.error || voice.status === 'interrupted');
   // the hook refuses every start on such a page; said here in the interface's language
   const needsHttps = !!voice && voice.supported === false && micNeedsHttps();
+  const noStt = voice?.caps?.stt === false;
   const label = voice && voice.error ? (needsHttps ? talkStrings(lang).voiceNeedsHttpsFull : voice.error)
     : voice && voice.status==='interrupted' ? 'interrupted — listening…'
     : voice && voice.waiting ? 'heard you · waiting for the last answer to end…'
@@ -1320,16 +1321,18 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
             </button>}
           </TalkMenu>
           {/* Voice: its title keeps the legacy hints (e2e and §8.2 row 32 find it by "push-to-talk" /
-              "hands-free voice"); a muted or unsupported microphone is said in words, so it is in
-              the button's name and never shown by fading alone. */}
+              "hands-free voice"); a muted or unsupported microphone, and a hub that cannot recognise
+              speech, are said in words before the click, so they are in the button's name and never
+              shown by fading alone. */}
           <button type="button" className={'n-btn n-btn--bare n-composer__tool n-composer__voice' + (mic ? ' is-on' : '')} aria-pressed={!!mic}
             data-muted={micMuted ? '' : undefined} onClick={()=>setMic && setMic()}
-            title={micMuted ? 'mic muted — unmute NERVA' : needsHttps ? s.voiceNeedsHttpsFull : (voice && voice.supported===false ? 'voice not supported in this browser' : (cfg && cfg.mode==='ptt' ? 'push-to-talk' : 'hands-free voice'))}>
+            title={micMuted ? 'mic muted — unmute NERVA' : needsHttps ? s.voiceNeedsHttpsFull : (voice && voice.supported===false ? 'voice not supported in this browser' : noStt ? s.voiceSttNotReady + (voice.caps.stt_error ? `: ${voice.caps.stt_error}` : '') : (cfg && cfg.mode==='ptt' ? 'push-to-talk' : 'hands-free voice'))}>
             <svg className="n-composer__ico" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="6" y="1.8" width="4" height="7.6" rx="2" /><path d="M3.4 7.6a4.6 4.6 0 0 0 9.2 0M8 12.2v2.2" /></svg>
             {s.voice}
             {/* the separating space sits outside the <small>, so the button's name keeps it */}
             {micMuted ? <>{' '}<small className="n-composer__vstate">· {s.voiceMuted}</small></>
               : voice && voice.supported === false ? <>{' '}<small className="n-composer__vstate">· {needsHttps ? s.voiceNeedsHttps : s.voiceUnsupported}</small></>
+              : noStt ? <>{' '}<small className="n-composer__vstate">· {s.voiceSttNotReady}</small></>
               : voice && voice.caps && voice.caps.stt === true && <>{' '}<small className="n-composer__stt">· {s.voiceLocalStt}</small></>}
           </button>
           <TalkMenu hook="options" menuLabel={s.options} ariaLabel={s.options} open={optionsOpen} onOpenChange={setOptionsOpen} buttonRef={optionsButton}

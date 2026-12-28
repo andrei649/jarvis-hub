@@ -3,13 +3,13 @@ import { Dossier, V2 } from 'jarvis-hud-v2';
 
 /* Dossier — the right-hand agent drawer (fixed scrim + slide-in panel,
    contained here by the relative/overflow-hidden/translateZ(0) stage). Seed
-   archetype/personality/runtime come from V2.DOSSIER; the soul + run history
-   are LIVE (GET /api/agents/{id}/soul and /history) with the seed soul as
-   fallback. Two provenance stories:
+   archetype/personality/runtime come from V2.DOSSIER and only with `demo`; the
+   soul + run history are LIVE (GET /api/agents/{id}/soul and /history), with
+   the seed soul as fallback in demo. Two provenance stories:
    - LiveSoul     — both endpoints stubbed → "Soul · SOUL.md" label, real
      SOUL.md text, and the "Recent runs" roll-up incl. a red failed run.
-   - SeedFallback — NO stubs: the real 404s are swallowed by design and the
-     drawer renders wholly from the seed dossier (runs section hidden). */
+   - SeedFallback — NO stubs: the drawer renders from the seed dossier and says
+     that the recent runs were not read. */
 const STORIES: Record<string, Record<string, unknown>> = {
   LiveSoul: {
     /* Soul kept to two lines and runs to three so the plugins + collaborates
@@ -27,7 +27,7 @@ const STORIES: Record<string, Record<string, unknown>> = {
       ],
     },
   },
-  SeedFallback: {}, // nothing stubbed — real 404s → seeded soul, runs hidden (designed fallback)
+  SeedFallback: {}, // nothing stubbed — real 404s → seeded soul, runs said to be unread
 };
 
 const pick = (() => { try { return new URLSearchParams(window.location.search).get('story') || ''; } catch { return ''; } })();
@@ -49,7 +49,7 @@ function Drawer({ id }: { id: string }) {
   return (
     <div className="hud-root" style={frame}>
       <div style={stage}>
-        <Dossier id={id} onClose={() => {}} onOpen={() => {}} />
+        <Dossier demo id={id} onClose={() => {}} onOpen={() => {}} />
       </div>
     </div>
   );
@@ -60,7 +60,7 @@ export function LiveSoul() {
   return <Drawer id="pepper" />;
 }
 
-/** Vision offline — seeded dossier fallback (archetype, personality, runtime, plugins), runs section honestly hidden. */
+/** Vision offline — seeded dossier fallback (archetype, personality, runtime, plugins), runs said to be unread. */
 export function SeedFallback() {
   return <Drawer id="vision" />;
 }

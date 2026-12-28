@@ -1330,8 +1330,8 @@ with plugin-configured checks instead of seeded success. Still open:
   watchlist/payments and keeps `balance` mock payloads as SEED; Health waits for the Apple Health LAN
   bridge; Knowledge waits for configured websearch backend; Family has no live source
   (the WhatsApp bridge plugin was removed on 2026-11-25).
-- **Dossier**: wire to `/api/agents/{id}/soul` + `/memory/{id}` + run history `/api/agents/{id}/history`
-  (currently reads the `DOSSIER` mock).
+- **Dossier**: reads the roster row (`GET /api/agents`), `/api/agents/{id}/soul` and `/api/agents/{id}/history`;
+  the `DOSSIER` sample is shown in Demo only. The hub counts no memory facts for each agent, so the page has none.
 
 ## 4. Cockpit / signature interactions
 H18.24 native continuation (2026-10-09): a local SVG orb candidate in Chat follows

@@ -172,7 +172,7 @@ export async function loadJarvisData(demo = false, isCurrent: () => boolean = ()
         tier: a.tier || m.tier || 'FND',
         role: a.role || m.role || '',
         status: a.status || 'idle',
-        model: a.model || m.model || '',
+        model: a.model || (demo && m.model) || '',
         glyph: glyphFor(a.id),
       };
     });
@@ -216,7 +216,7 @@ export async function loadJarvisData(demo = false, isCurrent: () => boolean = ()
     agents = [...ids].map((id) => {
       const sa = statusAgentMap.get(id);
       const m = META[id];
-      return { id, name: (m && m.name) || cap(id), tier: m ? m.tier : 'FND', role: m ? m.role : '', status: sa ? sa.status : 'idle', model: m ? m.model : '', glyph: glyphFor(id) };
+      return { id, name: (m && m.name) || cap(id), tier: m ? m.tier : 'FND', role: m ? m.role : '', status: sa ? sa.status : 'idle', model: demo && m ? m.model : '', glyph: glyphFor(id) };
     });
   }
   if (agents.length) { out.agents = agents; out.sources.agents = true; }
