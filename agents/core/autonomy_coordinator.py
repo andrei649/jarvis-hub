@@ -178,7 +178,7 @@ def _desktop_run_overrides() -> dict:
     every call is refused: the desktop flags are off, or the host has no driver."""
     from copy import deepcopy
 
-    from .desktop_operator import _DESKTOP_ARG_RULES
+    from .desktop_operator import _DESKTOP_ARG_RULES, DESKTOP_ARGS_HELP
     from .routers.multimodal import desktop_host_enabled
 
     if not desktop_host_enabled():
@@ -190,6 +190,7 @@ def _desktop_run_overrides() -> dict:
                                "so every call is refused."}
     steps = deepcopy(_DESKTOP_RUN_SCHEMA["properties"]["steps"])
     steps["items"]["properties"]["action"]["enum"] = sorted(set(_DESKTOP_ARG_RULES) & actions)
+    steps["items"]["properties"]["args"]["description"] = DESKTOP_ARGS_HELP
     return {"properties": {"steps": steps}}
 
 
@@ -1303,12 +1304,18 @@ class AutonomyCoordinator:
             )
 
         def _desktop_preflight(args):
+            from .desktop_drivers.contract import DETAILS
+            from .desktop_session import desktop_session
             from .routers.multimodal import desktop_launch_refusal
+            from .tool_rpc import checking_a_card
 
             try:
                 proposal = validate_desktop_run_args(args)
             except DesktopProposalError as exc:
-                raise ToolRPCValidationError(exc.reason) from None
+                raise ToolRPCValidationError(exc.reason, detail=exc.detail) from None
+            # Before a card is raised only: an accepted one answers for each of its steps.
+            if desktop_session().human and not checking_a_card():
+                raise ToolRPCValidationError("human_control", detail=DETAILS["human_control"])
             refused = desktop_launch_refusal(proposal["steps"])
             if refused is not None:
                 raise ToolRPCValidationError(refused["reason"], detail=refused.get("detail", ""))

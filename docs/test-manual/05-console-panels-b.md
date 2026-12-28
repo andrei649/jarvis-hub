@@ -170,7 +170,7 @@ MEDIA DIRECTOR · MEDIA GALLERY · OPERATOR`. `OperatorPanel` is big enough to g
 
 ## 05.3 OperatorPanel — the AI-OS governed browser + desktop (Build section)
 
-`frontend/src/operator-panel.tsx` (736 lines) + `operator-contract.ts`. Four real routes, **all user tier**:
+`frontend/src/operator-panel.tsx` (736 lines) + `operator-contract.ts`. Four real routes, **all user tier**, and three of the owner's (`/api/desktop/session`, `/takeover`, `/handback`):
 `POST /api/browser/check`, `POST /api/browser/plan/preview`, `POST /api/desktop/preview`,
 `POST /api/desktop/run`. The panel's stated contract, printed on screen: *"Empty allowlist is
 fail-closed. This checks policy and previews a plan; it does not run a browser."* and *"Mutating work is
@@ -197,7 +197,7 @@ queued through ToolRPC / Decision Inbox; this panel cannot approve it."* (`opera
 - **Prereq:** default state first — `JARVIS_DESKTOP_HOST` / `JARVIS_DESKTOP_ISOLATED` **unset** (both are required, `multimodal.py:75`). Only enable them on an isolated target with the owner's explicit go-ahead.
 - **Steps:** 1) Add one read-only step: action `read`, query `title`. 2) Add one mutating step: action `launch`, app id `notepad`. 3) Click **preview desktop plan**. 4) Note that **submit governed plan** is `disabled` until a preview succeeds (`operator-panel.tsx:728`). 5) Click **submit governed plan**. 6) Remove a step *after* previewing, then try to submit.
 - **Expected — plan list:** `read · title` and `launch · notepad`; a `type` step shows `type · <name> · N characters` and never its text (`operator-panel.tsx:710`).
-- **Expected — preview:** `<ol aria-label="desktop preview result">` reads `read · would run` and `launch · approval required`; the outcome region reads **`Preview only · nothing executed`**. The panel validates that the server marked exactly the mutating actions (`click`/`type`/`launch`) as `mutating` + `requires_approval` and `would_run:false` — a mismatch yields `Invalid desktop preview response` (`operator-panel.tsx:152-183`, server side `desktop_operator.py:302-309`).
+- **Expected — preview:** `<ol aria-label="desktop preview result">` reads `read · would run` and `launch · approval required`; the outcome region reads **`Preview only · nothing executed`**. The panel validates that the server marked exactly the mutating actions (all but `read`, `locate`, `list_windows` and `list_apps`) as `mutating` + `requires_approval` and `would_run:false` — a mismatch yields `Invalid desktop preview response` (`operator-panel.tsx:152-183`, server side `desktop_operator.py:302-309`).
 - **Expected — submit with the host disabled (the default):** outcome region reads **`Blocked · desktop_host_disabled`** in amber (`multimodal.py:140` → `reduceDesktopOutcome` → `blocked`).
 - **Expected — submit with the host enabled and a mutating step:** **`Queued · task <id> · Decision Inbox`**; the task then appears in Console → Autonomy → DECISION INBOX (PNB-062) and **nothing has run**.
 - **Expected — grant invalidation:** editing/removing a step clears the grant (`replaceDesktopSteps`, `operator-panel.tsx:335-344`) so **submit** greys out again. Confirm you cannot submit a plan you did not preview.

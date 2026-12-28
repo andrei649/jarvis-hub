@@ -20,8 +20,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from agents.core.desktop_drivers.actions import InputState, OpenWindow, number_for
 from agents.core.desktop_drivers.base import AccessibilityDriver, DriverError, DriverUnavailable
 from agents.core.desktop_drivers.capture import capture
+from agents.core.desktop_drivers.contract import MAX_WINDOWS
 
 logger = logging.getLogger("jarvis.desktop_drivers")
 
@@ -87,12 +89,21 @@ _MAC_MODIFIER_FLAGS: dict[str, int] = {
     "cmd": 1 << 20, "shift": 1 << 17, "alt": 1 << 19, "ctrl": 1 << 18,
 }
 
-# (vertical, horizontal) wheel deltas. Positive vertical scrolls the content up,
-# which moves the view DOWN — the direction names describe what the reader sees
-# moving, not the sign of the delta.
-_SCROLL_VECTORS: dict[str, tuple[int, int]] = {
-    "down": (-1, 0), "up": (1, 0), "right": (0, -1), "left": (0, 1),
+# Which scroll bar a direction means, and which way its value (0 to 1) goes.
+_SCROLL_VECTORS: dict[str, tuple[str, int]] = {
+    "down": ("AXVerticalScrollBar", 1), "up": ("AXVerticalScrollBar", -1),
+    "right": ("AXHorizontalScrollBar", 1), "left": ("AXHorizontalScrollBar", -1),
 }
+_NOTCHES_FOR_ALL = 20
+_PARENTS = 60
+
+
+def _quartz() -> Any:
+    try:
+        import Quartz  # type: ignore[import-not-found]
+    except ImportError as exc:  # pragma: no cover - host-only
+        raise DriverUnavailable("desktop_dependency_unavailable") from exc
+    return Quartz
 
 
 def _split(chord: str) -> tuple[tuple[str, ...], str]:
@@ -158,6 +169,121 @@ class MacDesktopDriver(AccessibilityDriver):
             "enabled": values.get("AXEnabled") is not False,
         }
 
+    # ── windows, and the front of the screen ─────────────────────────────
+
+    def _on_screen(self) -> list[Any]:
+        """The windows of the window server, the one on top first. It answers a program that
+        runs no event loop too, where the list of running programs would go stale."""
+        quartz = _quartz()
+        chosen = quartz.kCGWindowListOptionOnScreenOnly | quartz.kCGWindowListExcludeDesktopElements
+        return [one for one in quartz.CGWindowListCopyWindowInfo(chosen, quartz.kCGNullWindowID) or ()
+                if one.get("kCGWindowOwnerName") != "Window Server"]
+
+    def _pid(self, element: Any) -> int:
+        error, pid = self._bridge().AXUIElementGetPid(element, None)
+        return int(pid) if error == 0 else 0
+
+    def _front_program(self) -> Any:
+        services = self._bridge()
+        return _attribute(services, services.AXUIElementCreateSystemWide(), "AXFocusedApplication")
+
+    def _open_window(self, element: Any, pid: int, app: str, focused: bool) -> OpenWindow:
+        return OpenWindow(key=format(hash(element) & 0xFFFFFFFFFFFF, "x"),
+                          title=str(_attribute(self._bridge(), element, "AXTitle") or ""), app=app,
+                          focused=focused, owner=str(pid), handle=element)
+
+    def _windows(self) -> list[OpenWindow]:
+        services = self._bridge()
+        names = {}
+        for one in self._on_screen():
+            if one.get("kCGWindowLayer") == 0:
+                names.setdefault(int(one["kCGWindowOwnerPID"]), str(one.get("kCGWindowOwnerName") or ""))
+        front = self._front_program()
+        front_pid = self._pid(front) if front is not None else 0
+        out: list[OpenWindow] = []
+        for pid, app in list(names.items())[:MAX_WINDOWS]:
+            program = services.AXUIElementCreateApplication(pid)
+            focused = _attribute(services, program, "AXFocusedWindow") if pid == front_pid else None
+            out += [self._open_window(window, pid, app, focused is not None and window == focused)
+                    for window in _attribute(services, program, "AXWindows") or ()]
+        return out
+
+    def _window_elements(self, window: OpenWindow, limit: int) -> list[tuple[dict, Any]]:
+        services = self._bridge()
+        rows: list[tuple[dict, Any]] = []
+        pending = [window.handle]
+        while pending and len(rows) < limit:
+            element = pending.pop()
+            rows.append((self._describe(services, element), element))
+            pending.extend(reversed(list(_attribute(services, element, "AXChildren") or ())[:limit]))
+        return rows
+
+    def _element_window(self, handle: Any) -> OpenWindow:
+        window = _attribute(self._bridge(), handle, "AXWindow") or handle
+        return self._open_window(window, self._pid(window), "", False)
+
+    def _activate(self, window: OpenWindow) -> None:
+        services = self._bridge()
+        program = services.AXUIElementCreateApplication(int(window.owner))
+        services.AXUIElementSetAttributeValue(program, "AXFrontmost", True)
+        services.AXUIElementPerformAction(window.handle, "AXRaise")
+        services.AXUIElementSetAttributeValue(window.handle, "AXMain", True)
+
+    def _in_front(self, window: OpenWindow) -> bool:
+        front = self._front_program()
+        return (front is not None and str(self._pid(front)) == window.owner
+                and _attribute(self._bridge(), front, "AXFocusedWindow") == window.handle)
+
+    def _input_state(self) -> InputState | None:
+        if self._services is not None and not hasattr(self._services, "AXUIElementGetPid"):
+            return None
+        quartz, front = _quartz(), self._front_program()
+        at = quartz.CGEventGetLocation(quartz.CGEventCreate(None))
+        window = _attribute(self._bridge(), front, "AXFocusedWindow") if front is not None else None
+        return InputState(window=format(hash(window) & 0xFFFFFFFFFFFF, "x") if window is not None else "",
+                          owner=str(self._pid(front)) if front is not None else "", pointer=(int(at.x), int(at.y)))
+
+    def _box(self, element: Any) -> tuple[float, float, float, float]:
+        services = self._bridge()
+        found = []
+        for name, kind in (("AXPosition", services.kAXValueCGPointType), ("AXSize", services.kAXValueCGSizeType)):
+            value = _attribute(services, element, name)
+            fits, pair = services.AXValueGetValue(value, kind, None) if value is not None else (False, None)
+            if not fits:
+                raise DriverError("element_off_screen")
+            found += [pair.x, pair.y] if name == "AXPosition" else [pair.width, pair.height]
+        return found[0], found[1], found[2], found[3]
+
+    def _point(self, handle: Any) -> tuple[int, int]:
+        services = self._bridge()
+        left, top, width, height = self._box(handle)
+        x, y = int(left + width / 2), int(top + height / 2)
+        program = services.AXUIElementCreateApplication(self._pid(handle))
+        error, node = services.AXUIElementCopyElementAtPosition(program, x, y, None)
+        # A control that is scrolled out of sight has a place too; something else is there then.
+        for _ in range(_PARENTS):
+            if error != 0 or node is None:
+                break
+            if node == handle:
+                return x, y
+            node = _attribute(services, node, "AXParent")
+        raise DriverError("element_off_screen")
+
+    def _shows(self, window: OpenWindow, x: int, y: int) -> bool:
+        left, top, width, height = self._box(window.handle)
+        for one in self._on_screen():
+            box = one["kCGWindowBounds"]
+            if box["X"] <= x < box["X"] + box["Width"] and box["Y"] <= y < box["Y"] + box["Height"]:
+                return (str(one["kCGWindowOwnerPID"]) == window.owner
+                        and abs(box["X"] - left) + abs(box["Y"] - top) < 2
+                        and abs(box["Width"] - width) + abs(box["Height"] - height) < 2)
+        return False
+
+    def _mouse(self) -> _QuartzMouse:
+        return _QuartzMouse(_quartz())
+
+    # ── acting on a control ──────────────────────────────────────────────
+
     def _click(self, handle: Any) -> None:
         """AXPress — the element's own action, not a synthetic click at a point.
 
@@ -187,6 +313,22 @@ class MacDesktopDriver(AccessibilityDriver):
         if error != 0:
             raise DriverError("type_failed")
 
+    def _set_value(self, handle: Any, value: str) -> None:
+        """Move a slider or counter to a number, or give a field its whole content."""
+        services = self._bridge()
+        error, settable = services.AXUIElementIsAttributeSettable(handle, "AXValue", None)
+        if error != 0 or not settable:
+            raise DriverError("value_not_settable")
+        now = _attribute(services, handle, "AXValue")
+        if isinstance(now, str) or now is None:
+            self._type(handle, value)
+            return
+        low, high = (_attribute(services, handle, name) for name in ("AXMinValue", "AXMaxValue"))
+        number = number_for(value, float("-inf") if low is None else float(low),
+                            float("inf") if high is None else float(high))
+        if services.AXUIElementSetAttributeValue(handle, "AXValue", number) != 0:
+            raise DriverError("value_not_settable")
+
     def _focus(self, handle: Any) -> None:
         """Set AXFocused rather than clicking to focus.
 
@@ -209,11 +351,7 @@ class MacDesktopDriver(AccessibilityDriver):
         mutation it cannot re-verify its target — the chord allowlist in
         ``keys.py`` is the whole of the check, and it runs before this is called.
         """
-        try:
-            import Quartz  # type: ignore[import-not-found]
-        except ImportError as exc:  # pragma: no cover - host-only
-            raise DriverUnavailable("desktop_dependency_unavailable") from exc
-
+        Quartz = _quartz()
         mods, base = _split(chord)
         keycode = _MAC_KEYCODES.get(base)
         if keycode is None:
@@ -238,37 +376,65 @@ class MacDesktopDriver(AccessibilityDriver):
             raise DriverError("key_failed") from exc
 
     def _scroll(self, handle: Any, direction: str, notches: int) -> None:
-        """Scroll the frontmost window by a bounded number of notches.
+        """Move the scroll bar of the area a named element is in.
 
-        The handle is accepted and deliberately unused: AX has no scroll action,
-        so this is a wheel event on whatever is under the pointer. Saying that
-        here matters — a caller reading the signature would otherwise assume the
-        named element is what scrolls, and act on a stale assumption when it does
-        not.
-        """
-        try:
-            import Quartz  # type: ignore[import-not-found]
-        except ImportError as exc:  # pragma: no cover - host-only
-            raise DriverUnavailable("desktop_dependency_unavailable") from exc
-
-        vertical, horizontal = _SCROLL_VECTORS.get(direction, (0, 0))
-        try:
-            for _ in range(int(notches)):
-                event = Quartz.CGEventCreateScrollWheelEvent(
-                    None, Quartz.kCGScrollEventUnitLine, 2, vertical, horizontal
-                )
-                if event is None:
-                    raise DriverError("scroll_failed")
-                Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
-        except DriverError:
-            raise
-        except Exception as exc:
-            raise DriverError("scroll_failed") from exc
+        A wheel event would go to whatever lies under the pointer, not to the named element;
+        the bar's own value goes to the right place and leaves the pointer alone."""
+        services = self._bridge()
+        bar_name, sign = _SCROLL_VECTORS[direction]
+        node, bar = handle, None
+        for _ in range(_PARENTS):
+            if node is None or bar is not None:
+                break
+            bar = _attribute(services, node, bar_name)
+            node = _attribute(services, node, "AXParent")
+        now = _attribute(services, bar, "AXValue") if bar is not None else None
+        if now is None:
+            raise DriverError("element_not_scrollable")
+        goal = min(1.0, max(0.0, float(now) + sign * int(notches) / _NOTCHES_FOR_ALL))
+        if services.AXUIElementSetAttributeValue(bar, "AXValue", goal) != 0:
+            raise DriverError("scroll_failed")
 
     def _screenshot(self) -> bytes:
         if self._capture is not None:
             return self._capture()
         return capture("macos")
+
+
+class _QuartzMouse:
+    """The pointer through CGEvent. macOS wants to be told that a move is a drag."""
+
+    _KINDS = {"left": ("Left", 0), "right": ("Right", 1), "middle": ("Other", 2)}
+
+    def __init__(self, quartz: Any) -> None:
+        self._quartz = quartz
+        self._at = (0, 0)
+        self._held: str | None = None
+
+    def _post(self, kind: str, button: int, count: int = 1) -> None:
+        event = self._quartz.CGEventCreateMouseEvent(None, getattr(self._quartz, f"kCGEvent{kind}"), self._at, button)
+        if event is None:
+            raise DriverError("pointer_refused")
+        self._quartz.CGEventSetIntegerValueField(event, self._quartz.kCGMouseEventClickState, count)
+        self._quartz.CGEventPost(self._quartz.kCGHIDEventTap, event)
+
+    def move(self, x: int, y: int) -> None:
+        self._at = (int(x), int(y))
+        if self._held is None:
+            self._post("MouseMoved", 0)
+        else:
+            name, button = self._KINDS[self._held]
+            self._post(f"{name}MouseDragged", button)
+
+    def press(self, button: str, count: int) -> None:
+        name, number = self._KINDS[button]
+        self._held = button
+        self._post(f"{name}MouseDown", number, count)
+
+    def release(self, button: str, count: int) -> None:
+        name, number = self._KINDS[button]
+        self._post(f"{name}MouseUp", number, count)
+        self._held = None
 
 
 __all__ = ["AX_ATTRIBUTES", "MacDesktopDriver", "accessibility_trusted"]

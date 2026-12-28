@@ -32,85 +32,39 @@ call that needs them, so importing this package costs nothing on a CI runner.
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import inspect
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from agents.core.host_probe import REFUSAL_REASONS
+from agents.core.desktop_drivers.actions import DesktopActions, OpenWindow, first_of
+from agents.core.desktop_drivers.contract import (
+    BACKGROUND_ACTIONS,
+    DISCOVERY_ACTIONS,
+    FOREGROUND_ACTIONS,
+    MAX_ELEMENTS,
+    MAX_NAME_CHARS,
+    MAX_SCREENSHOT_BYTES,
+    MAX_SCROLL_NOTCHES,
+    MAX_TYPE_CHARS,
+    MAX_WINDOW_ELEMENTS,
+    MUTATE_ACTIONS,
+    OBSERVE_ACTIONS,
+    SCROLL_DIRECTIONS,
+    SUPPORTED_ACTIONS,
+    UNTARGETED_ACTIONS,
+    DriverError,
+    DriverUnavailable,
+)
 
 logger = logging.getLogger("jarvis.desktop_drivers")
-
-OBSERVE_ACTIONS = frozenset({"observe", "read", "locate", "screenshot"})
-# ``key``, ``scroll`` and ``focus`` are what turn "can click a named button" into
-# "can actually use the machine": without a key press there is no saving a file
-# or submitting a form, and without scrolling the accessibility snapshot only
-# ever sees what already happens to be on screen.
-#
-# ``key`` is the one mutation with no named element, which is exactly why it is
-# the most constrained: the chord must come from the allowlist in ``keys.py`` and
-# a chord that closes, quits, hides or switches apps is refused by policy, since
-# each of those makes every later step act on something the plan never observed.
-#
-# ``focus`` is a mutation even though nothing visibly happens: it changes where
-# the next keystroke lands, and a gate that treated it as reading would be a gate
-# on the wrong half of "focus this field, then type the password".
-MUTATE_ACTIONS = frozenset({"click", "type", "key", "scroll", "focus"})
-SUPPORTED_ACTIONS = OBSERVE_ACTIONS | MUTATE_ACTIONS
-
-# Actions that act on the frontmost window rather than on a named element.
-UNTARGETED_ACTIONS = frozenset({"key"})
-
-# Scrolling is bounded in both directions. "Scroll to the bottom" of an infinite
-# feed is a loop with a budget attached, so the amount is always a finite number
-# of notches and the cap is here rather than per adapter.
-MAX_SCROLL_NOTCHES = 20
-SCROLL_DIRECTIONS = frozenset({"up", "down", "left", "right"})
-
-# Bounds. Deliberately on the base class: an adapter that forgot to check would
-# otherwise be the one place a screenshot or a paste could grow without limit.
-MAX_ELEMENTS = 200
-MAX_NAME_CHARS = 200
-MAX_TYPE_CHARS = 4_000
-MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024
-
-
-class DriverError(RuntimeError):
-    """A bounded driver failure. ``reason`` is a public, enumerable code."""
-
-    def __init__(self, reason: str) -> None:
-        self.reason = str(reason or "driver_error")
-        super().__init__(self.reason)
-
-
-class DriverUnavailable(DriverError):
-    """This host cannot offer the driver. ``reason`` is host-probe vocabulary.
-
-    Raised at construction or first use, never mid-action: a driver that becomes
-    unavailable half way through a click would leave the desktop in a state
-    nothing recorded.
-    """
-
-    def __init__(self, reason: str) -> None:
-        if reason not in REFUSAL_REASONS:
-            raise ValueError(f"refusal outside the host-probe vocabulary: {reason!r}")
-        super().__init__(reason)
 
 
 async def maybe_await(value: Any) -> Any:
     if inspect.isawaitable(value):
         return await value
     return value
-
-
-async def call_host(fn: Callable[..., Any], /, *args, **kwargs) -> Any:
-    """Run a host call without blocking the loop, sync or async."""
-    bound_call = type(fn).__call__ if not inspect.isfunction(fn) else None
-    if inspect.iscoroutinefunction(fn) or inspect.iscoroutinefunction(bound_call):
-        return await fn(*args, **kwargs)
-    return await maybe_await(await asyncio.to_thread(fn, *args, **kwargs))
 
 
 def normalize_element(raw: Mapping[str, Any] | Any, index: int) -> dict[str, Any]:
@@ -138,14 +92,21 @@ def normalize_element(raw: Mapping[str, Any] | Any, index: int) -> dict[str, Any
     }
 
 
-class AccessibilityDriver:
-    """The shared observe/act policy. Adapters implement the four seams below.
+class AccessibilityDriver(DesktopActions):
+    """The shared observe/act policy. Adapters implement the seams.
 
     A subclass provides:
       * ``_elements()`` → a sequence of ``(normalized_dict, native_handle)``
       * ``_click(handle)`` / ``_type(handle, text)``
       * ``_screenshot()`` → PNG bytes
-    and may raise :class:`DriverUnavailable` from any of them.
+    and may raise :class:`DriverUnavailable` from any of them. What more its system can
+    do it adds under the names :mod:`actions` asks for: ``_windows()``,
+    ``_window_elements(window, limit)``, ``_element_window(handle)``, ``_activate(window)``,
+    ``_in_front(window)``, ``_input_state()``, ``_scroll``, ``_focus``, ``_key``,
+    ``_set_value(handle, value)``, ``_mouse()``, ``_point(handle)`` and
+    ``_shows(window, x, y)``. A name it leaves out is refused as ``desktop_<name>_unsupported``:
+    a fact about the adapter, which the host probe's vocabulary (what a person can change on
+    their machine) must not be borrowed for.
     """
 
     # Set here, not per driver: a new adapter cannot forget it and thereby take
@@ -156,6 +117,7 @@ class AccessibilityDriver:
     supported_actions = SUPPORTED_ACTIONS
 
     def __init__(self, *, locator: Any = None, max_type_chars: int = MAX_TYPE_CHARS) -> None:
+        self._start_actions()
         self._locator = locator
         self.max_type_chars = max(1, min(int(max_type_chars), MAX_TYPE_CHARS))
 
@@ -164,17 +126,17 @@ class AccessibilityDriver:
     async def perform(self, action: str, args: Mapping[str, Any]) -> dict[str, Any]:
         """One governed step. Never raises: a failure is a bounded refusal."""
         act = str(action or "").strip().lower()
-        if act not in SUPPORTED_ACTIONS:
+        if act not in self.supported_actions:
             return {"ok": False, "reason": "unsupported_action", "action": act}
         params = dict(args or {})
         try:
             if act == "screenshot":
                 return await self._do_screenshot()
+            if act in DISCOVERY_ACTIONS:
+                return await self._discover(act)
             if act in OBSERVE_ACTIONS:
                 return await self._do_observe(act, params)
-            return await self._do_mutate(act, params)
-        except DriverUnavailable as exc:
-            return {"ok": False, "reason": exc.reason, "action": act}
+            return await self._act(act, params)
         except DriverError as exc:
             return {"ok": False, "reason": exc.reason, "action": act}
         except Exception:
@@ -184,23 +146,31 @@ class AccessibilityDriver:
 
     # ── observing ────────────────────────────────────────────────────────
 
-    async def _snapshot(self) -> tuple[list[tuple[dict, Any]], bool]:
-        raw = await maybe_await(self._elements())
-        rows = list(raw or ())
-        truncated = len(rows) > MAX_ELEMENTS
+    async def _read_controls(self, window: OpenWindow | None, limit: int | None = None
+                    ) -> tuple[list[tuple[dict, Any]], bool]:
+        if window is None:
+            most = MAX_ELEMENTS
+            raw = await self._call("elements")
+        else:
+            most = MAX_WINDOW_ELEMENTS
+            raw = await self._call("window_elements", window, most + 1)
+        rows, truncated = first_of(raw or (), min(most, limit or most))
         out: list[tuple[dict, Any]] = []
-        for index, item in enumerate(rows[:MAX_ELEMENTS]):
+        for index, item in enumerate(rows):
             normalized, handle = item if isinstance(item, tuple) else (item, item)
             out.append((normalize_element(normalized, index), handle))
         return out, truncated
 
     async def _do_observe(self, action: str, args: Mapping[str, Any]) -> dict[str, Any]:
-        snapshot, truncated = await self._snapshot()
+        window = await self._window_of(args)
         if action == "observe":
+            # The look before a plan reads the whole of the window the plan then works in.
+            snapshot, truncated = await self._read_controls(window, None if args.get("whole") is True else MAX_ELEMENTS)
             return {
                 "ok": True, "source": "accessibility", "platform": self.platform,
                 "elements": [row for row, _handle in snapshot], "truncated": truncated,
             }
+        snapshot, _truncated = await self._read_controls(window)
         query = str(args.get("query") or "").strip()[:MAX_NAME_CHARS]
         if not query:
             return {"ok": False, "reason": "query_required"}
@@ -216,6 +186,9 @@ class AccessibilityDriver:
             return {"ok": True, "source": "accessibility", "element": row}
         if action == "read":
             return {"ok": False, "reason": "not_found"}
+        if window is not None:
+            # A picture shows the whole screen, so it cannot answer for one window.
+            return {"ok": False, "reason": "not_found", "source": "accessibility"}
         # Only now — the tree could not answer — is the visual fallback allowed.
         return await self._locate_visually(query)
 
@@ -253,7 +226,7 @@ class AccessibilityDriver:
         }
 
     async def _capped_screenshot(self) -> bytes:
-        image = await maybe_await(self._screenshot())
+        image = await self._call("screenshot")
         if not isinstance(image, (bytes, bytearray)):
             raise DriverError("screenshot_failed")
         if len(image) > MAX_SCREENSHOT_BYTES:
@@ -262,83 +235,24 @@ class AccessibilityDriver:
 
     # ── acting ───────────────────────────────────────────────────────────
 
-    async def _do_mutate(self, action: str, args: Mapping[str, Any]) -> dict[str, Any]:
-        if action == "key":
-            return await self._do_key(args)
-        name = str(args.get("name") or "").strip()
-        if not name:
-            return {"ok": False, "reason": "named_element_required"}
-        if len(name) > MAX_NAME_CHARS:
-            return {"ok": False, "reason": "element_name_too_large"}
-        text = ""
-        if action == "type":
-            raw = args.get("text")
-            if not isinstance(raw, str):
-                return {"ok": False, "reason": "text_required"}
-            if len(raw) > self.max_type_chars:
-                return {"ok": False, "reason": "text_too_large"}
-            text = raw
-
-        direction = ""
-        notches = 0
-        if action == "scroll":
-            direction = str(args.get("direction") or "").strip().lower()
-            if direction not in SCROLL_DIRECTIONS:
-                return {"ok": False, "reason": "scroll_direction_required"}
-            raw_notches = args.get("notches", 3)
-            if isinstance(raw_notches, bool) or not isinstance(raw_notches, int):
-                return {"ok": False, "reason": "scroll_notches_invalid"}
-            if raw_notches < 1 or raw_notches > MAX_SCROLL_NOTCHES:
-                # Refused rather than clamped: a step that asked for 500 notches
-                # meant something different from one that asked for 20, and
-                # silently doing the smaller thing hides that the plan was wrong.
-                return {"ok": False, "reason": "scroll_notches_out_of_range"}
-            notches = int(raw_notches)
-
-        # Re-snapshot immediately before acting. A handle from an earlier turn may
-        # now point at a different control, so a stale match must not be reused.
-        snapshot, truncated = await self._snapshot()
-        if truncated:
-            return {"ok": False, "reason": "element_list_truncated"}
-        match = find_element(snapshot, name, exact=True)
+    def _one(self, rows: list[tuple[dict, Any]], name: str) -> tuple[dict, Any]:
+        match = find_element(rows, name, exact=True)
         if match is None:
-            return {"ok": False, "reason": "element_not_found"}
-        row, handle = match
-        if not row.get("enabled", True):
-            return {"ok": False, "reason": "element_disabled"}
-        if action == "click":
-            await maybe_await(self._click(handle))
-        elif action == "focus":
-            await maybe_await(self._focus(handle))
-        elif action == "scroll":
-            await maybe_await(self._scroll(handle, direction, notches))
-        else:
-            await maybe_await(self._type(handle, text))
-        result = {"ok": True, "action": action, "platform": self.platform,
-                  "element": row.get("name", "")}
-        if action == "scroll":
-            result["direction"] = direction
-            result["notches"] = notches
-        return result
+            raise DriverError("element_not_found")
+        return match
 
-    async def _do_key(self, args: Mapping[str, Any]) -> dict[str, Any]:
-        """Press one allowlisted chord on the frontmost window.
+    def _did(self, action: str, **more) -> dict[str, Any]:
+        return {"ok": True, "action": action, "platform": self.platform, **more}
 
-        Deliberately has no element target and therefore no re-snapshot: there is
-        nothing to match against. That is what makes the allowlist the whole of
-        the safety story here, and why it refuses rather than falls back. There is
-        no keycode path: a card that says "press Cmd+S" has a bounded set of
-        meanings, and one that says "send keycode 0x1F" has none a person can check.
-        """
-        from agents.core.desktop_drivers.keys import KeyRefused, canonical_chord
+    async def _seam(self, name: str) -> Any:
+        return getattr(self, f"_{name}", None)
 
+    async def close(self) -> None:
+        """Let go of anything a step left pressed."""
         try:
-            chord = canonical_chord(args.get("chord") or args.get("key") or "")
-        except KeyRefused as exc:
-            return {"ok": False, "reason": exc.reason, "action": "key",
-                    "detail": exc.detail[:200]}
-        await maybe_await(self._key(chord))
-        return {"ok": True, "action": "key", "platform": self.platform, "chord": chord}
+            await self.host_calls.run(self.release_inputs)
+        except Exception:
+            logger.warning("desktop driver could not release its inputs", exc_info=True)
 
     # ── seams an adapter implements ──────────────────────────────────────
 
@@ -354,24 +268,11 @@ class AccessibilityDriver:
     def _screenshot(self) -> Any:  # pragma: no cover - abstract
         raise DriverUnavailable("wayland_capture_unavailable")
 
-    # These three default to "this adapter cannot" rather than being abstract: an
-    # existing adapter keeps working unchanged and reports honestly on the actions
-    # it has not implemented, instead of every adapter breaking the day the
-    # vocabulary grew.
-    #
-    # DriverError, not DriverUnavailable: "this adapter has not implemented
-    # scroll" is a fact about the adapter, while DriverUnavailable's vocabulary is
-    # the host probe's — reasons a person can act on by changing their machine.
-    # Borrowing that vocabulary here would tell the owner their host cannot do
-    # something when the truth is that nobody wrote the code.
-    def _key(self, chord: str) -> Any:
-        raise DriverError("desktop_key_unsupported")
-
-    def _scroll(self, handle: Any, direction: str, notches: int) -> Any:
-        raise DriverError("desktop_scroll_unsupported")
-
-    def _focus(self, handle: Any) -> Any:
-        raise DriverError("desktop_focus_unsupported")
+    # An adapter that has not written one of these is refused by that name and keeps
+    # working for the rest, instead of breaking the day the vocabulary grew.
+    _key: Any = None
+    _scroll: Any = None
+    _focus: Any = None
 
 
 class UnavailableDriver:
@@ -433,21 +334,23 @@ def find_element(
 
 
 __all__ = [
+    "BACKGROUND_ACTIONS",
+    "FOREGROUND_ACTIONS",
     "MAX_ELEMENTS",
     "MAX_NAME_CHARS",
     "MAX_SCREENSHOT_BYTES",
-    "MAX_TYPE_CHARS",
-    "MUTATE_ACTIONS",
     "MAX_SCROLL_NOTCHES",
+    "MAX_TYPE_CHARS",
+    "MAX_WINDOW_ELEMENTS",
+    "MUTATE_ACTIONS",
     "OBSERVE_ACTIONS",
     "SCROLL_DIRECTIONS",
-    "UNTARGETED_ACTIONS",
     "SUPPORTED_ACTIONS",
+    "UNTARGETED_ACTIONS",
     "AccessibilityDriver",
     "DriverError",
     "DriverUnavailable",
     "UnavailableDriver",
-    "call_host",
     "find_element",
     "maybe_await",
     "normalize_element",

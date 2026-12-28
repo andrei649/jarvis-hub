@@ -676,7 +676,7 @@ Why this is yours: a real pointer and real keys have to work on a real machine.
 
 If you have no Mac, an agent can start the macOS and Windows jobs of `desktop-native.yml` once that file is on `main`: `gh workflow run desktop-native.yml`. They also build, install and start the desktop app there.
 
-**Desktop.** Follow part 1 of [packet P9](#p9-operator-keyboard) in a separate or disposable desktop session, never one with open work. Part 2, the keyboard, still waits for the fix that lets a person submit `key`, `scroll` and `focus` steps.
+**Desktop.** Follow part 1 of [packet P9](#p9-operator-keyboard) in a separate or disposable desktop session, never one with open work. Then part 2, which is one command and tries the keyboard, the mouse, a drag and the takeover.
 
 **Media.** Optional. Since `731e2821` a media request waits as one card in **Decisions**, runs once when you accept it and never when you reject it. The only driver is a test driver without sound. A driver for a real device, for example a Spotify speaker, needs your yes first: no item of [the finish-line decision](decisions/2026-11-25-nerva-finish-line.md) is media playback, and its first working rule says "No item, no work". If you want one, write the device and the date in that file. To see a card yourself, rehearse once in a disposable profile. Run these lines in the window that starts the hub. Do not put them in `.env`:
 
@@ -694,7 +694,7 @@ Open **Build**, press **N more pages** and open **Media director**. Register a d
 
 **Nodes.** Nothing to do. Say so if you have a second machine and one named task that must run on it. That is the real consumer that [NERVA_2_ROADMAP.md](NERVA_2_ROADMAP.md) asks for.
 
-It worked if part 1 of P9 changed the Calculator only after you approved the card.
+It worked if part 1 of P9 changed the Calculator only after you approved the card, and part 2 ended with `Everything held.`
 
 To undo: close the window that holds the switches and start Nerva again.
 
@@ -1833,11 +1833,9 @@ Unblocks: the public half of H575 and H653.
 
 - [ ] **P9 — The operator's keyboard, on each machine you own** *(unblocks the live half of
       `OP-DESKTOP-KEYS` and `op-windows-backend`)* <a id="p9-operator-keyboard"></a>
-      **Corrected 2026-12-24: part 1 can be done now, part 2 not yet.** The hub loads its Windows driver,
-      and a click waits for your approval while the kernel switch is on. The drivers can also press keys,
-      scroll and focus, but every way to submit a step (the **Operator** page, `POST /api/desktop/run` and
-      the agent tool) answers `unsupported_action` for `key`, `scroll` and `focus`. An agent has to fix
-      that first. *Why this is yours:* only a real machine can show that a click or a key arrives.
+      **Corrected 2026-12-28: both parts can be done now.** The hub loads its Windows driver, a click waits
+      for your approval while the kernel switch is on, and `key`, `scroll`, `focus`, `drag` and the other
+      actions can be submitted. *Why this is yours:* only a real machine can show that a click or a key arrives.
 
       **Part 1: press one button.** About 30 minutes, on Windows, with Nerva updated on or after 2026-12-24.
       1. Install the driver libraries, then see what is missing:
@@ -1846,8 +1844,8 @@ Unblocks: the public half of H575 and H653.
          .\.venv\Scripts\python.exe scripts\nerva.py desktop status
          ```
       2. Use a separate or disposable Windows desktop with nothing open except two PowerShell windows and
-         the Calculator in Standard mode. A click is refused with `element_list_truncated` when more than 200
-         controls are on the screen, and an open browser usually has more.
+         the Calculator in Standard mode. A click that names no window is refused with `element_list_truncated`
+         when more than 200 controls are on the screen, and an open browser usually has more.
       3. In the first window:
          ```powershell
          $env:NERVA_NO_BROWSER = "1"
@@ -1892,31 +1890,30 @@ Unblocks: the public half of H575 and H653.
       window. While the kernel switch is on, allowed actions such as Telegram replies are sent without waiting for you.
       *Record:* date, revision, Windows version, and yes or no for steps 5, 7, 8 and 9.
 
-      **Part 2, after the fix that accepts `key`, `scroll` and `focus`: the keyboard, on each OS you have.**
-      The chord allowlist and every refusal are settled by the hermetic suite; what it cannot settle is
-      whether a chord *arrives* — the keycode tables, `{VK_LWIN down}`, AT-SPI's
-      `generateKeyboardEvent` and CGEvent flags are all things a machine has to confirm.
-      Start the hub with the same switches, open a scratch text editor, then send and approve these steps in
-      the same way as in part 1:
-      ```bash
-      # macOS and Linux; on Windows use the lines of part 1, step 3
-      export JARVIS_DESKTOP_HOST=1 JARVIS_DESKTOP_ISOLATED=1 JARVIS_ACTION_KERNEL=1
-      export JARVIS_UNIFIED_ACTION_API=1
-      #   {"action": "focus",  "args": {"name": "<the text area's accessible name>"}}
-      #   {"action": "key",    "args": {"chord": "ctrl+a"}}       # cmd+a on macOS
-      #   {"action": "scroll", "args": {"name": "<a scrollable list>", "direction": "down"}}
-      ```
-      **Confirm four things:** (a) the chord actually took effect in the editor — not that the call
-      returned `ok`, which it will even if nothing arrived; (b) **no modifier is left held** —
-      immediately type a letter afterwards and check it is lowercase and unmodified, because a stuck
-      modifier is the failure mode that outlives the step and quietly corrupts everything the owner
-      types next; (c) `{"chord": "cmd+q"}` (or `alt+f4`) comes back `chord_refused_by_policy` and
-      your app is **still open**; (d) `{"direction": "down", "notches": 500}` comes back
-      `scroll_notches_out_of_range` and nothing scrolled. Do this on **each** OS you have — the
-      three keycode tables are independent, and a wrong entry sends a different key than the card
-      named, which is the one failure worse than sending none.
-      *Report back:* which OS, and for (a) exactly which chords arrived. If a chord silently does
-      nothing, that is a mapping bug worth a row, not something to work around.
+      **Part 2: the keyboard, the mouse and the takeover, on each OS you have.** About 5 minutes. The hermetic
+      suite settles what may be pressed; what it cannot settle is whether it *arrives*: the keycode tables, the
+      `{VK_LWIN down}` of Windows and the event flags of macOS are things a machine has to confirm.
+      1. Install the library that `nerva desktop status` names, as in part 1. On a Mac also give the terminal
+         **Accessibility** in System Settings.
+      2. Close nothing, but take your hands off the mouse and the keyboard, then run
+         ```bash
+         python scripts/desktop_acceptance.py --grant --receipt desktop-receipt.json
+         ```
+         (on Windows `.\.venv\Scripts\python.exe scripts\desktop_acceptance.py --grant --receipt desktop-receipt.json`).
+         Two small windows open and close. Every line must begin with `ok`, and the last one must be
+         `Everything held.`
+      3. Type a letter in any window. It must come out lower case and alone: a stuck modifier is the failure
+         that outlives the step and corrupts what you type next.
+      4. Once more by hand, to see what no script can: open a text editor, start the hub with the switches of
+         part 1, and type in the editor while a plan of a few `click` and `type` steps works in the Calculator.
+         Your text must arrive whole and the editor must stay in front.
+      5. In the hub, under **Build → Operator**, submit a plan with a `drag` between two controls of a program,
+         accept it and press **Take control of the desktop** while it moves. The page must say that you have the
+         desktop, and the mouse must be free.
+
+      *Send back:* the receipt of each OS, and yes or no for 3, 4 and 5. A line that says `FAIL` names what
+      did not arrive; that is a fault to repair, not something to work around. GitHub's Windows machine runs
+      step 2 for every change to the drivers; it is a virtual screen without a person at it.
 
 - [ ] **P10 — Publish the two package-manager channels** *(unblocks the live half of
       `REL-CHANNELS`)*

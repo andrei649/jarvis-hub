@@ -508,7 +508,7 @@ def test_desktop_run_advertises_what_a_cross_platform_driver_performs(desktop_ho
     before = json.dumps(_DESKTOP_RUN_SCHEMA, sort_keys=True)
     action = _desktop_run_overrides()["properties"]["steps"]["items"]["properties"]["action"]
     assert action == {"type": "string", "maxLength": 64,
-                      "enum": ["click", "locate", "observe", "read", "screenshot", "type"]}
+                      "enum": sorted(set(_DESKTOP_ARG_RULES) - {"launch"})}
     assert json.dumps(_DESKTOP_RUN_SCHEMA, sort_keys=True) == before
     description, schema = advertised_schema("desktop_run", "d", _DESKTOP_RUN_SCHEMA, _desktop_run_overrides)
     assert schema["properties"]["steps"]["items"]["properties"]["action"]["enum"] == action["enum"]

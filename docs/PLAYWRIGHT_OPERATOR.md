@@ -409,8 +409,7 @@ driver = WindowsDesktopDriver.from_env(
 
 The request may supply only the canonical launcher key (`browser` in the example); it
 cannot supply a binary path, arguments, or a shell string. The configured argv is launched
-with `shell=False`. `click` and `type` require an accessibility element name and never accept
-coordinate-only actuation. `locate` searches the bounded Windows UI Automation snapshot
+with `shell=False`. Every step names a control or a window and never a place on the screen. `locate` searches the bounded Windows UI Automation snapshot
 before considering an explicitly injected, provenance-marked **local** VLM locator. There is
 no cloud VLM client in the driver.
 
@@ -425,6 +424,78 @@ Accessibility output, typed text, local grounding output, and screenshot bytes a
 Screenshots are byte-checked before base64 encoding. Optional imports and backend startup are
 lazy, so standard CI and default Jarvis startup require neither `pywinauto` nor Pillow. Raw
 Windows, dependency, path, and window-title exceptions are reduced to bounded reason codes.
+
+## What a desktop step can do (H307, H539)
+
+A step is `{"action": ..., "args": {...}}`. `name` is the exact name of one control.
+
+| Action | Arguments | Takes the front or the pointer |
+|---|---|---|
+| `observe`, `list_apps`, `list_windows`, `screenshot` | none | no |
+| `read`, `locate` | `query` | no |
+| `click` | `name` | no |
+| `type` | `name`, `text` | no |
+| `set_value` | `name`, `value`: a number for a slider or counter, else the whole content of a field | no |
+| `scroll` | `name`, `direction` (`up`, `down`, `left`, `right`), optional `notches` (1 to 20, else 3) | no |
+| `focus` | `name` | yes |
+| `focus_app` | `window` | yes |
+| `key` | `chord`, such as `ctrl+s` | yes |
+| `double_click`, `right_click`, `middle_click` | `name` | yes |
+| `drag` | `name`, `to`: two controls of the same window | yes |
+| `launch` | `app` | the program decides; Windows is asked not to |
+
+**One window.** Every step with a `name`, a `query` or a `chord` takes an optional `window`: the title, or the
+whole `window` text that `list_windows` gives (`Note [#1a2b]`) when two windows have the same title. The control
+is then looked for in that window and in a menu it has open, and nowhere else. The plan keeps to the window it
+began with when the title changes, and stops with `window_closed` when it is closed. Without `window` the whole
+desktop is searched, up to 200 controls; in one window up to 1,000. What a step will act in is read before the
+plan and checked for text that tries to give orders.
+
+**The front of the screen.** The actions with "yes" need `"foreground": true` in the step, which the card shows;
+without it the answer is `foreground_grant_required` and no card is raised. The window is brought forward first,
+and nothing is pressed when the system refuses that (`window_not_in_front`) or when another window lies over the
+place (`element_covered`). The other actions use the accessibility interface. Their result says whether the front
+stayed (`focus_kept`) and whether the pointer did (`pointer_kept`; it can also be you who moved it). When the
+program that was used came to the front by itself, the step ends with `focus_stolen` and the plan stops there.
+A step that carries `"foreground": true` goes on. If you change windows yourself in that moment, it does not count.
+
+| | Windows | macOS | Linux, X11 | Linux, Wayland |
+|---|---|---|---|---|
+| Read, click, type, set a value, scroll, focus a control | yes | yes | yes | with a portal of version 2 or libei |
+| Key, drag, other clicks, bring a window forward | yes | yes | yes | not offered |
+| `focus_kept`, `pointer_kept` | yes | yes | yes | `null`: the system does not say |
+| Opens programs | yes | no | no | no |
+| Tried on a real screen | not yet | not yet | yes, virtual | not yet |
+
+Nerva brings no program of another maker for this. The drivers are its own code over the accessibility interface
+of each system, so there is no binary to verify and no telemetry of one to switch off.
+
+## Taking the desktop over (H612)
+
+One plan works on the desktop at a time. `GET /api/desktop/session` says who has it and which step is going on,
+without what is typed. All three routes need the owner.
+
+- `POST /api/desktop/takeover` gives it to you. The step in progress is told to stop: a drag goes back to where
+  it began and lets go of the button there, so that nothing is dropped on the way. Its row says `interrupted`, and
+  the rows after it `not_run`. `released` in the answer says whether everything was let go within three seconds.
+- Until the handback every plan is refused with `human_control`, before a card is raised, and one that you
+  accepted earlier does nothing. This outlives a restart of the hub.
+- `POST /api/desktop/handback` allows new plans. A plan that was stopped is not resumed.
+
+A plan that is cancelled, breaks or gets no answer from a program within a minute lets go in the same way, and the
+next one waits until it has. If the hub itself is killed in the middle of a drag, the button can stay down; one
+click of your own ends that.
+
+### Try it on your own screen
+
+```bash
+python scripts/desktop_acceptance.py --grant --receipt desktop-receipt.json
+```
+
+It opens two small windows, does all of the above in them with the driver of this computer, and closes them. It
+uses switches and a data folder of its own, refuses a step for any other window, and takes about half a minute in
+which you should leave the mouse alone. The receipt names the system, the library and the revision, and none of
+your windows. It needs the library that `nerva desktop setup` shows for your system.
 
 ## Who a desktop run is for (H287)
 

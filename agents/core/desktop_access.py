@@ -35,7 +35,7 @@ LOOKS = {"observe": "Reading the controls in sight", "screenshot": "A picture of
 #: A look that failed because there was too much to look at was still allowed to look.
 _TOO_MUCH = {
     "element_list_truncated": "allowed, but more is open than Nerva reads at once (200 controls, or 16 programs "
-                              "on Linux); it does not click until windows are closed",
+                              "on Linux); it works only in a window that the step names, or once others are closed",
     "screenshot_too_large": "allowed, but the picture is larger than the 4 MB Nerva takes",
 }
 HINTS: Mapping[str, str] = {

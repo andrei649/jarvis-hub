@@ -7,6 +7,9 @@ import { isWritten, pageDialog, PageQuestion, WrittenStepField, writtenStep, typ
 import { BrowserRecordings, useBrowserRecordings, videoSize } from './browser-recordings';
 import { navigatePage } from './hud-routing';
 import {
+  DESKTOP_ACTIONS,
+  DESKTOP_FOREGROUND_ACTIONS,
+  DESKTOP_READ_ACTIONS,
   canonicalizeDesktopSteps,
   desktopPlanSignature,
   reduceDesktopOutcome,
@@ -16,6 +19,9 @@ import {
   type DesktopOutcome,
   type SafeDesktopResult,
 } from './operator-contract';
+import {
+  DesktopHoldBar, DesktopStepFields, EMPTY_DESKTOP_DRAFT, describeDesktopStep, desktopPrimaryLabel, draftedDesktopStep,
+} from './operator-desktop';
 import { note } from './panel-kit';
 import { approvalQueued } from './preview/pages';
 import { remember } from './preview/remembered';
@@ -152,6 +158,7 @@ interface DesktopOutcomeView {
 const MAX_STEPS = 20;
 const MAX_URL = 2_000;
 const MAX_DOMAIN = 253;
+const KEYS_EXAMPLE = 'ctrl+s';
 const MAX_SELECTOR = 512;
 const MAX_TYPE_TEXT = 4_000;
 
@@ -209,13 +216,6 @@ function describeBrowserStep(step: BrowserStep): string {
   if (step.action === 'navigate') return `navigate · ${step.url}`;
   if (step.action === 'type') return `type · ${step.selector}`;
   return `${step.action} · ${step.selector}`;
-}
-
-function describeDesktopStep(step: CanonicalDesktopStep): string {
-  if (step.action === 'read' || step.action === 'locate') return `${step.action} · ${step.args.query}`;
-  if (step.action === 'type') return `type · ${step.args.name}`;
-  if (step.action === 'click') return `click · ${step.args.name}`;
-  return `launch · ${step.args.app}`;
 }
 
 function cloneBrowserPlan(plan: BrowserStep[]): BrowserStep[] {
@@ -277,7 +277,7 @@ function sanitizeDesktopPreview(value: unknown, snapshot: CanonicalDesktopStep[]
   for (let index = 0; index < snapshot.length; index += 1) {
     const raw = value.steps[index];
     const action = snapshot[index].action;
-    const expectedMutating = action === 'click' || action === 'type' || action === 'launch';
+    const expectedMutating = !DESKTOP_READ_ACTIONS.has(action);
     if (
       !isRecord(raw)
       || typeof raw.action !== 'string'
@@ -369,6 +369,9 @@ function DesktopOutcomeRegion({ value }: { value: DesktopOutcomeView | null }) {
           {result.ran.map((step, index) => (
             <li key={`${index}:${step.action || 'unknown'}`} style={note}>
               <span>{[step.action || 'unknown', step.status, step.reason].filter(Boolean).join(' · ')}</span>
+              {step.detail && <div style={{ color: 'var(--ink-2)' }}>{step.detail}</div>}
+              {step.result?.focusKept === false && <div style={{ color: 'var(--ink-2)' }}>The program came to the front of the screen.</div>}
+              {step.result?.open?.map((line, at) => <div key={at} style={{ color: 'var(--ink-2)' }}>{line}</div>)}
               {step.result?.text && <div style={{ color: 'var(--ink-2)' }}>{step.result.text}</div>}
               {step.result?.element && (
                 <div style={{ color: 'var(--ink-2)' }}>
@@ -494,6 +497,7 @@ export function OperatorPanel() {
   const [desktopAction, setDesktopAction] = useState<CanonicalDesktopAction>('read');
   const [desktopPrimary, setDesktopPrimary] = useState('');
   const [desktopTypeText, setDesktopTypeText] = useState('');
+  const [desktopDraft, setDesktopDraft] = useState(EMPTY_DESKTOP_DRAFT);
   const [desktopSteps, setDesktopSteps] = useState<CanonicalDesktopStep[]>([]);
   const desktopStepsRef = useRef<CanonicalDesktopStep[]>([]);
   const desktopRevisionRef = useRef(0);
@@ -799,21 +803,21 @@ export function OperatorPanel() {
     setDesktopError(null);
     if (desktopStepsRef.current.length >= MAX_STEPS) return setDesktopError('Desktop plans are capped at 20 steps');
     const primary = desktopPrimary.trim();
-    if (!primary) return setDesktopError('Enter the required desktop target');
+    if (!primary && desktopPrimaryLabel(desktopAction)) return setDesktopError('Enter the required desktop target');
     if (primary.length > MAX_SELECTOR) return setDesktopError('Desktop query and name fields are capped at 512 characters');
     if (desktopAction === 'type' && desktopTypeText.length > MAX_TYPE_TEXT) {
       return setDesktopError('Desktop type text is capped at 4,000 characters');
     }
-    let raw: unknown;
-    if (desktopAction === 'read' || desktopAction === 'locate') raw = { action: desktopAction, args: { query: desktopPrimary } };
-    if (desktopAction === 'click') raw = { action: desktopAction, args: { name: desktopPrimary } };
-    if (desktopAction === 'type') raw = { action: desktopAction, args: { name: desktopPrimary, text: desktopTypeText } };
-    if (desktopAction === 'launch') raw = { action: desktopAction, args: { app: desktopPrimary } };
+    if (DESKTOP_FOREGROUND_ACTIONS.has(desktopAction) && !desktopDraft.foreground) {
+      return setDesktopError('This action takes the front of the screen or the pointer. Tick the box that allows it');
+    }
     try {
-      const [step] = canonicalizeDesktopSteps([raw]);
+      const [step] = canonicalizeDesktopSteps([draftedDesktopStep(desktopAction, desktopPrimary, desktopTypeText, desktopDraft)]);
       replaceDesktopSteps([...desktopStepsRef.current, step]);
       setDesktopPrimary('');
       setDesktopTypeText('');
+      // The window stays for the next step; what was allowed was allowed for this one only.
+      setDesktopDraft({ ...EMPTY_DESKTOP_DRAFT, window: desktopDraft.window });
     } catch {
       setDesktopError('Desktop step is outside the governed action contract');
     }
@@ -890,8 +894,7 @@ export function OperatorPanel() {
   };
 
   const browserPrimaryLabel = browserAction === 'navigate' ? 'Browser step URL' : 'Browser selector';
-  const desktopPrimaryLabel = desktopAction === 'read' || desktopAction === 'locate'
-    ? 'Desktop query' : desktopAction === 'launch' ? 'Desktop app id' : 'Desktop element name';
+  const desktopLabel = desktopPrimaryLabel(desktopAction);
 
   return (
     <div className="panel" style={{ marginBottom: 'var(--gap)', breakInside: 'avoid' }}>
@@ -1109,27 +1112,33 @@ export function OperatorPanel() {
           <p style={{ ...note, color: 'var(--ink-2)' }}>
             Mutating work is queued through ToolRPC / Decision Inbox; this panel cannot approve it.
           </p>
+          <DesktopHoldBar />
           <div style={{ display: 'grid', gridTemplateColumns: '120px 1fr', gap: 6 }}>
             <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }} htmlFor="operator-desktop-action">Desktop action</label>
             <select
               id="operator-desktop-action"
               value={desktopAction}
               disabled={desktopBusy === 'run'}
-              onChange={(event) => { setDesktopAction(event.target.value as CanonicalDesktopAction); setDesktopPrimary(''); setDesktopTypeText(''); }}
+              onChange={(event) => { setDesktopAction(event.target.value as CanonicalDesktopAction); setDesktopPrimary(''); setDesktopTypeText(''); setDesktopDraft({ ...EMPTY_DESKTOP_DRAFT, window: desktopDraft.window }); }}
               style={inputStyle}
             >
-              {(['read', 'locate', 'click', 'type', 'launch'] as CanonicalDesktopAction[]).map((action) => <option key={action} value={action}>{say(action)}</option>)}
+              {DESKTOP_ACTIONS.map((action) => <option key={action} value={action}>{say(action === 'key' ? 'press a key' : action)}</option>)}
             </select>
-            <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }} htmlFor="operator-desktop-primary">{desktopPrimaryLabel}</label>
-            <input
-              id="operator-desktop-primary"
-              aria-label={desktopPrimaryLabel}
-              value={desktopPrimary}
-              disabled={desktopBusy === 'run'}
-              maxLength={desktopAction === 'launch' ? 32 : MAX_SELECTOR}
-              onChange={(event) => setDesktopPrimary(event.target.value)}
-              style={inputStyle}
-            />
+            {desktopLabel && (
+              <>
+                <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }} htmlFor="operator-desktop-primary">{desktopLabel}</label>
+                <input
+                  id="operator-desktop-primary"
+                  aria-label={desktopLabel}
+                  value={desktopPrimary}
+                  disabled={desktopBusy === 'run'}
+                  maxLength={desktopAction === 'launch' ? 32 : MAX_SELECTOR}
+                  placeholder={desktopAction === 'key' ? KEYS_EXAMPLE : undefined}
+                  onChange={(event) => setDesktopPrimary(event.target.value)}
+                  style={inputStyle}
+                />
+              </>
+            )}
             {desktopAction === 'type' && (
               <>
                 <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }} htmlFor="operator-desktop-type">Desktop type text</label>
@@ -1152,13 +1161,15 @@ export function OperatorPanel() {
                 />
               </>
             )}
+            <DesktopStepFields action={desktopAction} draft={desktopDraft} disabled={desktopBusy === 'run'}
+              inputStyle={inputStyle} onChange={setDesktopDraft} />
           </div>
           <button className="tool-btn" type="button" disabled={desktopBusy === 'run'} onClick={addDesktopStep} style={{ marginTop: 6 }}>add desktop step</button>
           <ol aria-label="desktop plan" style={{ margin: '5px 0', paddingLeft: 22 }}>
             {desktopSteps.map((step, index) => (
               <li key={index} style={mono}>
                 {describeDesktopStep(step)}
-                {step.action === 'type' ? <> · <span>{step.args.text.length} characters</span></> : null}{' '}
+                {step.action === 'type' ? <> · <span>{String(step.args.text).length} characters</span></> : null}{' '}
                 <button
                   className="tool-btn"
                   type="button"

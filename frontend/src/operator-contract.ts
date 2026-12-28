@@ -1,10 +1,30 @@
 export type DesktopOutcome = 'proposed' | 'queued' | 'blocked' | 'failed' | 'partial' | 'executed';
 export type DesktopOutcomeContext = 'preview' | 'run';
-export type CanonicalDesktopAction = 'read' | 'locate' | 'click' | 'type' | 'launch';
+export const DESKTOP_ACTIONS = [
+  'read', 'locate', 'list_windows', 'list_apps', 'click', 'type', 'set_value', 'scroll', 'focus', 'focus_app', 'key',
+  'double_click', 'right_click', 'middle_click', 'drag', 'launch',
+] as const;
+export type CanonicalDesktopAction = typeof DESKTOP_ACTIONS[number];
+
+export const DESKTOP_READ_ACTIONS: ReadonlySet<string> = new Set(['read', 'locate', 'list_windows', 'list_apps']);
+/** These take the front of the screen or the pointer, and the step has to say so. */
+export const DESKTOP_FOREGROUND_ACTIONS: ReadonlySet<string> = new Set(
+  ['key', 'focus', 'focus_app', 'drag', 'double_click', 'right_click', 'middle_click']);
+/** These can be held to one window. */
+export const DESKTOP_WINDOW_ACTIONS: ReadonlySet<string> = new Set(['read', 'locate', 'click', 'type', 'set_value', 'scroll',
+  'focus', 'key', 'drag', 'double_click', 'right_click', 'middle_click']);
+export const DESKTOP_DIRECTIONS = ['down', 'up', 'left', 'right'] as const;
+
+/** The arguments of each action in the order the hub keeps them (agents/core/desktop_operator.py). */
+const REQUIRED: Record<CanonicalDesktopAction, readonly string[]> = {
+  read: ['query'], locate: ['query'], list_windows: [], list_apps: [], click: ['name'], type: ['name', 'text'],
+  set_value: ['name', 'value'], scroll: ['name', 'direction'], focus: ['name'], focus_app: ['window'], key: ['chord'],
+  double_click: ['name'], right_click: ['name'], middle_click: ['name'], drag: ['name', 'to'], launch: ['app'],
+};
 
 export interface CanonicalDesktopStep {
   action: CanonicalDesktopAction;
-  args: Record<string, string>;
+  args: Record<string, string | number | true>;
 }
 
 export interface SafeDesktopElement {
@@ -19,12 +39,18 @@ export interface SafeDesktopStepResult {
   truncated?: boolean;
   elements?: SafeDesktopElement[];
   element?: SafeDesktopElement;
+  /** What is open: each window's text for a step, or each program with its windows. */
+  open?: string[];
+  /** Whether the front of the screen stayed as it was; null when this system does not say. */
+  focusKept?: boolean | null;
 }
 
 export interface SafeDesktopRanStep {
   action?: string;
   status: string;
   reason?: string;
+  /** What the reason means, when the hub says it. */
+  detail?: string;
   result?: SafeDesktopStepResult;
 }
 
@@ -49,6 +75,8 @@ const MAX_SOURCE = 64;
 const MAX_READ_TEXT = 1_000;
 const MAX_ELEMENTS = 10;
 const MAX_ELEMENT_FIELD = 120;
+const MAX_OPEN = 64;
+const MAX_WINDOW_FIELD = 240;
 const APP_KEY = /^[a-z][a-z0-9_]{0,31}$/;
 
 const GOVERNANCE_REASONS = new Set([
@@ -64,9 +92,12 @@ const GOVERNANCE_REASONS = new Set([
   'contract_denied',
   'contract_error',
   'kernel_refused',
+  'foreground_grant_required',
+  'chord_refused_by_policy',
+  'human_control',
 ]);
 const GOVERNANCE_STATUSES = new Set(['blocked', 'denied', 'refused']);
-const SAFE_STEP_STATUSES = new Set(['ran', 'blocked', 'failed', 'skipped', 'queued', 'denied', 'refused']);
+const SAFE_STEP_STATUSES = new Set(['ran', 'blocked', 'failed', 'skipped', 'queued', 'denied', 'refused', 'not_run']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -93,29 +124,47 @@ function canonicalizeStep(value: unknown): CanonicalDesktopStep {
   if (typeof value.action !== 'string' || value.action.length > MAX_ACTION) throw new Error('invalid_action');
   const action = value.action.trim().toLowerCase();
   if (!isRecord(value.args)) throw new Error('invalid_args');
-  const args = value.args;
+  const given = value.args;
+  if (!(DESKTOP_ACTIONS as readonly string[]).includes(action)) throw new Error('unsupported_action');
+  const known = action as CanonicalDesktopAction;
+  const required = REQUIRED[known];
+  const optional = [
+    ...(known === 'scroll' ? ['notches'] : []),
+    ...(DESKTOP_WINDOW_ACTIONS.has(known) ? ['window'] : []),
+    ...(DESKTOP_READ_ACTIONS.has(known) || known === 'launch' ? [] : ['foreground']),
+  ];
+  const keys = Object.keys(given);
+  if (required.some((key) => !keys.includes(key)) || keys.some((key) => !required.includes(key) && !optional.includes(key))) {
+    throw new Error('invalid_args');
+  }
+  if (DESKTOP_FOREGROUND_ACTIONS.has(known) && given.foreground !== true) throw new Error('foreground_grant_required');
+  const args: CanonicalDesktopStep['args'] = {};
+  for (const key of [...required, ...optional]) {
+    if (key in given) args[key] = canonicalArgument(key, given[key]);
+  }
+  return { action: known, args };
+}
 
-  if (action === 'read' || action === 'locate') {
-    if (!exactKeys(args, ['query'])) throw new Error('invalid_args');
-    return { action, args: { query: normalizedRequiredString(args.query, 'query') } };
+function canonicalArgument(key: string, value: unknown): string | number | true {
+  if (key === 'foreground') {
+    if (value !== true) throw new Error('invalid_foreground');
+    return true;
   }
-  if (action === 'click') {
-    if (!exactKeys(args, ['name'])) throw new Error('invalid_args');
-    return { action, args: { name: normalizedRequiredString(args.name, 'name') } };
+  if (key === 'notches') {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 20) throw new Error('invalid_notches');
+    return value;
   }
-  if (action === 'type') {
-    if (!exactKeys(args, ['name', 'text'])) throw new Error('invalid_args');
-    const name = normalizedRequiredString(args.name, 'name');
-    if (typeof args.text !== 'string' || args.text.length > MAX_TYPE_TEXT) throw new Error('invalid_text');
-    return { action, args: { name, text: args.text } };
+  if (key === 'text' || key === 'value') {
+    if (typeof value !== 'string' || value.length > (key === 'text' ? MAX_TYPE_TEXT : MAX_ARGUMENT)) throw new Error(`invalid_${key}`);
+    return value;
   }
-  if (action === 'launch') {
-    if (!exactKeys(args, ['app'])) throw new Error('invalid_args');
-    const app = normalizedRequiredString(args.app, 'app').toLowerCase();
-    if (!APP_KEY.test(app)) throw new Error('invalid_app');
-    return { action, args: { app } };
+  const text = normalizedRequiredString(value, key);
+  if (key === 'app') {
+    if (!APP_KEY.test(text.toLowerCase())) throw new Error('invalid_app');
+    return text.toLowerCase();
   }
-  throw new Error('unsupported_action');
+  if (key === 'direction' && !(DESKTOP_DIRECTIONS as readonly string[]).includes(text)) throw new Error('invalid_direction');
+  return text;
 }
 
 export function canonicalizeDesktopSteps(steps: unknown): CanonicalDesktopStep[] {
@@ -219,8 +268,18 @@ function sanitizeNestedResult(value: unknown, action: string | undefined): SafeD
       .filter((entry): entry is SafeDesktopElement => entry !== undefined);
     if (elements.length) safe.elements = elements;
   }
-  const element = sanitizeElement(value.element);
+  // The element of a step that acted is its name alone.
+  const element = typeof value.element === 'string' ? { name: value.element.slice(0, MAX_ELEMENT_FIELD) } : sanitizeElement(value.element);
   if (element) safe.element = element;
+  const listed = Array.isArray(value.windows) ? value.windows : Array.isArray(value.apps) ? value.apps : [];
+  const open = listed.slice(0, MAX_OPEN).filter(isRecord).map((row) => (
+    boundedString(row.window, MAX_WINDOW_FIELD)
+    ?? [boundedString(row.app, MAX_WINDOW_FIELD), typeof row.windows === 'number' ? row.windows : undefined]
+      .filter((part) => part !== undefined).join(' · ')));
+  if (open.length) safe.open = open;
+  const kept = value.focus_kept;
+  if (typeof kept === 'boolean') safe.focusKept = kept;
+  else if (kept === null) safe.focusKept = null;
   return Object.keys(safe).length ? safe : undefined;
 }
 
@@ -234,6 +293,8 @@ function sanitizeRanStep(value: unknown): SafeDesktopRanStep | undefined {
   if (action !== undefined) safe.action = action;
   const reason = boundedString(value.reason, MAX_REASON);
   if (reason !== undefined) safe.reason = reason;
+  const detail = boundedString(value.detail, MAX_DETAIL);
+  if (detail) safe.detail = detail;
   const nested = sanitizeNestedResult(value.result, action?.trim().toLowerCase());
   if (nested) safe.result = nested;
   return safe;

@@ -19,7 +19,10 @@ answer when the portal is absent, and the probe's hint tells the owner what to
 install rather than how to work around the consent model.
 
 X11 has no such distinction — any client can synthesise input to any window — so
-the X11 path uses AT-SPI actions directly and says so.
+the X11 path uses AT-SPI actions directly and says so. The actions that need a real
+pointer or key (drag, the other clicks, a chord, bringing a window forward) exist on
+X11 only: Wayland tells no program where a window lies, so none of them could be aimed
+there, and this driver does not offer them.
 
 AT-SPI itself is the observation route on both. Its absence is `atspi_unavailable`.
 Everything imports lazily; on a headless runner every seam refuses cleanly.
@@ -29,16 +32,21 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import zlib
 from itertools import islice
 from typing import Any
 
+from agents.core.desktop_drivers import x11
+from agents.core.desktop_drivers.actions import InputState, OpenWindow, number_for, shown_title
 from agents.core.desktop_drivers.base import (
     MAX_ELEMENTS,
+    SUPPORTED_ACTIONS,
     AccessibilityDriver,
     DriverError,
     DriverUnavailable,
 )
 from agents.core.desktop_drivers.capture import capture
+from agents.core.desktop_drivers.contract import POINTER_CLICKS
 from agents.core.host_probe import portal_remote_desktop_version
 
 logger = logging.getLogger("jarvis.desktop_drivers")
@@ -51,10 +59,9 @@ MIN_PORTAL_VERSION = 2
 # purpose — see the module docstring; they are refused by policy, not missing.
 WAYLAND_INPUT_ROUTES = ("portal", "libei")
 
-# AT-SPI states that make an element unusable. Read as names rather than enum
-# values so a version difference cannot silently invert the meaning.
-_DISABLED_STATES = ("STATE_DEFUNCT", "STATE_INSENSITIVE")
 _MAX_APPS = 16
+#: What only X11 can do for a program: see where a window lies, and aim there.
+X11_ONLY = frozenset({"key", "focus_app", "drag", *POINTER_CLICKS})
 
 
 def _atspi():
@@ -113,24 +120,18 @@ _X_MODIFIER_KEYSYMS: dict[str, int] = {
     "ctrl": 0xFFE3, "shift": 0xFFE1, "alt": 0xFFE9, "cmd": 0xFFEB,
 }
 
-# AT-SPI ScrollType names, resolved late so the table is readable without pyatspi.
-_ATSPI_SCROLL: dict[str, str] = {
-    "up": "SCROLL_TOP_EDGE", "down": "SCROLL_BOTTOM_EDGE",
-    "left": "SCROLL_LEFT_EDGE", "right": "SCROLL_RIGHT_EDGE",
+# Which scroll bar a direction means, and which way it goes.
+_ATSPI_SCROLL: dict[str, tuple[str, int]] = {
+    "up": ("vertical", -1), "down": ("vertical", 1),
+    "left": ("horizontal", -1), "right": ("horizontal", 1),
 }
+# One notch is a twentieth of the whole way, where a scroll bar names no step of its own.
+_NOTCHES_FOR_ALL = 20
+_BUTTON_NUMBERS = {"left": 1, "middle": 2, "right": 3}
 
 
 def _component_iface(handle: Any) -> Any:
-    """The Component interface, or None. Spelling varies by AT-SPI version, and
-    the wrong spelling is an absent method rather than an error."""
-    for name in ("queryComponent", "get_component_iface"):
-        getter = getattr(handle, name, None)
-        if callable(getter):
-            try:
-                return getter()
-            except Exception:  # nosec B112 - the wrong spelling for this AT-SPI version is an absent method, not an error
-                continue
-    return None
+    return _iface(handle, "get_component_iface", "queryComponent")
 
 
 class LinuxDesktopDriver(AccessibilityDriver):
@@ -154,6 +155,8 @@ class LinuxDesktopDriver(AccessibilityDriver):
         if platform not in {"linux-x11", "linux-wayland"}:
             raise DriverUnavailable("desktop_platform_unsupported")
         self.platform = platform
+        if platform != "linux-x11":
+            self.supported_actions = SUPPORTED_ACTIONS - X11_ONLY
         self._atspi_mod = atspi
         self._roots = roots
         self._capture = capture_fn
@@ -215,8 +218,114 @@ class LinuxDesktopDriver(AccessibilityDriver):
             "role": _text(node, "get_role_name"),
             "value": _text(node, "get_description"),
             "text": _text(node, "get_description"),
-            "enabled": not any(state in states for state in _DISABLED_STATES),
+            # A control that says nothing of itself is taken as usable; one that lists its
+            # states and is neither enabled nor sensitive is greyed out.
+            "enabled": "defunct" not in states and (not states or bool(states & {"enabled", "sensitive"})),
         }
+
+    # ── windows, and the front of the screen ─────────────────────────────
+
+    def _windows(self) -> list[OpenWindow]:
+        desktop = self._bridge().get_desktop(0)
+        out = []
+        for app in filter(None, (_child(desktop, index) for index in range(_count(desktop)))):
+            try:
+                count = _count(app)
+            except DriverError:                              # a program that is closing
+                continue
+            for window in filter(None, (_child(app, index) for index in range(count))):
+                states = _state_names(window)
+                if "defunct" in states or (states and "visible" not in states):
+                    continue
+                out.append(self._open_window(app, window, states))
+        return out
+
+    @staticmethod
+    def _open_window(app: Any, window: Any, states: set[str]) -> OpenWindow:
+        owner, title = str(_number(app, "get_process_id")), _text(window, "get_name")
+        return OpenWindow(
+            key=format(zlib.crc32(f"{owner} {getattr(window, 'path', None) or title}".encode()), "x"),
+            title=title, app=_text(app, "get_name"), focused="active" in states, owner=owner, handle=window,
+            popup=not title and _text(window, "get_role_name") in {"window", "menu", "popup menu", "tool tip"},
+        )
+
+    def _window_elements(self, window: OpenWindow, limit: int) -> list[tuple[dict, Any]]:
+        """The controls of one window, and of a menu its program has open over it."""
+        menus = [one.handle for one in self._windows() if one.popup and one.owner == window.owner]
+        rows: list[tuple[dict, Any]] = []
+        pending = [*reversed(menus), window.handle]
+        while pending and len(rows) < limit:
+            node = pending.pop()
+            rows.append((self._describe(node), node))
+            # A table can have a million cells: never more of them than can still be used.
+            children = [_child(node, index) for index in range(min(_count(node), limit - len(rows)))]
+            if any(child is None for child in children):
+                raise DriverError("element_list_truncated")
+            pending.extend(reversed(children))
+        return rows
+
+    def _element_window(self, handle: Any) -> OpenWindow:
+        node = handle
+        for _ in range(100):
+            parent = node.get_parent()
+            if parent is None:
+                break
+            if _text(parent, "get_role_name") == "application":
+                return self._open_window(parent, node, _state_names(node))
+            node = parent
+        raise DriverError("element_off_screen")
+
+    @staticmethod
+    def _on_x11(now: Any, window: OpenWindow) -> int:
+        """The X11 window behind an AT-SPI one: same program, same title."""
+        mine = [one for one in now.programs() if str(now.owner(one)) == window.owner]
+        same = [one for one in mine if shown_title(now.title(one)) == shown_title(window.title)]
+        found = same or mine
+        if len(found) != 1:
+            raise DriverError("window_not_in_front")
+        return found[0]
+
+    def _activate(self, window: OpenWindow) -> None:
+        with x11.screen() as now:
+            now.raise_to_front(self._on_x11(now, window))
+
+    def _in_front(self, window: OpenWindow) -> bool:
+        with x11.screen() as now:
+            return now.front() == self._on_x11(now, window)
+
+    def _input_state(self) -> InputState | None:
+        if self.platform != "linux-x11":
+            return None                                      # Wayland tells no program either of the two
+        try:
+            state = x11.state()
+        except DriverError:
+            return None
+        return InputState(window=format(state.front, "x") if state.front else "",
+                          owner=str(state.owner or ""), pointer=state.pointer)
+
+    def _shows(self, window: OpenWindow, x: int, y: int) -> bool:
+        with x11.screen() as now:
+            top = now.top_at(x, y)
+            return top == self._on_x11(now, window) or (now.is_popup(top) and str(now.owner(top)) == window.owner)
+
+    def _point(self, handle: Any) -> tuple[int, int]:
+        component = _component_iface(handle)
+        if component is None or "showing" not in _state_names(handle):
+            raise DriverError("element_off_screen")
+        box = component.get_extents(self._bridge().CoordType.SCREEN)
+        x, y = box.x + box.width // 2, box.y + box.height // 2
+        with x11.screen() as now:
+            whole = now.box(now.root)
+        if (box.width < 1 or box.height < 1 or whole is None
+                or not (0 <= x < whole[2] and 0 <= y < whole[3])):
+            raise DriverError("element_off_screen")
+        return x, y
+
+    def _mouse(self) -> _AtspiMouse:
+        self._require_input_route()
+        return _AtspiMouse(self._bridge())
+
+    # ── acting on a control ──────────────────────────────────────────────
 
     def _click(self, handle: Any) -> None:
         """AT-SPI's own ``click`` action — the element acts on itself.
@@ -257,6 +366,19 @@ class LinuxDesktopDriver(AccessibilityDriver):
         except Exception as exc:
             raise DriverError("type_failed") from exc
 
+    def _set_value(self, handle: Any, value: str) -> None:
+        """Move a slider or counter to a number, or give a field its whole content."""
+        self._require_input_route()
+        held = _iface(handle, "get_value_iface", "get_value")
+        if held is not None:
+            number = number_for(value, held.get_minimum_value(), held.get_maximum_value())
+            if not bool(held.set_current_value(number)):
+                raise DriverError("value_not_settable")
+            return
+        if _editable_iface(handle) is None:
+            raise DriverError("value_not_settable")
+        self._type(handle, value)
+
     def _focus(self, handle: Any) -> None:
         """Grab focus through AT-SPI's Component interface.
 
@@ -289,59 +411,63 @@ class LinuxDesktopDriver(AccessibilityDriver):
         allowlist in ``keys.py`` is the whole check — and it has already run.
         """
         self._require_input_route()
-        try:
-            import pyatspi  # type: ignore[import-not-found]
-        except ImportError as exc:  # pragma: no cover - host-only
-            raise DriverUnavailable("desktop_dependency_unavailable") from exc
-
         from agents.core.desktop_drivers.keys import parse_chord
 
+        atspi = self._bridge()
         mods, base = parse_chord(chord)
         keysym = _X_KEYSYMS.get(base)
-        if keysym is None:
+        with x11.screen() as now:
+            code = now.keycode(keysym) if keysym is not None else 0
+            held = [now.keycode(_X_MODIFIER_KEYSYMS[m]) for m in mods]
+        if not code or not all(held):
             # Parsed but unmapped: refused rather than approximated, because
             # pressing a different key than the card named is worse than none.
             raise DriverError("key_not_mapped")
-        sequence = [_X_MODIFIER_KEYSYMS[m] for m in mods if m in _X_MODIFIER_KEYSYMS]
+        kinds = atspi.KeySynthType
+        down: list[int] = []
         try:
-            for sym in sequence:
-                pyatspi.Registry.generateKeyboardEvent(sym, None, pyatspi.KEY_PRESS)
-            pyatspi.Registry.generateKeyboardEvent(keysym, None, pyatspi.KEY_PRESSRELEASE)
-            for sym in reversed(sequence):
-                # Released in reverse, and in a finally-shaped order, because a
-                # modifier left down outlives this step and changes every key the
-                # owner presses afterwards.
-                pyatspi.Registry.generateKeyboardEvent(sym, None, pyatspi.KEY_RELEASE)
-        except Exception as exc:
-            for sym in reversed(sequence):
-                # Best-effort release: the original failure is the one worth
-                # reporting, but a modifier left down would change every key the
-                # owner presses after this step.
-                with contextlib.suppress(Exception):
-                    pyatspi.Registry.generateKeyboardEvent(sym, None, pyatspi.KEY_RELEASE)
-            raise DriverError("key_failed") from exc
-
-    def _scroll(self, handle: Any, direction: str, notches: int) -> None:
-        """Scroll a named element through AT-SPI, one bounded step at a time."""
-        self._require_input_route()
-        component = _component_iface(handle)
-        if component is None:
-            raise DriverError("element_not_scrollable")
-        scroll_type = _ATSPI_SCROLL.get(direction)
-        if scroll_type is None:
-            raise DriverError("scroll_direction_unsupported")
-        try:
-            import pyatspi  # type: ignore[import-not-found]
-
-            target = getattr(pyatspi, scroll_type, None)
-            if target is None:
-                raise DriverError("scroll_unsupported_by_atspi")
-            for _ in range(int(notches)):
-                component.scrollTo(target)
+            for one in held:
+                down.append(one)
+                if not atspi.generate_keyboard_event(one, None, kinds.PRESS):
+                    raise DriverError("key_failed")
+            if not atspi.generate_keyboard_event(code, None, kinds.PRESSRELEASE):
+                raise DriverError("key_failed")
         except DriverError:
             raise
-        except ImportError as exc:  # pragma: no cover - host-only
-            raise DriverUnavailable("desktop_dependency_unavailable") from exc
+        except Exception as exc:
+            raise DriverError("key_failed") from exc
+        finally:
+            for one in reversed(down):
+                # A modifier left down would change every key the owner presses after this step.
+                with contextlib.suppress(Exception):
+                    atspi.generate_keyboard_event(one, None, kinds.RELEASE)
+
+    def _scroll(self, handle: Any, direction: str, notches: int) -> None:
+        """Move the scroll bar of the area a named element is in, or that it is itself.
+
+        The bar is moved through its own value, so the pointer stays where it is."""
+        self._require_input_route()
+        axis, sign = _ATSPI_SCROLL[direction]
+        bar, node = None, handle
+        for _ in range(100):
+            if node is None or bar is not None:
+                break
+            if _text(node, "get_role_name") == "scroll pane":
+                bar = next((held for held in (_child(node, index) for index in range(_count(node)))
+                            if held is not None and _text(held, "get_role_name") == "scroll bar"
+                            and axis in _state_names(held)), None)
+            node = node.get_parent()
+        value = _iface(bar, "get_value_iface", "get_value") if bar is not None else None
+        if value is None:
+            raise DriverError("element_not_scrollable")
+        try:
+            low, high = value.get_minimum_value(), value.get_maximum_value()
+            step = value.get_minimum_increment() or (high - low) / _NOTCHES_FOR_ALL
+            goal = min(high, max(low, value.get_current_value() + sign * step * int(notches)))
+            if not bool(value.set_current_value(goal)):
+                raise DriverError("scroll_failed")
+        except DriverError:
+            raise
         except Exception as exc:
             raise DriverError("scroll_failed") from exc
 
@@ -356,6 +482,28 @@ class LinuxDesktopDriver(AccessibilityDriver):
         if self._capture is not None:
             return self._capture()
         return capture(self.platform)
+
+
+class _AtspiMouse:
+    """The pointer on X11, moved by AT-SPI's own registry."""
+
+    def __init__(self, atspi: Any) -> None:
+        self._atspi = atspi
+        self._at = (0, 0)
+
+    def _send(self, event: str) -> None:
+        if not self._atspi.generate_mouse_event(*self._at, event):
+            raise DriverError("pointer_refused")
+
+    def move(self, x: int, y: int) -> None:
+        self._at = (int(x), int(y))
+        self._send("abs")
+
+    def press(self, button: str, count: int) -> None:      # noqa: ARG002 - the program counts by itself
+        self._send(f"b{_BUTTON_NUMBERS[button]}p")
+
+    def release(self, button: str, count: int) -> None:    # noqa: ARG002
+        self._send(f"b{_BUTTON_NUMBERS[button]}r")
 
 
 # ── small AT-SPI helpers, each tolerant of a missing method ─────────────────
@@ -385,17 +533,24 @@ def _child(node: Any, index: int) -> Any:
         return None
 
 
-def _state_names(node: Any) -> set[str]:
+def _number(node: Any, method: str) -> int:
     try:
-        states = node.get_state_set()
-        return {str(name) for name in states.get_states()}
+        return int(getattr(node, method)())
+    except Exception:
+        return 0
+
+
+def _state_names(node: Any) -> set[str]:
+    """The states a node reports, by their short names (``sensitive``, ``showing``)."""
+    try:
+        return {str(getattr(state, "value_nick", state)) for state in node.get_state_set().get_states()}
     except Exception:
         return set()
 
 
-def _action_iface(node: Any) -> Any:
-    """AT-SPI renamed this accessor between versions; try both spellings."""
-    for name in ("get_action_iface", "get_action"):
+def _iface(node: Any, *spellings: str) -> Any:
+    """One interface of a node, or None. AT-SPI renamed these accessors between versions."""
+    for name in spellings:
         try:
             iface = getattr(node, name)()
         except Exception:  # nosec B112 - the wrong spelling for this AT-SPI version is an absent method, not an error
@@ -403,18 +558,14 @@ def _action_iface(node: Any) -> Any:
         if iface is not None:
             return iface
     return None
+
+
+def _action_iface(node: Any) -> Any:
+    return _iface(node, "get_action_iface", "get_action")
 
 
 def _editable_iface(node: Any) -> Any:
-    """Same version split as :func:`_action_iface`."""
-    for name in ("get_editable_text_iface", "get_editable_text"):
-        try:
-            iface = getattr(node, name)()
-        except Exception:  # nosec B112 - the wrong spelling for this AT-SPI version is an absent method, not an error
-            continue
-        if iface is not None:
-            return iface
-    return None
+    return _iface(node, "get_editable_text_iface", "get_editable_text")
 
 
 __all__ = [

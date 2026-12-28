@@ -272,8 +272,10 @@ async def test_click_and_type_require_named_accessibility_elements(backend, driv
 
     assert coordinate_only == {"ok": False, "reason": "named_element_required"}
     assert missing == {"ok": False, "reason": "element_not_found"}
-    assert clicked == {"ok": True, "action": "click", "element": "Save"}
-    assert typed == {"ok": True, "action": "type", "element": "Title"}
+    # This stand-in cannot say who has the front of the screen, and the answer says so.
+    untold = {"focus_kept": None, "pointer_kept": None}
+    assert clicked == {"ok": True, "action": "click", "element": "Save", **untold}
+    assert typed == {"ok": True, "action": "type", "element": "Title", **untold}
     assert backend.mutations == [
         ("click", backend.elements[0]),
         ("type", backend.elements[1], "Ready"),

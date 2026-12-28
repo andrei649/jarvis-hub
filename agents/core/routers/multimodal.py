@@ -5,6 +5,7 @@ Extracted from the `agents/web.py` god-object. Covers the user-guarded surface:
 - `POST /api/vlm/describe`   — send image(s)+prompt to the local VLM
 - `POST /api/screen/reflex`  — screenshot bytes → strict-LOCAL VLM → answer/grounding
 - `POST /api/desktop/preview`— dry-run a desktop step plan
+- `GET /api/desktop/session` + `POST .../takeover` + `.../handback` — who has the desktop
 - `GET  /api/media`          — supported media kinds + wired backends
 - `POST /api/media/generate` — governed media generation
 
@@ -19,6 +20,7 @@ edge back into `agents.web`.
 """
 
 
+import asyncio
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -290,24 +292,79 @@ def build_desktop_runtime(orch, *, authorizer=None, context=None):
 
 
 async def execute_desktop_steps(orch, steps, *, approver=None, authorizer=None, context=None):
-    """Run a validated plan against a fresh live runtime and always release it."""
+    """Run a validated plan against a fresh live runtime and always release it.
+
+    One plan at a time, whoever asks: it holds the desktop (``desktop_session``) until its
+    last call into the system has ended, and it stops where the owner takes the desktop."""
     from agents.core.desktop_operator import (
         DesktopProposalError,
+        GovernedDesktop,
+        proposal_refusal,
         validate_desktop_run_args,
     )
+    from agents.core.desktop_session import desktop_session
 
     try:
         proposal = validate_desktop_run_args({"steps": steps})
     except DesktopProposalError as exc:
-        return {"ok": False, "reason": exc.reason}
+        return proposal_refusal(exc)
+    lease = await desktop_session().begin(len(proposal["steps"]))
+    if isinstance(lease, str):
+        return GovernedDesktop.stopped_before(proposal["steps"], lease)
     # H287 — only a caller that knows who asked names the requester (the approved
     # rail); the read-only route below names none, and its call is unchanged.
     requester = {} if context is None else {"context": context}
-    runtime = build_desktop_runtime(orch, authorizer=authorizer, **requester)
+    try:
+        runtime = build_desktop_runtime(orch, authorizer=authorizer, **requester)
+    except BaseException:
+        lease.end()
+        raise
+    runtime.lease = lease
+    # The runtime was made for this one plan, so its driver answers to this lease alone.
+    calls = getattr(getattr(runtime, "driver", None), "host_calls", None)
+    if calls is not None:
+        calls.stop_requested = lease.taken_over
     try:
         return await runtime.run_live(proposal["steps"], approver=approver)
     finally:
-        await runtime.close()
+        try:
+            await runtime.close()
+        finally:
+            # A cancelled step can still be going on in its thread: the desktop is free after it.
+            if calls is not None:
+                calls.when_idle(lease.end)
+            else:
+                lease.end()
+
+
+@router.get("/api/desktop/session", dependencies=[Depends(admin_guard)])
+async def desktop_session_state():
+    """H612 — who has the desktop, and which step of a plan is going on. No typed text."""
+    from agents.core.desktop_session import desktop_session
+
+    return nocache_json(desktop_session().snapshot())
+
+
+@router.post("/api/desktop/takeover", dependencies=[Depends(admin_guard)])
+async def desktop_takeover():
+    """H612 — the owner takes the desktop: the step in progress stops, the rest is not tried.
+
+    ``released`` says whether the plan has let go of the pointer and the keys. Every new
+    plan is refused with ``human_control`` until the desktop is handed back."""
+    from agents.core.desktop_session import desktop_session
+
+    session = desktop_session()
+    await asyncio.to_thread(session.take_over)
+    released = await session.step_ended()
+    return nocache_json({"ok": True, "released": released, **session.snapshot()})
+
+
+@router.post("/api/desktop/handback", dependencies=[Depends(admin_guard)])
+async def desktop_handback():
+    """H612 — new plans may be asked for again. A stopped plan is not resumed."""
+    from agents.core.desktop_session import desktop_session
+
+    return nocache_json({"ok": True, **await asyncio.to_thread(desktop_session().hand_back)})
 
 
 class DesktopPlanBody(BaseModel):
@@ -388,13 +445,14 @@ async def desktop_preview(body: DesktopStepsBody):
     from agents.core.desktop_operator import (
         DesktopProposalError,
         GovernedDesktop,
+        proposal_refusal,
         validate_desktop_run_args,
     )
 
     try:
         proposal = validate_desktop_run_args({"steps": body.steps})
     except DesktopProposalError as exc:
-        return nocache_json({"ok": False, "reason": exc.reason})
+        return nocache_json(proposal_refusal(exc))
     return nocache_json(await GovernedDesktop().preview(proposal["steps"]))
 
 
@@ -404,13 +462,14 @@ async def desktop_run(body: DesktopStepsBody):
     from agents.core.desktop_operator import (
         DesktopProposalError,
         GovernedDesktop,
+        proposal_refusal,
         validate_desktop_run_args,
     )
 
     try:
         proposal = validate_desktop_run_args({"steps": body.steps})
     except DesktopProposalError as exc:
-        return nocache_json({"ok": False, "reason": exc.reason})
+        return nocache_json(proposal_refusal(exc))
     if not desktop_host_enabled():
         return nocache_json({"ok": False, "reason": "desktop_host_disabled"})
     orch = get_orch()

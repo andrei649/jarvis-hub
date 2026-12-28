@@ -85,7 +85,8 @@ describe('OperatorPanel browser policy dry run', () => {
   });
 
   it('refuses a stale ready button when the server reports uncertain cleanup', async () => {
-    get.mockResolvedValueOnce({ available: true }).mockResolvedValueOnce({ available: false });
+    const states = [{ available: true }];
+    get.mockImplementation(async (path) => (path === '/api/browser/status' && states.shift()) || { available: false });
     render(<OperatorPanel />);
     addBrowserStep('navigate', 'https://example.com/path');
     await waitFor(() => expect((screen.getByRole('button', { name: 'Run with approval' }) as HTMLButtonElement).disabled).toBe(false));
@@ -661,7 +662,8 @@ describe('OperatorPanel governed desktop', () => {
   it('offers only the safe desktop subset and never renders typed text', () => {
     render(<OperatorPanel />);
     const options = within(screen.getByLabelText('Desktop action')).getAllByRole('option');
-    expect(options.map((option) => option.textContent)).toEqual(['read', 'locate', 'click', 'type', 'launch']);
+    expect(options.map((option) => option.textContent)).toEqual(['read', 'locate', 'list_windows', 'list_apps', 'click', 'type',
+      'set_value', 'scroll', 'focus', 'focus_app', 'press a key', 'double_click', 'right_click', 'middle_click', 'drag', 'launch']);
     addDesktopStep('type', 'Password', 'desktop-secret');
     expect(screen.getByText('14 characters')).toBeTruthy();
     expect(document.body.textContent).not.toContain('desktop-secret');

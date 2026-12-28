@@ -36,6 +36,39 @@ describe('canonicalizeDesktopSteps', () => {
     expect(Object.keys(result[3].args)).toEqual(['name', 'text']);
   });
 
+  it('keeps the arguments of the newer actions in the order of the hub, with the grant where the front is taken', () => {
+    const result = canonicalizeDesktopSteps([
+      { action: 'drag', args: { foreground: true, window: ' Note ', to: ' Tray ', name: ' Card ' } },
+      { action: 'scroll', args: { notches: 5, direction: 'down', name: 'List' } },
+      { action: 'set_value', args: { name: 'Volume', value: ' 30 ' } },
+      { action: 'key', args: { chord: 'ctrl+s', foreground: true } },
+      { action: 'focus_app', args: { window: 'Note [#a1]', foreground: true } },
+      { action: 'list_windows', args: {} },
+    ]);
+    expect(result).toEqual([
+      { action: 'drag', args: { name: 'Card', to: 'Tray', window: 'Note', foreground: true } },
+      { action: 'scroll', args: { name: 'List', direction: 'down', notches: 5 } },
+      { action: 'set_value', args: { name: 'Volume', value: ' 30 ' } },
+      { action: 'key', args: { chord: 'ctrl+s', foreground: true } },
+      { action: 'focus_app', args: { window: 'Note [#a1]', foreground: true } },
+      { action: 'list_windows', args: {} },
+    ]);
+    expect(Object.keys(result[0].args)).toEqual(['name', 'to', 'window', 'foreground']);
+  });
+
+  it.each([
+    ['a key without the grant', { action: 'key', args: { chord: 'ctrl+s' } }],
+    ['a grant that is not one', { action: 'key', args: { chord: 'ctrl+s', foreground: 'yes' } }],
+    ['a drag without its end', { action: 'drag', args: { name: 'Card', foreground: true } }],
+    ['a place on the screen', { action: 'right_click', args: { name: 'x', x: 4, foreground: true } }],
+    ['500 notches', { action: 'scroll', args: { name: 'x', direction: 'up', notches: 500 } }],
+    ['half a notch', { action: 'scroll', args: { name: 'x', direction: 'up', notches: 1.5 } }],
+    ['a direction there is not', { action: 'scroll', args: { name: 'x', direction: 'around' } }],
+    ['a window for a list of windows', { action: 'list_windows', args: { window: 'x' } }],
+  ])('refuses %s', (_label, step) => {
+    expect(() => canonicalizeDesktopSteps([step])).toThrow();
+  });
+
   it('returns a deep new value without mutating its input', () => {
     const source = [{ action: 'click', args: { name: '  Continue  ' } }];
     const before = structuredClone(source);
@@ -250,5 +283,23 @@ describe('sanitizeDesktopResult', () => {
     expect(sanitizeDesktopResult(null)).toEqual({ ran: [] });
     expect(sanitizeDesktopResult({ ok: 'true', reason: { toString: () => 'secret' }, ran: 'raw' }))
       .toEqual({ ran: [] });
+  });
+});
+
+describe('what a stopped or discovering plan answers', () => {
+  it('keeps the reason, its sentence, the open windows and whether the front was kept', () => {
+    const safe = sanitizeDesktopResult({ ok: false, reason: 'human_control', detail: 'The owner has the desktop now.', ran: [
+      { action: 'list_windows', status: 'ran', result: { windows: [{ window: 'Note [#a]', title: 'Note', app: 'Editor' }] } },
+      { action: 'list_apps', status: 'ran', result: { apps: [{ app: 'Editor', windows: 2 }] } },
+      { action: 'click', status: 'ran', result: { element: 'Save', focus_kept: true } },
+      { action: 'drag', status: 'failed', reason: 'interrupted', detail: 'Stopped while it was dragging.' },
+      { action: 'type', status: 'not_run', reason: 'human_control' },
+    ] });
+    expect(safe.ran.map((row) => row.status)).toEqual(['ran', 'ran', 'ran', 'failed', 'not_run']);
+    expect(safe.ran[0].result?.open).toEqual(['Note [#a]']);
+    expect(safe.ran[1].result?.open).toEqual(['Editor · 2']);
+    expect(safe.ran[2].result).toEqual({ element: { name: 'Save' }, focusKept: true });
+    expect(safe.ran[3].detail).toBe('Stopped while it was dragging.');
+    expect(reduceDesktopOutcome('run', { ok: false, reason: 'human_control', ran: [] }, 1)).toBe('blocked');
   });
 });

@@ -18,24 +18,41 @@ import math
 import os
 import re
 import subprocess  # nosec B404
+import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from agents.core.desktop_drivers import windows_input
+from agents.core.desktop_drivers.actions import (
+    DesktopActions,
+    InputState,
+    OpenWindow,
+    first_of,
+    number_for,
+)
+from agents.core.desktop_drivers.contract import (
+    DISCOVERY_ACTIONS,
+    MAX_ELEMENTS,
+    MAX_SCROLL_NOTCHES,
+    MAX_WINDOW_ELEMENTS,
+    MUTATE_ACTIONS,
+    OBSERVE_ACTIONS,
+    SCROLL_DIRECTIONS,
+    DriverError,
+)
 from agents.core.env_config import env_flag
 
 _APP_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
-_OBSERVE_ACTIONS = frozenset({"observe", "read", "locate", "screenshot"})
-# Kept in step with agents/core/desktop_drivers/base.MUTATE_ACTIONS by
-# tests/test_desktop_operator_actions.py: a plan that works on macOS and silently
-# does nothing on Windows is worse than one that refuses on both, because it is
-# only discovered by the owner. ``launch`` is the deliberate exception — the
+# The vocabulary is the one every driver shares, so a plan that works on macOS does not
+# silently do nothing on Windows. ``launch`` is the deliberate exception: the
 # allowlisted-app launcher is Windows-only and has no cross-platform twin yet.
-_MUTATE_ACTIONS = frozenset({"click", "type", "launch", "key", "scroll", "focus"})
-
-# Same bounds, same reasons, as the cross-platform base: scrolling to the bottom
-# of an infinite feed is a loop, so the amount is a finite number of notches.
-_MAX_SCROLL_NOTCHES = 20
-_SCROLL_DIRECTIONS = frozenset({"up", "down", "left", "right"})
+_OBSERVE_ACTIONS = OBSERVE_ACTIONS
+_MUTATE_ACTIONS = MUTATE_ACTIONS | {"launch"}
+_MAX_SCROLL_NOTCHES = MAX_SCROLL_NOTCHES
+_SCROLL_DIRECTIONS = SCROLL_DIRECTIONS
+#: Show the window of a started program without making it the active one.
+_SHOW_WITHOUT_FOCUS = 4
+_FOCUS_WITHIN = 0.5
 _LOCAL_PROVENANCE = frozenset({"local", "local-only", "local_only", "strict-local", "strict_local"})
 _MAX_LOCAL_NUMERIC_MAGNITUDE = 1_000_000_000
 
@@ -54,10 +71,6 @@ class DesktopDependencyUnavailable(DesktopHostError):
 
 class _ScreenshotTooLarge(DesktopHostError):
     """Screenshot bytes exceeded the configured budget before encoding."""
-
-
-class _AmbiguousElement(DesktopHostError):
-    """An exact name identifies multiple live controls."""
 
 
 async def _resolve(value: Any) -> Any:
@@ -90,36 +103,134 @@ class _PywinautoBackend:
             controls = [window]
             with contextlib.suppress(Exception):
                 controls.extend(window.descendants())
-            for control in controls:
-                with contextlib.suppress(Exception):
-                    info = control.element_info
-                    yield {
-                        "name": getattr(info, "name", ""),
-                        "role": getattr(info, "control_type", ""),
-                        "automation_id": getattr(info, "automation_id", ""),
-                        "enabled": bool(control.is_enabled()),
-                        "_control": control,
-                    }
+            yield from self._described(controls)
+
+    @staticmethod
+    def _described(controls):
+        for control in controls:
+            with contextlib.suppress(Exception):          # a control that went away while it was read
+                info = control.element_info
+                yield {
+                    "name": getattr(info, "name", ""),
+                    "role": getattr(info, "control_type", ""),
+                    "automation_id": getattr(info, "automation_id", ""),
+                    "enabled": bool(control.is_enabled()),
+                    "_control": control,
+                }
+
+    # ── windows and the front of the screen ─────────────────────────────
+
+    @staticmethod
+    def _open_window(wrapper) -> OpenWindow:
+        info = wrapper.element_info
+        hwnd, pid = int(info.handle or 0), int(info.process_id or 0)
+        return OpenWindow(
+            key=windows_input.key_of(hwnd), title=str(info.name or ""), app=windows_input.program_name(pid),
+            focused=hwnd == windows_input.front(), owner=str(pid), handle=wrapper,
+            popup=info.control_type == "Menu" or info.class_name == "#32768",
+        )
+
+    def windows(self) -> list[OpenWindow]:
+        out = []
+        for wrapper in self._desktop.windows():
+            with contextlib.suppress(Exception):          # a window that closed while it was read
+                out.append(self._open_window(wrapper))
+        return out
+
+    def window_elements(self, window: OpenWindow, limit: int):
+        """The controls of one window, and of a menu its program has open over it. A window
+        that cannot be read is a failure here: what it says has to be known before a step."""
+        menus = [one for one in self.windows() if one.popup and one.owner == window.owner]
+        wrappers = [window.handle, *(menu.handle for menu in menus)]
+        found = itertools.chain.from_iterable([wrapper, *wrapper.descendants()] for wrapper in wrappers)
+        return list(itertools.islice(self._described(found), limit))
+
+    def element_window(self, element) -> OpenWindow:
+        return self._open_window(_control_of(element).top_level_parent())
+
+    @staticmethod
+    def activate(window: OpenWindow) -> None:
+        windows_input.bring_front(int(window.key, 16))
+
+    @staticmethod
+    def in_front(window: OpenWindow) -> bool:
+        return windows_input.is_front(int(window.key, 16))
+
+    @staticmethod
+    def input_state() -> InputState:
+        hwnd = windows_input.front()
+        return InputState(window=windows_input.key_of(hwnd) if hwnd else "",
+                          owner=str(windows_input.owner_of(hwnd)) if hwnd else "", pointer=windows_input.pointer())
+
+    @staticmethod
+    def point(element) -> tuple[int, int]:
+        control = _control_of(element)
+        box = control.rectangle()
+        x, y = (box.left + box.right) // 2, (box.top + box.bottom) // 2
+        hidden = False
+        with contextlib.suppress(Exception):
+            hidden = bool(control.element_info.element.CurrentIsOffscreen)
+        if hidden or box.right <= box.left or box.bottom <= box.top or not windows_input.on_screen(x, y):
+            raise DriverError("element_off_screen")
+        return x, y
+
+    def shows(self, window: OpenWindow, x: int, y: int) -> bool:
+        top = windows_input.key_of(windows_input.window_at(x, y))
+        return top == window.key or any(one.popup and one.key == top and one.owner == window.owner
+                                        for one in self.windows())
+
+    @staticmethod
+    def mouse() -> windows_input.WindowsMouse:
+        return windows_input.WindowsMouse()
 
     @staticmethod
     def click(element) -> None:
-        control = element.get("_control") if isinstance(element, Mapping) else element
-        control.invoke()
+        _control_of(element).invoke()
 
     @staticmethod
     def type(element, text: str) -> None:
-        control = element.get("_control") if isinstance(element, Mapping) else element
-        control.set_edit_text(text)
+        control = _control_of(element)
+        setter = getattr(control, "set_edit_text", None)          # only on what reports the type Edit
+        if callable(setter):
+            setter(text)
+            return
+        value = _pattern(control, "iface_value")
+        if value is None or bool(getattr(value, "CurrentIsReadOnly", False)):
+            raise DriverError("element_not_editable")
+        value.SetValue(text)
+
+    @staticmethod
+    def set_value(element, value: str) -> None:
+        """Move a slider or counter to a number, or give a field its whole content."""
+        control = _control_of(element)
+        ranged = _pattern(control, "iface_range_value")
+        if ranged is not None and not bool(getattr(ranged, "CurrentIsReadOnly", False)):
+            ranged.SetValue(number_for(value, float(ranged.CurrentMinimum), float(ranged.CurrentMaximum)))
+            return
+        held = _pattern(control, "iface_value")
+        if held is None or bool(getattr(held, "CurrentIsReadOnly", False)):
+            raise DriverError("value_not_settable")
+        held.SetValue(value)
 
     @staticmethod
     def focus(element) -> None:
-        control = element.get("_control") if isinstance(element, Mapping) else element
+        control = _control_of(element)
         control.set_focus()
+        has_it, takes_it = (getattr(control, name, None) for name in ("has_keyboard_focus", "is_keyboard_focusable"))
+        if not callable(has_it) or not callable(takes_it) or not takes_it():
+            return
+        until = time.monotonic() + _FOCUS_WITHIN
+        while not has_it():
+            if time.monotonic() > until:
+                raise DriverError("focus_failed")         # pywinauto only warns; the next key would go elsewhere
+            time.sleep(0.05)
 
     @staticmethod
     def scroll(element, direction: str, notches: int) -> None:
-        control = element.get("_control") if isinstance(element, Mapping) else element
-        control.scroll(_UIA_SCROLL_AXIS[direction], _UIA_SCROLL_AMOUNT[direction], int(notches))
+        try:
+            _control_of(element).scroll(_UIA_SCROLL_AXIS[direction], _UIA_SCROLL_AMOUNT[direction], int(notches))
+        except AttributeError:                            # what pywinauto raises for a control without a scroll pattern
+            raise DriverError("element_not_scrollable") from None
 
     @staticmethod
     def key(chord: str) -> None:
@@ -131,10 +242,29 @@ class _PywinautoBackend:
         """
         from pywinauto import keyboard
 
-        keyboard.send_keys(_pywinauto_chord(chord), pause=0.0)
+        keys = _pywinauto_chord(chord)
+        try:
+            keyboard.send_keys(keys, pause=0.0)
+        except Exception:
+            if _PYWINAUTO_WIN_DOWN in keys:
+                with contextlib.suppress(Exception):
+                    keyboard.send_keys(_PYWINAUTO_WIN_UP, pause=0.0)
+            raise
 
     def close(self) -> None:
         self._desktop = None
+
+
+def _control_of(element) -> Any:
+    return element.get("_control") if isinstance(element, Mapping) else element
+
+
+def _pattern(control, name: str) -> Any:
+    """One UI Automation pattern of a control, or None when it does not have it."""
+    try:
+        return getattr(control, name, None)
+    except Exception:                                      # pywinauto raises its own NoPatternInterfaceError
+        return None
 
 
 # pywinauto's ``scroll`` takes (axis, amount, count). The direction names describe
@@ -193,7 +323,7 @@ def _default_screenshotter() -> bytes:
     return buffer.getvalue()
 
 
-class WindowsDesktopDriver:
+class WindowsDesktopDriver(DesktopActions):
     """Bounded accessibility-first host driver for an isolated Windows desktop."""
 
     requires_kernel = True
@@ -209,7 +339,7 @@ class WindowsDesktopDriver:
         screenshotter: Callable[[], Any] | None = None,
         local_vlm_locator: Callable[..., Any] | None = None,
         app_launchers: Mapping[str, Sequence[str]] | None = None,
-        max_elements: int = 200,
+        max_elements: int = MAX_ELEMENTS,
         max_text_chars: int = 512,
         max_type_chars: int = 20_000,
         max_screenshot_bytes: int = 5_000_000,
@@ -226,10 +356,11 @@ class WindowsDesktopDriver:
             if int(value) <= 0:
                 raise ValueError(f"{label} must be positive")
 
+        self._start_actions()
         self.host_enabled = host_enabled
         self.isolated = isolated
         self.max_elements = int(max_elements)
-        self.max_text_chars = int(max_text_chars)
+        self.max_text_chars = self.max_name_chars = int(max_text_chars)
         self.max_type_chars = int(max_type_chars)
         self.max_screenshot_bytes = int(max_screenshot_bytes)
         self._backend_factory = backend_factory or _PywinautoBackend
@@ -261,11 +392,17 @@ class WindowsDesktopDriver:
             return {"ok": False, "reason": "invalid_args"}
         action = str(action or "").strip().lower()
         try:
+            if action in DISCOVERY_ACTIONS:
+                return await self._discover(action)
             if action in _OBSERVE_ACTIONS:
                 return await self._observe(action, dict(args))
+            if action == "launch":
+                return await self._launch(dict(args))
             if action in _MUTATE_ACTIONS:
-                return await self._mutate(action, dict(args))
+                return await self._act(action, dict(args))
             return {"ok": False, "reason": "unsupported_action"}
+        except DriverError as exc:
+            return {"ok": False, "reason": exc.reason}
         except _ScreenshotTooLarge:
             return {"ok": False, "reason": "screenshot_too_large"}
         except DesktopDependencyUnavailable:
@@ -276,6 +413,8 @@ class WindowsDesktopDriver:
 
     async def close(self) -> None:
         """Idempotently release an accessibility backend if one was started."""
+        with contextlib.suppress(Exception):
+            await self.host_calls.run(self.release_inputs)
         backend, self._backend = self._backend, None
         if backend is None:
             return
@@ -297,6 +436,9 @@ class WindowsDesktopDriver:
             self._backend = await _call_host(self._backend_factory)
         return self._backend
 
+    async def _seam(self, name: str) -> Any:
+        return getattr(await self._ensure_backend(), "accessibility_elements" if name == "elements" else name, None)
+
     async def _observe(self, action: str, args: dict) -> dict:
         if action == "screenshot":
             image = await self._screenshot_bytes()
@@ -308,7 +450,9 @@ class WindowsDesktopDriver:
                 "image_base64": base64.b64encode(image).decode("ascii"),
             }
 
-        snapshot, truncated = await self._accessibility_snapshot()
+        window = await self._window_of(args)
+        limit = self.max_elements if action == "observe" and args.get("whole") is not True else None
+        snapshot, truncated = await self._read_controls(window, limit)
         if action == "observe":
             return {
                 "ok": True,
@@ -320,7 +464,7 @@ class WindowsDesktopDriver:
         query = self._bounded_arg(args.get("query"))
         if not query:
             return {"ok": False, "reason": "query_required"}
-        match = self._find(snapshot, query, exact_name=False)
+        match = self._find(snapshot, query)
         if match is not None:
             normalized, _raw = match
             if action == "read":
@@ -335,98 +479,10 @@ class WindowsDesktopDriver:
 
         if action == "read":
             return {"ok": False, "reason": "not_found"}
+        if window is not None:
+            # A picture shows the whole screen, so it cannot answer for one window.
+            return {"ok": False, "reason": "not_found"}
         return await self._locate_with_local_vlm(query)
-
-    async def _mutate(self, action: str, args: dict) -> dict:
-        if action == "launch":
-            return await self._launch(args)
-        if action == "key":
-            return await self._key(args)
-
-        raw_name = args.get("name")
-        if not isinstance(raw_name, str) or not raw_name.strip():
-            return {"ok": False, "reason": "named_element_required"}
-        name = raw_name.strip()
-        if len(name) > self.max_text_chars:
-            return {"ok": False, "reason": "element_name_too_large"}
-        text = ""
-        direction = ""
-        notches = 0
-        if action == "type":
-            text = args.get("text")
-            if not isinstance(text, str):
-                return {"ok": False, "reason": "text_required"}
-            if len(text) > self.max_type_chars:
-                return {"ok": False, "reason": "text_too_large"}
-        elif action == "scroll":
-            direction = str(args.get("direction") or "").strip().lower()
-            if direction not in _SCROLL_DIRECTIONS:
-                return {"ok": False, "reason": "scroll_direction_required"}
-            raw_notches = args.get("notches", 3)
-            if isinstance(raw_notches, bool) or not isinstance(raw_notches, int):
-                return {"ok": False, "reason": "scroll_notches_invalid"}
-            if raw_notches < 1 or raw_notches > _MAX_SCROLL_NOTCHES:
-                # Refused, not clamped — the same choice, and the same reason, as
-                # the cross-platform base: 500 notches meant something else.
-                return {"ok": False, "reason": "scroll_notches_out_of_range"}
-            notches = int(raw_notches)
-        elif action not in {"click", "focus"}:
-            return {"ok": False, "reason": "unsupported_action"}
-
-        snapshot, truncated = await self._accessibility_snapshot()
-        if truncated:
-            return {"ok": False, "reason": "element_list_truncated"}
-        try:
-            match = self._find(snapshot, name, exact_name=True)
-        except _AmbiguousElement:
-            return {"ok": False, "reason": "element_ambiguous"}
-        if match is None:
-            return {"ok": False, "reason": "element_not_found"}
-        normalized, raw = match
-        backend = await self._ensure_backend()
-        if action == "click":
-            await _call_host(backend.click, raw)
-        elif action == "type":
-            await _call_host(backend.type, raw, text)
-        elif action == "focus":
-            handler = getattr(backend, "focus", None)
-            if not callable(handler):
-                return {"ok": False, "reason": "desktop_focus_unsupported"}
-            await _call_host(handler, raw)
-        elif action == "scroll":
-            handler = getattr(backend, "scroll", None)
-            if not callable(handler):
-                return {"ok": False, "reason": "desktop_scroll_unsupported"}
-            await _call_host(handler, raw, direction, notches)
-        result = {"ok": True, "action": action, "element": normalized.get("name", "")}
-        if action == "scroll":
-            result["direction"] = direction
-            result["notches"] = notches
-        return result
-
-    async def _key(self, args: dict) -> dict:
-        """Press one allowlisted chord on the frontmost window.
-
-        Shares ``desktop_drivers.keys`` with macOS and Linux rather than keeping a
-        Windows list: a chord refused on one platform and pressed on another would
-        make the policy a per-platform accident instead of a decision.
-        """
-        from agents.core.desktop_drivers.keys import KeyRefused, canonical_chord
-
-        try:
-            chord = canonical_chord(args.get("chord") or args.get("key") or "")
-        except KeyRefused as exc:
-            return {"ok": False, "reason": exc.reason, "action": "key",
-                    "detail": exc.detail[:200]}
-        backend = await self._ensure_backend()
-        handler = getattr(backend, "key", None)
-        if not callable(handler):
-            # A backend gap, not a host fact: saying "your machine cannot" when
-            # the truth is "nobody wrote this" sends the owner to fix the wrong
-            # thing.
-            return {"ok": False, "reason": "desktop_key_unsupported", "action": "key"}
-        await _call_host(handler, chord)
-        return {"ok": True, "action": "key", "chord": chord}
 
     async def _launch(self, args: dict) -> dict:
         raw_key = args.get("app")
@@ -444,11 +500,16 @@ class WindowsDesktopDriver:
         # argv comes from the owner configuration; request-provided arguments never enter it.
         # The program starts without the hub's keys, and a console program in its own window
         # rather than in the hub's.
+        # It is asked to appear without taking the front; a program can still decide otherwise.
+        quietly = {}
+        if hasattr(subprocess, "STARTUPINFO"):
+            quietly["startupinfo"] = subprocess.STARTUPINFO(
+                dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=_SHOW_WITHOUT_FOCUS)
         try:
             await _call_host(
                 subprocess.Popen, list(self._app_launchers[key]), shell=False,
                 env=scrub_child_env(os.environ),
-                creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+                creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0), **quietly,
             )
         except OSError:
             return {"ok": False, "reason": "app_launch_failed", "detail": not_started_detail(key)}
@@ -464,18 +525,27 @@ class WindowsDesktopDriver:
             return {"reason": NOT_SET, "detail": not_set_detail(app)}
         return {"reason": "app_not_allowlisted"}
 
-    async def _accessibility_snapshot(self) -> tuple[list[tuple[dict, Any]], bool]:
-        backend = await self._ensure_backend()
-        raw_elements = await _call_host(backend.accessibility_elements)
-        bounded = await asyncio.to_thread(
-            lambda: list(itertools.islice(iter(raw_elements or ()), self.max_elements + 1))
-        )
-        truncated = len(bounded) > self.max_elements
-        snapshot = [
-            (self._normalize_element(raw, index), raw)
-            for index, raw in enumerate(bounded[: self.max_elements])
-        ]
-        return snapshot, truncated
+    async def _read_controls(self, window: OpenWindow | None, limit: int | None = None
+                    ) -> tuple[list[tuple[dict, Any]], bool]:
+        if window is None:
+            most = self.max_elements
+            raw_elements = await self._call("elements")
+        else:
+            most = max(self.max_elements, MAX_WINDOW_ELEMENTS)
+            raw_elements = await self._call("window_elements", window, most + 1)
+        bounded, truncated = await self.host_calls.run(first_of, raw_elements or (), min(most, limit or most))
+        return [(self._normalize_element(raw, index), raw) for index, raw in enumerate(bounded)], truncated
+
+    def _one(self, rows: list[tuple[dict, Any]], name: str) -> tuple[dict, Any]:
+        """The one control with exactly this name, compared before the name is cut for display."""
+        wanted = name.casefold()
+        found = [(row, raw) for row, raw in rows
+                 if str(self._element_value(raw, "name") or "").strip().casefold() == wanted]
+        if len(found) > 1:
+            raise DriverError("element_ambiguous")
+        if not found:
+            raise DriverError("element_not_found")
+        return found[0]
 
     def _normalize_element(self, raw: Any, index: int) -> dict:
         normalized: dict[str, Any] = {"id": f"element-{index}"}
@@ -500,15 +570,8 @@ class WindowsDesktopDriver:
         return value.strip()[: self.max_text_chars]
 
     @staticmethod
-    def _find(snapshot: list[tuple[dict, Any]], query: str, *, exact_name: bool):
+    def _find(snapshot: list[tuple[dict, Any]], query: str):
         wanted = query.casefold()
-        if exact_name:
-            matches = [(normalized, raw) for normalized, raw in snapshot
-                       if str(WindowsDesktopDriver._element_value(raw, "name") or "").strip().casefold()
-                       == wanted]
-            if len(matches) > 1:
-                raise _AmbiguousElement()
-            return matches[0] if matches else None
         for normalized, raw in snapshot:
             name = str(normalized.get("name", "")).casefold()
             if name == wanted:
