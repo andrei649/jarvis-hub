@@ -22096,6 +22096,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/channels/packages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Packaged Channels */
+        get: operations["packaged_channels_api_admin_channels_packages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/channels/packages/{channel_id}/secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Packaged Channel Key Put */
+        put: operations["packaged_channel_key_put_api_admin_channels_packages__channel_id__secret_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/channels/packages/{channel_id}/secret/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Packaged Channel Key Delete */
+        delete: operations["packaged_channel_key_delete_api_admin_channels_packages__channel_id__secret__name__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/channels/packages/{channel_id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Packaged Channel Enable */
+        post: operations["packaged_channel_enable_api_admin_channels_packages__channel_id__enable_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/channels/packages/{channel_id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Packaged Channel Disable */
+        post: operations["packaged_channel_disable_api_admin_channels_packages__channel_id__disable_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/gateways": {
         parameters: {
             query?: never;
@@ -22872,6 +22957,193 @@ export interface paths {
         put?: never;
         /** Code Review Prepare Pr Draft */
         post: operations["code_review_prepare_pr_draft_api_code_review_sessions__review_id__pr_draft_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/git/repos": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Git Repos */
+        get: operations["git_repos_api_git_repos_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/git/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Git Status */
+        get: operations["git_status_api_git_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/git/branches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Git Branches */
+        get: operations["git_branches_api_git_branches_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/git/worktrees": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Git Worktrees */
+        get: operations["git_worktrees_api_git_worktrees_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/git/worktrees/leave": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Git Worktree Leave */
+        post: operations["git_worktree_leave_api_git_worktrees_leave_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/git/worktrees/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Git Worktree Remove */
+        post: operations["git_worktree_remove_api_git_worktrees_remove_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/git/actions/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Git Action Preview */
+        post: operations["git_action_preview_api_git_actions_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/git/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Git Action Run */
+        post: operations["git_action_run_api_git_actions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/git/actions/{ident}/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Git Action Rollback */
+        post: operations["git_action_rollback_api_git_actions__ident__rollback_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/git/commit-message": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Git Commit Message */
+        post: operations["git_commit_message_api_git_commit_message_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/git/pull-comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Git Pull Comments */
+        get: operations["git_pull_comments_api_git_pull_comments_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -24713,6 +24985,52 @@ export interface components {
             /** Confirm */
             confirm: string;
         };
+        /**
+         * ActionBody
+         * @description One action and what it needs: ``paths``, ``message``, ``remote``, ``name`` or the text of a pull request.
+         */
+        ActionBody: {
+            /**
+             * Repo Path
+             * @default
+             */
+            repo_path: string;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "stage" | "unstage" | "discard" | "commit" | "push" | "branch" | "pull_request";
+            /** Paths */
+            paths?: string[] | null;
+            /** Message */
+            message?: string | null;
+            /**
+             * Push
+             * @default false
+             */
+            push: boolean;
+            /** Remote */
+            remote?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Base */
+            base?: string | null;
+            /** Title */
+            title?: string | null;
+            /** Body */
+            body?: string | null;
+            /**
+             * Draft
+             * @default true
+             */
+            draft: boolean;
+            /** Seen */
+            seen?: {
+                [key: string]: string;
+            } | null;
+            /** Seen Index */
+            seen_index?: string | null;
+        };
         /** ActivateBody */
         ActivateBody: {
             /** Expected Revision */
@@ -26104,6 +26422,12 @@ export interface components {
              * @default false
              */
             staged: boolean;
+            /**
+             * Scope
+             * @default
+             * @enum {string}
+             */
+            scope: "" | "uncommitted" | "branch" | "last-turn";
         };
         /** CreateTaskBody */
         CreateTaskBody: {
@@ -26460,6 +26784,51 @@ export interface components {
             step?: {
                 [key: string]: unknown;
             };
+        };
+        /** DoBody */
+        DoBody: {
+            /**
+             * Repo Path
+             * @default
+             */
+            repo_path: string;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "stage" | "unstage" | "discard" | "commit" | "push" | "branch" | "pull_request";
+            /** Paths */
+            paths?: string[] | null;
+            /** Message */
+            message?: string | null;
+            /**
+             * Push
+             * @default false
+             */
+            push: boolean;
+            /** Remote */
+            remote?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Base */
+            base?: string | null;
+            /** Title */
+            title?: string | null;
+            /** Body */
+            body?: string | null;
+            /**
+             * Draft
+             * @default true
+             */
+            draft: boolean;
+            /** Seen */
+            seen?: {
+                [key: string]: string;
+            } | null;
+            /** Seen Index */
+            seen_index?: string | null;
+            /** Digest */
+            digest: string;
         };
         /** DocumentBody */
         DocumentBody: {
@@ -27364,24 +27733,6 @@ export interface components {
              */
             limit: number;
         };
-        /** KeyBody */
-        KeyBody: {
-            /**
-             * Value
-             * Format: password
-             */
-            value: string;
-            /**
-             * Same Key
-             * @default false
-             */
-            same_key: boolean;
-            /**
-             * Acknowledge Training
-             * @default false
-             */
-            acknowledge_training: boolean;
-        };
         /** LMLoad */
         LMLoad: {
             /** Model */
@@ -27396,6 +27747,11 @@ export interface components {
         LMUnload: {
             /** Model */
             model?: string | null;
+        };
+        /** LeaveBody */
+        LeaveBody: {
+            /** Session Id */
+            session_id: string;
         };
         /** LedgerRestoreBody */
         LedgerRestoreBody: {
@@ -29082,6 +29438,11 @@ export interface components {
         };
         /** ReloadBody */
         ReloadBody: Record<string, never>;
+        /** RemoveBody */
+        RemoveBody: {
+            /** Name */
+            name: string;
+        };
         /** RenameBoardBody */
         RenameBoardBody: {
             /** Dispatch Paused */
@@ -29114,6 +29475,14 @@ export interface components {
             mime: string;
             /** Size */
             size: number;
+        };
+        /** RepoBody */
+        RepoBody: {
+            /**
+             * Repo Path
+             * @default
+             */
+            repo_path: string;
         };
         /** RequestBody */
         RequestBody: {
@@ -31548,6 +31917,16 @@ export interface components {
             /** Proxy */
             proxy?: string | null;
         };
+        /** KeyBody */
+        agents__core__routers__channel_packages__KeyBody: {
+            /** Name */
+            name: string;
+            /**
+             * Value
+             * Format: password
+             */
+            value: string;
+        };
         /** ReviewBody */
         agents__core__routers__coach__ReviewBody: {
             /** Card */
@@ -31621,6 +32000,24 @@ export interface components {
         agents__core__routers__gateways__LaunchBody: {
             /** Launch Mode */
             launch_mode: string;
+        };
+        /** KeyBody */
+        agents__core__routers__integrations_setup__KeyBody: {
+            /**
+             * Value
+             * Format: password
+             */
+            value: string;
+            /**
+             * Same Key
+             * @default false
+             */
+            same_key: boolean;
+            /**
+             * Acknowledge Training
+             * @default false
+             */
+            acknowledge_training: boolean;
         };
         /** TestBody */
         agents__core__routers__integrations_setup__TestBody: {
@@ -49932,7 +50329,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["KeyBody"];
+                "application/json": components["schemas"]["agents__core__routers__integrations_setup__KeyBody"];
             };
         };
         responses: {
@@ -66140,6 +66537,155 @@ export interface operations {
             };
         };
     };
+    packaged_channels_api_admin_channels_packages_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    packaged_channel_key_put_api_admin_channels_packages__channel_id__secret_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["agents__core__routers__channel_packages__KeyBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    packaged_channel_key_delete_api_admin_channels_packages__channel_id__secret__name__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel_id: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    packaged_channel_enable_api_admin_channels_packages__channel_id__enable_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    packaged_channel_disable_api_admin_channels_packages__channel_id__disable_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     gateways_list_api_gateways_get: {
         parameters: {
             query?: never;
@@ -67676,6 +68222,7 @@ export interface operations {
                 repo_path?: string;
                 base_ref?: string;
                 staged?: boolean;
+                scope?: "" | "uncommitted" | "branch" | "last-turn";
             };
             header?: never;
             path?: never;
@@ -67841,6 +68388,336 @@ export interface operations {
                 "application/json": components["schemas"]["PreparePrDraftBody"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    git_repos_api_git_repos_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    git_status_api_git_status_get: {
+        parameters: {
+            query?: {
+                repo_path?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    git_branches_api_git_branches_get: {
+        parameters: {
+            query?: {
+                repo_path?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    git_worktrees_api_git_worktrees_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    git_worktree_leave_api_git_worktrees_leave_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LeaveBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    git_worktree_remove_api_git_worktrees_remove_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemoveBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    git_action_preview_api_git_actions_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActionBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    git_action_run_api_git_actions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DoBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    git_action_rollback_api_git_actions__ident__rollback_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ident: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    git_commit_message_api_git_commit_message_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepoBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    git_pull_comments_api_git_pull_comments_get: {
+        parameters: {
+            query?: {
+                repo_path?: string;
+                pull?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
