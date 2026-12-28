@@ -2979,26 +2979,43 @@ function SchedulePanel() {
   </Card>;
 }
 
+/** What a round of a heartbeat said, or why it said nothing. */
+const roundText = (r) => r?.result || (r?.status === 'executed' ? 'It has nothing to check, or it is turned off.' : r?.status === 'skipped' ? 'Not run: Nerva is stopped or paused.' : 'It did not finish. The log says why.');
+/** What became of it: a round that was for no place says nothing. */
+function roundSent(r) {
+  if (r.delivery === 'sent') return 'sent to you';
+  if (r.delivery === 'quiet') return 'not sent: quiet hours';
+  if (r.delivery === 'stopped') return 'not sent: the emergency stop is on';
+  return r.delivery === 'failed' ? `not sent everywhere: ${arr(r, 'problems').join('; ')}` : '';
+}
 function HeartbeatPanel() {
   const { d, e, loading, reload } = useApi('/heartbeat/status');
-  const hbs = arr(d, 'heartbeats', 'agents') || Object.entries(d || {}).map(([k, v]) => ({ agent_id: k, ...(typeof v === 'object' ? v : { status: v }) }));
-  const list = Array.isArray(hbs) ? hbs : [];
+  const last = useApi('/heartbeat/last', true, true);
+  const list = arr(d, 'heartbeats');
   const [said, setSaid] = useState<{ id: string; text: string } | null>(null);
-  const hb = (id, op) => act('/heartbeat/' + encodeURIComponent(id) + '/' + op, {}, (r) => {
-    if (op === 'run') setSaid({ id, text: r?.result || (r?.status === 'executed' ? 'It has nothing to check, or it is turned off.' : r?.status === 'skipped' ? 'Not run: Nerva is stopped or paused.' : 'It did not finish. The log says why.') });
-    reload();
-  });
-  return <Card title="HEARTBEATS" live={asLive(d)} sub={list.length} onReload={reload}>
+  const hb = (id, op) => actA('/heartbeat/' + encodeURIComponent(id) + '/' + op, {}, (r) => {
+    if (op === 'run') setSaid({ id, text: roundText(r) });
+    all();
+  }, (err) => setSaid({ id, text: refusalReason(err) }));
+  const all = () => { reload(); last.reload(); };
+  return <Card title="HEARTBEATS" live={asLive(d)} sub={list.length} onReload={all}>
     <State e={e} loading={loading} n={list.length} />
-    {list.slice(0, 12).map((h, i) => { const id = h.agent_id || h.agent || h.id; const on = h.running ?? h.active ?? (h.status === 'running' || h.status === 'started'); return <Row key={i}>
+    {list.map((h) => { const id = h.agent_id; const on = Boolean(h.next_run); const round = last.d?.rounds?.[id]; return <React.Fragment key={id}><Row>
       <span style={mono}>{id}</span>
-      <Tag c={on ? 'var(--green)' : 'var(--ink-2)'}>{on ? 'running' : 'stopped'}</Tag>
-      <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{h.schedule || h.interval || ''}</span>
+      <Tag c={on ? 'var(--green)' : 'var(--ink-2)'}>{on ? 'scheduled' : 'stopped'}</Tag>
+      <span title={h.trigger} style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{on ? `next ${showStamp(h.next_run)}` : h.trigger}</span>
       <span style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>
         <button className="tool-btn" title="run once now" onClick={() => hb(id, 'run')}>▶ now</button>
         {on ? <button className="tool-btn" title="stop schedule" onClick={() => hb(id, 'stop')}>⏹</button>
           : <button className="tool-btn" title="start schedule" onClick={() => hb(id, 'start')}>⏵</button>}
-      </span></Row>; })}
+      </span></Row>
+      {round && <details style={{ ...noteS, color: 'var(--ink-2)', marginBottom: 6 }}>
+        <summary>{`last ${showStamp(round.at)}`}{roundSent(round) && ' · '}{roundSent(round)}</summary>
+        <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{roundText(round)}</div>
+      </details>}
+    </React.Fragment>; })}
+    {last.e && <div style={{ ...noteS, color: 'var(--ink-2)', marginTop: 6 }}>{last.status === 401 || last.status === 403 ? 'What the last rounds said is shown to the owner only.' : 'What the last rounds said could not be read.'}</div>}
+    {last.d && !Object.keys(last.d.rounds || {}).length && <div style={{ ...noteS, color: 'var(--ink-2)', marginTop: 6 }}>No round was made since Nerva started.</div>}
     {said && <div role="status" style={{ ...noteS, color: 'var(--ink-2)', marginTop: 6, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{said.id}: {said.text}</div>}
   </Card>;
 }

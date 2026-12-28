@@ -497,9 +497,11 @@ Everyone in a named group reads the titles of your tasks. A place that cannot be
 
 ### Get what a heartbeat found
 
-A heartbeat is the round an agent makes at the hours of its `HEARTBEAT.md`. **Work → Heartbeats** runs one now and
-shows what each check said: a check that did not run says why. What the rounds find at their own hours is sent only to
-the places you name, and only for an agent whose file says `silent_by_default: false`:
+A heartbeat is the round an agent makes at the hours of its `HEARTBEAT.md`. The hours are on your clock (Settings,
+`general.timezone`; a change counts after a restart). **Work → Heartbeats** shows when each agent's round runs next
+and what the last one said since Nerva started, and runs one now: a check that did not run says why. What the rounds
+find at their own hours is sent only to the places you name, and only for an agent whose file says
+`silent_by_default: false`:
 
 ```bash
 nerva config set autonomy.heartbeat_channels '["telegram"]'
@@ -507,7 +509,12 @@ nerva config set autonomy.heartbeat_weather_news true
 ```
 
 The second line lets the checks about weather, news and the brief ask wttr.in and a news site. The message can hold
-your agenda and the subjects of your mails. Quiet hours do not hold it back.
+your agenda and the subjects of your mails.
+
+Nothing is sent in your quiet hours (22 to 7 as shipped) or under the emergency stop, and it is not sent later: what the
+round found stays on **Work → Heartbeats**, which says why it was not sent. Set a round that you want to receive outside
+your quiet hours. Under the emergency stop no round runs. A round that found nothing, for example because your Google
+account is not connected, sends nothing.
 
 ### See what sent a message
 

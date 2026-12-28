@@ -157,7 +157,7 @@ def _skill_category(skill: "Skill") -> str:
 _BUNDLED_SKILL_MANIFEST: dict[str, dict[str, str]] = {
     "brief": {
         "SKILL.md": "795b049006d72fdf609c940eb2460b0b644f3f7aa9497c1a4a5dde473a44e88f",
-        "main.py": "ae5cf59db4865a0e85015379190a339d39d715b7d7613e86c242b9161963a869",
+        "main.py": "664f4fd46173b1d26575c0698f6f953f06cb2b533885122863f43a797e4c6705",
     },
     "pm": {
         "SKILL.md": "b67bd2a0927713436f358baa12bce75c73ec224251c28e2931a51391e2e767a8",

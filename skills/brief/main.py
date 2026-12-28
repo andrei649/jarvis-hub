@@ -105,7 +105,14 @@ async def brief(args: str = "", context: dict = None) -> str:
         lines.append("Știri: indisponibile")
     if data["degraded_mode"]:
         lines.append("(unele surse au fost indisponibile)")
-    return "\n".join(lines)
+    said = "\n".join(lines)
+    return said if w or news else _NoAnswer(said)
+
+
+class _NoAnswer(str):
+    """Why the service gave nothing: a scheduled round does not count it as a check that was done."""
+
+    no_answer = True
 
 
 async def handle(cmd: str, args: str, context: dict = None) -> str:

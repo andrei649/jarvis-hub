@@ -141,6 +141,20 @@ def quiet_hour(ts: float, zone=None) -> int:
     return datetime.fromtimestamp(ts, tz).hour
 
 
+def in_quiet_hours(orch) -> bool:
+    """Whether what the hub sends on its own waits or stays here now: the owner's night, as his jobs
+    read it, also in a hub whose jobs could not be opened."""
+    runner = getattr(orch, "jobs", None)
+    return runner.quiet_hours() if runner is not None else _is_night(orch, time.time())
+
+
+def _is_night(orch, ts: float, zone=None) -> bool:
+    from .schedule_runtime import is_night
+
+    return is_night(quiet_hour(ts, zone), start=setting_hour(orch, QUIET_START_SETTING, DEFAULT_QUIET_START),
+                    end=setting_hour(orch, QUIET_END_SETTING, DEFAULT_QUIET_END))
+
+
 _CRON_RE = re.compile(r"^\s*(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*$")
 _DOW_NAMES = ("sun", "mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
@@ -3122,14 +3136,8 @@ class JobRunner:
                 return bool(self._quiet())
             except Exception:
                 return False
-        from .schedule_runtime import is_night
-
-        return is_night(
-            # H450: the same pinned app zone the trigger fires in, not the host's.
-            quiet_hour(self._now(), self.scheduler_timezone),
-            start=setting_hour(self._orch, QUIET_START_SETTING, DEFAULT_QUIET_START),
-            end=setting_hour(self._orch, QUIET_END_SETTING, DEFAULT_QUIET_END),
-        )
+        # H450: the same pinned app zone the trigger fires in, not the host's.
+        return _is_night(self._orch, self._now(), self.scheduler_timezone)
 
     def _spend_interrupt(self, job: Job) -> bool:
         """One unit of the owner's daily interrupt budget, or False when there is none left

@@ -76,6 +76,18 @@ _CRON_FIELDS = ("year", "month", "day", "week", "day_of_week", "hour", "minute",
 JITTER_MIN = 15
 JITTER_MAX = 30
 
+
+def _owner_zone():
+    """The clock of ``cadence`` and of the quiet hours: Settings, ``general.timezone``. None (the
+    computer's own) when it cannot be read, as for the owner's quiet hours."""
+    from .autonomy.schedule_timezone import app_schedule_timezone
+
+    try:
+        return app_schedule_timezone()
+    except ValueError:
+        return None
+
+
 # H506 (read side) — HEARTBEAT.md is the file in this repo that *literally* steers
 # future runs: what `_parse_heartbeat` returns becomes a cron job and, through
 # `Agent.run_heartbeat`, a checklist whose every item is keyword-routed to a skill and
@@ -201,6 +213,10 @@ def scan_heartbeat_config(config: Any) -> list[str]:
 
 
 class HeartbeatScheduler:
+    #: The last round of each agent, for the page Heartbeats. In memory only: it can hold the
+    #: owner's agenda and mail subjects, which are on no disk because of a heartbeat.
+    _last: dict[str, dict] = {}
+
     def __init__(self, agents_dir: Optional[str] = None):
         if agents_dir is None:
             # Anchored on the app root (repo checkout / frozen bundle), not the
@@ -544,6 +560,7 @@ class HeartbeatScheduler:
                         self._run_heartbeat,
                         "cron",
                         **cron_fields,
+                        timezone=_owner_zone(),
                         args=[agent_id, orchestrator],
                         id=f"heartbeat-{agent_id}",
                         replace_existing=True,
@@ -599,36 +616,60 @@ class HeartbeatScheduler:
     async def _run_heartbeat(self, agent_id: str, orchestrator):
         """A round that is due: run it and send what it found to the places the owner chose."""
         status, result = await self._round(agent_id, orchestrator)
-        if status == "executed" and await self._deliver(agent_id, orchestrator, result):
-            status = "failed"
+        if status == "executed":
+            delivery, problems = await self._deliver(agent_id, orchestrator, result)
+            self._remember(agent_id, status, result, delivery=delivery, problems=problems)
+            if problems:
+                status = "failed"
         return None if status == "executed" else {"_scheduler_status": status}
 
-    async def _deliver(self, agent_id: str, orchestrator, result) -> bool:
+    def _remember(self, agent_id: str, status: str, result: str, *, delivery: str = "", problems=()) -> None:
+        self._last = {**self._last, agent_id: {
+            "at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"), "status": status,
+            "result": str(result), "delivery": delivery, "problems": list(problems)}}
+
+    def last_rounds(self) -> dict[str, dict]:
+        """The last round of each agent since Nerva started. It is the owner's to read: :meth:`get_status`,
+        which anyone may ask for, holds none of it."""
+        return self._last
+
+    async def _deliver(self, agent_id: str, orchestrator, result) -> tuple[str, list[str]]:
         """Send what a round found to ``autonomy.heartbeat_channels``, which names no place as shipped.
         Its file must say ``silent_by_default: false``, and what an agent found that works only on this
-        computer stays here. True when a place did not get it."""
+        computer stays here. ``(what became of it, why a place did not get it)``: ``sent``, ``failed``,
+        ``quiet`` or ``stopped`` when it was held back for good, ``""`` when it was for no place."""
+        from agents.core import estop
+
+        from .autonomy.jobs import in_quiet_hours
         from .channels.outbound import HEARTBEAT_SETTING, send_to_places
         from .llm.hybrid_router import LOCAL_ONLY_AGENTS
 
         found = getattr(result, "found", "")
         if not found or agent_id in LOCAL_ONLY_AGENTS:
-            return False
+            return "", []
         places = orchestrator.get_setting(HEARTBEAT_SETTING, None)
         silent = self._heartbeat_configs.get(agent_id, {}).get("silent_by_default") is not False
         if silent or not isinstance(places, list) or not places:
-            return False
+            return "", []
+        # A round takes a while: the stop, and the night, are asked again when it has ended.
+        if estop.check_paused(f"heartbeat:{agent_id}", logger):
+            return "stopped", []
+        if in_quiet_hours(orchestrator):
+            logger.info("Heartbeat %s: quiet hours, so nothing is sent; the page Heartbeats shows it", agent_id)
+            return "quiet", []
         try:
             problems = await send_to_places(orchestrator, places, found, source=f"heartbeat:{agent_id}")
         except Exception as exc:
             problems = [type(exc).__name__]
         if problems:
             logger.warning("Heartbeat %s: not sent everywhere: %s", agent_id, "; ".join(problems))
-        return bool(problems)
+        return ("failed" if problems else "sent"), problems
 
     async def _round(self, agent_id: str, orchestrator) -> tuple[str, str]:
         """Execute a single agent's heartbeat: ``("executed" | "skipped" | "failed", what it says)``."""
         from agents.core import estop
         if estop.check_paused(f"heartbeat:{agent_id}", logger):
+            self._remember(agent_id, "skipped", "")
             return "skipped", ""
         try:
             result = await orchestrator.run_heartbeat(agent_id)
@@ -637,7 +678,9 @@ class HeartbeatScheduler:
                 logger.info("Heartbeat %s: finished (%d characters)", agent_id, len(result))
         except Exception as e:
             logger.error(f"Heartbeat failed for {agent_id}: {e}")
+            self._remember(agent_id, "failed", "")
             return "failed", ""
+        self._remember(agent_id, "executed", result or "")
         return "executed", result or ""
 
     def stop(self):
@@ -650,7 +693,7 @@ class HeartbeatScheduler:
             self._owner.release()
 
     def get_status(self):
-        """Return status of all scheduled heartbeats.
+        """Return status of all heartbeats: one that is stopped has no ``next_run`` and can be started.
 
         ``blocked`` lists the HEARTBEAT files the injection scan refused at load — the
         HUD must not show an agent as merely "stopped" when its schedule was in fact
@@ -670,6 +713,11 @@ class HeartbeatScheduler:
                     "next_run": job.next_run_time.isoformat() if job.next_run_time else None,
                     "trigger": str(job.trigger),
                 })
+        scheduled = {beat["agent_id"] for beat in heartbeats}
+        heartbeats += [
+            {"agent_id": agent_id, "next_run": None, "trigger": str(config.get("cadence") or "")}
+            for agent_id, config in self._heartbeat_configs.items()
+            if agent_id not in scheduled and agent_id not in self._blocked and agent_id not in self._disabled]
 
         return {
             "scheduler_running": self.scheduler.running,
@@ -719,6 +767,7 @@ class HeartbeatScheduler:
                     self._run_heartbeat,
                     "cron",
                     **cron_fields,
+                    timezone=_owner_zone(),
                     args=[agent_id, orchestrator],
                     id=f"heartbeat-{agent_id}",
                     replace_existing=True,

@@ -3010,7 +3010,8 @@ and the feed of a news site at the hour of the heartbeat; both see your public I
 that work only on this computer never ask them. `heartbeat_channels` is a list like
 `autonomy.brief_channels`: what a heartbeat found goes there when its `HEARTBEAT.md` says
 `silent_by_default: false` (as shipped Jarvis, daily at 7:00, and Pepper, Sunday at 20:00) and at
-least one check had an answer. That can be your agenda and the subjects of your mails. What
+least one check had an answer. In your quiet hours (`ambient.quiet_hours_start` to
+`ambient.quiet_hours_end`) and under the emergency stop nothing is sent, also not later. That can be your agenda and the subjects of your mails. What
 Frigga, Ultron and Howard find is never sent.
 
 ### `autonomy.telegram_tool_cards`

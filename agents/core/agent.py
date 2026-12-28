@@ -2064,8 +2064,9 @@ class Agent:
                     said = await skill.execute(command or skill_name, args, {})
                 finally:
                     switches.reset_turn_agent(asker)
-                # A skill that is off, waits for its setup or broke says so in brackets.
-                if not said or str(said).startswith("[skill:"):
+                # A skill that is off, waits for its setup or broke says so in brackets; one whose
+                # service gave it nothing marks its words (docs/SKILL_AUTHORING.md).
+                if not said or str(said).startswith("[skill:") or getattr(said, "no_answer", False) is True:
                     return HeartbeatMiss(said or f"skill {skill_name} had no answer")
                 return said
             return HeartbeatMiss(f"skill {skill_name} not found")

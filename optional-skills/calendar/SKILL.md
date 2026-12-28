@@ -2,7 +2,7 @@
 
 > Pepper's Google Calendar — read today's agenda, create events, check availability
 
-**Version:** 0.3.0
+**Version:** 0.3.1
 **Author:** claude
 **Agents:** pepper
 

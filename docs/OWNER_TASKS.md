@@ -588,7 +588,7 @@ To undo: press **disconnect** beside Gmail, which ends both services and asks Go
 
 Record: date, revision, Testing or Production, yes or no for each answer, and whether Google's list was empty after step 8. No mail text, tokens or client secret.
 
-Unblocks: the Google row and the mail and calendar answers in chat. The optional calendar and email triage skills use the same sign-in, and so do the calendar and inbox lines of an agent's heartbeat once those skills are installed and approved (an older installed copy of the calendar skill has to be updated first). What a heartbeat reads is not shown or sent to you yet, and its weather, news, brief, system and security lines find no skill to run. Both wait for an agent.
+Unblocks: the Google row and the mail and calendar answers in chat. The optional calendar and email triage skills use the same sign-in, and so do the calendar and inbox lines of an agent's heartbeat once those skills are installed and approved (an older installed copy of the calendar skill has to be updated first). What the last round of each agent read is on **Work → Heartbeats**. To get the rounds of Jarvis (daily at 7:00) and Pepper (Sunday at 20:00) in your Telegram chat, set `autonomy.heartbeat_channels` to `["telegram"]`; their weather and news lines need `autonomy.heartbeat_weather_news` on. Both are off as shipped.
 
 **These wait for a repository fix, or for a step that waits for one.**
 

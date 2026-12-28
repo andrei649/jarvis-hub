@@ -2,7 +2,7 @@
 
 > Pepper's email triage — citește etichete Gmail, prioritizează, sugerează acțiuni
 
-**Version:** 0.1.0
+**Version:** 0.1.1
 **Author:** claude
 **Agents:** pepper
 **Requires:** gmail_plugin

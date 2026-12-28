@@ -51,19 +51,25 @@ def get_commands() -> list[str]:
     return ["today", "add_event", "free"]
 
 
+class _NoAnswer(str):
+    """Motivul pentru care nu a răspuns serviciul: o rundă programată nu îl numără ca verificare făcută."""
+
+    no_answer = True
+
+
 def _no_token() -> str:
-    return "Google Calendar nu e conectat — conectează contul Google din Consolă: Connect, Integrations."
+    return _NoAnswer("Google Calendar nu e conectat — conectează contul Google din Consolă: Connect, Integrations.")
 
 
 def _why(failure: dict | None) -> str:
     """De ce nu a răspuns calendarul: autentificare expirată, permisiune, refuz sau pană."""
     if not failure:
-        return "Google Calendar nu răspunde acum."
+        return _NoAnswer("Google Calendar nu răspunde acum.")
     try:
         from agents.core.connector_failures import in_romanian
     except ImportError:
         from core.connector_failures import in_romanian
-    return in_romanian(failure)
+    return _NoAnswer(in_romanian(failure))
 
 
 async def _not_connected(plugin) -> str:
@@ -100,7 +106,7 @@ async def today(args: str = "", context: dict = None) -> str:
         events = await plugin.list_events(max_results=50, days_ahead=1)
     except Exception as e:
         logger.warning("Calendar list failed (type=%s)", type(e).__name__)
-        return "Google Calendar nu răspunde acum."
+        return _NoAnswer("Google Calendar nu răspunde acum.")
     if len(events) == 1 and "error" in events[0]:
         return _why(events[0].get("failure"))
     # Pluginul răspunde cu următoarele 24 de ore: ce începe mâine nu e în agenda de azi.

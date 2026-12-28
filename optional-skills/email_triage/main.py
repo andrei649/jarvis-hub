@@ -104,22 +104,28 @@ def _priority_score(msg: dict) -> int:
     return score
 
 
+class _NoAnswer(str):
+    """Why the service gave nothing: a scheduled round does not count it as a check that was done."""
+
+    no_answer = True
+
+
 async def triage(args: str = "", context: dict = None) -> str:
     """Return prioritized inbox summary. Degrades gracefully if Gmail unavailable."""
     args = (args or "").strip()
     gmail = _get_gmail()
 
     if gmail is None:
-        return ("📧 Triage email — Gmail indisponibil.\n"
-                "Verifică token-ul OAuth sau conexiunea la internet.")
+        return _NoAnswer("📧 Triage email — Gmail indisponibil.\n"
+                         "Verifică token-ul OAuth sau conexiunea la internet.")
 
     try:
         query = f"is:unread {args}".strip()
         messages = await gmail.list_messages(max_results=20, query=query)
     except Exception as e:
         logger.warning(f"Triage Gmail error: {e}")
-        return ("📧 Triage email — eroare la interogarea Gmail.\n"
-                f"Detalii: {e}")
+        return _NoAnswer("📧 Triage email — eroare la interogarea Gmail.\n"
+                         f"Detalii: {e}")
 
     if not messages:
         return "📧 Triage email — inbox-ul este gol. Nimic de prioritizat."
@@ -129,10 +135,10 @@ async def triage(args: str = "", context: dict = None) -> str:
             from agents.core.connector_failures import in_romanian
         except ImportError:
             from core.connector_failures import in_romanian
-        return f"📧 Triage email — {in_romanian(messages[0]['failure'])}"
+        return _NoAnswer(f"📧 Triage email — {in_romanian(messages[0]['failure'])}")
 
     if len(messages) == 1 and "error" in messages[0]:
-        return f"📧 Triage email — eroare Gmail: {messages[0]['error']}"
+        return _NoAnswer(f"📧 Triage email — eroare Gmail: {messages[0]['error']}")
 
     scored = []
     for msg in messages:

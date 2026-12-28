@@ -133,7 +133,7 @@ What to know:
 
 ## Give it code
 
-Add `main.py` only for a step that must not depend on a model. Each command is an `async` function with the text after the command word and a `context`, and it returns the text of the answer.
+Add `main.py` only for a step that must not depend on a model. Each command is an `async` function with the text after the command word and a `context`, and it returns the text of the answer. When its service gave it nothing, it returns the reason as a `str` with an attribute `no_answer = True` (as `skills/brief/main.py` does), so that a heartbeat does not count the check as done.
 
 ```markdown skill-example=litres/SKILL.md
 ---
