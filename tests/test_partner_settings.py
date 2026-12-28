@@ -1,6 +1,6 @@
 """GAP-0 — the partner settings where something is already there: another value, another file, a key
 in use, an administrator's pin, nobody to ask. A fresh install with ``--partner``, a second run and
-the hub that starts from it are in ``tests/test_bootstrap_partner.py``.
+the hub that starts from it are in ``tests/test_bootstrap_script.py``.
 """
 
 from __future__ import annotations
@@ -134,7 +134,7 @@ def test_a_workspace_signed_with_a_key_of_its_own_is_not_broken_without_asking(b
     place.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(place) as conn:
         conn.execute("CREATE TABLE audit (id INTEGER PRIMARY KEY, key_fp TEXT)")
-        conn.execute("INSERT INTO audit (key_fp) VALUES ('x')")
+        conn.execute("INSERT INTO audit (key_fp) VALUES (?)", (audit.key_fingerprint(b"another-key"),))
     conn.close()
     audit.key_path().parent.mkdir(parents=True, exist_ok=True)
     audit.key_path().write_text("another-key", encoding="utf-8")
@@ -229,3 +229,41 @@ def test_a_change_that_is_not_on_the_audit_log_is_said(box, monkeypatch):
     monkeypatch.setattr(audit, "open_offline", lambda: (_ for _ in ()).throw(sqlite3.OperationalError("locked")))
     assert box.apply(grants="none")["recorded"] is False
     assert settings_db.get_value("product", "posture") == "design_partner"
+
+
+@pytest.mark.parametrize("left", ["nothing", "another key", "only the audit log"])
+def test_records_signed_with_a_key_that_is_not_here_stop_the_step(box, monkeypatch, left):
+    """A hub whose service gives it ``NERVA_AUDIT_KEY``: this shell does not have it, and a new key
+    would make every record it signed read as tampered with."""
+    from agents.core.security import audit
+
+    log_path, audit_path = box.data / "security" / "intent_log.json", box.data / "security" / "audit.db"
+    monkeypatch.setenv("JARVIS_AUDIT_KEY", KEY)
+    if left != "only the audit log":
+        anchor.IntentLog(log_path).record("jarvis", "note", "why", {"n": 1})
+    else:
+        assert partner._record("a change of settings")
+    monkeypatch.delenv("JARVIS_AUDIT_KEY")
+    if left == "another key":
+        (box.tmp / "keys").mkdir()
+        (box.tmp / "keys" / "intent_log.key").write_text("another-key", encoding="utf-8")
+    detail = refused(box, "signing_key_elsewhere", grants="none")
+    assert "NERVA_AUDIT_KEY" in detail and "another-key" not in detail
+    # the way out that it names
+    box.env.write_text(f"NERVA_AUDIT_KEY={KEY}\n", encoding="utf-8")
+    assert box.apply(grants="none")["key"] == "kept"
+    assert anchor.IntentLog(log_path).verify()["ok"]
+    log = audit.AuditLogger(str(audit_path))
+    assert log.verify_chain() == (True, None)
+    log._conn.close()
+
+
+def test_a_key_taken_over_before_is_found_again_when_its_line_is_gone(box, monkeypatch):
+    anchor.IntentLog(box.data / "security" / "intent_log.json").record("jarvis", "note", "why", {"n": 1})
+    assert box.apply(grants="none")["key"] == "taken over"
+    monkeypatch.delenv("JARVIS_AUDIT_KEY")
+    box.env.write_text("NERVA_HARDENED=1\nNERVA_PLUGIN_GRANTS=''\n", encoding="utf-8")
+    assert box.apply(grants="none")["key"] == "taken over"
+    with sqlite3.connect(box.data / "security" / "audit.db") as conn:
+        assert conn.execute("SELECT COUNT(*) FROM security_events").fetchone() == (2,)
+    conn.close()

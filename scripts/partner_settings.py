@@ -12,9 +12,10 @@ agent may use which plugin that sends something out, and leaves an install with:
   hub reads. The hub refuses to start hardened without the audit key, so the three lines go in
   with one write: there is no moment in which only one of them is there.
 
-Then it checks the result. Everything that could refuse is asked before the first write. The
-question goes to stderr and stdout has one JSON line; the audit key made here goes into the file
-and is in neither. A second run finds everything in place and writes nothing.
+Then it checks the result: a check that fails is said, and what was written stays. Every other
+reason to refuse that can be known beforehand comes before the first write. The question goes to
+stderr and stdout has one JSON line; the audit key made here goes into the file and is in neither.
+A second run finds everything in place and writes nothing.
 """
 
 from __future__ import annotations
@@ -149,16 +150,37 @@ def _env_file(environ: Mapping[str, str]) -> tuple[str, Path]:
     return label, path
 
 
+def _signed_audit_row(path: Path) -> tuple[bytes, str] | None:
+    """``(what was signed, its hash)`` of the audit log's newest row; None when it has no key."""
+    from agents.core.workspace.db import connect_read_only
+
+    if not path.is_file():
+        return None
+    conn = connect_read_only(path)
+    try:
+        if not conn.execute("SELECT 1 FROM pragma_table_info('security_events') WHERE name='hash_algo'").fetchone():
+            return None
+        row = conn.execute("SELECT prev_hash, timestamp, event_type, findings_json, content_preview, action_taken, "
+                           "row_hash, hash_algo FROM security_events ORDER BY id DESC LIMIT 1").fetchone()
+    finally:
+        conn.close()
+    if row is None or row["hash_algo"] != "hmac-sha256":
+        return None
+    return "|".join(map(str, tuple(row)[:6])).encode("utf-8"), row["row_hash"]
+
+
 def _key_already_signing() -> str | None:
     """The key that signed the records in this data folder when no ``NERVA_AUDIT_KEY`` was set:
     the hub made one itself. A new key would make those records read as tampered with, so this
-    one becomes the audit key. None when nothing was signed yet."""
+    one becomes the audit key. None when nothing was signed yet. Refused when the newest records
+    were signed with a key that is not here, such as one that only the hub's service is given."""
     from agents.core.paths import data_path
-    from agents.core.security.anchor import signing_key_paths
+    from agents.core.security.anchor import IntentLog, sign_with_key, signing_key_paths
     from agents.core.workspace import audit as workspace_audit
     from agents.core.workspace import db as workspace_db
 
     found: dict[str, str] = {}
+    elsewhere: list[str] = []
     log = data_path("security", "intent_log.json")
     try:
         signed = log.is_file() and b"{" in log.read_bytes()
@@ -166,21 +188,38 @@ def _key_already_signing() -> str | None:
             if path.is_file():
                 found.setdefault(path.read_text(encoding="utf-8").strip(), "the record of actions")
                 break
+        key = next(iter(found), "").encode("utf-8")
+        # The text given as the key signs nothing: the log is only read here.
+        newest = IntentLog(log, secret_key="only read").list(1) if signed else ()  # nosec B106 - not a real key
+        for entry in newest:
+            if not key or sign_with_key(key, entry["entry_hash"].encode("utf-8")) != entry["signature"]:
+                elsewhere.append("the record of actions")
         workspace = workspace_db.existing_db_path()
         if workspace.is_file():
             conn = workspace_db.connect_read_only(workspace)
             try:
                 has_trail = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='audit'").fetchone()
-                key = workspace_audit.existing_key() if has_trail and workspace_audit._trail_has_rows(conn) else None
+                rows = has_trail and workspace_audit._trail_has_rows(conn)
+                key = workspace_audit.existing_key() if rows else None
+                if rows and workspace_audit.key_check(conn) != "ok":
+                    elsewhere.append("Nerva Workspace")
             finally:
                 conn.close()
             if key:
                 found.setdefault(key.decode("utf-8"), "Nerva Workspace")
+        row = _signed_audit_row(data_path("security", "audit.db"))
+        if row and not any(key and sign_with_key(key.encode("utf-8"), row[0]) == row[1] for key in found):
+            elsewhere.append("the audit log")
     except (OSError, ValueError, RuntimeError) as exc:
         raise PartnerRefused("signing_key_unreadable", "this data folder has signed records, and the key they were "
                              f"signed with cannot be read ({type(exc).__name__}). Make it readable for this account "
                              "and run this again") from None
     found.pop("", None)
+    if elsewhere:
+        raise PartnerRefused("signing_key_elsewhere", f"the newest records here ({', '.join(elsewhere)}) were signed "
+                             "with a key that this command does not have. Run it with the environment that Nerva "
+                             f"starts with, or set {_shown(AUDIT_KEY)} in your .env file to that key. If the key is "
+                             "lost, set a new one there: the old records then no longer verify")
     if len(found) > 1:
         raise PartnerRefused("two_signing_keys", f"{' and '.join(found.values())} are signed with two different keys "
                              f"here, and there is one audit key for both. Set {_shown(AUDIT_KEY)} in your .env file to "
@@ -274,7 +313,8 @@ def apply(environ: Mapping[str, str], *, grants: str | None = None,
     was started with; its ``.env`` files are loaded already (``load_hub_env``). *grants* is the
     owner's answer given beforehand; else *ask* gets it, once, when it was never given; without
     either, no agent is named. Raises :class:`PartnerRefused`, or the managed layer's
-    ``ManagedRefused``, before anything is written; the answer names what changed, never the key."""
+    ``ManagedRefused``: before anything is written, except for ``check_failed`` and for a file or a
+    store that refuses the write itself. The answer names what changed, never the key."""
     from agents.core import env_alias, managed_scope, settings_db
     from agents.core import env_provenance as ep
     from agents.core.autonomy.mode import _write_lock, locked_settings_write

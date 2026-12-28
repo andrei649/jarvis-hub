@@ -162,7 +162,8 @@ does not start in this mode without it, and without it nobody can check that the
 
 You can run it again, also over a Nerva you already use. What is in place stays, a key you set yourself
 is kept, and a second run changes nothing. If this data folder has signed records, the key that signed
-them becomes the audit key, so they still verify. Restart Nerva if it was running. To go back, set
+them becomes the audit key, so they still verify. When that key is not on hand, for example because only
+the service that starts Nerva is given it, the step stops before it writes and says what to do. Restart Nerva if it was running. To go back, set
 `NERVA_HARDENED=0` in that `.env` file, run `nerva config set product.posture off` and
 `nerva config set security.guardrails_mode WARN`, and restart; leave the key where it is.
 
@@ -177,7 +178,7 @@ Stdlib-only, so it runs before any dependency exists, and tested with fakes
 | `venv` | `python -m venv .venv` once; re-runs reuse it. One whose Python does not start any more (the system's Python was upgraded or removed) is kept as `.venv.damaged-<time>` and made again; an uninstall removes the kept one, and you may delete it sooner | `venv_create_failed`, `venv_in_use`, `venv_ownership_refused` |
 | `deps` | `pip install --require-hashes -r requirements-beta.lock` (`--unlocked` → `requirements-beta.txt`) | `pip_install_failed`, `requirements_missing`, `requirements_lock_unreadable` |
 | `clock` | starts the activation clock in the data folder the hub will use: the time to your first accepted action counts from here. Stays on this computer; a re-run or an update never resets it | never fails the install: `not_started:<why>` is a note, and the hub's first start makes a clock marked as inferred |
-| `partner` | only with `--partner`: the settings above | `partner_process_env` (a value in your shell would win), `partner_env_file` (the `.env` file is a link, or cannot be written), `partner_unknown_plugin`, `partner_unknown_agent`, `partner_local_agent`, `partner_two_signing_keys`, `partner_managed` (your administrator pinned it), `partner_cancelled`, `partner_check_failed`; the last line of the output says what to do |
+| `partner` | only with `--partner`: the settings above | `partner_process_env` (a value in your shell would win), `partner_env_file` (the `.env` file is a link, or cannot be written), `partner_unknown_plugin`, `partner_unknown_agent`, `partner_local_agent`, `partner_two_signing_keys`, `partner_signing_key_elsewhere` (the records here were signed with a key this command does not have), `partner_managed` (your administrator pinned it), `partner_cancelled`, `partner_check_failed`; the last line of the output says what to do |
 | `runtimes` | loopback probes for Ollama / LM Studio + an accelerator hint; report only | never fails (`no_local_runtime` is a note) |
 | `smoke` | `scripts/install_smoke.py --json` in the venv, on a temporary data folder, with `JARVIS_HOST=127.0.0.1` pinned and cloud keys scrubbed from the child environment | `smoke_failed`, `smoke_output_unparseable` |
 
