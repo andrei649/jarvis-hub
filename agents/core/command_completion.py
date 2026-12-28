@@ -6,7 +6,8 @@ is registered while the hub runs completes without anything else being written f
 
 * a bare word is typed as it stands; ``<…>`` is something the person fills in, and in ``<id|all>``
   the words after the first are typed as they stand too;
-* ``[…]`` may be left out, ``|`` separates one way to go on from another, ``…`` repeats.
+* ``[…]`` may be left out, ``|`` separates one way to go on from another; ``…`` and ``--`` are
+  passed over.
 
 What a ``<…>`` can be filled with comes from ``SlashCommand.fills``, when the command has it. No
 handler is entered, and a line is never logged.
@@ -23,6 +24,7 @@ from typing import Any
 from .command_discovery import catalogue
 from .command_resolution import suggestions
 from .commands import CommandRegistry
+from .owner_language import one_answer
 
 MAX_ITEMS = 20
 #: A longer line is somebody writing, not looking for a word.
@@ -82,15 +84,15 @@ def _next(place: Place) -> Iterator[Place]:
 
 
 def _after(places: Iterable[Place], word: str, one_word: Container[str]) -> dict[Place, None]:
-    found: dict[Place, None] = {}
-    for place in places:
-        for first, *rest in _next(place):
-            if first[0] == "fill":
-                found[tuple(rest)] = None
-                if first[1] not in one_word:        # a title or a sentence goes on
-                    found[(first, *rest)] = None
-            elif first[1].lower() == word.lower():
-                found[tuple(rest)] = None
+    here = [(first, tuple(rest)) for place in places for first, *rest in _next(place)]
+    # A word of the usage is that word, not a value that happens to be spelled like it.
+    named = {rest: None for first, rest in here if first[0] == "word" and first[1].lower() == word.lower()}
+    found = dict(named)
+    for first, rest in here:
+        if first[0] == "fill" and not (named and first[1] in one_word):
+            found[rest] = None
+            if first[1] not in one_word:        # a title or a sentence goes on
+                found[(first, *rest)] = None
     return found
 
 
@@ -148,6 +150,11 @@ def _names(word: str, *, registry: CommandRegistry, orch: Any, principal: Any, a
 def complete(line: str, *, orch: Any, principal: Any, agent: str = "") -> list[dict]:
     """The words that can take the place of the last one of *line* (after a space: that can come
     next), best first, for what *principal* may run. ``[]`` for anything but a slash line."""
+    with one_answer():      # the owner's language is read once, not for every row
+        return _complete(line, orch=orch, principal=principal, agent=agent)
+
+
+def _complete(line: str, *, orch: Any, principal: Any, agent: str) -> list[dict]:
     from .slash_access import can_run
 
     registry = getattr(orch, "commands", None)

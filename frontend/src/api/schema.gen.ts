@@ -2832,6 +2832,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/commands/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Command Completions
+         * @description H243: what the last word of a slash line can become, from the live registry, for the same
+         *     person the chat would answer. Read-only: no handler is entered.
+         *
+         *     A POST because the line is what somebody is typing: it belongs in no address and no log.
+         */
+        post: operations["command_completions_api_commands_complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/context-refs": {
         parameters: {
             query?: never;
@@ -26957,6 +26980,40 @@ export interface components {
              */
             resolved: boolean;
         };
+        /** Completion */
+        Completion: {
+            /** Value */
+            value: string;
+            /** Description */
+            description: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "command" | "quick" | "bundle" | "skill" | "argument" | "value";
+            /** Usage */
+            usage: string;
+        };
+        /** CompletionBody */
+        CompletionBody: {
+            /**
+             * Line
+             * @default
+             */
+            line: string;
+            /**
+             * Agent
+             * @default jarvis
+             */
+            agent: string;
+        };
+        /** Completions */
+        Completions: {
+            /** Ok */
+            ok: boolean;
+            /** Items */
+            items: components["schemas"]["Completion"][];
+        };
         /** ComposerPrepareBody */
         ComposerPrepareBody: {
             /** Prompt */
@@ -30276,6 +30333,11 @@ export interface components {
              * @default
              */
             text: string;
+            /**
+             * Agent
+             * @default jarvis
+             */
+            agent: string;
         };
         /** ReasonBody */
         ReasonBody: {
@@ -37927,6 +37989,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CommandCatalog"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    command_completions_api_commands_complete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompletionBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Completions"];
                 };
             };
             /** @description Validation Error */

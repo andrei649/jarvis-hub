@@ -53,7 +53,7 @@ async def test_group_help_qualifies_only_registered_names_and_quick_headers(monk
     assert "/help@nerva_bot —" in reply
     assert "/guide@nerva_bot [topic] — see https://example.test/status and /pause" in reply
     assert "/custom@nerva_bot — quick alias  (owner)" in reply
-    assert "/pause@nerva_bot [reason|off] —" in reply
+    assert "/pause@nerva_bot [<reason>|off] —" in reply
     assert "/pause@nerva_bot — quick" not in reply
     assert 1 <= len(reads) <= 2          # once for the list, once for whether a group may see an alias (H278)
 

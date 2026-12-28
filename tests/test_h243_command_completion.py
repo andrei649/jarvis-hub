@@ -94,6 +94,9 @@ def test_a_value_the_hub_holds_completes_too(hub, line, expected):
 def test_a_name_takes_one_value_and_a_sentence_goes_on(hub):
     assert "--once" in values(hub, "/personality concise ") and "none" not in values(hub, "/personality concise ")
     assert values(hub, "/kanban list ") == []
+    # A word of the usage is that word, not a preset with its name: --once is refused after these two.
+    assert values(hub, "/personality global ")[0] == "none" and "--once" not in values(hub, "/personality global ")
+    assert values(hub, "/personality default ") == []
 
 
 @pytest.mark.parametrize("line,first", [
@@ -138,6 +141,24 @@ def test_a_hub_without_its_commands_says_so(hub, monkeypatch):
     monkeypatch.setattr(hub.orch, "commands", None)
     reply = hub.post("/api/commands/complete", json={"line": "/voi"}, headers=OWNER)
     assert (reply.status_code, reply.json()["reason"]) == (503, "commands_unavailable")
+
+
+def test_the_owners_language_is_read_once_for_a_list(hub, monkeypatch):
+    """It is a read of the settings file, and every key asks for a list."""
+    from agents.core import appearance
+
+    reads, read = [], appearance.read_appearance
+    monkeypatch.setattr(appearance, "read_appearance", lambda: reads.append(1) or read())
+    assert values(hub, "/sesion")[0] == "/sessions" and len(reads) == 1
+    hub.post("/api/quickbar/resolve", json={"text": "/sesion"}, headers=OWNER)
+    assert len(reads) == 2
+
+
+def test_the_usage_of_memory_keeps_its_romanian_words():
+    from agents.core.commands import _MEMORY_USAGE
+    from agents.core.romanian_words import ANSWERS
+
+    assert _MEMORY_USAGE in ANSWERS
 
 
 def test_the_line_is_kept_out_of_the_log(hub, caplog):

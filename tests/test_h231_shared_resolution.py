@@ -120,7 +120,13 @@ def test_an_owner_command_a_guest_names_is_refused_in_the_chats_words(hub, start
     found = plan(hub, "/restart", GUEST)
     assert found["kind"] == "unresolved" and found["reason"] == chat(hub, "/restart", GUEST)
     assert plan(hub, "/memory", GUEST)["kind"] == "navigate"        # the page is still theirs
+    assert plan(hub, "/memory pending", GUEST)["reason"] == chat(hub, "/memory pending", GUEST)    # no page has words
     assert started == []
+
+
+def test_the_name_after_nerva_is_the_one_that_is_unknown(hub):
+    assert "/foo" in chat(hub, "/nerva foo") and plan(hub, "/nerva foo")["reason"] == "unknown command /foo"
+    assert commands_of(plan(hub, "/nerva sesion")) == offered(chat(hub, "/nerva sesion"))
 
 
 def test_a_skills_own_words_are_not_put_into_the_suggestion(hub):

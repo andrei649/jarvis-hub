@@ -94,8 +94,8 @@ async def test_explicit_pause_reason_updates_existing_pause(fake_estop, monkeypa
 @pytest.mark.asyncio
 async def test_pause_help_advertises_off_and_stop_description_is_explicit(fake_estop):
     registry = build_default_registry()
-    assert registry.get("pause").usage == "[reason|off]"
+    assert registry.get("pause").usage == "[<reason>|off]"
     assert "engage the emergency stop" in registry.get("stop").description
     assert "same as /pause" not in registry.get("stop").description
     owner_help = await registry.dispatch("/help", orch=SimpleNamespace(commands=registry), principal=OWNER)
-    assert "/pause [reason|off]" in owner_help.reply
+    assert "/pause [<reason>|off]" in owner_help.reply

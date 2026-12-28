@@ -127,7 +127,7 @@ def _slash_plan(raw: str, resolve_command: Callable[[str], Any] | None) -> dict:
     if found is not None and found.status == "exact":
         meanings.append(_command_plan(found.choice, raw))
     # A page takes no words after its name: with some, a command of that name is what was meant.
-    if key in _NAV and not (meanings and rest):
+    if key in _NAV and not (rest and found is not None and found.status != "unknown"):
         meanings.append(_page_choice(key))
     if key in _AGENT_ORDER:
         meanings.append({"kind": "summon", "agent": key, "text": rest, "command": f"@{key}",
@@ -142,10 +142,11 @@ def _slash_plan(raw: str, resolve_command: Callable[[str], Any] | None) -> dict:
         return {**meanings[0], "input": raw}
     if found is not None and found.status == "refused":
         return {"kind": "unresolved", "reason": found.reason, "choices": [], "input": raw}
+    named = found.name if found is not None else key        # "/nerva foo" is about /foo, as in the chat
     choices = [_command_plan(choice, f"{choice.command} {found.args}".strip())
                for choice in (found.suggestions if found is not None else ())]
-    choices += [_page_choice(page) for page in rank(key, [(page, "") for page in _NAV], limit=_CLOSE_PAGES)]
-    return {"kind": "unresolved", "reason": f"unknown command /{key}", "choices": choices, "input": raw}
+    choices += [_page_choice(page) for page in rank(named, [(page, "") for page in _NAV], limit=_CLOSE_PAGES)]
+    return {"kind": "unresolved", "reason": f"unknown command /{named}", "choices": choices, "input": raw}
 
 
 def parse_command(text: str, resolve_command: Callable[[str], Any] | None = None) -> dict:

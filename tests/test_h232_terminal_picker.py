@@ -185,7 +185,7 @@ def test_a_conversation_a_model_and_a_skill_are_chosen_in_a_real_terminal(tmp_pa
         os.execve(sys.executable, [sys.executable, str(script)], env)
     seen = ""
 
-    def until(text):
+    def until(text, again=b""):
         nonlocal seen
         since, deadline = len(seen), time.monotonic() + 30
         while text not in seen[since:]:
@@ -193,6 +193,8 @@ def test_a_conversation_a_model_and_a_skill_are_chosen_in_a_real_terminal(tmp_pa
             if select.select([fd], [], [], 0.2)[0]:
                 with contextlib.suppress(OSError):
                     seen += os.read(fd, 4096).decode("utf-8", "replace")
+            elif again:
+                os.write(fd, again)
 
     def press(keys, text):
         os.write(fd, keys)
@@ -219,8 +221,7 @@ def test_a_conversation_a_model_and_a_skill_are_chosen_in_a_real_terminal(tmp_pa
         os.write(fd, b"\x03")                                    # leaves the list, not the chat
         press(b"and here\r", 'SENT bbb "and here"')
         assert termios.tcgetattr(fd)[3] & termios.ISIG and before[3] & termios.ISIG
-        os.write(fd, b"\x04")
-        until("EXITED 0")
+        until("EXITED 0", again=b"\x04")                         # one typed before the prompt is back is lost
     finally:
         os.close(fd)
         with contextlib.suppress(ChildProcessError):

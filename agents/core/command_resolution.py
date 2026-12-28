@@ -14,7 +14,7 @@ from typing import Any
 from .command_discovery import Entry, catalogue
 from .commands import ADMIN, CommandRegistry
 from .fuzzy_match import rank
-from .owner_language import known, say
+from .owner_language import known, one_answer, say
 
 #: How many commands a mistyped name is answered with.
 SUGGESTIONS = 3
@@ -121,6 +121,11 @@ def _of_the_owner(text: str, registry: CommandRegistry, orch: Any) -> Resolution
 def resolve(text: str, *, orch: Any, principal: Any, agent: str = "") -> Resolution | None:
     """What the chat would make of *text*; None when it is no slash line or the hub has no
     commands yet. Reads the owner's stores and skill folders: call it off the event loop."""
+    with one_answer():      # the owner's language is read once, not for every row
+        return _resolve(text, orch=orch, principal=principal, agent=agent)
+
+
+def _resolve(text: str, *, orch: Any, principal: Any, agent: str) -> Resolution | None:
     from .commands import nerva_refusal
     from .slash_access import can_run, denial_text
 

@@ -219,8 +219,8 @@ ANSWERS: dict[str, str] = {
         "setată pentru acest canal",
     "the hub-wide default":
         "cea implicită a hub-ului",
-    "Usage: /memory pending | approve <id|all> | reject <id|all> [reason] | approval [on|off]":
-        "Folosire: /memory pending | approve <id|all> | reject <id|all> [motiv] | approval [on|off]",
+    "Usage: /memory pending | approve <id|all> | reject <id|all> [<reason>] | approval [on|off]":
+        "Folosire: /memory pending | approve <id|all> | reject <id|all> [<motiv>] | approval [on|off]",
     "Nothing changed.":
         "Nu s-a schimbat nimic.",
     "each action is decided by its risk tier: reads and reversible actions run, a payment inside your per-action and daily money caps runs, any other irreversible action asks":
