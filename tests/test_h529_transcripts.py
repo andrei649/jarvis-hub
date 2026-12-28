@@ -203,8 +203,9 @@ async def test_a_command_that_prints_plain_text_is_heard_as_before(client, env):
     assert body["text"] == "{laughs} salut lume" and body["words"] is body["segments"] is body["speakers"] is None
 
 
-async def test_json_that_is_cut_short_is_an_error_and_never_the_message(client, env):
-    await command(env, answer("whisperx")[:-40])
+@pytest.mark.parametrize("printed", [answer("whisperx")[:-40], b'{"error": "the model is missing"}'], ids=["cut-short", "no-transcript"])
+async def test_json_that_holds_no_transcript_is_an_error_and_never_the_message(client, env, printed):
+    await command(env, printed)
     assert lp.is_stt_sentinel(heard(client, detail=False)["text"])
 
 
@@ -321,6 +322,34 @@ def test_a_speakers_label_is_a_number_and_never_words_of_the_server(client, serv
     body = heard(client)
     assert [part["speaker"] for part in body["segments"]] == [1, 2, 1, None] and "ignore" not in json.dumps(body)
     assert "\n" not in body["text"]
+
+
+def whisper_cpp(*speakers: str) -> bytes:
+    """What whisper.cpp's server answers when it is asked for speakers: it compares the two channels of the
+    recording, says "?" when they are alike, and writes that into the text too."""
+    said = ["Good morning.", "Turn on the light.", "Thank you."][:len(speakers)]
+    return json.dumps({
+        "duration": 8.0, "text": "".join(f"(speaker {who}) {text}\n" for who, text in zip(speakers, said, strict=True)),
+        "segments": [{"id": at, "start": at, "end": at + 1, "text": f" {text}", "speaker": who}
+                     for at, (who, text) in enumerate(zip(speakers, said, strict=True))]}).encode()
+
+
+async def test_a_server_that_cannot_tell_who_speaks_leaves_the_words_alone(client, server, monkeypatch):
+    monkeypatch.setenv("JARVIS_INBOUND_BATCH_MS", "0")
+    server.answers += [(200, whisper_cpp("?", "?"), {})] * 2
+    body = heard(client)
+    assert body["text"] == "Good morning. Turn on the light."
+    assert body["speakers"] is None and [part["speaker"] for part in body["segments"]] == [None, None], "not one speaker"
+    turns = []
+    await _drain(telegram(turns), [_update(**VOICE_NOTE)])
+    assert turns == ["Good morning. Turn on the light."]
+
+
+def test_a_part_whose_speaker_the_server_does_not_know_is_not_another_person(client, server):
+    server.answers.append((200, whisper_cpp("1", "?", "0"), {}))
+    body = heard(client)
+    assert body["text"] == "Good morning. Turn on the light. Thank you." and body["speakers"] == 2
+    assert [part["speaker"] for part in body["segments"]] == [1, None, 2]
 
 
 def test_an_invented_sentence_is_silence_with_no_times(client, server):

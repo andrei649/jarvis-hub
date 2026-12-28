@@ -30,6 +30,10 @@ WORDS_REFUSED = "word_times_unusable"
 SEGMENTS_REFUSED = "segment_times_unusable"
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f\u2028\u2029]+")
+#: What whisper.cpp's server puts before each part of ``text`` when it is asked for speakers; nobody said it.
+_WHO = re.compile(r"^\(speaker [01?]\)", re.MULTILINE)
+#: Labels that say "cannot tell": they are no person.
+_NOBODY = frozenset({"", "?", "unknown"})
 
 
 @dataclass(frozen=True)
@@ -168,7 +172,8 @@ def read(payload: Any, *, engine: str = "", language: str = "", length: float | 
                           _placed(spoken, "word", MAX_WORDS, length, may_miss=True))
         except _Unusable:
             problems.append(WORDS_REFUSED)
-    text = line(payload.get("text"))
+    text = payload.get("text")
+    text = line(_WHO.sub("", text) if isinstance(text, str) else text)
     if not text and isinstance(rows, list):
         text = " ".join(filter(None, (line(row.get("text")) for row in rows if isinstance(row, Mapping))))
     if not text and words:
@@ -179,7 +184,7 @@ def read(payload: Any, *, engine: str = "", language: str = "", length: float | 
 
 def _number(label: Any, numbers: dict[str, int]) -> int | None:
     name = line(label) if isinstance(label, str) else str(label) if type(label) is int else ""
-    return numbers.setdefault(name, len(numbers) + 1) if name else None
+    return None if name.lower() in _NOBODY else numbers.setdefault(name, len(numbers) + 1)
 
 
 def from_whisper(segments: Iterable[Any], info: Any, *, words: bool) -> Heard:

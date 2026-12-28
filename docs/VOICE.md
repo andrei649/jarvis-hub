@@ -392,7 +392,9 @@ with `word`, `start` and `end`. With a script around WhisperX or pyannote this i
 a server.
 
 **A server** is one that answers `POST /v1/audio/transcriptions` as OpenAI does, for example LocalAI,
-Speaches, or whisper.cpp's server started with `--inference-path /v1/audio/transcriptions`. Start it, then set `voice.stt_server_url`, such as `http://127.0.0.1:8000/v1`,
+Speaches, or whisper.cpp's server started with `--convert --inference-path /v1/audio/transcriptions` (`--convert`
+needs ffmpeg; without it that server cannot open a voice note, and it tells two people apart only when each is on a
+channel of a stereo recording). Start it, then set `voice.stt_server_url`, such as `http://127.0.0.1:8000/v1`,
 `voice.stt_server_model` when it wants a name other than `whisper-1`, and `voice.stt_engine` = `server`.
 
 - It has to be this computer or your home network. OpenAI and every other service of the internet is refused, because

@@ -1274,9 +1274,8 @@ def _heard(stdout: bytes) -> Heard:
         except (ValueError, RecursionError):
             if re.match(r'\{\s*"', printed):            # cut short, or not JSON after all: never read out as speech
                 return Heard("[STT error: the command's JSON cannot be read]", engine)
-            heard = None
-        if heard is not None:
-            return heard
+        else:
+            return heard or Heard("[STT error: the command's JSON holds no transcript]", engine)
     return Heard(_transcript(stdout), engine, segments=transcript.stamped(printed))
 
 
