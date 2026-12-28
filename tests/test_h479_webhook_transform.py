@@ -253,6 +253,7 @@ _KILLED = [("import os; print('half', flush=True); os.abort()", "was stopped by 
     ("import time\nprint('late', flush=True)\ntime.sleep(60)", "ran longer than"),
     (f"print('x' * {webhook_transform.MAX_OUTPUT + 1})", "printed more than"),
     ("import sys; sys.stdout.buffer.write(b'caf\\xe9')", "not UTF-8"),
+    ("print('half', flush=True); raise MemoryError", "ran out of memory"),
     *_KILLED,
 ])
 def test_an_answer_that_is_not_whole_is_neither_delivered_nor_dropped(hub, monkeypatch, script, why):
@@ -261,6 +262,31 @@ def test_an_answer_that_is_not_whole_is_neither_delivered_nor_dropped(hub, monke
     assert _post(hub, hook, BAD).status_code == 503
     row = _listed(hub, hook)
     assert why in row["last_delivery"]["reason"] and row["filtered"] == 0 and hub.turns == []
+
+
+def test_a_docker_that_never_answers_is_a_503_and_gives_the_place_back(hub, monkeypatch):
+    """The program ``docker`` hangs, for the run and for the kill after it (a paused Docker Desktop)."""
+    from agents.core.acquisition import sandbox_profile
+
+    hook = _hook(hub.client, transform=BUILDS)
+    working, start = webhook_transform.RUNNER, asyncio.create_subprocess_exec
+
+    async def hangs(*argv, **pipes):
+        return await start(sys.executable, "-c", "import time; time.sleep(20)", **pipes)
+
+    async def program(*argv, **pipes):
+        return await (hangs if argv[0] == "docker" else start)(*argv, **pipes)
+
+    monkeypatch.setattr(sandbox_profile, "KILL_SECONDS", 0.2, raising=False)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", program)
+    monkeypatch.setattr(webhook_transform, "RUNNER", DockerSandboxRunner(timeout_seconds=0.2, spawn=hangs))
+    begun = time.monotonic()
+    for _ in range(webhook_transform.MAX_RUNNING + 1):
+        assert _post(hub, hook, BAD).status_code == 503
+        assert "did not finish" in _listed(hub, hook)["last_delivery"]["reason"]
+        assert time.monotonic() - begun < 15
+    monkeypatch.setattr(webhook_transform, "RUNNER", working)
+    assert _post(hub, hook, BAD).status_code == 200 and hub.turns == ["Build 8 failed on main (build)"]
 
 
 def test_the_emergency_stop_holds_the_script_and_a_later_retry_runs_it(hub):
@@ -351,6 +377,8 @@ def test_a_transform_is_saved_only_when_this_computer_can_run_it(hub):
     assert "Docker is not installed" in refused(transform=BUILDS)
     _fail_no_daemon(hub)
     assert "Docker is not running" in refused(transform=BUILDS)
+    hub.docker.failure = (126, "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock")
+    assert "may not use Docker" in refused(transform=BUILDS)
     hub.docker.failure = (125, "docker: Error response from daemon: No such image: python:3.12-slim")
     assert "docker pull python:3.12-slim" in refused(transform=BUILDS)
     hub.docker.failure = None

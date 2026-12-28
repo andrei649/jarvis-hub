@@ -30353,6 +30353,11 @@ export interface components {
              * @default
              */
             repo: string;
+            /**
+             * Transform
+             * @default
+             */
+            transform: string;
         };
         /**
          * WebhookTestBody
@@ -30447,6 +30452,8 @@ export interface components {
             }[];
             /** Repo */
             repo?: string;
+            /** Transform */
+            transform?: string;
         };
         /** WorkflowRunBody */
         WorkflowRunBody: {

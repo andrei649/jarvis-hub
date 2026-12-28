@@ -11,8 +11,9 @@ try again.
 The payload is written by whoever sends it, so the script runs only in a container of its own per
 delivery: no network, no folder of this computer, a read-only root, no capability, an unprivileged
 user, bounded memory, processes and time. There is no fallback to this computer. The script and the
-delivery go in over standard input, never in a command line, a file or a container log. The program
-kept in the hook's record is what runs; there is no path that could later hold something else. Only
+delivery go into the container over standard input. The delivery is never in a command line, a file
+or a container log; the script is on a command line inside the container, so it is no place for a
+key. The program kept in the hook's record is what runs; there is no path that could later hold something else. Only
 the admin routes write it, and every save is on the audit record with its fingerprint. That save is
 the owner's standing yes; each run still asks the emergency stop and the Action Kernel.
 """
@@ -166,6 +167,8 @@ def _not_started(result, image: str) -> str:
         return "Docker is not installed on this computer"
     if "no such image" in lower or "unable to find image" in lower:
         return f"the image {image} is not on this computer yet: run docker pull {image}"
+    if "permission denied" in lower and "docker" in lower:
+        return "the account that Nerva runs as may not use Docker"
     if "docker daemon" in lower or "docker api" in lower:
         return "Docker is not running on this computer"
     return f"its container ended without an answer (exit code {result.exit_code})"
@@ -240,6 +243,8 @@ def _verdict(answer: dict) -> Transformed:
         raise TransformFailed(f"the transform was stopped by signal {-code} (out of memory?)")
     if code:
         said = str(answer.get("err") or "").strip().splitlines()
+        if code == 1 and said and said[-1].partition(":")[0].strip() == "MemoryError":
+            raise TransformFailed("the transform ran out of memory")
         return Transformed("", f"the transform ended with exit code {code}" + (f": {said[-1].strip()[:200]}" if said else ""))
     try:
         text = base64.b64decode(answer.get("out") or "", validate=True).decode("utf-8")

@@ -188,6 +188,9 @@ class AcquisitionSandboxProfile:
         return path.resolve()
 
 
+KILL_SECONDS = 10.0          # how long ``docker kill`` may take after a run that timed out
+
+
 class DockerSandboxRunner:
     def __init__(
         self,
@@ -320,9 +323,13 @@ class DockerSandboxRunner:
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
             )
-            await killer.wait()
         except (FileNotFoundError, OSError):
             return
+        try:
+            await asyncio.wait_for(killer.wait(), KILL_SECONDS)
+        except TimeoutError:        # a Docker that hangs does not hold whoever waits for this answer
+            with suppress(ProcessLookupError):
+                killer.kill()
 
 
 class SandboxVerifier:
