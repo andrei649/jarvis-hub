@@ -156,6 +156,35 @@ def test_what_a_command_stores_beside_the_hub_opens_with_the_key_in_its_env(box,
     assert {held.get(entry) for entry in held.names()} == {"7000000001:made-up-for-this-test-0123456789", "made-up-vault-value"}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege on Windows")
+def test_a_command_beside_the_hub_finds_the_key_in_an_env_file_that_is_a_link(box, tmp_path, monkeypatch):
+    """The hub reads such a file, the checkout's before the one in the data home."""
+    kept = tmp_path / "dotfiles"
+    kept.mkdir()
+    (kept / "home").write_text(f"NERVA_SECRET_KEY={KEY_A}\n", encoding="utf-8")
+    (kept / "repo").write_text(f"JARVIS_USER_HOME={box.home}\n", encoding="utf-8")
+    (box.home / ".env").symlink_to(kept / "home")
+    store = box.root / "security" / "secrets.enc"
+    store.unlink()
+    store.with_name("secrets.enc.key").unlink()
+    code, _, err = box.nerva("secrets", "bitwarden", "token", "--token-stdin", "--no-verify", inp="made-up-vault-value\n")
+    assert code == 0, err
+    assert not store.with_name("secrets.enc.key").exists()          # no second key was made
+    held = SecretStore(path=store, key=KEY_A)
+    assert [held.get(entry) for entry in held.names()] == ["made-up-vault-value"]
+
+    (tmp_path / "repo.env").symlink_to(kept / "repo")
+    monkeypatch.setattr(ep, "REPO_ENV_FILE", tmp_path / "repo.env")
+    for line, key in ("", KEY_A), (f"JARVIS_SECRET_KEY={KEY_B}\n", KEY_B):
+        with (kept / "repo").open("a", encoding="utf-8") as repo:
+            repo.write(line)
+        box.shell()
+        del os.environ["JARVIS_USER_HOME"]                          # only the checkout's file names the data home
+        assert ep.store_key() == key
+        ep.load_hub_env()
+        assert os.environ["JARVIS_SECRET_KEY"] == key               # as the hub has it
+
+
 @KEY_IN_ENV
 def test_the_cli_names_and_uses_the_key_in_the_hubs_env(box, name):
     box.env(f"{name}={KEY_A}")

@@ -874,7 +874,8 @@ programs**, with `nerva processes` (`show <id> --follow` prints as it comes), an
 running ones. On Linux and macOS the hub does not follow a program that moves itself into a session of its
 own (a daemon), and it cannot end one that runs as another user (`sudo`): start those in the foreground instead.
 A command in the foreground that is cut off, by its time limit or because you stop the turn, ends with what it
-started, a daemon too. What runs as another user goes on, and on Windows a program whose own parent has ended.
+started, a daemon too. What runs as another user goes on, and so does a daemon that cleared its environment.
+On Windows a program whose own parent has ended goes on.
 One that ends by itself leaves running what it started, unless its target has limits.
 
 ## /model, /reasoning, /personality — choose what answers here (H076)

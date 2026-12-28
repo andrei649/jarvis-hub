@@ -14,7 +14,9 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -139,6 +141,35 @@ async def test_a_command_in_the_foreground_that_is_cut_off_ends_all_it_started(t
     finally:
         beside.kill()
         beside.wait()
+        for pid in filter(alive, pids):
+            os.kill(pid, signal.SIGTERM)
+
+
+async def test_a_stop_does_not_wait_for_the_other_work_of_the_hub(tmp_path):
+    """Every thread that the hub shares among its work is taken, and the turn is stopped twice (once on
+    Windows, where another program ends the tree)."""
+    loop, free, written = asyncio.get_running_loop(), threading.Event(), tmp_path / "pids"
+    loop.set_default_executor(ThreadPoolExecutor(1))
+    running = asyncio.create_task(LocalHostTransport([tmp_path]).run([sys.executable, "-c", FOREGROUND],
+                                                                     cwd=str(tmp_path), timeout=60))
+    pids: list[int] = []
+    try:
+        while not written.exists():
+            await asyncio.sleep(0.05)
+        pids = [int(pid) for pid in written.read_text(encoding="utf-8").split()]
+        loop.run_in_executor(None, free.wait, 60)
+        for _ in range(1 if sys.platform == "win32" else 2):
+            running.cancel()
+            await asyncio.sleep(0.02)
+        for _ in range(100):
+            if not any(map(alive, pids)):
+                break
+            await asyncio.sleep(0.05)
+        assert not any(map(alive, pids))
+        with pytest.raises(asyncio.CancelledError):
+            await running
+    finally:
+        free.set()
         for pid in filter(alive, pids):
             os.kill(pid, signal.SIGTERM)
 

@@ -1224,11 +1224,23 @@ def store_key() -> str:
     """The key (or passphrase) of the encrypted store as the hub has it, or "" when none is set. A command that
     works on the files beside the hub has not loaded ``.env``, where the key may be alone: without it the command
     would make a key of its own, and the hub could not open what it wrote."""
-    from . import env_config
+    from . import env_config, managed_scope
 
-    if _HUB_LOADED is None and "JARVIS_SECRET_KEY" not in env_alias.normalized(os.environ):
-        return hub_value("JARVIS_SECRET_KEY") or ""
-    return env_config.env_str("JARVIS_SECRET_KEY")
+    key, env = "JARVIS_SECRET_KEY", env_alias.normalized(os.environ)
+    if _HUB_LOADED is not None or key in env:
+        return env_config.env_str(key)
+    if (pinned := managed_scope.env_pins(env, strict=False).get(key)) is not None:
+        return pinned
+    # As the hub loads them, so a file that is a link too: :func:`_file_bindings` reads none by itself.
+    try:
+        own = profile_env_file(env)
+    except RuntimeError:                   # a refused profile name: its hub does not start
+        return ""
+    files = [own] if own is not None else [
+        path for _layer, _label, path in hub_env_files(after_repo_layer(os.path.realpath(REPO_ENV_FILE), env))]
+    for path in files:
+        env = after_repo_layer(os.path.realpath(path), env)
+    return env.get(key) or ""
 
 
 def _folded_value(raw, environ: Mapping[str, str], key: str) -> str | None:

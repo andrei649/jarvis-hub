@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 import secrets
 import shutil
@@ -36,6 +37,7 @@ import threading
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +56,8 @@ from .terminal_contract import (
     argv_fingerprint,
     hardline_match,
 )
+
+logger = logging.getLogger("jarvis.terminal")
 
 DEFAULT_MAX_OUTPUT_BYTES = 16_000
 _MAX_OUTPUT_CEILING = 1_000_000
@@ -133,6 +137,28 @@ def default_roots() -> list[str]:
 
 def default_timeout() -> int:
     return min(env_int("JARVIS_TERMINAL_TIMEOUT_S", DEFAULT_TIMEOUT_S, minimum=1), MAX_TIMEOUT_S)
+
+
+async def _at_once(work: Callable[[], None]) -> None:
+    """Run *work*, which ends a command, in a thread of its own. The threads that the hub shares may all be taken,
+    and work that waits for one is dropped when the turn is stopped a second time."""
+    loop, done = asyncio.get_running_loop(), asyncio.Event()
+
+    def run() -> None:
+        try:
+            work()
+        except Exception:
+            logger.warning("what a command started could not be ended with it", exc_info=True)
+        finally:
+            with contextlib.suppress(RuntimeError):          # the hub has stopped meanwhile
+                loop.call_soon_threadsafe(done.set)
+
+    try:
+        threading.Thread(target=run, name="nerva-end-command", daemon=True).start()
+    except RuntimeError:                                     # no thread is to be had: the program itself is ended next
+        logger.warning("what a command started could not be ended with it", exc_info=True)
+        return
+    await done.wait()
 
 
 class LocalHostTransport:
@@ -504,9 +530,9 @@ class LocalHostTransport:
         async def stop() -> bool:
             pid = getattr(proc, "pid", None)
             if watch is not None:
-                await asyncio.to_thread(watch.end)
+                await _at_once(watch.end)
             elif os.name == "posix" and type(pid) is int and pid > 0:
-                await asyncio.to_thread(end_program, pid, mark, running=proc.returncode is None)
+                await _at_once(partial(end_program, pid, mark, running=proc.returncode is None))
             return await self._kill(proc, group=process_group or os.name == "nt")
 
         if asyncio.current_task().cancelling():
@@ -631,13 +657,19 @@ class LocalHostTransport:
             sys32 = Path(env_str("SYSTEMROOT") or r"C:\Windows") / "System32" / "taskkill.exe"
             taskkill = shutil.which("taskkill") or (str(sys32) if sys32.is_file() else None)
             if taskkill:
-                with contextlib.suppress(Exception):
+                try:
                     killer = await asyncio.create_subprocess_exec(
                         taskkill, "/F", "/T", "/PID", str(proc.pid),
                         stdout=asyncio.subprocess.DEVNULL,
                         stderr=asyncio.subprocess.DEVNULL,
                     )
                     await asyncio.wait_for(killer.wait(), timeout=3)
+                except asyncio.CancelledError:       # stopped a second time: at least the program itself ends now
+                    with contextlib.suppress(ProcessLookupError, OSError):
+                        proc.kill()
+                    raise
+                except Exception:                    # the program itself is ended below
+                    logger.warning("what a command started could not be ended with it", exc_info=True)
         with contextlib.suppress(ProcessLookupError, OSError):
             proc.kill()
         try:
