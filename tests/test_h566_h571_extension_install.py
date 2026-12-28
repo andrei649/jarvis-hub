@@ -145,6 +145,15 @@ class Acquisition:
     def ensure_promotion(self):
         return self.broker
 
+    async def settled_promotion(self):
+        await self.broker.reconcile()
+        return self.broker
+
+    async def execute_install_task(self, task):
+        return await self.broker.execute_task(task)
+
+    recover_failed_install = settled_promotion
+
     def verification_root(self):
         return self.root / "verification-runs"
 

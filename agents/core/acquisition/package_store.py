@@ -344,11 +344,21 @@ class AcquiredPackageStore:
                 None,
             )
 
-    def rollback(self, name: str) -> AcquiredRecord | None:
+    def kept(self, name: str, package_hash: str) -> AcquiredRecord | None:
+        """The kept earlier version with exactly this package hash; not one the owner revoked."""
+        return next((row for row in self.list_records(include_retained=True) if row.name == name
+                     and row.package_hash == package_hash and not row.active and row.status == "retained"), None)
+
+    def intact(self, record: AcquiredRecord) -> bool:
+        """Whether the files of *record*, a kept version included, are still what was signed."""
+        return self._verify_record(record)
+
+    def rollback(self, name: str, package_hash: str | None = None) -> AcquiredRecord | None:
+        """Bring the last kept version back, or the one with *package_hash*."""
         with self._lock:
             records = self._load()
             current = next((row for row in records if row.name == name and row.active), None)
-            prior = self.previous(name)
+            prior = self.previous(name) if package_hash is None else self.kept(name, package_hash)
             if prior is None or not self._verify_record(prior):
                 return None
             updated_prior = replace(prior, active=True, status="active")

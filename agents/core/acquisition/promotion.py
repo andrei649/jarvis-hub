@@ -790,9 +790,8 @@ class PromotionBroker:
                 and self.packages.verify(entry.name)
                 and record.package_hash == entry.package_hash
                 and not name_held_by_another_tool(self.tool_rpc, entry.name)
+                and self._offered(record)
             ):
-                self.marketplace.index_acquired_package(record.catalog_metadata())
-                self._register(entry.name)
                 quarantine = self.quarantine.get_record(entry.artifact_id)
                 request_id = quarantine.package.request_id if quarantine is not None else proposal.request_id
                 self._finalize(proposal, request_id)
@@ -810,12 +809,22 @@ class PromotionBroker:
                 self.packages.uninstall(entry.name)
                 prior = self.packages.restore_previous(entry.name)
                 if prior is not None and not name_held_by_another_tool(self.tool_rpc, entry.name):
-                    self.marketplace.index_acquired_package(prior.catalog_metadata())
-                    self._register(entry.name)
+                    self._offered(prior)
             self._rollback_state(entry, proposal)
             self.journal.advance(entry.proposal_id, "rolled_back", reason="restart reconciliation")
             result["rolled_back"] += 1
         return result
+
+    def _offered(self, record) -> bool:
+        """Put an installed package on the surface again. When that breaks each time, the install that
+        a crash left behind cannot be finished, and is taken back instead of tried for ever."""
+        try:
+            self.marketplace.index_acquired_package(record.catalog_metadata())
+            self._register(record.name)
+        except Exception:
+            logger.warning("the installed package %s could not be offered", record.name, exc_info=True)
+            return False
+        return True
 
     async def revoke(self, name: str) -> dict:
         """Deny new calls immediately and leave a durable revoked package record."""
@@ -835,21 +844,27 @@ class PromotionBroker:
         self._emit_package("revocation.completed", record, status="revoked")
         return {"status": "revoked", "name": name}
 
-    async def rollback(self, name: str) -> dict:
-        """Restore a retained prior version, or remove a net-new acquired package."""
+    async def rollback(self, name: str, package_hash: str | None = None) -> dict:
+        """Restore a retained prior version, or remove a net-new acquired package. With *package_hash*
+        exactly that kept version comes back, and nothing is removed when it is not there."""
         current = self.packages.get(name)
         if current is None:
             raise PromotionError("acquired package not found")
         if trouble := self.key_trouble(name):
             # No earlier version could be checked either, and the rollback would remove this one.
             raise SigningKeyUnusable(trouble)
-        earlier = self.packages.previous(name)
+        earlier = self.packages.previous(name) if package_hash is None else self.packages.kept(name, package_hash)
+        if package_hash is not None and earlier is None:
+            raise PromotionError("that version is not kept")
         if earlier is not None and not self.packages.signing.verify(earlier.manifest, earlier.signature):
             raise SigningKeyUnusable(f"the earlier version of {name} was signed with another key and cannot come "
                                      "back, and nothing was changed; revoke stops the version that is installed now")
+        if earlier is not None and not self.packages.intact(earlier):
+            # The store would find nothing to restore, and the version that runs would be removed.
+            raise PromotionError("the files of the earlier version are not what was signed")
         await self._unregister(name)
         self._emit_package("registry.unregistered", current, status="rolling_back")
-        prior = self.packages.rollback(name)
+        prior = self.packages.rollback(name, package_hash)
         if prior is None:
             self.packages.revoke(name)
             self.packages.uninstall(name)

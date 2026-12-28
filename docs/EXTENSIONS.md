@@ -448,14 +448,35 @@ extension can run any more and the same command finishes the rest. What stays: t
 of the package, marked revoked, the entries of the audit log, and keys you gave its messenger
 (`nerva channels key ID NAME --remove`).
 
-The rollback on the **Acquisition** page is something else: it brings an earlier version back.
+### When an update goes wrong (H571)
+
+An install or an update that breaks part way is finished or taken back at once: the full version before it stays or
+comes back, and the result of the card says which one is installed. When the hub itself went away in the middle, the
+next look at the extensions, or the next install, does the same. No version is ever half in place, and the version
+that ran goes on running when the update did not go through.
+
+An update that went through and that you do not want can be undone, because Nerva keeps earlier versions:
+
+```console
+nerva extensions rollback boats                # the version from before this one
+nerva extensions rollback boats --to 1.3.0     # or another one that is kept; `show` lists them
+```
+
+You accepted a card for that version once, so there is no new one. The tools stop, the version you leave is kept
+as well, and the one that came back runs after `activate`, and after `consent` when it declares other things than
+you agreed to last. It is refused, and nothing changes, when the files of the kept version are not what was signed
+and when another installed extension names a different version of this one. The same is under **Build**,
+**Extensions**. The rollback on the **Acquisition** page goes to the last kept version too, but it removes an
+extension that has none.
 
 ## Reproduce a set of extensions: packs (H571)
 
 ```console
 nerva extensions pack export nerva-pack.json ./boats ./tides
 nerva extensions pack export nerva-pack.json --installed boats --installed tides  # by where they came from
+nerva extensions pack export nerva-pack.json --installed boats --files            # with a copy of its files
 nerva extensions pack install nerva-pack.json     # one card each
+nerva extensions pack install nerva-pack.json --publisher KEY   # only if that publisher signed it
 nerva extensions pack show nerva-pack.json        # is exactly the pinned package here, agreed to, active
 nerva extensions pack activate nerva-pack.json    # one question each
 ```
@@ -482,7 +503,33 @@ activated only when exactly the pinned package is installed. The agreement alone
 covers what an extension declares and not its version or its code.
 
 `--installed` pins an installed extension by the commit or the distribution it came from. One that came from a
-folder has no such place, so name the folder. Packs are for a terminal; the desktop has no page for them.
+folder has no such place, so name the folder or add `--files`. Packs are for a terminal; the desktop has no page for them.
+
+**Without a network.** A pack of folders needs none: carry the pack with its folders to the other computer. `--files`
+makes such a pack out of what is installed here, wherever it came from: it writes the three files of each extension,
+as they were signed, into a folder of its name beside the pack. A pack that names a Git repository needs the network.
+
+### Who made the pack
+
+The pins say that a file is the one the pack means. They do not say who made the pack. For that its publisher signs it:
+
+```console
+nerva extensions pack keygen publisher.key                                   # once; prints the public key
+nerva extensions pack export nerva-pack.json ./boats --sign-key publisher.key
+```
+
+Whoever installs it names the public key with `--publisher`, as the publisher gave it to him, for example by phone
+or on a page of his own. A key that came with the pack proves nothing, so Nerva does not remember or guess one:
+
+- a signed pack is refused without `--publisher`, and the key that signed it is shown;
+- with `--publisher`, a pack that somebody else signed, that nobody signed or that was changed is refused;
+- a pack that nobody signed installs without `--publisher`, and both the terminal and the card say that who made it
+  was not checked.
+
+The hub checks the signature and the pins again on what it was sent, so the card says `signed by the publisher` only
+when that holds, and `show` keeps saying it. When an update of such an extension is not signed with the same key, its
+card says so. A signature is no agreement: each extension still has its card, its consent and its activation. There
+is no way to call a key back; when one gets lost or stolen, the publisher has to tell people himself.
 
 ## Isolation, and what is not proven here
 

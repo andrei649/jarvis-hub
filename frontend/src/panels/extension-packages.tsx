@@ -17,14 +17,14 @@ const ACTIVATE = '/api/plugins/extensions/activate';
 /** The hub reads a repository, then runs the package in the sandbox, before it answers. */
 const WAIT_MS = 300_000;
 
-type Source = { kind?: string; url?: string; commit?: string; path?: string; ref?: string; distribution?: string; version?: string; source?: string; entry?: string };
+type Source = { kind?: string; url?: string; commit?: string; path?: string; ref?: string; distribution?: string; version?: string; source?: string; entry?: string; publisher?: string };
 type Consent = { consent: string; added_declarations?: string[]; removed_declarations?: string[] } | null;
 type Pkg = { id: string; version: string; status: string; package_hash: string; signed: boolean; active: boolean; consent: Consent; provenance: Source | null; waiting_card: number | null };
 type Capability = { id: string; title: string; risk: string; granted?: boolean };
 type Detail = Pkg & {
   source_sha256: string; descriptor: Record<string, unknown> | null; callable_tools: string[]; callable_commands: string[];
   declared: null | { capabilities: Capability[]; tools: string[]; commands: string[]; events: string[]; channels: string[]; event_risks: { event: string; risk: string }[] };
-  versions: { version: string; package_hash: string }[]; needed_by: string[];
+  versions: { version: string; package_hash: string; status: string }[]; needed_by: string[];
 };
 type FileView = { text: string; hidden: number; bytes: number; sha256: string };
 export type Review = {
@@ -102,16 +102,20 @@ export async function askInstall(review: Review, updates: string | null, t: T): 
     `Cererea ${answer.pending} așteaptă pe pagina Decizii. Se instalează când o aprobați acolo.`);
 }
 
-function DetailView({ of, busy, onAgree, onActivate, onWithdraw }: { of: Detail; busy: boolean; onAgree: (capabilities: string[]) => void; onActivate: () => void; onWithdraw: () => void }) {
+function DetailView({ of, busy, onAgree, onActivate, onWithdraw, onBack }: { of: Detail; busy: boolean; onAgree: (capabilities: string[]) => void; onActivate: () => void; onWithdraw: () => void; onBack: (version: string, hash: string) => void }) {
   const t = inTwo(useRomanian());
   const all = of.declared?.capabilities || [];
   const [off, setOff] = useState<string[]>([]);
   const chosen = all.map((row) => row.id).filter((id) => !off.includes(id));
   const agreed = of.consent?.consent === 'granted';
+  const kept = of.versions.filter((row) => row.package_hash !== of.package_hash && row.status === 'retained');
   return <div style={{ padding: '4px 0 4px 12px' }}>
-    <div style={wrap}>{t('From', 'De la')} <span style={mono}>{cameFrom(of.provenance, t)}</span>. {t('Nerva does not check who wrote it.', 'Nerva nu verifică cine a scris-o.')}</div>
+    <div style={wrap}>{t('From', 'De la')} <span style={mono}>{cameFrom(of.provenance, t)}</span>. {of.provenance?.publisher
+      ? <>{t('Signed by the publisher whose key you named', 'Semnată de autorul a cărui cheie ați indicat-o')}: <span style={mono}>{of.provenance.publisher}</span></>
+      : t('Nerva does not check who wrote it.', 'Nerva nu verifică cine a scris-o.')}</div>
     <div style={wrap}>{of.signed ? t('Signed by this hub', 'Semnată de acest hub') : t('Not what this hub signed', 'Nu este ce a semnat acest hub')} · sha256 <span style={mono}>{of.package_hash}</span></div>
-    {of.versions.length > 1 && <div>{t('Earlier versions kept', 'Versiuni anterioare păstrate')}: {of.versions.filter((row) => row.package_hash !== of.package_hash).map((row) => row.version).join(', ')}</div>}
+    {kept.length > 0 && <Row><span>{t('Other versions kept', 'Alte versiuni păstrate')}:</span>{kept.map((row) => <ConfirmAction key={row.package_hash} tier={RISK_TIER.REVERSIBLE}
+      label={t(`go back to ${row.version}`, `revino la ${row.version}`)} ariaLabel={`${t('Go back to', 'Revino la')} ${of.id} ${row.version}`} disabled={busy} onConfirm={() => onBack(row.version, row.package_hash)} />)}</Row>}
     {of.needed_by.length > 0 && <div>{t('Needed by', 'Necesară pentru')}: <span style={mono}>{of.needed_by.join(', ')}</span></div>}
     {!of.declared ? <div role="note">{t('It was installed before Nerva kept descriptors, so what it asked for is not shown. Agree and activate it in a terminal, with its extension.json file.',
       'A fost instalată înainte ca Nerva să păstreze descriptorii, deci nu se vede ce a cerut. Acceptați-o și activați-o într-un terminal, cu fișierul ei extension.json.')}</div> : <>
@@ -199,6 +203,13 @@ export function ExtensionPackages() {
           await apiPost(ACTIVATE, { manifest: open.descriptor, package_hash: open.package_hash }, { admin: true, timeoutMs: WAIT_MS });
           await show(row.id);
           return t(`${row.id} is active.`, `${row.id} este activă.`);
+        })}
+        onBack={(version, hash) => run(async () => {
+          const back = await apiPost<{ version: string; consent: string | null }>(`${PACKAGES_PATH}/${row.id}/rollback`, { package_hash: open.package_hash, to: hash }, { admin: true });
+          await show(row.id);
+          return back.consent === 'granted'
+            ? t(`${row.id} ${version} is installed again. It runs after you activate it.`, `${row.id} ${version} este instalată din nou. Rulează după ce o activați.`)
+            : t(`${row.id} ${version} is installed again. It declares other things than you agreed to: agree first, then activate it.`, `${row.id} ${version} este instalată din nou. Declară altceva decât ați acceptat: acceptați întâi, apoi activați-o.`);
         })}
         onWithdraw={() => void run(async () => {
           await apiPost(CONSENT, { manifest: open.descriptor, revoke: true }, { admin: true });

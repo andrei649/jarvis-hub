@@ -734,13 +734,34 @@ class AcquisitionRuntime:
         broker = self.ensure_promotion()
         if broker is None:
             return {"status": "refused", "reason": "acquisition_unavailable"}
-        return await broker.revoke(name)
+        async with self._install_lock:
+            before = broker.packages.get(name)
+            done = await broker.revoke(name)
+        await self._stop_changed_extension(before)
+        return done
 
-    async def rollback(self, name: str) -> dict:
+    async def rollback(self, name: str, package_hash: str | None = None) -> dict:
         broker = self.ensure_promotion()
         if broker is None:
             return {"status": "refused", "reason": "acquisition_unavailable"}
-        return await broker.rollback(name)
+        async with self._install_lock:
+            await self._reconcile_once(broker)
+            before = broker.packages.get(name)
+            done = await broker.rollback(name, package_hash)
+        await self._stop_changed_extension(before)
+        return done
+
+    async def _stop_changed_extension(self, before) -> None:
+        """Another version of the extension *before* is installed now, or none that runs: its tools would
+        only be refused at each call. The owner activates what is there, as after an install."""
+        from .generator import OWNER_SUBMITTED_ROUTE
+
+        if before is None or before.manifest.get("model_route") != OWNER_SUBMITTED_ROUTE:
+            return
+        try:
+            await self.deactivate_extension(before.name)
+        except Exception:
+            logger.warning("the replaced extension could not be taken off the surface", exc_info=True)
 
     def _make_request_store(self):
         ledger = self.ensure_ledger()

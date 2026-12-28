@@ -184,7 +184,12 @@ h extensions update boats --ref main --preview --yes
 - extensions pack activate extension.json --yes boats  # the same
 - extensions pack export out/pack.zip old  # writes the file it is given
 h extensions pack export out/pack.zip --installed boats
+h extensions pack export out/pack.zip --installed boats --files
+- extensions pack export out/pack.zip old --sign-key old  # writes the file it is given
+- extensions pack keygen out/pack.key  # writes the file it is given
 - extensions pack install extension.json  # posts to the hub when the pack is valid
+- extensions pack install extension.json --publisher aa  # the same
+h extensions rollback boats --to 1.0.0 --yes
 r config list --reveal
 r config get llm.tool_loop_max_iterations --reveal
 r config get llm.tool_loop_max_iterations --explain

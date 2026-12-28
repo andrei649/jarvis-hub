@@ -36,6 +36,8 @@ flow on install (never bulk-granted) and are capped at 1 MiB
   in dependency order — one ``extensions.install`` card per extension, each accepted on
   its own, and each still needing its own consent and activation afterwards. ``nerva
   extensions pack activate`` asks for those member by member and has no yes for all.
+* **Signed by its publisher, when he signs.** ``origin`` holds his public key and a signature over the
+  rest of the pack (:mod:`.origin`). The owner names the key he was given, and the hub checks it again.
 * **Bounded.** 1 MiB, at most 64 entries, unique ids, relative directories that stay
   inside the pack's folder and are not symlinks.
 """
@@ -55,6 +57,8 @@ from .manifest import (
     parse_manifest,
     validate_catalog,
 )
+from .origin import OriginError, publisher
+from .origin import sign as sign_pack
 from .submission import AuthoredExtension, SubmissionError, read_directory, read_installed
 
 PACK_VERSION = 1
@@ -125,11 +129,16 @@ def _check_git(git: object, index: int) -> None:
 
 
 def parse_pack(raw: bytes) -> list[dict]:
-    """Validate a pack's shape. Returns its entries; reads no extension."""
+    """Validate a pack's shape and its signature, if it has one. Returns its entries; reads no extension."""
+    return parse_signed(raw)[0]
+
+
+def parse_signed(raw: bytes) -> tuple[list[dict], str | None]:
+    """The entries of a pack, and the key of the publisher who signed it."""
     if len(raw) > MAX_PACK_BYTES:
         raise PackError("pack_too_large")
     try:
-        value = json.loads(raw, object_pairs_hook=_unique_object)
+        value = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_object)
     except ManifestError:
         raise PackError("duplicate_json_key") from None
     except (ValueError, RecursionError):
@@ -138,7 +147,7 @@ def parse_pack(raw: bytes) -> list[dict]:
         raise PackError("pack_unreadable")
     if set(value) & _REFUSED_KEYS:
         raise PackError("pack_carries_consent_or_config")
-    if set(value) != {"pack_version", "extensions"}:
+    if set(value) - {"origin"} != {"pack_version", "extensions"}:
         raise PackError("invalid_pack_fields")
     if type(value["pack_version"]) is not int or value["pack_version"] != PACK_VERSION:
         raise PackError("unsupported_pack_version")
@@ -171,7 +180,10 @@ def parse_pack(raw: bytes) -> list[dict]:
             _check_git(entry["git"], index)
         elif not isinstance(entry["distribution"], str) or _DISTRIBUTION.fullmatch(entry["distribution"]) is None:
             raise PackError("invalid_entry", index)
-    return entries
+    try:
+        return entries, publisher(value)
+    except OriginError as exc:
+        raise PackError(exc.reason) from None
 
 
 def _read_entry(entry: dict, base: Path, index: int, distributions=None, remote=None) -> AuthoredExtension | RemoteExtension:
@@ -221,25 +233,30 @@ def _remote_entry(entry: dict, seen: object, index: int) -> RemoteExtension:
 
 def read_pack(path: str | Path) -> list[dict]:
     """The entries of a pack file, checked in shape. Reads no extension."""
+    return parse_pack(read_bytes(path))
+
+
+def read_bytes(path: str | Path) -> bytes:
+    """A pack file as it is on the disk, at most one byte more than a pack may have."""
     pack = Path(path)
     if pack.is_symlink() or not pack.is_file():
         raise PackError("pack_unreadable")
     try:
         with pack.open("rb") as handle:
-            raw = handle.read(MAX_PACK_BYTES + 1)
+            return handle.read(MAX_PACK_BYTES + 1)
     except OSError:
         raise PackError("pack_unreadable") from None
-    return parse_pack(raw)
 
 
-def load_pack(path: str | Path, *, distributions=None,
-              remote: Callable[[dict], object] | None = None) -> list[AuthoredExtension | RemoteExtension]:
+def load_pack(path: str | Path, *, distributions=None, remote: Callable[[dict], object] | None = None,
+              entries: list[dict] | None = None) -> list[AuthoredExtension | RemoteExtension]:
     """Every pinned extension, verified against its pins, in dependency order.
 
     Any entry that does not match refuses the whole pack: nothing is submitted for a
-    pack that is not exactly what it says. *remote* asks the hub to read a Git entry.
+    pack that is not exactly what it says. *remote* asks the hub to read a Git entry. *entries* are
+    the ones of this file when the caller has read it already.
     """
-    entries, base = read_pack(path), Path(path).parent
+    entries, base = read_pack(path) if entries is None else entries, Path(path).parent
     authored = [_read_entry(entry, base, index, distributions, remote) for index, entry in enumerate(entries)]
     try:
         catalog = validate_catalog([item.manifest for item in authored])
@@ -265,9 +282,43 @@ def _installed_entry(found: dict) -> dict:
     return {"id": found["id"], "version": found["version"], **where, **digests}
 
 
-def export_pack(directories, out: str | Path, *, installed=()) -> dict:
+def write_copy(found: dict, base: Path) -> Path:
+    """The files of an installed extension, as the hub gives them out, in a new folder of its name
+    beside the pack. The set can then be installed again without a network."""
+    folder = Path(base) / str(found["id"])
+    texts = {"extension.json": json.dumps(found["descriptor"], indent=2, sort_keys=True) + "\n",
+             "main.py": found["source"], "test_extension.py": found["test"]}
+    try:
+        folder.mkdir()
+        for name, text in texts.items():
+            (folder / name).write_bytes(text.encode("utf-8"))
+    except FileExistsError:
+        raise PackError("folder_exists") from None
+    except OSError:
+        raise PackError("folder_unwritable") from None
+    return folder
+
+
+def vouched_by(raw: bytes, named: str, extension: str, version: str, digests: dict) -> str:
+    """The key of the publisher when his pack *raw* pins exactly this extension and the owner named him.
+    The hub asks this of what it was sent, whatever the program that sent it had checked."""
+    from .origin import require
+
+    entries, signed_by = parse_signed(raw)
+    try:
+        require(signed_by, named)
+    except OriginError as exc:
+        raise PackError(exc.reason) from None
+    entry = next((row for row in entries if row["id"] == extension), None)
+    if entry is None or entry["version"] != version or {name: entry[name] for name in _PIN_FIELDS} != digests:
+        raise PackError("not_what_the_publisher_signed")
+    return signed_by
+
+
+def export_pack(directories, out: str | Path, *, installed=(), key_file: str | Path | None = None) -> dict:
     """Pin author directories into a pack file next to them (relative paths only), and
-    *installed* extensions, as the hub describes them, by the commit they came from."""
+    *installed* extensions, as the hub describes them, by the commit they came from. With *key_file*
+    the publisher signs it."""
     out = Path(out)
     base = out.parent.resolve()
     entries = []
@@ -284,6 +335,11 @@ def export_pack(directories, out: str | Path, *, installed=()) -> dict:
                         "directory": resolved.relative_to(base).as_posix(), **_pins(authored)})
     entries += [_installed_entry(found) for found in installed]
     pack = {"pack_version": PACK_VERSION, "extensions": entries}
+    if key_file is not None:
+        try:
+            pack = sign_pack(pack, key_file)
+        except OriginError as exc:
+            raise PackError(exc.reason) from None
     raw = (json.dumps(pack, indent=2, sort_keys=True) + "\n").encode("utf-8")
     parse_pack(raw)
     out.write_bytes(raw)
@@ -291,4 +347,4 @@ def export_pack(directories, out: str | Path, *, installed=()) -> dict:
 
 
 __all__ = ["MAX_PACK_BYTES", "MAX_PACK_EXTENSIONS", "PACK_VERSION", "PackError", "RemoteExtension", "export_pack",
-           "load_pack", "parse_pack", "pins", "read_pack"]
+           "load_pack", "parse_pack", "parse_signed", "pins", "read_bytes", "read_pack", "vouched_by", "write_copy"]

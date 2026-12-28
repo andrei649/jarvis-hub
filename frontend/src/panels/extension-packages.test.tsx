@@ -16,7 +16,7 @@ const boats = {
 };
 const detail = {
   ...boats, descriptor: DESCRIPTOR, source_sha256: 'c'.repeat(64), callable_tools: [], callable_commands: [], needed_by: [],
-  versions: [{ version: '1.1.0', package_hash: 'd'.repeat(64) }, { version: '1.2.0', package_hash: HASH }],
+  versions: [{ version: '1.1.0', package_hash: 'd'.repeat(64), status: 'retained' }, { version: '1.2.0', package_hash: HASH, status: 'active' }],
   declared: { tools: ['boats.summarize'], commands: ['boat_report'], events: [], channels: [], event_risks: [], capabilities: [
     { id: 'commands', title: 'Add commands', risk: 'Runs when you type it.', granted: false },
     { id: 'tools', title: 'Add tools', risk: 'The assistant can call it.', granted: false }] },
@@ -133,6 +133,24 @@ describe('Installed extensions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clear what is left of tides' }));
     expect(await screen.findByText(/Removed tides/)).toBeTruthy();
     expect(sent(calls, 'DELETE', '').map((call) => call.path)).toEqual([`${PACKAGES_PATH}/boats?package_hash=${HASH}`, `${PACKAGES_PATH}/tides`]);
+  });
+
+  it('goes back to a version that Nerva kept, by both hashes, and names the publisher', async () => {
+    const PUBLISHER = '9'.repeat(64);
+    let state = { ...detail, provenance: { kind: 'pack', publisher: PUBLISHER } };
+    const calls = hub({ [`GET ${PACKAGES_PATH}`]: { packages: [boats], leftovers: [] }, get [`GET ${PACKAGES_PATH}/boats`]() { return state; },
+      [`POST ${PACKAGES_PATH}/boats/rollback`]: { ok: true, restored: 'boats', version: '1.1.0', from_version: '1.2.0', consent: 'changed' } });
+    render(<ExtensionPackages />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show boats' }));
+    const row = within(await screen.findByRole('region', { name: 'Installed extension boats' }));
+    expect(await row.findByText(PUBLISHER)).toBeTruthy();
+    expect(row.queryByText(/does not check who wrote it/)).toBeNull();
+    fireEvent.click(row.getByRole('button', { name: 'Go back to boats 1.1.0' }));
+    expect(sent(calls, 'POST', 'rollback')).toEqual([]);
+    state = { ...detail, version: '1.1.0' };
+    fireEvent.click(row.getAllByRole('button').find((one) => /go back to 1\.1\.0/i.test(one.textContent)));
+    expect(await screen.findByText(/boats 1\.1\.0 is installed again.*agree first/)).toBeTruthy();
+    expect(sent(calls, 'POST', 'rollback')[0]).toMatchObject({ admin: 'test-admin', body: { package_hash: HASH, to: 'd'.repeat(64) } });
   });
 
   it('says why nothing can be listed when acquisition is off', async () => {

@@ -37,7 +37,7 @@ NAME_PATTERN = r"^[a-z][a-z0-9_]{0,63}$"
 _STATUS = {"git_egress_denied": 403, "git_unreachable": 502, "git_answer_damaged": 502, "address_moved": 422,
            "approval_queue_unavailable": 503,
            "not_installed": 404, "acquisition_unavailable": 503, "acquisition_disabled": 409,
-           "install_requests_unavailable": 503, "source_not_found": 404, "sources_unavailable": 503, "remove_incomplete": 503}
+           "install_requests_unavailable": 503, "source_not_found": 404, "signing_store_unavailable": 503, "sources_unavailable": 503, "remove_incomplete": 503}
 
 
 def _refused(exc, fallback: int = 409):
@@ -53,7 +53,7 @@ async def extension_packages():
     orch = get_orch()
     acquisition = getattr(orch, "acquisition", None)
     try:
-        lifecycle.opened(acquisition)       # composed here, on the loop, never by two threads at once
+        await lifecycle.settled(acquisition)       # composed here, on the loop, never by two threads at once
         return nocache_json(await asyncio.to_thread(lifecycle.listing, acquisition, orch))
     except lifecycle.LifecycleRefused as exc:
         return _refused(exc)
@@ -67,7 +67,7 @@ async def extension_package(extension_id: str = Path(pattern=NAME_PATTERN)):
     orch = get_orch()
     acquisition = getattr(orch, "acquisition", None)
     try:
-        lifecycle.opened(acquisition)
+        await lifecycle.settled(acquisition)
         return nocache_json(await asyncio.to_thread(lifecycle.show, acquisition, extension_id, orch))
     except lifecycle.LifecycleRefused as exc:
         return _refused(exc)
@@ -87,6 +87,44 @@ async def extension_package_remove(request: Request, extension_id: str = Path(pa
     except lifecycle.LifecycleRefused as exc:
         return _refused(exc)
     return nocache_json({"ok": True, **done})
+
+
+class RollbackBody(BaseModel):
+    """Both by the hash the owner saw: what is installed now, and the kept version that comes back."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    package_hash: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    to: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/api/plugins/extension-packages/{extension_id}/rollback", dependencies=WRITE_GUARDS)
+async def extension_package_rollback(body: RollbackBody, extension_id: str = Path(pattern=NAME_PATTERN)):
+    """Bring a kept earlier version of an extension back (H571). It runs only after an activation."""
+    from agents.core.extensions import lifecycle
+    from agents.core.routers.plugins import _extension_menu_refresh
+
+    orch = get_orch()
+    try:
+        done = await lifecycle.rollback(getattr(orch, "acquisition", None), extension_id, orch=orch,
+                                        package_hash=body.package_hash, to=body.to)
+    except lifecycle.LifecycleRefused as exc:
+        return _refused(exc)
+    _extension_menu_refresh(orch)
+    return nocache_json({"ok": True, **done})
+
+
+@router.get("/api/plugins/extension-packages/{extension_id}/files", dependencies=[Depends(admin_guard)])
+async def extension_package_files(extension_id: str = Path(pattern=NAME_PATTERN)):
+    """The three files of an installed extension, as they were signed, so that a pack can carry them (H571)."""
+    from agents.core.extensions import lifecycle
+
+    orch = get_orch()
+    acquisition = getattr(orch, "acquisition", None)
+    try:
+        await lifecycle.settled(acquisition)
+        return nocache_json(await asyncio.to_thread(lifecycle.files, acquisition, extension_id))
+    except lifecycle.LifecycleRefused as exc:
+        return _refused(exc)
 
 
 # ── H148: from a Git address ────────────────────────────────────────────────────
@@ -266,6 +304,9 @@ class GitInstallBody(BaseModel):
     source: StrictStr = Field(default="", max_length=40)
     pins: Pins
     updates: StrictStr | None = Field(default=None, min_length=1, max_length=64)
+    #: As for ``extensions/install`` (H571): the signed pack it is a member of, and the publisher's key.
+    pack: StrictStr | None = Field(default=None, max_length=1024 * 1024)
+    publisher: StrictStr | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 @router.post("/api/plugins/extension-packages/git/install", dependencies=WRITE_GUARDS)
@@ -277,7 +318,7 @@ async def extension_git_install(body: GitInstallBody):
     from agents.core.extensions.git_source import parse_address, valid_ref
     from agents.core.extensions.lifecycle import LifecycleRefused, opened
     from agents.core.extensions.packs import _pins
-    from agents.core.extensions.submission import SubmissionError, submit
+    from agents.core.extensions.submission import SubmissionError, submit, vouch
     from agents.core.routers import plugins
 
     orch = get_orch()
@@ -292,7 +333,8 @@ async def extension_git_install(body: GitInstallBody):
         if _pins(fetched.authored) != body.pins.model_dump():
             raise GitRefused("pin_mismatch", "that commit does not hold what you reviewed; nothing was asked for. Review it "
                                              "again")
-        result = await submit(acquisition, fetched.authored, orch=orch, runner=plugins._extension_sandbox_runner(),
+        authored = await asyncio.to_thread(vouch, fetched.authored, body.pack, body.publisher)
+        result = await submit(acquisition, authored, orch=orch, runner=plugins._extension_sandbox_runner(),
                               updates=body.updates)
     except (LifecycleRefused, SourceRefused) as exc:
         return _refused(exc)

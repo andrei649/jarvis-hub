@@ -467,9 +467,14 @@ def build_parser() -> argparse.ArgumentParser:
     pack_export.add_argument("directories", nargs="*", metavar="DIR")
     pack_export.add_argument("--installed", action="append", default=[], metavar="ID",
                              help="pin this installed extension by the commit or distribution it came from (repeatable; asks the hub)")
+    pack_export.add_argument("--files", action="store_true",
+                             help="with --installed: write the files of each one into a folder beside the pack, so that the set installs without a network")
+    pack_export.add_argument("--sign-key", metavar="KEYFILE", help="sign the pack as its publisher (make the key with: pack keygen)")
     pack_export.add_argument("--json", action="store_true")
     pack_install = pack_verbs.add_parser("install", help="verify every pin, then queue one install card per extension (owner)")
     pack_install.add_argument("pack", metavar="PACK")
+    pack_install.add_argument("--publisher", metavar="KEY",
+                              help="the publisher's public key, as he gave it to you; a pack signed with another key, or not signed, is refused")
     pack_install.add_argument("--json", action="store_true")
     extension_packages.register_pack(pack_verbs)
     extension_packages.register(extension_verbs)
@@ -2085,26 +2090,11 @@ def _say_install(ctx: Context, report: Any) -> bool:
 
 def cmd_extension_install(ns: argparse.Namespace, ctx: Context) -> int:
     """H566 / H571: the author's path in, one approval card per extension."""
-    from agents.core.extensions.packs import PackError, RemoteExtension, export_pack, load_pack
+    from agents.core.extensions.packs import PackError, RemoteExtension, load_pack
     from agents.core.extensions.submission import SubmissionError, read_directory, read_installed
 
-    if ns.action == "pack" and ns.pack_action in {"show", "activate"}:
+    if ns.action == "pack" and ns.pack_action != "install":
         return extension_packages.run_pack(ns, ctx)
-    if ns.action == "pack" and ns.pack_action == "export":
-        if any(extension_packages.NAME.fullmatch(ident) is None for ident in ns.installed):
-            ctx.err.write("--installed takes the id of an installed extension\n")
-            return EXIT_FAILED
-        held = [ctx.client().get(f"{extension_packages.PACKAGES}/{ident}") for ident in ns.installed]
-        try:
-            pack = export_pack(ns.directories, ns.pack, installed=held)
-        except PackError as exc:
-            ctx.err.write(f"{exc.reason}\n")
-            return EXIT_FAILED
-        if ns.json:
-            ctx.dump(pack)
-        else:
-            ctx.say(f"Pinned {len(pack['extensions'])} extension(s) in {ns.pack}.")
-        return EXIT_OK
     if ns.action == "install" and (ns.git or ns.catalog or ns.ref or ns.path or ns.preview or ns.yes):
         if sum(map(bool, (ns.git, ns.catalog, ns.directory, ns.installed))) != 1 or ns.directory or ns.installed:
             ctx.err.write("name one place: a folder, --installed, --git or --catalog; --preview and --yes go with the last two\n")
@@ -2115,7 +2105,11 @@ def cmd_extension_install(ns: argparse.Namespace, ctx: Context) -> int:
         return (extension_packages.install_listed if ns.catalog else extension_packages.install_git)(ns, ctx)
     try:
         if ns.action == "pack":
-            authored = load_pack(ns.pack, remote=extension_packages.read_member(ctx))
+            opened = extension_packages.open_pack(ns, ctx)
+            if opened is None:
+                return EXIT_FAILED
+            entries, signed = opened
+            authored = load_pack(ns.pack, entries=entries, remote=extension_packages.read_member(ctx))
         elif bool(ns.directory) == bool(ns.installed):
             ctx.err.write("name a folder or pass --installed ID (not both)\n")
             return EXIT_FAILED
@@ -2129,10 +2123,11 @@ def cmd_extension_install(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.err.write(f"{exc.reason}\n")
         return EXIT_FAILED
     reports, success = [], True
+    signed = signed if ns.action == "pack" else {}
     for item in authored:
         # One request and one card per extension: a pack never collapses to one consent.
-        report = (extension_packages.ask_member(ctx, item) if isinstance(item, RemoteExtension) else
-                  ctx.client().post("/api/plugins/extensions/install", _install_body(item)))
+        report = (extension_packages.ask_member(ctx, item, signed) if isinstance(item, RemoteExtension) else
+                  ctx.client().post("/api/plugins/extensions/install", {**_install_body(item), **signed}))
         reports.append(report)
         if not ns.json:
             success = _say_install(ctx, report) and success

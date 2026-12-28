@@ -674,6 +674,7 @@ MACHINE_FACING: dict[str, str] = {
     "/api/plugins/extensions/consent": "owner consent to a local descriptor, via `nerva extensions consent`",
     "/api/plugins/extensions/activate": "owner activation of a local descriptor, via `nerva extensions activate`",
     "/api/plugins/extensions/install": "owner submission of a local author folder or pack, via `nerva extensions install|pack install`",
+    "/api/plugins/extension-packages/{extension_id}/files": "the files of an installed extension for a pack, via `nerva extensions pack export --files` (H571)",
     "/api/oauth/auth-url": "the address of a new sign-in for a script; the page uses /api/oauth/{service}/connect",
     "/api/oauth/start": "the owner's browser opens it to be marked, then goes on to the provider (H188)",
     "/api/oauth/spotify/check": "H601: `nerva accounts test-spotify` (agents/cli/accounts_cmd.py), run beside the device",

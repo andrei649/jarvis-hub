@@ -10,6 +10,7 @@ refuses in the middle, nothing of the extension can run any more and the next ca
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -17,6 +18,7 @@ from typing import Any
 from . import descriptors
 from .manifest import _NAME as NAME
 from .submission import SubmissionError, _audit, close_requests, forget_descriptors, waiting_cards
+from .submission import settled_broker
 
 logger = logging.getLogger("jarvis.extensions.lifecycle")
 
@@ -48,6 +50,17 @@ def opened(acquisition: Any) -> Any:
         raise LifecycleRefused("acquisition_unavailable", (
             "the installed packages cannot be opened: JARVIS_ACQUISITION_SANDBOX_IMAGE has to name a container image "
             "by its sha256"))
+    return broker
+
+
+async def settled(acquisition: Any) -> Any:
+    """:func:`opened`, with what a crash left half installed finished or taken back first. A store that
+    cannot do that now is no reason to show nothing."""
+    broker = opened(acquisition)
+    try:
+        await settled_broker(acquisition)
+    except Exception:  # noqa: BLE001 - asked again at the next look
+        logger.warning("an interrupted extension install is not settled yet", exc_info=True)
     return broker
 
 
@@ -122,11 +135,12 @@ def _found(broker: Any, ident: str) -> Any:
     return record
 
 
-def needed_by(broker: Any, ident: str) -> list[str]:
-    """The installed extensions whose descriptor requires *ident*."""
+def needed_by(broker: Any, ident: str, *, other_than: str | None = None) -> list[str]:
+    """The installed extensions whose descriptor requires *ident*; with *other_than*, those that need
+    another version of it than that one."""
     return sorted(record.name for record in broker.packages.list_records() if record.name != ident
                   for kept in [descriptors.read(record.manifest)]
-                  if kept and ident in dict(kept.manifest.extension_requires))
+                  if kept and dict(kept.manifest.extension_requires).get(ident, other_than) != other_than)
 
 
 def show(acquisition: Any, ident: str, orch: Any = None) -> dict:
@@ -160,9 +174,67 @@ def show(acquisition: Any, ident: str, orch: Any = None) -> dict:
             "pins": pins(kept.manifest, files["main.py"], files["test_generated.py"]) if kept else None,
             "descriptor": kept.descriptor if kept else None, "declared": declared,
             "callable_tools": tools, "callable_commands": commands,
-            "versions": [{"version": item.version, "package_hash": item.package_hash, "status": item.status}
+            "versions": [{"version": item.version, "package_hash": item.package_hash, "status": item.status,
+                          "installed_at": item.installed_at}
                          for item in broker.packages.list_records(include_retained=True) if item.name == ident],
             "needed_by": needed_by(broker, ident)}
+
+
+def files(acquisition: Any, ident: str) -> dict:
+    """The author's three files of an installed extension. Only while they are what this hub signed and
+    its descriptor is kept, so a copy is exactly the package the owner accepted."""
+    broker = opened(acquisition)
+    record = _found(broker, ident)
+    if record is None:
+        raise LifecycleRefused("not_installed", f"{ident} is not installed")
+    kept = descriptors.read(record.manifest)
+    if kept is None:
+        raise LifecycleRefused("descriptor_not_kept", f"Nerva has not kept the descriptor of {ident}, so it cannot give the "
+                                                      "extension out; install it again from its folder")
+    try:
+        texts = {name: (record.path / name).read_bytes().decode("utf-8") for name in ("main.py", "test_generated.py")}
+        signed = {row["path"]: row["sha256"] for row in record.manifest["files"]}
+        same = all(hashlib.sha256(text.encode("utf-8")).hexdigest() == signed[name] for name, text in texts.items())
+    except (OSError, UnicodeDecodeError):
+        same = False
+    if not same or not broker.packages.intact(record):
+        raise LifecycleRefused("package_damaged", f"the files of {ident} are not what this hub signed")
+    return {"id": ident, "version": record.version, "package_hash": record.package_hash, "descriptor": kept.descriptor,
+            "source": texts["main.py"], "test": texts["test_generated.py"]}
+
+
+async def rollback(acquisition: Any, ident: str, *, orch: Any, package_hash: str, to: str) -> dict:
+    """Bring back the kept version *to* in place of the installed *package_hash*, both by the hash the
+    owner saw. He accepted a card for it once, so none is asked for again; it runs after he activates
+    it, and after he agrees when it declares other things than he agreed to."""
+    from agents.core.acquisition.package_store import PackageStoreError
+    from agents.core.acquisition.promotion import PromotionError, SigningKeyUnusable
+
+    broker = await settled(acquisition)
+    record = _found(broker, ident)
+    if record is None:
+        raise LifecycleRefused("not_installed", f"{ident} is not installed")
+    if record.package_hash != package_hash:
+        raise LifecycleRefused("package_moved", f"another version of {ident} was installed since you looked; look again")
+    target = broker.packages.kept(ident, to)
+    if target is None or not _is_extension(target):
+        raise LifecycleRefused("version_not_kept", f"that version of {ident} is not kept here, so it cannot come back; "
+                                                   "install it again")
+    if needed := needed_by(broker, ident, other_than=target.version):
+        raise LifecycleRefused("needed_by_another", f"{', '.join(needed)} needs another version of {ident} than "
+                                                    f"{target.version}; change that one first")
+    try:
+        await acquisition.rollback(ident, to)
+    except SigningKeyUnusable as exc:
+        raise LifecycleRefused("signing_store_unavailable", str(exc)) from exc
+    except (PromotionError, PackageStoreError) as exc:
+        raise LifecycleRefused("rollback_refused", f"{ident} {target.version} cannot come back: {exc}. "
+                                                   f"{record.version} stays installed") from exc
+    _audit(orch, "owner", "extension.rollback", f"extension {ident} went back from {record.version} to {target.version}",
+           {"extension": ident, "version": target.version, "from_version": record.version, "package_hash": to})
+    kept = descriptors.read(target.manifest)
+    return {"restored": ident, "version": target.version, "from_version": record.version, "package_hash": to,
+            "consent": _consent(acquisition).check(kept.manifest).as_dict()["consent"] if kept else None}
 
 
 async def remove(acquisition: Any, ident: str, *, orch: Any, withdraw: Callable[[str], Awaitable[dict]],
@@ -172,7 +244,7 @@ async def remove(acquisition: Any, ident: str, *, orch: Any, withdraw: Callable[
     agreement back (``routers/plugins.withdraw_consent``). *package_hash* is the one the owner saw."""
     if NAME.fullmatch(ident) is None:
         raise LifecycleRefused("not_installed", "that is no extension id")
-    broker = opened(acquisition)
+    broker = await settled(acquisition)
     record = _found(broker, ident)
     held = [item for item in broker.packages.list_records(include_retained=True) if item.name == ident]
     left = next((row for row in leftovers(acquisition, broker, orch) if row["id"] == ident), None)
@@ -204,4 +276,4 @@ async def remove(acquisition: Any, ident: str, *, orch: Any, withdraw: Callable[
             "restart_restore": withdrawn.get("restart_restore")}
 
 
-__all__ = ["LifecycleRefused", "leftovers", "listing", "needed_by", "opened", "remove", "show"]
+__all__ = ["LifecycleRefused", "files", "leftovers", "listing", "needed_by", "opened", "remove", "rollback", "settled", "show"]

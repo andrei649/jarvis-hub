@@ -214,6 +214,10 @@ class ExtensionInstallBody(BaseModel):
     # H028: this is an update of the installed version named here, so an older one, the same
     # package or one that is not installed is refused before any container runs.
     updates: str | None = Field(default=None, min_length=1, max_length=64)
+    # H571: the signed pack this one is a member of, and the key of its publisher that the owner named.
+    # The hub checks the signature and the pins itself.
+    pack: str | None = Field(default=None, max_length=1024 * 1024)
+    publisher: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     @field_validator("manifest", "provenance")
     @classmethod
@@ -358,10 +362,11 @@ async def extension_install(body: ExtensionInstallBody):
     Nothing is installed here: a person must accept the ``extensions.install`` card, and
     the installed package still needs consent and activation before anything is callable.
     """
-    from agents.core.extensions.submission import SubmissionError, from_parts, submit
+    from agents.core.extensions.submission import SubmissionError, from_parts, submit, vouch
 
     try:
         authored = from_parts(body.manifest, body.source, body.test, body.provenance)
+        authored = await asyncio.to_thread(vouch, authored, body.pack, body.publisher)
     except SubmissionError as exc:
         return nocache_json({"ok": False, "reason": exc.reason, "detail": exc.detail[:200]}, status_code=422)
     orch, acquisition, error = require_component("acquisition", "extension acquisition not available")

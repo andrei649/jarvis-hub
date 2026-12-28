@@ -12,6 +12,9 @@
 * ``source add URL`` (H356) asks for a repository whose extensions you want to find: the hub reads which it
   holds at one commit and a card lists them. ``search`` looks through the approved ones without a network,
   ``install --catalog SOURCE/ID`` reviews and asks for one, ``source refresh`` asks for a newer commit.
+* ``rollback ID`` brings an earlier version back that Nerva kept, after an update that you do not want.
+* ``pack export`` pins a set, signs it with a key from ``pack keygen`` and with ``--files`` copies the installed
+  extensions beside it. ``pack install --publisher KEY`` takes only what that publisher signed.
 * ``pack show`` says of each member whether exactly the pinned package is installed, agreed to and active.
   ``pack activate`` shows each member's own consent screen and asks for each one; there is no yes for all.
 * ``remove ID`` takes away the agreement, the tools, the restart hint, a waiting install card and
@@ -36,7 +39,7 @@ GIT_INSTALL = "/api/plugins/extension-packages/git/install"
 WAIT = 300.0
 NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 SOURCES = "/api/plugins/extension-sources"
-VERBS = ("show", "update", "remove", "search", "source", "api")
+VERBS = ("show", "update", "remove", "search", "source", "api", "rollback")
 
 
 def _plain(text: Any, width: int = 200) -> str:
@@ -87,7 +90,16 @@ def register(verbs) -> None:
     api.add_argument("--json", action="store_true", help="the contract as published in docs/extension-host-api-v1.json")
 
 
+    back = verbs.add_parser("rollback", help="bring a kept earlier version back, after an update that you do not want (owner)")
+    back.add_argument("extension", metavar="ID")
+    back.add_argument("--to", metavar="VERSION", help="which kept version (default: the one that was installed before this one)")
+    back.add_argument("--yes", action="store_true", help="go back without the question")
+    back.add_argument("--json", action="store_true")
+
+
 def register_pack(pack_verbs) -> None:
+    keygen = pack_verbs.add_parser("keygen", help="make the key you sign your packs with, and show the public one (offline)")
+    keygen.add_argument("key_file", metavar="KEYFILE", help="a new file for the private key; nobody else may get it")
     show = pack_verbs.add_parser("show", help="of each member: is exactly the pinned package installed, agreed to, active (owner)")
     show.add_argument("pack", metavar="PACK")
     show.add_argument("--json", action="store_true")
@@ -155,6 +167,9 @@ def came_from(source: Any) -> str:
     """One line about where a package came from, or that it is not recorded."""
     if not isinstance(source, dict):
         return "not recorded"
+    if source.get("publisher"):
+        return (came_from({key: value for key, value in source.items() if key != "publisher"})
+                + f", signed by the publisher {_plain(source['publisher'], 64)}")
     if source.get("kind") == "distribution":
         return _plain(f"the installed Python distribution {source.get('distribution')} {source.get('version')}")
     if source.get("kind") in {"git", "catalog"}:
@@ -197,7 +212,9 @@ def _say_one(ctx, found: dict) -> None:
     ctx.say(f"  Package: {'signed by this hub' if found.get('signed') else 'NOT what this hub signed'} "
             f"(key {_plain(key.get('key_id'), 64)}); sha256 {_plain(found['package_hash'], 64)}")
     ctx.say(f"  Code: main.py sha256 {_plain(found['source_sha256'], 64)}")
-    ctx.say(f"  From: {came_from(found.get('provenance'))}. Nerva does not check who wrote it.")
+    vouched = bool((found.get("provenance") or {}).get("publisher"))
+    ctx.say(f"  From: {came_from(found.get('provenance'))}. "
+            + ("You named that key, and the hub checked it." if vouched else "Nerva does not check who wrote it."))
     declared = found.get("declared")
     if declared is None:
         ctx.say("  Nerva has not kept its descriptor, so what it asked for is not shown. To agree or activate, name its "
@@ -413,6 +430,41 @@ def _remove(ns: argparse.Namespace, ctx) -> int:
     return 0
 
 
+def _rollback(ns: argparse.Namespace, ctx) -> int:
+    if not _named(ns.extension, ctx):
+        return 1
+    client = ctx.client()
+    found = client.get(f"{PACKAGES}/{ns.extension}")
+    kept = sorted((row for row in found["versions"] if row["package_hash"] != found["package_hash"] and row["status"] == "retained"),
+                  key=lambda row: row["installed_at"])
+    now = next(row for row in found["versions"] if row["package_hash"] == found["package_hash"])
+    wanted = ([row for row in kept if row["version"] == ns.to] if ns.to else
+              [row for row in kept if row["installed_at"] < now["installed_at"]])
+    if not wanted:
+        names = ", ".join(_plain(row["version"], 64) for row in kept)
+        ctx.err.write(f"{f'{_plain(ns.to, 64)} of' if ns.to else 'No version from before'} {ns.extension}"
+                      f"{'' if ns.to else ' ' + _plain(found['version'], 64)} is {'not ' if ns.to else ''}kept. "
+                      + (f"Kept: {names}. Name one with --to\n" if names else "Nothing was changed\n"))
+        return 1
+    target = wanted[-1]
+    if not ns.json:
+        ctx.say(f"{ns.extension} {_plain(target['version'], 64)} (sha256 {_plain(target['package_hash'], 64)}) comes back in place of "
+                f"{_plain(found['version'], 64)}, which is kept. Its tools stop until you activate it again.")
+    if not (answer := confirmed(ns, ctx, f"Go back to {ns.extension} {_plain(target['version'], 64)}?")):
+        if answer is False:
+            ctx.say("Nothing was changed.")
+        return 1
+    done = client.post(f"{PACKAGES}/{ns.extension}/rollback", {"package_hash": found["package_hash"], "to": target["package_hash"]})
+    if ns.json:
+        ctx.dump(done)
+        return 0
+    ctx.say(f"{ns.extension} {_plain(done['version'], 64)} is installed again.")
+    if done.get("consent") != "granted":
+        ctx.say(f"  It declares other things than you agreed to last: nerva extensions consent {ns.extension}")
+    ctx.say(f"  Then activate it: nerva extensions activate {ns.extension}")
+    return 0
+
+
 def _search(ns: argparse.Namespace, ctx) -> int:
     query = {"q": " ".join(ns.words)[:100], **({"source": ns.source} if ns.source else {})}
     found = ctx.client().get(f"{SOURCES}?{urlencode(query)}")
@@ -485,9 +537,92 @@ def read_member(ctx):
                                          timeout=WAIT)
 
 
-def ask_member(ctx, member) -> Any:
+def ask_member(ctx, member, signed: dict) -> Any:
     """The install card of one Git member: the hub reads the commit again and holds it to the pins."""
-    return ctx.client().post(GIT_INSTALL, {**member.git, "pins": member.pins}, timeout=WAIT)
+    return ctx.client().post(GIT_INSTALL, {**member.git, "pins": member.pins, **signed}, timeout=WAIT)
+
+
+_ORIGIN_WORDS = {
+    "pack_not_signed": "nobody signed this pack, so it cannot be from the publisher you named",
+    "another_publisher": "this pack is signed with another key than the publisher's you named",
+    "origin_not_verified": "the signature does not fit this pack: it was changed after it was signed",
+}
+
+
+def open_pack(ns: argparse.Namespace, ctx) -> tuple[list[dict], dict] | None:
+    """The entries of a pack to install, and what the hub needs to check its publisher again."""
+    from agents.core.extensions.origin import KEY, OriginError, require
+    from agents.core.extensions.packs import PackError, parse_signed, read_bytes
+
+    named = ns.publisher
+    if named is not None and KEY.fullmatch(named) is None:
+        ctx.err.write("--publisher takes a public key: 64 characters, 0-9 and a-f\n")
+        return None
+    try:
+        raw = read_bytes(ns.pack)
+        entries, signed_by = parse_signed(raw)
+    except PackError as exc:
+        if exc.reason not in _ORIGIN_WORDS:
+            raise
+        ctx.err.write(f"{exc.reason}: {_ORIGIN_WORDS[exc.reason]}. Nothing was asked for.\n")
+        return None
+    try:
+        require(signed_by, named)
+    except OriginError as exc:
+        words = _ORIGIN_WORDS.get(exc.reason) or (
+            f"this pack is signed with the key {signed_by}. That says nothing until you know whose key it is. Compare it with "
+            "the one the publisher gave you, not with one that came with the pack, and name it with --publisher")
+        ctx.err.write(f"{exc.reason}: {words}. Nothing was asked for.\n")
+        return None
+    if not ns.json:
+        ctx.say(f"Signed by the publisher you named ({signed_by})." if signed_by else
+                "Nobody signed this pack: every file is what it pins, but who made it is not checked.")
+    return entries, {"pack": raw.decode("utf-8"), "publisher": signed_by} if signed_by else {}
+
+
+def _keygen(ns: argparse.Namespace, ctx) -> int:
+    from agents.core.extensions.origin import OriginError, make_key
+
+    try:
+        public = make_key(ns.key_file)
+    except OriginError as exc:
+        ctx.err.write(f"{exc.reason}\n")
+        return 1
+    ctx.say(f"The private key is in {_plain(ns.key_file, 1000)}. Keep it to yourself and keep a copy: nobody can make it again.")
+    ctx.say("Give this public key to whoever installs your packs, by another way than the pack itself:")
+    ctx.say(public)
+    return 0
+
+
+def _pack_export(ns: argparse.Namespace, ctx) -> int:
+    from agents.core.extensions.packs import PackError, export_pack, write_copy
+
+    if any(NAME.fullmatch(ident) is None for ident in ns.installed):
+        ctx.err.write("--installed takes the id of an installed extension\n")
+        return 1
+    if ns.files and not ns.installed:
+        ctx.err.write("--files copies what --installed names; the folders you name are there already\n")
+        return 1
+    try:
+        if ns.files:
+            held = [ctx.client().get(f"{PACKAGES}/{ident}/files") for ident in ns.installed]
+            copies = [write_copy(found, Path(ns.pack).parent) for found in held]
+            pack = export_pack([*ns.directories, *copies], ns.pack, key_file=ns.sign_key)
+        else:
+            held = [ctx.client().get(f"{PACKAGES}/{ident}") for ident in ns.installed]
+            pack = export_pack(ns.directories, ns.pack, installed=held, key_file=ns.sign_key)
+    except PackError as exc:
+        words = {"folder_exists": ": a folder with the name of one of them is beside the pack already, and it is not written over",
+                 "installed_from_a_folder": ": it came from a folder, so name that folder, or copy its files with --files"}
+        ctx.err.write(f"{exc.reason}{words.get(exc.reason, '')}\n")
+        return 1
+    if ns.json:
+        ctx.dump(pack)
+        return 0
+    ctx.say(f"Pinned {len(pack['extensions'])} extension(s) in {ns.pack}.")
+    if "origin" in pack:
+        ctx.say(f"Signed with your key; its public half is {pack['origin']['public_key']}.")
+    return 0
 
 
 def _members(ns: argparse.Namespace, ctx) -> list[dict] | None:
@@ -595,9 +730,9 @@ def _api(ns: argparse.Namespace, ctx) -> int:
 
 
 def run_pack(ns: argparse.Namespace, ctx) -> int:
-    return {"show": _pack_show, "activate": _pack_activate}[ns.pack_action](ns, ctx)
+    return {"show": _pack_show, "activate": _pack_activate, "export": _pack_export, "keygen": _keygen}[ns.pack_action](ns, ctx)
 
 
 def run(ns: argparse.Namespace, ctx) -> int:
     return {"show": _show, "update": _update, "remove": _remove, "search": _search, "source": _source,
-            "api": _api}[ns.action](ns, ctx)
+            "api": _api, "rollback": _rollback}[ns.action](ns, ctx)

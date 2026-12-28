@@ -65,6 +65,9 @@ from .manifest import (
 from .store_lock import StoreLockError, locked_store
 
 logger = logging.getLogger("jarvis.extensions.submission")
+#: The proposals this process is installing at this moment; another one that reads "installing" was
+#: left behind by a process that is gone.
+_RUNNING: set[str] = set()
 
 APPROVAL_KIND = "extensions.install"
 DESCRIPTOR_FILE = "extension.json"
@@ -157,6 +160,26 @@ def from_parts(descriptor, code, test_code, provenance=None) -> AuthoredExtensio
         if len(value.encode("utf-8")) > MAX_SOURCE_BYTES:
             raise SubmissionError("source_too_large")
     return AuthoredExtension(manifest, code, test_code, _clean_provenance(provenance))
+
+
+def vouch(authored: AuthoredExtension, pack: str | None, publisher: str | None) -> AuthoredExtension:
+    """*authored* with the publisher who signed the pack it is in, after the hub checked that signature
+    and that the pack pins exactly these bytes. Without a pack nobody vouches for it."""
+    from dataclasses import replace
+
+    from .packs import PackError, _pins, vouched_by
+
+    if pack is None and publisher is None:
+        return authored
+    if pack is None or publisher is None:
+        raise SubmissionError("pack_and_publisher_go_together")
+    try:
+        key = vouched_by(pack.encode("utf-8"), publisher, authored.manifest.id, authored.manifest.version, _pins(authored))
+    except PackError as exc:
+        raise SubmissionError(exc.reason, "the hub checked the signature of the pack and refused it") from None
+    except UnicodeEncodeError:
+        raise SubmissionError("pack_unreadable") from None
+    return replace(authored, provenance={**authored.provenance, "publisher": key})
 
 
 def _read_bounded(path: Path, limit: int) -> bytes:
@@ -305,7 +328,7 @@ def _require_free_name(manifest: ExtensionManifest, tool_rpc) -> None:
         raise SubmissionError("extension_id_reserved", "the id is a core tool or command name")
 
 
-def _removals(broker, name: str) -> tuple[str, list[str]]:
+def _removals(broker, name: str, publisher: str | None = None) -> tuple[str, list[str]]:
     """What installing *name* takes away: the package it replaces and the generic acquired
     tool it unregisters. Returns (the replaced package's hash or "", card lines)."""
     from agents.core.acquisition.promotion import is_acquired_tool
@@ -314,8 +337,13 @@ def _removals(broker, name: str) -> tuple[str, list[str]]:
     current = broker.packages.get(name)
     if current is not None:
         replaced_hash = current.package_hash
+        kept = descriptors.read(current.manifest)
+        before = kept.provenance.get("publisher") if kept else None
+        # An update that another publisher signed, or nobody, is what a stolen name looks like.
+        moved = "" if before is None or before == publisher else (
+            f"; it was signed by the publisher {before}, and this one is not")
         lines.append(f"package {current.name} {current.version} ({current.manifest.get('model_route', 'unknown')}, "
-                     f"package {current.package_hash[:12]})")
+                     f"package {current.package_hash[:12]}){moved}")
     if is_acquired_tool(broker.tool_rpc, name):
         lines.append(f"the generic acquired tool {name} (unregistered at install)")
     return replaced_hash, lines
@@ -496,6 +524,9 @@ def _write_requests(path: Path, rows: dict) -> None:
 def provenance_line(source: dict) -> str:
     """Where a package came from, for the card. Only the hub itself writes the kinds it fetched
     (:data:`_PROVENANCE_KINDS` are the ones a request may name)."""
+    if signed_by := source.get("publisher"):
+        where = provenance_line({key: value for key, value in source.items() if key != "publisher"})
+        return f"signed by the publisher whose key you named, {signed_by}, which this hub checked; {where}"
     if source.get("kind") not in {"git", "catalog"}:
         return "owner-asserted, not verified: " + ", ".join(f"{k}={v}" for k, v in sorted(source.items()))
     listed = f", as {source['entry']} of your source {source['source']}" if source["kind"] == "catalog" else ""
@@ -558,7 +589,11 @@ async def submit(acquisition, authored: AuthoredExtension, *, orch, runner=None,
         raise SubmissionError("acquisition_unavailable")
     if not acquisition.is_enabled():
         raise SubmissionError("acquisition_disabled")
-    broker = acquisition.ensure_promotion()
+    try:
+        broker = await settled_broker(acquisition)     # the card says what it replaces, so that has to be at rest
+    except Exception:  # noqa: BLE001 - a store that cannot be read
+        logger.warning("the installed packages could not be read; no card was asked for", exc_info=True)
+        raise SubmissionError("acquisition_unavailable") from None
     if broker is None:
         raise SubmissionError("acquisition_unavailable")
     _require_free_name(authored.manifest, broker.tool_rpc)
@@ -583,7 +618,7 @@ async def submit(acquisition, authored: AuthoredExtension, *, orch, runner=None,
         proposal = broker.propose(package.artifact_id, contract=contract, version=authored.manifest.version)
     except PromotionError as exc:
         raise SubmissionError("proposal_refused", str(exc)) from None
-    replaced_hash, removals = _removals(broker, authored.manifest.id)
+    replaced_hash, removals = _removals(broker, authored.manifest.id, authored.provenance.get("publisher"))
     replaces = "; ".join(removals) or None
     payload, preview = _card(authored, proposal, package, outcome.receipt.receipt_hash, replaced_hash, removals)
     path = _requests_path()
@@ -724,6 +759,79 @@ def _reconcile(rows: dict, orch, broker, *, now: float, force: bool) -> None:
             row["settled_at"] = now
 
 
+def settle_interrupted(broker) -> None:
+    """After the journal of the installs was brought to rest (``settled_promotion``): say of each install
+    that a crash broke off what became of it, so that nothing waits for one that nobody finishes."""
+    path = _requests_path()
+    if not any(row.get("status") == "installing" and key not in _RUNNING for key, row in _read_requests(path).items()):
+        return
+    try:
+        with locked_store(path):
+            rows, changed = _read_requests(path), False
+            for key, row in rows.items():
+                if row.get("status") != "installing" or key in _RUNNING:
+                    continue
+                entry = broker.journal.get(key)
+                if entry is not None and entry.stage not in {"committed", "rolled_back"}:
+                    continue            # it waits for the key that signed it
+                if entry is None:
+                    broker.abandon(key)     # broken off before anything of it was written
+                row["status"] = "installed" if entry is not None and entry.stage == "committed" else "failed"
+                row["settled_at"], changed = time.time(), True
+            if changed:
+                _write_requests(path, rows)
+    except (StoreLockError, OSError):
+        logger.warning("an interrupted extension install could not be settled", exc_info=True)
+
+
+async def settled_broker(acquisition: Any) -> Any:
+    """The promotion broker, once every install and update that a crash or an error broke off is
+    finished or taken back; None when packages cannot be opened."""
+    broker = await acquisition.settled_promotion()
+    if broker is not None:
+        settle_interrupted(broker)
+    return broker
+
+
+async def _install(acquisition: Any, broker: Any, proposal_id: str) -> str:
+    """Install an approved proposal: "" when it is installed, else the reason. One that breaks part way
+    is finished or taken back before this returns, so the version that ran stays or comes back."""
+    from types import SimpleNamespace
+
+    task = SimpleNamespace(payload={"proposal_id": proposal_id})
+    try:
+        result = await acquisition.execute_install_task(task)
+    except Exception:  # noqa: BLE001 - a store or the disk, before or between the steps
+        logger.warning("an extension install broke off", exc_info=True)
+        result = {"status": "failed", "reason": "install_failed"}
+    if result.get("status") == "installed":
+        return ""
+    reason = str(result.get("reason") or "install_failed")
+    try:
+        if reason == "install_failed":
+            await acquisition.recover_failed_install()
+            entry = broker.journal.get(proposal_id)
+            if entry is not None and entry.stage == "committed":
+                return ""
+            if entry is not None and entry.stage != "rolled_back":
+                return "install_unfinished"
+        if reason in {"install_failed", "promotion_refused"}:
+            broker.abandon(proposal_id)
+    except Exception:  # noqa: BLE001 - the next start of the hub settles it
+        logger.warning("a broken extension install could not be taken back yet", exc_info=True)
+        return "install_unfinished"
+    return reason
+
+
+def _kept_words(broker: Any, extension: str, before: Any) -> dict:
+    """What is installed after an update that did not go through, for the owner."""
+    now = broker.packages.get(extension)
+    if before is None or now is None or now.package_hash != before.package_hash or not broker.packages.verify(extension):
+        return {"detail": f"{extension} was not installed."} if now is None else {}
+    return {"kept_version": now.version,
+            "detail": f"The update of {extension} did not go through; {now.version} is still installed, as before."}
+
+
 def _audit(orch: Any, actor: str, action: str, why: str, metadata: dict) -> None:
     audit = getattr(orch, "intent_log", None)
     if callable(getattr(audit, "record", None)):
@@ -775,16 +883,18 @@ def _key_refusal(broker: Any) -> str:
 async def apply_approved(task: Any, orch: Any) -> dict:
     """A person accepted the card (``irreversible.execute`` checked who decided): record the
     permanent owner decision on exactly that proposal and run the existing install."""
-    from types import SimpleNamespace
-
-    from agents.core.acquisition.promotion import PromotionError
-
     decision = str(getattr(task, "decision", "") or "").strip().lower()
     if decision not in ("accept", "approve"):
         return {"status": "refused", "reason": "edit_not_supported"}
     payload = dict(getattr(task, "payload", {}) or {})
     proposal_id = payload.get("proposal_id")
     path = _requests_path()
+    acquisition = getattr(orch, "acquisition", None) if orch is not None else None
+    try:
+        broker = await settled_broker(acquisition) if acquisition is not None else None
+    except Exception:  # noqa: BLE001 - a store that cannot be read; the card waits
+        logger.warning("the installed packages could not be read; nothing was installed", exc_info=True)
+        return {"status": "failed", "reason": "promotion_store_unavailable"}
     try:
         with locked_store(path):
             rows = _read_requests(path)
@@ -801,10 +911,21 @@ async def apply_approved(task: Any, orch: Any) -> dict:
             row["status"] = "installing"
             row["installing_at"] = time.time()
             _write_requests(path, rows)
+            _RUNNING.add(proposal_id)
     except StoreLockError:
         return {"status": "refused", "reason": "install_requests_unavailable"}
-    acquisition = getattr(orch, "acquisition", None) if orch is not None else None
-    broker = acquisition.ensure_promotion() if acquisition is not None else None
+    try:
+        return await _apply(task, orch, acquisition, broker, path, proposal_id, expected)
+    finally:
+        _RUNNING.discard(proposal_id)
+
+
+async def _apply(task: Any, orch: Any, acquisition: Any, broker: Any, path: Path, proposal_id: str, expected: dict) -> dict:
+    """The accepted card is claimed: every check that can still refuse it, then the install."""
+    from types import SimpleNamespace
+
+    from agents.core.acquisition.promotion import PromotionError
+
     if broker is None:
         _settle(path, proposal_id, "pending")
         return {"status": "refused", "reason": "acquisition_unavailable"}
@@ -834,10 +955,13 @@ async def apply_approved(task: Any, orch: Any) -> dict:
     except (PromotionError, KeyError, ValueError):
         _settle(path, proposal_id, "refused")
         return {"status": "refused", "reason": "proposal_refused"}
-    result = await broker.execute_task(SimpleNamespace(payload={"proposal_id": proposal_id}))
-    if result.get("status") != "installed":
+    if reason := await _install(acquisition, broker, proposal_id):
+        if reason == "install_unfinished":
+            return {"status": "failed", "reason": reason, "detail": (
+                f"The install of {expected['extension']} broke off and could not be taken back yet. The hub does that at its "
+                "next start, or when the extensions are looked at.")}
         _settle(path, proposal_id, "failed")
-        return {"status": "failed", "reason": str(result.get("reason") or "install_failed")}
+        return {"status": "failed", "reason": reason, **_kept_words(broker, expected["extension"], current)}
     _settle(path, proposal_id, "installed")
     if current is not None:
         # The code that ran is gone: its tools would only be refused at each call. The new code
@@ -862,4 +986,5 @@ async def _stop_replaced(acquisition, extension: str) -> None:
 
 __all__ = ["APPROVAL_KIND", "AuthoredExtension", "SubmissionError", "apply_approved", "build_package",
            "canonical_descriptor", "check_source", "close_requests", "forget_descriptors", "from_parts", "read_directory", "read_installed",
-           "registration", "reserved_names", "submit", "waiting_cards"]
+           "registration", "reserved_names", "settle_interrupted", "settled_broker", "submit",
+           "vouch", "waiting_cards"]
