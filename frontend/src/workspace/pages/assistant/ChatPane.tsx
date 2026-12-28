@@ -146,6 +146,8 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
   const [reportOpenFor, setReportOpenFor] = useState<number | null>(null);
   const [selectedRun, setSelectedRun] = useState<{ key: string; id: number; name: string } | null>(null);
   const [selectionError, setSelectionError] = useState(false);
+  const [selectionUnread, setSelectionUnread] = useState<unknown>(null);   // no answer about it: ask again
+  const [selectionTick, setSelectionTick] = useState(0);
   const [reloadTick, setReloadTick] = useState(0);
   const [question, setQuestion] = useState('');
   const [composerError, setComposerError] = useState<string | null>(null);
@@ -193,6 +195,7 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
   useEffect(() => {
     setSelectedRun(null);
     setSelectionError(false);
+    setSelectionUnread(null);
     if (!sourceRequested || !conversationId || loadState !== 'ready' || conversation?.id !== conversationId || conversation.report_linked) return;
     if (!sourceParam || !/^[1-9]\d*$/.test(sourceParam) || !Number.isSafeInteger(Number(sourceParam))) {
       setSelectionError(true);
@@ -208,9 +211,13 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
         return;
       }
       setSelectedRun({ key: sourceKey, id: run.id, name: run.report?.name ?? run.report_name ?? t('chat.connectedReportFallback') });
-    }).catch(() => { if (alive) setSelectionError(true); });
+    }).catch((err) => {
+      if (!alive) return;
+      if (errorCode(err) === 'timeout' || errorCode(err) === 'network_error') setSelectionUnread(err);
+      else setSelectionError(true);
+    });
     return () => { alive = false; };
-  }, [sourceKey, loadState, conversation, conversationId]);
+  }, [sourceKey, loadState, conversation, conversationId, selectionTick]);
 
   // Each conversation (and each department's new chat) has its own unsent draft.
   useEffect(() => {
@@ -493,6 +500,11 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
             </ButtonLink>{' '}
             <Button size="sm" variant="ghost" onClick={clearSource}>{t('chat.clearReport')}</Button>
           </div>
+        ) : selectionUnread ? (
+          <Notice tone="warning" action={<>
+            <Button size="sm" icon="refresh" onClick={() => setSelectionTick((n) => n + 1)}>{t('common.retry')}</Button>{' '}
+            <Button size="sm" variant="ghost" onClick={clearSource}>{t('chat.clearReport')}</Button>
+          </>}>{describeError(i18n, selectionUnread)}</Notice>
         ) : selectionError ? (
           <Notice tone="warning" action={<Button size="sm" onClick={clearSource}>{t('chat.clearReport')}</Button>}>{t('chat.reportSelectionUnavailable')}</Notice>
         ) : <LoadingBlock label={t('common.loading')} lines={1} />)}

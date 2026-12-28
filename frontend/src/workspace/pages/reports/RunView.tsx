@@ -126,7 +126,7 @@ export function RunView({ runId, shared = false }: { runId: number; shared?: boo
   const exportCaption = `ws-export-${useId().replace(/:/g, '')}`;
 
   // The run is followed until it is written AND its email has an outcome (NWS-20).
-  usePolling(() => run.reload(), RUN_POLL_MS, active || delivering);
+  usePolling(() => run.reload(true), RUN_POLL_MS, active || delivering);
 
   const deliveryFailed = data?.status === 'succeeded' && data.error === 'delivery_failed';
   const deliveryUnknown = deliveryFailed && data?.error_code === DELIVERY_INTERRUPTED;
@@ -272,6 +272,9 @@ export function RunView({ runId, shared = false }: { runId: number; shared?: boo
           ? <EmptyState icon="chart" title={t('error.not_found')} action={<ButtonLink to={shared ? '/shared-reports' : '/reports'} variant="primary">{t(shared ? 'nav.sharedReports' : 'reports.back')}</ButtonLink>} />
           : <Notice tone="danger" live="assertive" action={<Button size="sm" icon="refresh" onClick={() => void run.reload()}>{t('common.retry')}</Button>}>{describeError(i18n, run.error)}</Notice>)
         : <LoadingBlock label={t('common.loading')} lines={6} />)}
+      {data && run.error ? (
+        <Notice tone="danger" live="assertive" action={<Button size="sm" icon="refresh" onClick={() => void run.reload()}>{t('common.retry')}</Button>}>{describeError(i18n, run.error)}</Notice>
+      ) : null}
       {data && active && (
         <Notice tone="accent" title={t(data.status === 'queued' ? 'run.live.queued' : 'run.live.running')}>
           <span className="ws-run-live"><Spinner size={16} /> {t('run.live.note')}</span>

@@ -170,6 +170,16 @@ describe('a one-attempt read, and the direct reads', () => {
     expect(ownerSession()?.signed_in).toBe(true);
   });
 
+  it('nor does one that is answered late, with what was true before the sign-in', async () => {
+    let answer!: (response: Response) => void;
+    hub((_init, url) => (url.endsWith('/login') ? Promise.resolve(new Response('{"signed_in":true,"csrf":"c"}', { headers })) : new Promise((done) => { answer = done; })));
+    const read = loadOwnerSession();
+    expect(await signIn('owner-secret')).toEqual({ ok: true });
+    answer(new Response('{"signed_in":false}', { headers }));
+    expect((await read).signed_in).toBe(true);
+    expect(ownerSession()?.csrf).toBe('c');
+  });
+
   it.each([['silence', silent], ['half an answer', half]])('the sign-in providers: %s is an error, not "none"', async (_, answer) => {
     hub(answer);
     const read = await ends(outsideProvider());

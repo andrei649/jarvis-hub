@@ -3,14 +3,16 @@
    useAsync loads once per dependency change and ignores answers that arrive after a newer
    request or after unmount (no stale overwrite, no state update on an unmounted page).
    usePolling refreshes on an interval only while the tab is visible, and immediately when the
-   tab comes back, so a background tab does not keep the server busy. */
+   tab comes back, so a background tab does not keep the server busy. It asks again only once the
+   last question has ended: a newer read would hide that a silent server let the older one run out. */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 export interface AsyncState<T> {
   data: T | null;
   error: unknown;
   loading: boolean;
-  reload: () => Promise<void>;
+  /** `quiet`: an error on screen stays there until an answer arrives (for polling). */
+  reload: (quiet?: boolean) => Promise<void>;
   setData: (update: T | null | ((prev: T | null) => T | null)) => void;
 }
 
@@ -22,13 +24,13 @@ export function useAsync<T>(load: () => Promise<T>, deps: unknown[]): AsyncState
   const loadRef = useRef(load);
   loadRef.current = load;
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (quiet = false) => {
     const mine = ++seq.current;
     setLoading(true);
-    setError(null);
+    if (!quiet) setError(null);
     try {
       const value = await loadRef.current();
-      if (mine === seq.current) setData(value);
+      if (mine === seq.current) { setData(value); setError(null); }
     } catch (err) {
       if (mine === seq.current) setError(err);
     } finally {
@@ -50,10 +52,15 @@ export function usePolling(tick: () => void | Promise<void>, intervalMs: number,
   tickRef.current = tick;
   useEffect(() => {
     if (!enabled) return undefined;
-    const run = () => { if (document.visibilityState !== 'hidden') void tickRef.current(); };
-    run();
-    const timer = window.setInterval(run, intervalMs);
-    const onVisible = () => { if (document.visibilityState === 'visible') run(); };
+    let asking = false;
+    const run = async () => {
+      if (asking || document.visibilityState === 'hidden') return;
+      asking = true;
+      try { await tickRef.current(); } finally { asking = false; }
+    };
+    void run();
+    const timer = window.setInterval(() => void run(), intervalMs);
+    const onVisible = () => { if (document.visibilityState === 'visible') void run(); };
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.clearInterval(timer);

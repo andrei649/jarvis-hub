@@ -1542,6 +1542,8 @@ lifespan in the same process on another loop never cancels the first one's.
   `/admin/audit/verify`) fails with the client's own code `timeout`, and the screen offers to try again. A write
   has no limit, because it may be done already; the answer stream stays open; the download of a Workshop publication only has to begin in
   that time (`frontend/src/api/read-limit.ts`, `frontend/src/workspace/api/client.ts`).
+  A page that follows something (a run being written, the history of a report, a document being read) asks again only when
+  its last question has ended, and keeps the error on screen until an answer arrives (`usePolling`, `useAsync` in `app/hooks.ts`).
 - **Quality bar.** Every async action has loading, success and error states; empty states teach the next
   step; destructive actions confirm; forms validate inline and map server `error` codes to translated
   messages; dialogs and drawers trap and return focus; everything keyboard reachable with visible focus;

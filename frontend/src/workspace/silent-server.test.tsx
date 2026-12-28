@@ -81,3 +81,63 @@ it('departments that did not arrive are not "no department"', async () => {
   await waitFor(() => expect(screen.queryByText(LATE)).toBeNull());
   expect((await screen.findAllByText(DEPARTMENTS[0].name)).length).toBeGreaterThan(0);
 });
+
+const RUN = {
+  id: 40, report_id: 3, status: 'running', trigger: 'manual', triggered_by: 1, model: 'm', route: 'local', locality: 'local', error_code: null, error_reason: null,
+  error: null, shared_company: false, delivered_to: [], delivery_state: null, started_at: NOW, finished_at: null, created_at: NOW, content_md: null, citations: [],
+  can_share: false, can_email: false, share_pending: false, report: { id: 3, name: 'Raport lunar', department_id: 1 }, department_name: 'General',
+};
+it.each([
+  ['a report being written', '/workspace/report-runs/40', 'GET /api/workspace/report-runs/40', { run: RUN }, { run: { ...RUN, status: 'succeeded', content_md: 'Gata scris.', finished_at: NOW } }],
+  ['the history of a report', '/workspace/reports/3', 'GET /api/workspace/reports/3/runs', { runs: [RUN] }, { runs: [] }],
+  ['a document being read', '/workspace/documents', 'GET /api/workspace/documents', { documents: [{ ...DOC, status: 'processing' }] }, { documents: [DOC] }],
+])('a page that follows %s says it too, asks one read at a time, and goes on when asked again', async (_, path, route, first, last) => {
+  let told: 'first' | 'nothing' | 'last' = 'first';
+  let asked = 0, tooSoon = 0;
+  boot(path, [], { [route]: () => {
+    if (told === 'first') { told = 'nothing'; return first; }
+    if (told === 'last') return last;
+    if (Date.now() - asked < READ_LIMIT_MS - 1) tooSoon++;
+    asked = Date.now();
+    return new Promise(() => {});
+  } });
+  await screen.findByRole('heading', { level: 1 });
+  await pass(5000);
+  expect(told).toBe('nothing');
+  expect(screen.queryByText(LATE)).toBeNull();
+  await pass(READ_LIMIT_MS);
+  expect(screen.getByText(LATE)).toBeTruthy();
+  expect(tooSoon).toBe(0);
+  await pass(READ_LIMIT_MS / 2);   // the next read began meanwhile: it does not take the words away
+  const notice = screen.getByText(LATE).closest('.ws-notice') as HTMLElement;
+  told = 'last';
+  fireEvent.click(within(notice).getByRole('button', { name: AGAIN }));
+  await waitFor(() => expect(screen.queryByText(LATE)).toBeNull());
+});
+
+it.each(['reports', 'documents'])('without departments the page of the %s does not say that there are none', async (page) => {
+  const session = { ...signedIn(makeUser({ role: 'member' })), departments: [] };
+  const speak = boot(`/workspace/${page}`, ['GET /api/workspace/departments'], { 'GET /api/workspace/session': session });
+  await screen.findByRole('heading', { level: 1 });
+  await pass(READ_LIMIT_MS);
+  const notice = (await screen.findAllByText(LATE)).map((node) => node.closest('.ws-notice')).find(Boolean) as HTMLElement;
+  expect(document.querySelector('.ws-empty')).toBeNull();
+  speak();
+  fireEvent.click(within(notice).getByRole('button', { name: AGAIN }));
+  expect(await screen.findByText(page === 'reports' ? 'Raport lunar' : 'Contract cadru')).toBeTruthy();
+});
+
+it('a report chosen for a question can be asked for again', async () => {
+  const chat = { id: 7, title: 'Contracte', department_id: 1, created_at: NOW, updated_at: NOW, message_count: 0 };
+  const speak = boot('/workspace/assistant/7?reportRun=40', ['GET /api/workspace/report-runs/40'], {
+    'GET /api/workspace/conversations': { conversations: [chat] }, 'GET /api/workspace/conversations/7': { conversation: chat, messages: [] },
+    'GET /api/workspace/report-runs/40': { run: { ...RUN, status: 'succeeded', content_md: 'Gata.', origin_conversation_id: 7, department_id: 1 } },
+  });
+  await screen.findByRole('heading', { level: 1 });
+  await pass(100);
+  await pass(READ_LIMIT_MS);
+  const notice = (await screen.findByText(LATE)).closest('.ws-notice') as HTMLElement;
+  speak();
+  fireEvent.click(within(notice).getByRole('button', { name: AGAIN }));
+  expect(await screen.findByRole('link', { name: /#40/ })).toBeTruthy();
+});

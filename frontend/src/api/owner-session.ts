@@ -68,6 +68,8 @@ export function loadOwnerSession(force = false): Promise<OwnerSession> {
     });
     return res.ok ? await res.json() as OwnerSession : { signed_in: false };
   }).then((body) => {
+    // A sign-in or a newer read came between: that one knows better.
+    if (_loading && _loading !== mine) return _loading;
     _session = body;
     publish();
     return body;

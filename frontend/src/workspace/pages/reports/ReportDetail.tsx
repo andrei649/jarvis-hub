@@ -77,7 +77,7 @@ export function ReportDetail({ reportId }: { reportId: number }) {
   const sortedRuns = useMemo(() => [...(runs.data ?? [])].sort((a, b) => b.created_at - a.created_at), [runs.data]);
   const live = sortedRuns.some((r) => isRunActive(r));
   const delivering = sortedRuns.some((r) => isDeliveryPending(r));
-  usePolling(async () => { await runs.reload(); }, HISTORY_POLL_MS, (live || delivering) && !gone);
+  usePolling(() => runs.reload(true), HISTORY_POLL_MS, (live || delivering) && !gone);
   // A run that was going has finished: its report's last/next run times changed with it.
   const wasLive = useRef(live);
   useEffect(() => {

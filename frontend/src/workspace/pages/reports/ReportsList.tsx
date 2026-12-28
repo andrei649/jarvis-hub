@@ -20,9 +20,12 @@ export function ReportsList() {
   const { t, fmt } = i18n;
   const toast = useToast();
   useDocumentTitle(t('nav.reports'));
-  const { currentDepartment } = useWorkspace();
+  const { currentDepartment, departmentsError, refreshDepartments } = useWorkspace();
   const departmentId = currentDepartment?.id ?? null;
   const reports = useAsync(() => (departmentId === null ? Promise.resolve([] as Report[]) : listReports(departmentId)), [departmentId]);
+  // Without a department nothing was asked, so an empty list would claim what nobody knows.
+  const unread = departmentId === null ? departmentsError : null;
+  const problem = reports.error ?? unread;
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Report | null>(null);
   const [deleting, setDeleting] = useState<Report | null>(null);
@@ -112,9 +115,9 @@ export function ReportsList() {
         eyebrow={currentDepartment?.name} title={t('nav.reports')} description={t('reports.description')}
         actions={<Button variant="primary" icon="plus" onClick={() => setCreating(true)} disabled={departmentId === null}>{t('reports.new')}</Button>}
       />
-      {reports.error ? (
-        <Notice tone="danger" live="assertive" action={<Button size="sm" icon="refresh" onClick={() => void reports.reload()}>{t('common.retry')}</Button>}>
-          {describeError(i18n, reports.error)}
+      {problem ? (
+        <Notice tone="danger" live="assertive" action={<Button size="sm" icon="refresh" onClick={() => void (unread ? refreshDepartments() : reports.reload())}>{t('common.retry')}</Button>}>
+          {describeError(i18n, problem)}
         </Notice>
       ) : (
         <div className="ws-reports-list">
