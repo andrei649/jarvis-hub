@@ -8,6 +8,7 @@ folder in the home and removes it.
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import json
 import os
@@ -23,7 +24,7 @@ import pytest
 
 from agents.core.codeintel.lsp import confine, confine_macos, npm_fetch
 from agents.core.codeintel.lsp import manager as lsp_manager
-from agents.core.codeintel.lsp.client import kill_group
+from agents.core.codeintel.lsp.client import LspClient, kill_group
 from agents.core.codeintel.lsp.manager import LspManager
 from agents.core.codeintel.lsp.registry import BY_ID
 from agents.core.file_tools import FileScope, FileTools, SnapshotStore
@@ -88,6 +89,22 @@ def home(monkeypatch):
     shutil.rmtree(folder, ignore_errors=True)
 
 
+def _listen(monkeypatch) -> collections.deque:
+    """The last things the server said, with the second each came in: what a wait in vain is to be read against."""
+    heard: collections.deque = collections.deque(maxlen=40)
+    begun, dispatch = time.monotonic(), LspClient._dispatch
+
+    async def noted(client, message):
+        params = message.get("params") if isinstance(message.get("params"), dict) else {}
+        heard.append((round(time.monotonic() - begun, 1), message.get("method") or "answer",
+                      str(params.get("uri") or params.get("message") or message.get("error") or "")[:300],
+                      params.get("version")))
+        await dispatch(client, message)
+
+    monkeypatch.setattr(LspClient, "_dispatch", noted)
+    return heard
+
+
 async def test_the_real_pyright_is_installed_checks_an_edit_and_answers_inside_the_sandbox(home, monkeypatch):
     from fastapi.testclient import TestClient
 
@@ -96,7 +113,8 @@ async def test_the_real_pyright_is_installed_checks_an_edit_and_answers_inside_t
 
     folder, manager = home
     root = folder / "shop"
-    monkeypatch.setenv("JARVIS_LSP_TIMEOUT_SECONDS", "90")     # a runner's first pyright can take over 10 s
+    manager._timeout = 90.0    # a runner's first pyright is slow; a manager given a timeout does not read the variable
+    heard = _listen(monkeypatch)
     assert confine.isolation() == SANDBOX and manager.status()["can_start"] is True, confine_macos.why
     orch = _orch(monkeypatch)
     queued = TestClient(web.app).post("/api/codeintel/lsp/install", json={"server": "pyright"}, headers=ADMIN)
@@ -113,7 +131,8 @@ async def test_the_real_pyright_is_installed_checks_an_edit_and_answers_inside_t
     wrote = await tools.write_file(
         {"path": str(root / "app.py"), "content": "from lib import total\n\nname: str = total([1])\n"}, approved=True)
     report = wrote["lsp_diagnostics"]
-    assert report["status"] == "ok", (report, manager.status()["broken"])
+    assert report["status"] == "ok", (report, round(time.monotonic() - begun, 1), manager.status()["broken"],
+                                      manager.status()["servers"], list(heard))
     assert [item["location"] for item in report["new"]] == ["app.py:3:13-22"] and '"int"' in report["new"][0]["message"]
     found = await manager.definition(root / "app.py", 3, 14, root)
     assert [place["location"] for place in found["places"]] == ["lib.py:4:5-9"] and found["elsewhere"] == 0
