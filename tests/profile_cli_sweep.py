@@ -302,6 +302,8 @@ h chat hi --image picture.png --remote-vision https://vision.example --confirm-e
 r acp --version
 - acp --permission-timeout 1 --token-file x  # serves an editor, and every edit goes to the hub
 h channels setup telegram --token-stdin --proxy-stdin --owner-id 7
+h setup --quick
+h setup check --json
 h channels setup telegram --token-stdin --no-proxy
 h channels trial telegram --steps media
 h channels trial telegram --all --topic-chat -1001234567890 --topic-id 7 --out trial.json

@@ -125,7 +125,7 @@ def test_the_command_tree_is_discoverable_and_complete():
         "prompt-size", "desktop", "security", "todo", "skills", "company", "auth", "checkpoints", "kanban", "project", "secrets", "support",
         "uninstall", "backup", "channels", "pairing", "hooks", "webhook", "provider", "model", "goal", "memory", "agents", "profile",
         "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "outside", "peers", "sync", "processes", "usage", "insights", "limits", "monitoring", "browser", "pets", "skin", "import", "update", "service", "hub", "trial", "portal",
-        "accounts",
+        "accounts", "setup",      # H007
     }
     assert tree["channels"] == ["activate", "deactivate", "setup", "status", "test", "trial"]      # H017, H018, H151
     assert tree["portal"] == ["allow", "fallback", "login", "model", "models", "setup", "status", "terms", "try", "usage",

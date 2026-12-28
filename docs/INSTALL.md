@@ -47,6 +47,27 @@ newest one it can, so the refusal is readable), optionally sets up WorldView
 terminal it ends by running `./start.sh`, which opens the Command Center once
 `/readyz` answers (`--no-browser` / `NERVA_NO_BROWSER=1` to skip).
 
+### On a server, without a browser
+
+```bash
+./install.sh --no-start
+.venv/bin/python scripts/nerva.py setup
+```
+
+`nerva setup` asks its questions in the terminal, so it works over SSH. It offers to start Nerva in the
+background, then goes through a model (one on this computer, a download, or a provider with your key), a
+Telegram bot, the tools, how much of Nerva is on and when it must ask you first. It has the model do one
+small task and ends with a table of what works. Enter skips a question, and what you finish is saved at
+once. Later:
+
+```bash
+python scripts/nerva.py setup model      # one part again: model, channels, tools, features or approvals
+python scripts/nerva.py setup --quick    # ask only for what is missing
+python scripts/nerva.py setup check      # only the table; exit 0 when Nerva can answer, 1 when it cannot
+```
+
+To bring over what you had in Hermes, OpenClaw, Codex or another program, use `nerva import`.
+
 ## Windows 11
 
 Double-click **`INSTALL.bat`** (inside the checkout, or anywhere — it clones for you

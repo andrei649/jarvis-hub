@@ -370,6 +370,12 @@ def start_command(root: Path) -> str:
     return "START.bat" if os.name == "nt" else "./start.sh"
 
 
+def setup_command() -> str:
+    """The guided setup in a terminal, with the interpreter that has the dependencies."""
+    return (r".venv\Scripts\python scripts\nerva.py setup" if os.name == "nt"
+            else ".venv/bin/python scripts/nerva.py setup")
+
+
 def print_next_step(url: str = NEXT_STEP_URL, root: Path = REPO_ROOT, out=None) -> str:
     """The single line an install ends on: how to start, and where the cockpit is."""
     out = out or sys.stdout
@@ -378,6 +384,7 @@ def print_next_step(url: str = NEXT_STEP_URL, root: Path = REPO_ROOT, out=None) 
         f"  Start it:   {start_command(root)}\n"
         f"  Then open:  {url}   (the Command Center; loopback only — see docs/PHONE_ACCESS.md "
         "for a second device)\n"
+        f"  No browser: {setup_command()}   (starts it and sets it up in this terminal, also over SSH)\n"
         "  Check-up:   python scripts/doctor.py\n"
     )
     print(text, file=out, end="")

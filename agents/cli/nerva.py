@@ -1017,6 +1017,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     from .channels import register as register_channels
     register_channels(verbs)
+    from .setup_cmd import register as register_setup
+    register_setup(verbs)
 
     pairing = verbs.add_parser("pairing", help="who may talk to the agent over a DM channel (admin, H051)")
     pairing_verbs = pairing.add_subparsers(dest="action", required=True, metavar="action")
@@ -7335,6 +7337,12 @@ _WEBHOOK_DESTINATIONS = ("log", "telegram", "voice", "github_review")
 _WEBHOOK_PATH = "/api/webhooks"
 
 
+def cmd_setup(ns: argparse.Namespace, ctx: Context) -> int:
+    from .setup_cmd import run
+
+    return run(ns, ctx)
+
+
 def cmd_channels(ns: argparse.Namespace, ctx: Context) -> int:
     from .channels import cmd_channels as run
 
@@ -11773,6 +11781,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     "backup": cmd_backup,
     "kernel": cmd_kernel,
     "tools": cmd_tools,
+    "setup": cmd_setup,
     "inspect": cmd_inspect,
     "logs": cmd_logs,
     "skills": cmd_skills,

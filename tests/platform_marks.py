@@ -50,6 +50,12 @@ posix_fifo = pytest.mark.skipif(
     reason="windows-lane os-posix-api: POSIX FIFO special files require os.mkfifo",
 )
 
+# A person's terminal is a pseudo-terminal the test holds the other end of (pty, POSIX only).
+pseudo_terminal_posix = pytest.mark.skipif(
+    os.name == "nt",
+    reason="windows-lane os-posix-api: the test types into a pseudo-terminal, which needs os.openpty",
+)
+
 #: The SSH gateway tests put a stand-in ``ssh`` on the path as an executable ``#!`` script,
 #: which Windows cannot start by that name.
 ssh_forward_posix = pytest.mark.skipif(
