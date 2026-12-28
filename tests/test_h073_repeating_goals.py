@@ -165,7 +165,8 @@ async def test_a_request_nobody_answered_in_time_costs_one_run_and_not_the_goal(
     if answered_after == 20:
         assert (task.status, task.decided_by) == ("done", "owner-42")
     else:
-        assert (task.status, task.decision, world.prompts) == ("rejected", "withdrawn: the goal run that asked has ended", [])
+        # the run's time and the card's signed record end together at 24h: the kernel ends the card as too old to run
+        assert (task.status, world.prompts) == ("expired", [])
     assert world.ledger.outstanding_asks(first.id) == [] and world.ledger.ended_with_asks() == []
     assert f"last run {first.id} of " in (said := await world.say("/goal status")) and "stopped, its time ran out" in said
     assert "Running goals:" not in said
@@ -206,7 +207,7 @@ async def test_a_goal_done_once_ends_at_its_deadline_too_and_a_stop_takes_its_re
     await world.sweep()
     waits = world.steps()[0].task_id
     weeks.later(25 * HOUR)
-    assert await world.sweep() == "stopped" and world.queue.get(waits).status == "rejected"
+    assert await world.sweep() == "stopped" and world.queue.get(waits).status == "expired"
     changed = world.queue.get(waits).updated_at
     await world.sweep()                                 # and it rests: nothing is written about it again
     assert world.queue.get(waits).updated_at == changed and world.prompts == []
