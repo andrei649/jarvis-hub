@@ -261,7 +261,8 @@ def test_a_hub_that_hangs_is_named_and_only_force_ends_it(owner):
         code, found = owner.asks("stop", "--timeout", "2")
         assert (code, found["result"]) == (1, "still_running") and "--force" in found["reason"]
         code, found = owner.asks("stop", "--timeout", "1", "--force")
-        assert (code, found["result"]) == (0, "killed")
+        # the reason tells which of the two refusals it was (not certain of the pid, or still there)
+        assert (code, found["result"]) == (0, "killed"), (found, owner.asks("status")[1])
     said = owner.asks("status")[1]["detail"]
     assert "killed" in said and "no reason left behind" not in said
 
