@@ -1753,8 +1753,8 @@ class MemoryGoneBody(BaseModel):
 @router.post("/api/memory/provider/gone", dependencies=[Depends(admin_guard)])
 async def memory_provider_gone(body: MemoryGoneBody):
     """The owner says a service that search memory was kept in is gone for good. It is forgotten with the
-    deletions it owes, so that a later deletion does not wait for it. One that is in use or that answers is not
-    given up (409). Nothing is erased there. Admin-only, recorded in the intent log as ``memory.service_gone``."""
+    deletions it owes, so that a later deletion does not wait for it. One that is in use, or that lets this
+    profile read it, is not given up (409). Nothing is erased there. Admin-only, recorded in the intent log as ``memory.service_gone``."""
     from agents.core import safe_mode
     from agents.core.memory import providers
 

@@ -75,7 +75,7 @@ export function SearchMemoryPlaces({ onMoved }: { onMoved: () => void }) {
       {p.in_use ? <span>{ro ? 'folosit acum' : 'in use'}</span>
         : p.kept_after_restart && <button className="tool-btn" disabled={busy} onClick={() => { setAsked(p); setAgreed(false); setSaid(null); }}>
           {ro ? `mută în ${p.name}` : `move to ${p.name}`}</button>}
-      {!p.in_use && (p.holds || []).map((h) => <button key={h.address} className="tool-btn" disabled={busy} onClick={() => { setGone(h.address); setAsked(null); setSaid(null); }}>
+      {(p.holds || []).filter((h) => !p.in_use || !h.address.startsWith(`${p.address}/`)).map((h) => <button key={h.address} className="tool-btn" disabled={busy} onClick={() => { setGone(h.address); setAsked(null); setSaid(null); }}>
         {ro ? `${h.address} nu mai există` : `${h.address} is gone for good`}</button>)}
     </div>)}
     {gone && <div>

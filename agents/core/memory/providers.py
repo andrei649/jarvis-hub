@@ -537,7 +537,8 @@ class NotGone(ValueError):
 def give_up(current: VectorStore | None, places: Places, named: str) -> list[dict]:
     """The owner says the service at *named* (``name:port``, or the place's own key) is gone for good:
     forget it and what it still owes, so that a deletion does not wait for it. One that is in use, or that
-    answers, is not given up; one that answers does what it owes now. Returns what was given up."""
+    lets this profile read it, is not given up; the latter does what it owes now. One that refuses the read
+    (it asks for a key now, say) can be given up: nothing else would end the wait. Returns what was given up."""
     named = named.strip().lower()
     rows = {key: row for key, row in places.rows().items() if named in (key.lower(), host_of(row["url"]))}
     if not rows:

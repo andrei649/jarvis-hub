@@ -111,4 +111,11 @@ describe('where search memory is kept', () => {
     await screen.findByText('in use');
     expect(screen.queryByRole('button', { name: /gone for good/ })).toBeNull();
   });
+
+  it('offers to give up an older service while another one of the same kind is in use', async () => {
+    list = [{ ...PLACES[2], in_use: true, holds: [...PLACES[2].holds!, { address: 'old.example:6333/jarvis_memory', deletions_owed: 2 }] }];
+    render(<SearchMemoryPlaces onMoved={() => {}} />);
+    await screen.findByText('in use');
+    expect(screen.getAllByRole('button', { name: /gone for good/ }).map((b) => b.textContent)).toEqual(['old.example:6333/jarvis_memory is gone for good']);
+  });
 });

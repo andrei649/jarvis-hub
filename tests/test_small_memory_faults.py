@@ -155,6 +155,9 @@ async def test_a_service_that_answers_is_not_given_up_and_does_what_it_owed(hub,
         assert said.status_code == 409 and "deleted there now" in said.json()["error"]
         assert [row["payload"]["text"] for row in qdrant.records().values()] == ["text two"]
         assert providers.Places().rows(), "the place is remembered: it still has the other text"
+        qdrant.refuse.add("GET /collection")                 # it runs, and does not let this profile in any more
+        assert hub.post(GONE, {"address": host}).status_code == 200 and not providers.Places().rows()
+        assert len(qdrant.records()) == 1, "nothing is erased there"
 
 
 def test_only_the_owner_gives_a_service_up_and_not_in_safe_mode(hub, monkeypatch, closed_port):
