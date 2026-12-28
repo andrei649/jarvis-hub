@@ -132,10 +132,23 @@ def silence_ms(usual: int) -> int:
     return int(value)
 
 
+def wake_words() -> list[str]:
+    """``general.wake_words``, for a page whose browser listens for them itself."""
+    try:
+        from agents.core import settings_db
+
+        value = settings_db.get_value("general", "wake_words", ["jarvis", "hub"])
+    except Exception as exc:  # noqa: BLE001 — as for the settings of this category
+        logger.warning("voice: the wake words cannot be read (%s)", type(exc).__name__)
+        value = []
+    return [word.strip() for word in value if isinstance(word, str) and fold(word)] if isinstance(value, list) else []
+
+
 def read() -> dict[str, Any]:
     """What a page is told (``GET /api/voice/config``)."""
     return {"talk_key": talk_key(), "cues": cues(), "stop_phrases": stop_phrases(), "silence_ms": silence_ms(PAGE_SILENCE_MS),
-            "speech_level": SPEECH_LEVEL, "max_utterance_ms": MAX_UTTERANCE_MS, "wait_speech_ms": WAIT_SPEECH_MS}
+            "speech_level": SPEECH_LEVEL, "max_utterance_ms": MAX_UTTERANCE_MS, "wait_speech_ms": WAIT_SPEECH_MS,
+            "wake_words": wake_words()}
 
 
 __all__ = ["HUB_SILENCE_MS", "PAGE_SILENCE_MS", "cues", "fold", "is_stop_phrase", "normal_key", "read", "setting_problem",

@@ -218,7 +218,7 @@ def test_the_wake_word_detector_marks_the_mic_open_while_it_runs(monkeypatch):
 def test_a_detector_without_its_libraries_never_claims_the_mic(monkeypatch):
     from agents.core.voice import wake_word
 
-    monkeypatch.setattr(wake_word, "HAS_OWW", False)
+    monkeypatch.setattr(wake_word, "HAS_PYAUDIO", False)
     asyncio.run(wake_word.WakeWordDetector().start())
     assert listening.snapshot()["sources"] == {}
 

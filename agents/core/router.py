@@ -270,6 +270,11 @@ class IntentRouter:
             )
         return self._general()
 
+    def addressed_by(self, word: str, text: str) -> str:
+        """*text* as said to whoever the wake word *word* names: "friday" is an agent, "nerva" is all of them (H533)."""
+        name = str(word).strip().lower()
+        return f"{name.capitalize()}, {text}" if name in self.ROUTING_TABLE and name != "jarvis" else text
+
     # ── stages ────────────────────────────────────────────────────
     def _check_wake_word(self, tokens: list[str]) -> Optional[str]:
         """Return an agent id if the input directly addresses one.

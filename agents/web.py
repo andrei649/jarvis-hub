@@ -772,6 +772,7 @@ def _build_voice_channel(orch, gateway) -> VoiceChannel:
     channel = VoiceChannel(handler=gateway.route, wake_words=get_value("general", "wake_words", ["jarvis", "hub"]))
     channel.pre_turn_interrupt = gateway.pre_lane_interrupt
     channel.stop_turn = orch.stop_spoken_turn
+    channel.addressed = orch.router.addressed_by      # H533: a wake word can be an agent's name
     return channel
 
 

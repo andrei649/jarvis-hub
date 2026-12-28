@@ -29,3 +29,6 @@ frontend/index.html text eol=lf
 agents/web/v2/index.html text eol=lf
 frontend/workspace.html text eol=lf
 agents/web/workspace/workspace.html text eol=lf
+
+# Model files are held to their SHA-256.
+*.tflite binary

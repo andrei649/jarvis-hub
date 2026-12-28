@@ -92,6 +92,10 @@ class ListeningState:
             subscribers = list(self._subscribers)
         self._tell(subscribers, snap)
 
+    def held(self, source: str) -> bool:
+        with self._lock:
+            return source in self._held
+
     @staticmethod
     def _tell(subscribers: list[Callable[[dict], None]], snap: dict) -> None:
         for fn in subscribers:

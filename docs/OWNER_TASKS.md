@@ -270,6 +270,28 @@ Record: date, revision, the file `telegram-voice.json`, and yes or no for step 5
 
 Unblocks: the live half of H071.
 
+<a id="step-wake-word"></a>
+### Wake word - Nerva wakes when you call it in your own room, and only then
+
+About 15 minutes and one evening with the television on. Why this is yours: it needs your voice, your microphone and your room. The repository's tests use made-up voices.
+
+1. On the computer Nerva runs on, in Nerva's folder: `.venv\Scripts\python -m pip install pyaudio pygame faster-whisper` (on Linux and a Mac `.venv/bin/python`). Restart Nerva.
+2. Open **Settings**, **Voice support**. Press **set up** under **Any wake word** (148 MB).
+3. In **Settings**, **Channels**, **Voice**, add `host` to who may open a microphone and save. Every line of **Wake word** must now say `ok`.
+4. From where you usually sit, say "Hey Jarvis" ten times and "Nerva, what time is it?" ten times, a pause between two. Count how often Nerva answers.
+5. Leave the television on for an hour without calling Nerva. Count how often it answers all the same.
+6. Press **Stop** in the bar at the top of any page. The sign on the screen must go away and nothing you say may wake Nerva.
+
+It worked if Nerva answers at least eight of ten times for each word, at most once to the television, and never after step 6.
+
+If it answers too often, choose a longer word, such as "computer Nerva". If it does not hear you, move the microphone nearer and look at **Wake word** for a line that says `missing`.
+
+To undo: take `host` out of the list of step 3 and press **remove** under **Any wake word**.
+
+Record: date, revision, the four counts.
+
+Unblocks: the live half of H602 and H533.
+
 <a id="step-nws-21"></a>
 ### NWS-21 - the pilot can be installed at a company from a version you approved
 

@@ -106,6 +106,8 @@ export interface FrameProps {
   readonly firstRun?: FirstRunNotice;
   /** The open chat, for file edits without asking (frame/ChatEdits.tsx). */
   readonly sessionId?: string | null;
+  /** The bar that says which microphone is open, with its stop (frame/MicrophoneBar.tsx, H602). */
+  readonly microphone?: React.ReactNode;
 }
 
 /** The loader's cadence (app.tsx polls every 30 s). */

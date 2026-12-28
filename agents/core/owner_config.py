@@ -72,7 +72,7 @@ APPLIES_TEXT = {
 OFFLINE_NOW = "a running hub picks it up with `nerva config reload`, else at its next start"
 
 #: Settings read once, at start (their readers, measured: the sandbox, the conversation
-#: memory, the log file, the web and voice channels, the task executor and the tools that
+#: memory, the log file, whether the web and voice channels are on, the task executor and the tools that
 #: are registered or left out when the hub composes its tool list; the speech model, the
 #: sub-agents' budget, the ambient monitor's quiet hours and the MCP servers are each built
 #: once from theirs). The H285 load set and
@@ -82,7 +82,7 @@ OFFLINE_NOW = "a running hub picks it up with `nerva config reload`, else at its
 RESTART_SETTINGS = frozenset({
     ("security", "sandbox_temp_dir"), ("security", "sandbox_timeout"), ("security", "sandbox_memory"),
     ("memory", "vector_backend"), ("memory", "max_turns"), ("memory", "persist"),
-    ("general", "wake_words"), ("general", "timezone"),
+    ("general", "timezone"),
     ("channels", "rate_limit"), ("channels", "web_enabled"),
     ("channels", "telegram_enabled"), ("channels", "voice_enabled"),
     ("channels", "config"),

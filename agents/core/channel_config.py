@@ -228,13 +228,13 @@ CHANNELS: tuple[Channel, ...] = (
     Channel("voice", "Voice", note="The microphone and the speaker of the computer Nerva runs on. "
             "A browser and a phone use their own.", settings=(
         Setting("voice", "mic_surfaces", "Who may open a microphone (host, hud, mobile). host is this computer, always "
-                "listening for the wake word", "list", choices=("host", "hud", "mobile")),
-        Setting("general", "wake_words", "Wake words", "list"),
+                "listening for the wake word", "list", choices=("host", "hud", "mobile"), now=True),
+        Setting("general", "wake_words", "Wake words", "list", now=True),
         Setting("voice", "local_only", "Speak only with voices on this computer", "bool", now=True),
     ), setup=(
         "Press test: Nerva says which speech programs it found, and what to install when one is missing.",
         "To talk to this computer directly, add host to who may open a microphone and save.",
-        "Press connect now, then say the wake word.",
+        "Say the wake word. Hey Jarvis works at once; for any other word set up its model in Settings, Voice support.",
     )),
 )
 _BY_ID = {c.id: c for c in CHANNELS}

@@ -1485,10 +1485,11 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
                 {voice && voice.measured && voice.measured.echo!==null && <div style={{marginTop:4,color:'var(--ink-2)',fontSize:'var(--n-fs-meta)'}}>{`its own voice in the microphone: ${Math.round(voice.measured.echo*100)} %`}{voice.measured.delayMs!==null && `, ${voice.measured.delayMs} ms later`}</div>}
                 {row('TONES', <Seg cur={cfg.cues||(voice && voice.config && !voice.config.cues ? 'off' : 'on')} opts={[{v:'on',l:'ON'},{v:'off',l:'OFF'}]} on={(v)=>onCfg({cues:v})} />)}
                 {voice && voice.config && !!voice.config.stop_phrases.length && <div style={{marginTop:4,color:'var(--ink-2)',fontSize:'var(--n-fs-meta)'}}>{`say only ${voice.config.stop_phrases.map(p=>`“${p}”`).join(', ')} to end the conversation`}</div>}
-                {row('WAKE WORD', <Seg cur={cfg.wake||'off'} opts={[{v:'off',l:'OFF'},{v:'on',l:'ON'}]} on={(v)=>onCfg({wake:v})} />)}
-                {cfg.wake==='on' && (voice && voice.wakeSupported===false
+                {row('WAKE WORD', <Seg cur={cfg.wake||'off'} opts={[{v:'off',l:'OFF'},{v:'on',l:'ON'},{v:'browser',l:'BROWSER'}]} on={(v)=>onCfg({wake:v})} />)}
+                {cfg.wake==='on' && <div style={{marginTop:4,color:'var(--ink-2)',fontSize:'var(--n-fs-meta)'}}>your hub listens for the wake word; the sound goes nowhere else</div>}
+                {cfg.wake==='browser' && (voice && voice.wakeSupported===false
                   ? <div style={{marginTop:4,color:'var(--amber)',fontSize:'var(--n-fs-meta)'}}>browser SpeechRecognition not available in this browser</div>
-                  : <div style={{marginTop:4,color:'var(--ink-2)',fontSize:'var(--n-fs-meta)'}}>opt-in standby for "hey jarvis" / "hey nerva" via browser SpeechRecognition</div>)}
+                  : <div style={{marginTop:4,color:'var(--amber)',fontSize:'var(--n-fs-meta)'}}>the browser listens for the wake word: its maker may receive everything the microphone hears</div>)}
                 {voice && voice.caps && voice.caps.stt===false && <div style={{marginTop:6,color:'var(--amber)',fontSize:'var(--n-fs-meta)'}}>{voice.caps.stt_error || 'local STT not installed — pip install faster-whisper'}</div>}
                 <MicLeases />
               </div>}

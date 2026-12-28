@@ -21,7 +21,7 @@ host pipeline started at boot with no check at all.
   does not open the microphone. Consent withdrawn ends a lease at its next renewal.
 - **Leases.** A browser's or a phone's lease lapses after :data:`LEASE_SECONDS`
   unless it arms again (a renewal, not a new arm); the host pipeline's does not.
-  Pause frees the device, resume asks again; stop releases it.
+  Pause frees the device, resume asks again; stop ends the lease, and the holder closes its microphone.
 - **Audit.** Every arm, take-over, stop and refusal is one audit row naming the
   surface and the device. A renewal is not.
 """
@@ -49,7 +49,7 @@ HOST_DEVICE = "host"
 
 
 class MicRefused(Exception):
-    """Arming refused: ``not_consented``, ``mic_busy`` (with the holder) or ``too_many``."""
+    """Arming refused: ``not_consented``, ``mic_busy`` (with the holder), ``mic_stopped`` or ``too_many``."""
 
     def __init__(self, code: str, message: str, holder: dict | None = None) -> None:
         super().__init__(message)
@@ -104,8 +104,13 @@ class MicArbiter:
         self._lock = threading.Lock()
         self._leases: dict[str, dict] = {}
         self._listeners: dict[str, Callable[[str], None]] = {}
+        self._stopped: dict[str, float] = {}         # surfaces that were stopped, and when
 
     # ── reading ────────────────────────────────────────────────────────────────
+
+    def allowed(self) -> list[str]:
+        """The kinds that may arm now."""
+        return list(self._allowed())
 
     def _expire_locked(self) -> None:
         now = self._clock()
@@ -144,12 +149,12 @@ class MicArbiter:
         }
 
     def on_change(self, surface: str, listener: Callable[[str], None]) -> None:
-        """Call ``listener(state)`` when *surface* is paused or armed again by someone else."""
+        """Call ``listener(state)`` when *surface* is ``paused``, ``armed`` again or ``stopped`` by someone else."""
         with self._lock:
             self._listeners[surface] = listener
 
-    def _tell(self, surface: str, state: str) -> None:
-        listener = self._listeners.get(surface)
+    def _tell(self, surface: str, state: str, listener: Callable[[str], None] | None = None) -> None:
+        listener = listener or self._listeners.get(surface)
         if listener is None:
             return
         try:
@@ -159,8 +164,9 @@ class MicArbiter:
 
     # ── arming ─────────────────────────────────────────────────────────────────
 
-    def arm(self, kind: str, client: str, *, device: str, take_over: bool = False) -> dict:
-        """Arm *kind*:*client* on *device* (or renew its lease). Raises :class:`MicRefused`."""
+    def arm(self, kind: str, client: str, *, device: str, take_over: bool = False, renew: bool = False) -> dict:
+        """Arm *kind*:*client* on *device* (or renew its lease). Raises :class:`MicRefused`. *renew* says that nobody
+        asked anew: a microphone that somebody stopped meanwhile (H602) stays closed."""
         if kind not in ARMABLE:
             raise ValueError(f"{kind!r} does not arm a microphone here")
         if not _valid_name(client) or not _valid_name(device, MAX_DEVICE_LEN):
@@ -174,6 +180,9 @@ class MicArbiter:
         taken_from = None
         with self._lock:
             self._expire_locked()
+            if renew and surface in self._stopped:
+                raise MicRefused("mic_stopped", "this microphone was stopped from another place")
+            self._stopped.pop(surface, None)
             mine = self._leases.get(surface)
             if mine and mine["device"] == device and mine["state"] == "armed":
                 mine["renewed"] = self._clock()
@@ -221,11 +230,18 @@ class MicArbiter:
         return lease
 
     def stop(self, surface: str) -> bool:
+        """End *surface*'s lease. Its holder is told, so the microphone is closed and not only written off."""
         with self._lock:
             lease = self._leases.pop(surface, None)
-            self._listeners.pop(surface, None)
+            listener = self._listeners.pop(surface, None)
+            if lease is not None:
+                now = self._clock()              # long enough for its next renewal to be told
+                self._stopped = {name: at for name, at in self._stopped.items() if now - at < 2 * LEASE_SECONDS}
+                self._stopped[surface] = now
         if lease is None:
             return False
+        if listener is not None:
+            self._tell(surface, "stopped", listener)
         self._audit("mic_stop", f"{surface} released the microphone of {lease['device']}")
         return True
 

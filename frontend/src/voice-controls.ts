@@ -8,6 +8,7 @@ import { getToken } from './api/client';
 export interface VoiceConfig {
   talk_key: string; cues: boolean; stop_phrases: string[]; silence_ms: number;
   speech_level: number; max_utterance_ms: number; wait_speech_ms: number;
+  wake_words: string[];
 }
 
 export const SHIPPED: VoiceConfig = {
@@ -16,6 +17,7 @@ export const SHIPPED: VoiceConfig = {
   speech_level: 0.025,     // how loud (RMS) somebody speaks into the microphone
   max_utterance_ms: 15000, // the longest sentence
   wait_speech_ms: 7000,    // how long to wait for one to begin
+  wake_words: ['nerva', 'jarvis', 'hub'],
 };
 
 /** The words of *text* alone: small letters, no accents, no punctuation. */
@@ -37,6 +39,7 @@ export function readVoiceConfig(raw: any): VoiceConfig {
   if (typeof raw?.talk_key === 'string') out.talk_key = raw.talk_key;
   if (typeof raw?.cues === 'boolean') out.cues = raw.cues;
   if (Array.isArray(raw?.stop_phrases)) out.stop_phrases = raw.stop_phrases.filter((phrase: unknown) => typeof phrase === 'string');
+  if (Array.isArray(raw?.wake_words)) out.wake_words = raw.wake_words.filter((word: unknown) => typeof word === 'string');
   return out;
 }
 

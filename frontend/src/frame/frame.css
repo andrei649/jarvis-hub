@@ -79,6 +79,7 @@
                 __box __box-title), and its fit: [data-fit~=<step>], from 1100px (RunningHead.tsx
                 RUNHEAD_FIT_STEPS)   the running head
      n-signals (__item __label __value __button __ident __text __detail-title __said __detail)
+     n-mic (--over, __one __dot)                  which microphone is open, with its stop
      n-notices, n-notice (--alarm, __text __lead __list __why __addr __pieces __acts)
      n-runfoot (__group __item __key __figure __words __detail __meter __ver)
      n-areapage (--wide, __contents __main __head __title __meta __tools __body __empty
@@ -285,6 +286,11 @@
 .n-scope__chip { display: inline-flex; align-items: center; min-height: 28px; padding: 0 var(--n-s-2); border: var(--n-hair) solid var(--n-rule-field); border-radius: var(--n-r-1); overflow-wrap: anywhere; }
 .n-scope__chip--current { border-width: 2px; font-weight: var(--n-w-semi); }
 .n-scope__others { margin-left: var(--n-s-3); }
+/* H602: which microphone is open, with its stop; it does not scroll away. */
+.n-mic { display: flex; flex-wrap: wrap; align-items: center; flex: none; gap: var(--n-s-1) var(--n-s-4); padding: var(--n-s-1) var(--n-page-x); border-bottom: var(--n-hair) solid var(--n-rule); color: var(--n-text); }
+.n-mic--over { position: fixed; z-index: 400; inset-block-start: var(--n-s-3); inset-inline-start: 50%; transform: translateX(-50%); max-width: calc(100vw - 2 * var(--n-s-3)); padding: var(--n-s-1) var(--n-s-3); border: var(--n-hair) solid var(--n-rule-field); border-radius: var(--n-r-1); background: var(--n-bg); }
+.n-mic__one { display: flex; flex-wrap: wrap; align-items: center; gap: var(--n-s-2); margin: 0; overflow-wrap: anywhere; }
+.n-mic__dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
 .n-masthead__stop { margin-left: calc(var(--n-s-2) + 2px); }
 .n-masthead__stop-icon { flex: none; width: 10px; height: 10px; }
 .n-masthead__halted {

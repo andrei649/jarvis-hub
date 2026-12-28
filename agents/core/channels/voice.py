@@ -7,7 +7,10 @@ into a ChannelAdapter that the orchestrator can route through.
 H100: the channel's health is its microphone's. ``healthy`` while it gives sound, ``retrying`` while a
 lost device waits for the next step of the reconnect ladder, and ``stopped`` with the reason when it is
 closed on purpose: the owner did not allow it (``not_consented``), another surface has it (``mic_busy``,
-``mic_paused``) or a library is missing (``not_installed``). Speaking needs no microphone, so it is judged apart.
+``mic_paused``), a library is missing (``not_installed``), nobody here can hear any of the wake words
+(``no_wake_word``) or somebody pressed stop (``mic_stopped``, H602). Speaking needs no microphone, so it is judged apart.
+A microphone that was stopped stays closed until somebody starts it again (:meth:`VoiceChannel.listen_again`) or the
+channel or the hub is started; a changed setting does not open it.
 
 H527: a reply is said while it is written (:mod:`..voice.early_speech`), and once: what the turn has
 already said through this channel is not handed back to the pipeline to be said again.
@@ -56,8 +59,14 @@ class VoiceChannel(ChannelAdapter):
 
     #: Ends the turn whose answer is being said (H611); ``Orchestrator.stop_spoken_turn``.
     stop_turn: Optional[Callable] = None
+    #: What was said, for whom the wake word names (H533); ``IntentRouter.addressed_by``.
+    addressed: Optional[Callable[[str, str], str]] = None
+    #: Somebody pressed stop (H602).
+    stopped_by_owner = False
     _draft: Optional[SpokenDraft] = None
     _stopping: Optional[asyncio.Task] = None
+    _letting_go = False
+    _arming: Optional[asyncio.Task] = None
 
     #: The hub's own pipeline, as a microphone lease (H247).
     SURFACE = "host:hub"
@@ -68,17 +77,10 @@ class VoiceChannel(ChannelAdapter):
         # H247: the hub's always-on listener opens the microphone only with a lease — the
         # owner's consent (voice.mic_surfaces) and no other surface on this machine
         # holding it. A take-over pauses the pipeline; giving the mic back starts it again.
-        self._running = True
-        self.health.starting()
+        self._running, self.stopped_by_owner = True, False
         self._loop = asyncio.get_running_loop()
-        try:
-            mic.ARBITER.arm("host", "hub", device=mic.HOST_DEVICE)
-        except mic.MicRefused as refused:
-            logger.info("Voice channel: the host microphone stays closed (%s)", refused.message)
-            self.health.stopped(refused.code)
+        if not self._arm():
             return
-        mic.ARBITER.on_change(self.SURFACE, self._on_lease)
-        self._listen()
         # The pipeline listens until the channel stops, so it is a task of its own: a start that
         # waited for it would run into the start budget and be closed again as a failed one.
         listening = self._listening
@@ -90,13 +92,102 @@ class VoiceChannel(ChannelAdapter):
             raise broke
         logger.info("Voice channel started")
 
-    def _listen(self) -> None:
+    def _arm(self, pipeline: Optional[VoicePipeline] = None) -> bool:
+        """Ask for this computer's microphone and listen. False when it stays closed; the health says why."""
+        self.health.starting()
+        try:
+            mic.ARBITER.arm("host", "hub", device=mic.HOST_DEVICE)
+        except mic.MicRefused as refused:
+            logger.info("Voice channel: the host microphone stays closed (%s)", refused.message)
+            self.health.stopped(refused.code)
+            return False
+        mic.ARBITER.on_change(self.SURFACE, self._on_lease)
+        self._listen(pipeline)
+        return True
+
+    def _arm_beside(self) -> None:
+        """The same while the hub works: a new pipeline loads the speech model, which takes seconds, in a thread."""
+        async def arm() -> None:
+            try:
+                pipeline = await asyncio.to_thread(VoicePipeline, on_transcription=self.handle_transcription)
+            except Exception as exc:  # noqa: BLE001 — a task that nobody waits for would fail unseen
+                logger.error("Voice pipeline failed: %s", type(exc).__name__)
+                self.health.failed_fatally("listener_failed")
+                return
+            if self._running and not self.stopped_by_owner and not self._has_lease():
+                self._arm(pipeline)
+
+        if self._arming is None or self._arming.done():
+            self._arming = asyncio.create_task(arm(), name="voice-arm")
+
+    def listen_again(self) -> None:
+        """Start the microphone that was stopped, or that had nothing to listen for (H602). Asks for consent and for
+        the device again."""
+        self.stopped_by_owner = False
+        if self._running and not self._has_lease():
+            self._arm_beside()
+
+    def _has_lease(self) -> bool:
+        return mic.ARBITER.lease(self.SURFACE) is not None
+
+    def settings_changed(self, words: object) -> None:
+        """The owner's settings were read again: listen for *words*, and as long as this computer may (H533). From any
+        thread; most of the time nothing changed."""
+        words = [word for word in words if isinstance(word, str)] if isinstance(words, list) else self.wake_words
+        loop = getattr(self, "_loop", None)
+        if loop is None or loop.is_closed():
+            self.wake_words = words
+            return
+        loop.call_soon_threadsafe(self._follow_settings, words, "host" in mic.ARBITER.allowed())
+
+    def _follow_settings(self, words: list[str], allowed: bool) -> None:
+        changed, self.wake_words = words != self.wake_words, words
+        if not self._running:
+            return
+        if self._has_lease():
+            if not allowed:
+                self._close_microphone("not_consented")
+            elif changed and self.pipeline is not None:
+                self.pipeline.detector.set_words(words)
+        elif allowed and not self.stopped_by_owner and (
+                self.health.error == "not_consented" or (changed and self.health.error == "no_wake_word")):
+            self._arm_beside()
+
+    def models_changed(self) -> None:
+        """A wake word model was set up or removed (H602). From any thread."""
+        loop = getattr(self, "_loop", None)
+        if loop is not None and not loop.is_closed():
+            loop.call_soon_threadsafe(self._follow_models)
+
+    def _follow_models(self) -> None:
+        if self._has_lease():
+            if self.pipeline is not None:
+                self.pipeline.detector.set_words(self.wake_words)
+        elif self._running and not self.stopped_by_owner and self.health.error == "no_wake_word":
+            self._arm_beside()
+
+    def _close_microphone(self, why: str) -> None:
+        """Let go of the microphone and of its lease. The pipeline stays: Nerva can still speak here."""
+        if self.pipeline is not None:
+            self.pipeline.stop()
+        self._give_back()
+        self.health.stopped(why)
+
+    def _give_back(self) -> None:
+        self._letting_go = True
+        try:
+            mic.ARBITER.stop(self.SURFACE)
+        finally:
+            self._letting_go = False
+
+    def _listen(self, pipeline: Optional[VoicePipeline] = None) -> None:
         """Open the microphone and listen, beside whatever else the hub does."""
         first_word = asyncio.Event()
-        pipeline = self.pipeline = VoicePipeline(on_transcription=self.handle_transcription)
+        pipeline = self.pipeline = pipeline or VoicePipeline(on_transcription=self.handle_transcription)
         pipeline.on_interrupt = self._talked_over
         pipeline.before_question = self._say_what_is_written
         pipeline.on_stop = self._told_to_stop
+        pipeline.addressed = self.addressed
         detector = getattr(pipeline, "detector", None)
         if detector is not None:
             detector.on_state = functools.partial(self._microphone, pipeline, first_word)
@@ -112,6 +203,7 @@ class VoiceChannel(ChannelAdapter):
         except Exception as exc:
             logger.error("Voice pipeline failed: %s", type(exc).__name__)
             if self.pipeline is pipeline:
+                self._give_back()
                 self.health.failed_fatally("listener_failed")
             return exc
         finally:
@@ -125,14 +217,18 @@ class VoiceChannel(ChannelAdapter):
             return
         if kind == "listening":
             self.health.ok()
-        elif wait is None:
-            self.health.stopped(kind)
+        elif wait is None:                       # nothing listens, so nobody is told that the microphone is taken
+            self._close_microphone(kind)
         else:
             self.health.retrying(kind, wait)
         first_word.set()
 
     def _on_lease(self, state: str) -> None:
-        if state == "paused":
+        if state == "stopped":
+            if self._running and not self._letting_go:       # H602: by a person, who sees it closed at once
+                self.stopped_by_owner = True
+                self._close_microphone("mic_stopped")
+        elif state == "paused":
             if self.pipeline:
                 self.pipeline.stop()
                 self.pipeline = None
@@ -247,5 +343,5 @@ class VoiceChannel(ChannelAdapter):
         self.wake_words = words
         detector = getattr(self.pipeline, "detector", None)
         if detector:
-            detector.WAKE_WORDS = words
+            detector.set_words(words)
             logger.info(f"Wake words updated: {words}")

@@ -172,7 +172,7 @@ Edited via the ⚙ popover next to the mic (`cockpit.tsx: InputBar`):
 | `lang` | `auto` \| `ro` \| `en` | `auto` | `auto` follows the HUD language. |
 | `talkOver` | `stop` \| `quiet` \| `off` | `stop` | What talking over a reply does (**BARGE-IN**). |
 | `cues` | `on` \| `off`, or absent | absent | The tones in this browser; absent follows `voice.cues` (**TONES**). |
-| `wake` | `off` \| `on` | `off` | Opt-in browser `SpeechRecognition` standby for `"hey jarvis"` / `"hey nerva"`. |
+| `wake` | `off` \| `on` \| `browser` | `off` | Wait for one of `general.wake_words`. `on`: the page sends the sound to its hub (`wake-feed.ts`), which listens. `browser`: `SpeechRecognition`, whose maker may receive the sound. |
 
 The mic respects `JARVIS_MIC_MUTED` (surfaced via `/api/trust/status` → `trust.mic`): when the
 physical/soft mute is on, the loop won't start. Muting while it runs closes the microphone at once: what is being recorded is thrown away, a question already asked keeps its answer, and hands-free does not listen again.
@@ -218,7 +218,7 @@ question. `voice.talk_over` set to `quiet` stops only the voice, `off` nothing. 
 |------|---------|--------------|
 | `agents/core/voice/pipeline.py` (`VoicePipeline`) | wake → record → STT → orchestrator → TTS → play (`pygame`) | `pyaudio`, `pygame` |
 | `agents/core/voice/early_speech.py` (`SpokenDraft`), `echo_guard.py` (`EchoGuard`) | says a reply while it is written; tells a person from Nerva's own voice | `numpy` |
-| `agents/core/voice/wake_word.py` (`WakeWordDetector`) | always-on "jarvis"/"hub" detection | `openwakeword`, `pyaudio` |
+| `agents/core/voice/wake_word.py` (`WakeWordDetector`), `wake_ears.py`, `micro_wake.py`, `wake_setup.py` | the microphone, open for one of the owner's wake words ([below](#the-wake-word-h602-h533)) | `pyaudio`; for any typed word `faster-whisper` |
 | `agents/core/voice/client_config.py`, `tones.py` | the stop phrases, talk key and pause of every client; the tones of the hub's loudspeaker (H532) | `numpy`, `pygame` |
 | `agents/core/voice/mic_environment.py` | what keeps this computer from recording and what helps on its system, for `nerva channels test voice` and the Channels page | — |
 | `agents/core/voice/cue.py`, `cue_window.py` | the small sign in front of every window while a microphone is open (`voice.mic_cue`) | `tkinter`; on Linux the X library is enough |
@@ -229,6 +229,52 @@ question. `voice.talk_over` set to `quiet` stops only the voice, `off` nothing. 
 | `agents/core/voice/clip_tool.py` | the model's tool `text_to_speech`: a sound clip as a file | — |
 | `agents/core/channels/voice.py` (`VoiceChannel`) | wraps the pipeline as an orchestrator channel | — |
 | `agents/core/voice/wyoming.py` (`WyomingServer`) | Wyoming protocol (Home Assistant satellites); **not auto-started**, gated by setting `voice.wyoming_enabled` (port 10700) | — |
+
+### The wake word (H602, H533)
+
+**Settings → Voice support → Wake word** (`GET /api/voice/wake`) says whether this computer can be called, and what
+helps where something is missing: the channel, your permission, a microphone, who hears each word, the speech model for
+what you say next, and whether somebody else has the microphone. It asks this computer only. No address is contacted
+and no microphone is opened for it.
+
+`general.wake_words` are the words. A change counts at the next sound, without a restart. Each word is heard by the
+first of these that knows it:
+
+| Who hears it | Words | What it needs |
+|--------------|-------|---------------|
+| `openwakeword`, when you installed it | those of its models | the package and its own model download. Its published models may not be used commercially |
+| your own microWakeWord model | the phrase it was trained for | `<name>.tflite` and `<name>.json`, as microWakeWord writes them, in `<data>/voice/wake` |
+| the model that comes with Nerva | "Hey Jarvis" (the wake word `jarvis`) | nothing: `wake_models/hey_jarvis.tflite`, 52 KB, Apache-2.0, from ESPHome's collection, runs in numpy |
+| Whisper `base`, set up with a button | any word or short phrase | `faster-whisper` and 148 MB (MIT), in `<data>/voice/wake/whisper-base` |
+
+While nobody can hear any of the words the microphone stays closed (`no_wake_word`).
+
+**The model for any word** is downloaded when an administrator presses **set up**, never by itself. Each file has the size and
+SHA-256 that `wake_models/models.json` names, or nothing is kept. Without the internet, copy the files into the folder
+by hand: the same digests decide. A full backup of Nerva holds the model too. In a quiet room it does nothing. When somebody begins to talk, the first words, 2.5
+seconds at most, are written down, as English and then in the language of `voice.stt_language`, compared with the wake words and
+dropped. The wake word has to come first, after a
+greeting such as "hey" at most. What was said in the same breath is kept: "Nerva, what time is it?" is one sentence.
+
+A wake word that is the name of an agent ("Friday") calls that agent. The words after it are asked, not the wake word.
+
+**Stop.** A bar on every page names each open microphone (`frame/MicrophoneBar.tsx`). **Stop** there, in **Voice settings…** or
+in **Wake word** closes the hub's microphone; a new setting does not open it again, **start listening**
+(`POST /api/voice/wake/listen`) and a restart do. A page that was stopped from elsewhere closes its microphone at its next
+renewal, within 20 seconds, and does not take it back by itself.
+
+**A page that waits for the wake word** sends 16-bit sound to `POST /api/voice/wake/feed`, a quarter of a second at a
+time, and must hold its microphone lease. The hub answers with the word and with what was said after it.
+
+**Fewer false starts.** Say two words ("Hey Nerva" is heard as well as "Nerva"), choose a word that no common word
+sounds like, and keep the microphone away from a television. To stop all of it, take `host` out of
+`voice.mic_surfaces`.
+
+*What was measured (28 December 2026, made-up voices of Piper):* "Hey Jarvis" was heard in 38 of 40 sentences and
+"Jarvis" alone in none of 20; "Hey Travis" woke it in 17 of 20. With Whisper `base` a sentence that began with "Nerva" was
+heard in 10 of 10 in English and 8 of 10 in Romanian; of 20 other sentences none woke it, but in an earlier round "Nirvana
+was a band" and "Nerves of steel" were written with "Nerva" in front. Nobody has tried a real room yet.
+On macOS and Windows the program that runs Nerva needs the system's permission for the microphone; the check says where.
 
 TTS env: `XTTS_SERVER_URL` (default `http://localhost:8020/api/tts`), `XTTS_SPEAKER_WAV`
 (default `data/voice_clone/andrei.wav`), `ELEVENLABS_API_KEY`, `FISH_AUDIO_API_KEY` +
@@ -339,7 +385,8 @@ the fully-local `speechSynthesis` fallback — same honest degradation as the vo
 | Browser playback, recorder, early speech, barge-in over its own echo | ✅ | `npx playwright test -c playwright.voice.config.ts` in `frontend/`: a real Chromium whose microphone hears what the page plays, delayed and without an echo canceller, and the real hub with a slow model. The speech engines are stand-ins and the voices are synthetic. With `NERVA_VOICE_ROOM=pulse` on Linux the sound goes out through a PulseAudio playback device and comes back through a recording device. |
 | Your microphone, loudspeaker and room | ❌ | **Try it on your workstation:** ask for something long. Say nothing, and it must be read to its end; talk over it, and it must stop within about a second. |
 | Server-side pipeline: early speech, echo, barge-in, its own wake word | ✅ | `tests/test_h527_host_voice.py`: the real hub with stand-ins for the sound libraries, in one simulated room. |
-| Server-side wake-word model + real sound card | ❌ | Needs hardware. |
+| The bundled wake word model on recorded sound, held to TensorFlow Lite's own answers | ✅ | `tests/test_h533_wake_words.py`: the real model and the real hub, from the clip to the turn. |
+| Real sound card and room | ❌ | Needs hardware. |
 | Wyoming protocol framing | ✅ | `tests/test_h12_4_wyoming.py` (offline). |
 
 Speech recognition and how a real room sounds must be confirmed on a real device.
@@ -458,12 +505,10 @@ never touched.
 
 - **A loud loudspeaker beside the microphone.** The detector compares loudness; it does not subtract Nerva's
   voice from the recording. Somebody who is quieter at the microphone than the loudspeaker is not heard over it.
-- **Browser wake-word** ("hey jarvis" / "hey nerva" with no click) — **opt-in browser standby landed**
-  (H5.16): `voice.ts` runs standard `SpeechRecognition` / `webkitSpeechRecognition` standby ONLY when
-  `hud.voice.wake === 'on'` (default `'off'`), while the loop is idle and unmuted, with zero third-party
-  SDKs. Browsers without `SpeechRecognition` surface `wakeSupported: false` honestly in the voice popover,
-  and Chromium/WebKit speech engines may route standby recognition through browser-vendor speech services
-  (unlike Path A's fully offline server-side `openwakeword`).
+- **Browser wake word.** `hud.voice.wake === 'on'` (default `'off'`) has the hub listen (H533). `'browser'` runs
+  the browser's own `SpeechRecognition` for the same words (H5.16); browsers without it surface
+  `wakeSupported: false` in the voice popover, and Chromium/WebKit may send the sound to the browser's vendor.
+- **Satellites.** A Wyoming satellite detects its own wake word; no Wyoming server is started by the hub (H534).
 - **Sentence-level TTS streaming** — **server side landed** (H5.16): `POST /tts/stream` +
   `core/voice/sentence_stream.py` split a reply into sentences and synthesize/emit each as it's
   ready (opt-in via `voice.sentence_streaming`, default off). **Browser wiring landed too**:

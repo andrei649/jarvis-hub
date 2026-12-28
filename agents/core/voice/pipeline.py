@@ -21,7 +21,7 @@ from typing import Awaitable, Callable, Optional
 
 from agents.core.paths import data_path
 
-from . import client_config, listening, tones
+from . import client_config, listening, tones, wake_ears
 from .echo_guard import STEP_MS, EchoGuard, is_own_speech
 from .stt import STTEngine
 from .tts import TTSEngine, discard_clip
@@ -98,13 +98,15 @@ class VoicePipeline:
     before_question: Callable[[], Awaitable[None]] | None = None
     #: Called when somebody said only a stop phrase: whatever is being answered is to end.
     on_stop: Callable[[], None] | None = None
+    #: What was said after a wake word, for whom that word is: "Friday" is an agent's name.
+    addressed: Callable[[str, str], str] | None = None
     _recording: Utterance | None = None      # what somebody says right now
     _interruption: Utterance | None = None   # ... when it began over Nerva's voice; the next thing to answer
     _waiting: Utterance | None = None        # ... while a question is asked: it is no answer to it
     _understood: str | None = None           # the words of _interruption, when they were understood beside the answer
     _speaking = 0
     _exchanges = 0
-    _rings_until = 0.0
+    _rings_until = _tone_until = 0.0
     _guard: EchoGuard | None = None
     _before: deque[bytes] = deque(maxlen=0)
     _perhaps = False                         # the last sound beside a question may be somebody who answers it
@@ -159,13 +161,14 @@ class VoicePipeline:
         if self._asking:             # the words that come now answer a question; they begin no turn
             return
         logger.info(f"Wake: {word}")
-        task = asyncio.create_task(self._capture_and_process(word))
+        before = getattr(self.detector, "before", b"") if word else b""     # said in one breath with the wake word
+        task = asyncio.create_task(self._capture_and_process(word, before))
         # B6: surface exceptions from the fire-and-forget capture task.
         task.add_done_callback(
             lambda t: logger.error("wake-word processing failed: %s", t.exception(), exc_info=t.exception())
             if not t.cancelled() and t.exception() else None)
 
-    async def _capture_and_process(self, wake_word: str):
+    async def _capture_and_process(self, wake_word: str, before: bytes = b""):
         # H222: say what the host's mic path is doing, and fall back when it is done.
         self._exchanges += 1
         called = bool(wake_word)             # they speak after the word; what waits already was said before it
@@ -177,9 +180,9 @@ class VoicePipeline:
                     self._interruption, text, self._understood = None, self._understood, None
                     await self._answer_one(text)
                 else:
-                    recording = await (self._record_audio() if called else self._what_was_said())
+                    recording = await (self._go_on(before) if before and called else self._record_audio() if called else self._what_was_said())
                     self._cue_beside("stop" if recording else "end")
-                    await self._answer_one(recording=recording)
+                    await self._answer_one(recording=recording, called=wake_word if called else "")
                 called = False
                 if self._interruption is None:
                     return
@@ -194,21 +197,25 @@ class VoicePipeline:
             return await self._record_audio()
         return await self._recorded(interruption)
 
-    async def _answer_one(self, text: str = "", recording: Optional[str] = None) -> None:
-        """Answer what somebody said: *text*, or what is in *recording*, if anything is."""
+    async def _answer_one(self, text: str = "", recording: Optional[str] = None, called: str = "") -> None:
+        """Answer what somebody said: *text*, or what is in *recording*, if anything is. *called* is the wake word
+        before it."""
         if not text and not recording:
             return
         async with listening.holding(listening.HUB, "thinking", unless_held=self._let_go), self._heard_to_work():
-            text = text or await self._understand(recording)
+            text = text or await self._understand(recording, called)
             if not text:
                 return
+            if called and self.addressed is not None:
+                text = self.addressed(called, text)
             response = await self._ask(text) if self.on_transcription else None
             audio_out = await self.tts.speak(response) if response else None
         if audio_out:
             await self.say(audio_out, response)
 
-    async def _understand(self, recording: str) -> str:
-        """The words in *recording* that are a question; "" when there are none. A stop phrase ends everything."""
+    async def _understand(self, recording: str, called: str = "") -> str:
+        """The words in *recording* that are a question; "" when there are none. A stop phrase ends everything.
+        The wake word *called*, when the recording begins with it, is no part of the question."""
         try:
             text = await self.stt.transcribe_async(recording)
         finally:
@@ -218,6 +225,10 @@ class VoicePipeline:
         if is_own_speech(text, [words for words, until in self._said if until > self._heard_from - RINGS_S]):
             logger.info("The microphone heard only what Nerva was saying")
             return ""
+        if called and (found := wake_ears.begins_with(text, [called])) is not None:
+            text = found[1]
+            if not text:
+                return ""
         logger.info(f"STT: {text}")
         if not client_config.is_stop_phrase(text):
             return text
@@ -276,7 +287,9 @@ class VoicePipeline:
         if self._tone is not None and self._tone is not asyncio.current_task():
             await asyncio.wait({self._tone})     # in the order they were asked for
         try:
-            return await asyncio.wait_for(asyncio.to_thread(tones.play, name), CUE_GIVE_UP_S)
+            lasts = await asyncio.wait_for(asyncio.to_thread(tones.play, name), CUE_GIVE_UP_S)
+            self._tone_until = now() + lasts + CUE_RINGS_S       # nobody looks for a wake word in it
+            return lasts
         except Exception as exc:                 # no loudspeaker, or no pygame: a conversation works without tones
             logger.debug("a tone was not played (%s)", type(exc).__name__)
             return 0.0
@@ -332,7 +345,7 @@ class VoicePipeline:
             # It works in silence: talk in the room stops nothing.
             self._guard.rest()
             self._before.clear()
-        return now() < self._rings_until
+        return now() < max(self._rings_until, self._tone_until)
 
     def _beside_own_voice(self, pcm: bytes) -> None:
         if self._talk_over == "off" and not self._asking:
@@ -488,6 +501,15 @@ class VoicePipeline:
         finally:
             discard_clip(clip)
         return "" if words.startswith("[") and words.endswith("]") else words
+
+    async def _go_on(self, before: bytes) -> Optional[str]:
+        """Record from *before*, which was said in one breath with the wake word, until silence. Returns temp path."""
+        self._recording = said = Utterance()
+        for at in range(0, len(before), 2560):
+            said.add(before[at:at + 2560])
+        if said.done.is_set():                   # they had finished when the wake word was understood
+            self._recording = None
+        return await self._recorded(said)
 
     async def _record_audio(self) -> Optional[str]:
         """Record from mic until silence. Returns temp path."""

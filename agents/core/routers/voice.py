@@ -675,6 +675,7 @@ class MicArmBody(BaseModel):
     surface: str = Field(..., max_length=16)      # "hud" or "mobile"; the host pipeline arms itself
     client: str = Field(..., max_length=64)
     take_over: bool = False
+    renew: bool = False                           # nobody asked anew: 409 after a stop from another place
 
 
 class MicSurfaceBody(BaseModel):
@@ -698,7 +699,7 @@ def _mic_device(request: Request, kind: str, client: str) -> str:
 
 
 def _mic_refusal(refused) -> JSONResponse:
-    status = {"not_consented": 403, "mic_busy": 409}.get(refused.code, 429)
+    status = {"not_consented": 403, "mic_busy": 409, "mic_stopped": 409}.get(refused.code, 429)
     body = {"error": refused.code, "detail": refused.message}
     if refused.holder:
         body["holder"] = refused.holder
@@ -719,14 +720,15 @@ async def voice_mic_status():
 async def voice_mic_arm(body: MicArmBody, request: Request):
     """Arm (or renew) a HUD's or a phone's microphone lease. 403 when the owner has not
     allowed the kind, 409 naming the holder when the device's microphone is held (unless
-    ``take_over``). A browser or phone renews within 75 s, or its lease lapses."""
+    ``take_over``). A browser or phone renews within 75 s, or its lease lapses. With ``renew`` a lease that was
+    stopped from another place is refused (409 ``mic_stopped``)."""
     from agents.core.voice import mic
 
     if body.surface not in ("hud", "mobile"):
         return nocache_json({"error": "only a hud or mobile surface arms here"}, status_code=422)
     try:
         lease = mic.ARBITER.arm(body.surface, body.client, device=_mic_device(request, body.surface, body.client),
-                                take_over=body.take_over)
+                                take_over=body.take_over, renew=body.renew)
     except ValueError as err:
         return nocache_json({"error": str(err)}, status_code=422)
     except mic.MicRefused as refused:
@@ -761,7 +763,119 @@ async def voice_mic_resume(body: MicSurfaceBody):
 
 @router.post("/api/voice/mic/stop", dependencies=[Depends(user_guard)])
 async def voice_mic_stop(body: MicSurfaceBody):
-    """Release a surface's lease."""
+    """End a surface's lease. The hub's own listener closes its microphone at once and keeps it closed until it is
+    started again (``POST /api/voice/wake/listen``) or the hub is; a page or a phone closes its own at its next renewal."""
     from agents.core.voice import mic
 
     return nocache_json({"ok": True, "stopped": mic.ARBITER.stop(body.surface)})
+
+
+# ── H602, H533: the wake word ────────────────────────────────────
+
+def _voice_channel():
+    return (getattr(get_orch(), "channels", None) or {}).get("voice")
+
+
+@router.get("/api/voice/wake", dependencies=[Depends(user_guard)])
+async def voice_wake_status():
+    """Whether a wake word can start a conversation at the hub's computer: ``checks`` with what is missing and what helps,
+    ``words`` with who hears each of ``general.wake_words`` and what to say, ``models`` that can be set up, and whether it
+    listens now. Asks this computer only: no address is contacted and no microphone is opened."""
+    from agents.core.voice import wake_setup
+
+    return nocache_json(await asyncio.to_thread(wake_setup.readiness, _voice_channel()))
+
+
+@router.post("/api/voice/wake/listen", dependencies=[Depends(user_guard)])
+async def voice_wake_listen():
+    """Start the hub's own listener again after a stop. Consent (``voice.mic_surfaces``) and the holder of the microphone
+    are asked again."""
+    from agents.core.voice import mic
+
+    channel = _voice_channel()
+    if channel is None or not channel._running:
+        return nocache_json({"error": "off", "detail": "The voice channel is off. Turn it on in Settings, Channels."}, status_code=409)
+    if "host" not in mic.ARBITER.allowed():
+        return nocache_json({"error": "not_consented", "detail": "You have not allowed this computer to listen: add host to who may "
+                                                                 "open a microphone."}, status_code=403)
+    holder = mic.ARBITER.holder(mic.HOST_DEVICE)
+    if holder and holder["surface"] != channel.SURFACE:
+        return nocache_json({"error": "mic_busy", "detail": f"The microphone is used by {holder['surface']}. Stop it there first.",
+                             "holder": holder}, status_code=409)
+    if mic.ARBITER.lease(channel.SURFACE):            # paused by somebody who has let go of it since
+        mic.ARBITER.resume(channel.SURFACE)
+    channel.listen_again()
+    return nocache_json({"ok": True})
+
+
+def _setup_refusal(refused) -> JSONResponse:
+    status = {"unknown_model": 404, "busy": 409, "network_refused": 403}.get(refused.code, 500)
+    return nocache_json({"error": refused.code, "detail": refused.message}, status_code=status)
+
+
+def _wake_models_changed() -> None:
+    from agents.core.voice import wake_ears, wake_feed
+
+    wake_ears.forget_model()
+    wake_feed.PAGES.forget()
+    channel = _voice_channel()
+    if channel is not None:
+        channel.models_changed()
+
+
+@router.post("/api/voice/wake/models/{model_id}", dependencies=[Depends(admin_guard)])
+async def voice_wake_model_set_up(model_id: str):
+    """Download one of the ``models`` of ``GET /api/voice/wake``, which also says how far it is. Each file must have the
+    size and SHA-256 that this version of Nerva names, or nothing is kept."""
+    from agents.core.voice import wake_setup
+
+    try:
+        state = await asyncio.to_thread(wake_setup.begin, model_id, done=_wake_models_changed)
+    except wake_setup.SetupRefused as refused:
+        return _setup_refusal(refused)
+    return nocache_json({"ok": True, "model": state}, status_code=202)
+
+
+@router.delete("/api/voice/wake/models/{model_id}", dependencies=[Depends(admin_guard)])
+async def voice_wake_model_remove(model_id: str):
+    """Delete a wake word model that was set up."""
+    from agents.core.voice import wake_setup
+
+    try:
+        removed = await asyncio.to_thread(wake_setup.remove, model_id)
+    except wake_setup.SetupRefused as refused:
+        return _setup_refusal(refused)
+    if removed:
+        _wake_models_changed()
+    return nocache_json({"ok": True, "removed": removed})
+
+
+@router.post("/api/voice/wake/feed", dependencies=[Depends(user_guard)])
+async def voice_wake_feed(request: Request, client: str = Query(..., max_length=64)):
+    """Sound of a page that waits for the wake word: up to two seconds of 16-bit samples, one channel, 16 kHz. The page
+    ``client`` must hold its microphone lease. ``heard`` is the wake word once it was said, and ``said`` what came
+    after it, once that is over ("" when nothing did). The sound is not kept."""
+    from agents.core.settings_db import get_value
+    from agents.core.voice import mic, wake_feed
+
+    pcm = await read_bounded_body(request, wake_feed.MAX_BYTES)
+    if pcm is None or len(pcm) % 2:
+        return nocache_json({"error": "send at most two seconds of 16-bit samples"}, status_code=413 if pcm is None else 422)
+    surface = f"hud:{client}"
+    lease = mic.ARBITER.lease(surface)
+    if lease is None or lease["state"] != "armed":
+        return nocache_json({"error": "no_lease", "detail": "This page does not hold a microphone."}, status_code=409)
+    words = [word for word in get_value("general", "wake_words", ["jarvis", "hub"]) or [] if isinstance(word, str)]
+    try:
+        heard, sound = await asyncio.to_thread(wake_feed.PAGES.feed, surface, words, pcm)
+    except OverflowError:
+        return nocache_json({"error": "too_many", "detail": "Too many pages wait for the wake word."}, status_code=429)
+    if sound is None:
+        return nocache_json({"heard": heard})
+
+    async def write_down(wav: bytes) -> str:
+        engine = await asyncio.to_thread(_stt_engine)
+        return await engine.transcribe_async(wav, language=get_value("voice", "stt_language", "ro"))
+
+    said = await wake_feed.question(sound, heard, write_down)
+    return nocache_json({"heard": heard, "said": get_orch().router.addressed_by(heard, said) if said else ""})

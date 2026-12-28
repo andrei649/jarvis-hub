@@ -26,8 +26,9 @@ import { appUrl } from './base-path';
    Covered by jsdom tests with mocked audio and, in a real browser whose microphone
    hears its own playback, by e2e/voice-barge.spec.ts; your own room is yours to try. */
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { getToken } from './api/client';
+import { apiGet, getToken } from './api/client';
 import { armMic, releaseMic, RENEW_MS } from './mic-lease';
+import { listenThroughHub } from './wake-feed';
 import { SentenceAggregator, unspokenRemainder } from './sentences';
 import { speechText, SpeechStreamFilter } from './speech-text';
 import { streamTts } from './api/ttsStream';
@@ -102,11 +103,12 @@ export function clipLevels(sound: { length: number; sampleRate: number; getChann
   return levels;
 }
 
-/** Match an opt-in browser wake phrase ("hey jarvis", "jarvis", "hey nerva", "nerva")
-    and extract any trailing command spoken in the same breath (H5.16). */
-export function matchWakePhrase(transcript: unknown): { triggered: boolean; remainder: string } {
-  if (typeof transcript !== 'string') return { triggered: false, remainder: '' };
-  const m = transcript.trim().match(/\b(?:hey\s+|ok\s+|salut\s+)?(?:jarvis|nerva)\b[\s,.:;!?-]*(.*)$/i);
+/** Match one of the owner's wake words, as a word of its own, in what the browser heard, and extract any trailing
+    command spoken in the same breath (H5.16, H533). */
+export function matchWakePhrase(transcript: unknown, words: readonly string[] = ['jarvis', 'nerva']): { triggered: boolean; remainder: string } {
+  const wanted = words.map((word) => word.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter(Boolean);
+  if (typeof transcript !== 'string' || !wanted.length) return { triggered: false, remainder: '' };
+  const m = transcript.trim().match(new RegExp(`(?<![\\p{L}\\p{N}])(?:hey\\s+|ok\\s+|salut\\s+)?(?:${wanted.join('|')})(?![\\p{L}\\p{N}])[\\s,.:;!?-]*(.*)$`, 'iu'));
   if (!m) return { triggered: false, remainder: '' };
   return { triggered: true, remainder: (m[1] || '').trim() };
 }
@@ -131,7 +133,7 @@ function browserSpeak(text, lang, cancelled) {
   });
 }
 
-export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server', micMuted = false, barge = false, wakeWord = false, cues, onTurn, onInterrupt, onStop }: { lang?: string; mode?: string; ttsSource?: string; micMuted?: boolean; barge?: boolean; wakeWord?: boolean; cues?: boolean; onTurn?: (...args: any[]) => any; onInterrupt?: () => void; onStop?: () => void } = {}) {
+export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server', micMuted = false, barge = false, wakeWord = false, wakeBy = 'browser', cues, onTurn, onInterrupt, onStop }: { lang?: string; mode?: string; ttsSource?: string; micMuted?: boolean; barge?: boolean; wakeWord?: boolean; wakeBy?: 'hub' | 'browser'; cues?: boolean; onTurn?: (...args: any[]) => any; onInterrupt?: () => void; onStop?: () => void } = {}) {
   const supported = typeof navigator !== 'undefined'
     && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)
     && typeof window !== 'undefined' && 'MediaRecorder' in window;
@@ -805,7 +807,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     } finally { startsRef.current--; }
     // Renew the lease while the loop runs; a refusal (taken over, consent withdrawn) ends it.
     renewRef.current = setInterval(async () => {
-      const again = await armMic(false);
+      const again = await armMic(false, true);
       if (again.ok === false && leasedRef.current && activeRef.current && gen === startGenRef.current) {
         stopRef.current();
         setError(again.code === 'mic_busy' ? `The microphone was taken by ${again.holder}.` : again.message);
@@ -860,16 +862,19 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
 
   // H5.16: opt-in browser wake-word standby ("hey jarvis" / "hey nerva"). Default off;
   // runs only while the main voice loop is idle and unmuted, acquiring and renewing the
-  // H247 hub microphone lease before opening SpeechRecognition standby.
+  // H247 hub microphone lease before opening the microphone. With `wakeBy: 'hub'` the page's own hub
+  // listens (wake-feed.ts, H533); `browser` is the browser's SpeechRecognition, whose maker may hear it.
   useEffect(() => {
     if (!wakeWord || active || micMuted) return;
+    const throughHub = wakeBy === 'hub';
     const SpeechRec = getSpeechRecognitionCtor();
-    if (!SpeechRec) return;
+    if (throughHub ? !supported : !SpeechRec) return;
     let alive = true;
     let triggered = false;
     let standbyLeased = false;
     let standbyRenew: any = null;
     let rec: any = null;
+    let stopHub: (() => void) | null = null;
 
     const dropStandbyLease = (transferToActive = false) => {
       setStandby(false);
@@ -896,7 +901,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
       setError(null);
       setMicHolder(null);
       standbyRenew = setInterval(async () => {
-        const again = await armMic(false);
+        const again = await armMic(false, true);
         if (again.ok === false && alive && !triggered && !activeRef.current) {
           alive = false;
           if (standbyRenew) { clearInterval(standbyRenew); standbyRenew = null; }
@@ -908,14 +913,41 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
               rec.stop();
             }
           } catch { /* ignore */ }
+          stopHub?.();
           setError(again.code === 'mic_busy' ? `The microphone was taken by ${again.holder}.` : again.message);
           setMicHolder(again.code === 'mic_busy' ? (again.holder || null) : null);
           setStat('error');
         }
       }, RENEW_MS);
 
+      if (throughHub) {
+        try {
+          const can = await apiGet<any>('/api/voice/wake');
+          const words = Array.isArray(can?.words) ? can.words : [];
+          if (alive && !words.some((row: any) => row?.heard === true)) throw new Error('The hub can hear none of your wake words. Set up the model in Settings, Voice support.');
+          const stream = alive ? await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }) : null;
+          if (!stream) return;
+          if (!alive || activeRef.current || micMutedRef.current) { stream.getTracks().forEach((track) => track.stop()); return; }
+          stopHub = listenThroughHub(stream, (end) => {
+            if (!alive) return;
+            if ('error' in end) { alive = false; dropStandbyLease(); setError(end.error); setStat('error'); return; }
+            triggered = true;
+            dropStandbyLease(true);
+            void startRef.current(end.said ? { initialTranscript: end.said } : undefined);
+          });
+          setStandby(true);
+        } catch (problem: any) {
+          if (!alive) return;
+          alive = false;
+          dropStandbyLease();
+          setError(problem?.name === 'NotAllowedError' ? 'Wake-word microphone permission denied' : problem?.message || 'The hub does not answer, so nobody listens for the wake word.');
+          setStat('error');
+        }
+        return;
+      }
+
       try {
-        rec = new SpeechRec();
+        rec = new SpeechRec!();
         rec.continuous = true;
         rec.interimResults = false;
         rec.lang = lang === 'ro' ? 'ro-RO' : 'en-US';
@@ -925,7 +957,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
           const from = typeof ev?.resultIndex === 'number' ? ev.resultIndex : 0;
           for (let i = from; i < results.length; i++) {
             const alt = results[i] && results[i][0];
-            const hit = matchWakePhrase(alt && alt.transcript);
+            const hit = matchWakePhrase(alt && alt.transcript, configRef.current.wake_words);
             if (hit.triggered) {
               triggered = true;
               try {
@@ -961,6 +993,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
 
     return () => {
       alive = false;
+      stopHub?.();
       if (rec) {
         try {
           rec.onresult = null;
@@ -971,7 +1004,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
       }
       dropStandbyLease();
     };
-  }, [wakeWord, active, micMuted, lang]);
+  }, [wakeWord, wakeBy, active, micMuted, lang, supported]);
 
   useEffect(() => () => { endThinking(); tonesRef.current?.close(); startGenRef.current++; activeRef.current = false; if (cancelSpeakRef.current) cancelSpeakRef.current(); releaseStream(); }, []);
 

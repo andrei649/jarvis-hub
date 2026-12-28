@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..voice import mic, mic_environment
-from ..voice.wake_word import HAS_OWW, HAS_PYAUDIO
+from ..voice import mic, mic_environment, wake_ears
+from ..voice.wake_word import HAS_PYAUDIO
 
 NAMES = {"web": "browser", "voice": "voice"}
 _PROBE = "Nerva channel test"
@@ -39,14 +39,14 @@ async def check_web(adapter: Any) -> dict[str, Any]:
     return _found("ok", f"A test message went through the channel and back. {listening}")
 
 
-def _listens(words: list[str], models: list[str]) -> tuple[bool, str]:
-    """A wake word is heard only when an installed model carries its name (``WakeWordDetector._matched``)."""
-    deaf = [word for word in words if models and not any(word in name for name in models)]
-    if len(deaf) == len(words):
-        return False, (f"This computer listens, but it knows none of the wake words ({', '.join(words)}). It knows: "
-                       f"{', '.join(models)}. Save a word of one of these as a wake word and press connect now.")
-    unknown = f" No model here knows: {', '.join(deaf)}." if deaf else ""
-    return True, f"This computer listens for: {', '.join(word for word in words if word not in deaf)}.{unknown}"
+def _listens(rows: list[wake_ears.Row]) -> tuple[bool, str]:
+    """Which of the owner's wake words the ears of this computer hear, what to say for them, and why the others are not."""
+    heard = [row for row in rows if row.ear is not None]
+    why = " ".join(f"It does not hear {row.word}: {wake_ears.REASONS[row.reason]}" for row in rows if row.ear is None)
+    if not heard:
+        return False, f"It can hear none of your wake words. {why}".strip()
+    say = ", ".join(dict.fromkeys(row.say for row in heard))
+    return True, f"This computer listens for: {', '.join(row.word for row in heard)}. Say: {say}. {why}".strip()
 
 
 def _microphone(adapter: Any) -> tuple[bool, str]:
@@ -54,20 +54,23 @@ def _microphone(adapter: Any) -> tuple[bool, str]:
     if "host" not in mic.allowed_kinds():
         return True, ("The microphone of this computer stays closed: host is not in the list of who may open one. "
                       "A browser and a phone use their own.")
-    if not (HAS_OWW and HAS_PYAUDIO):
-        steps = [] if HAS_OWW else ["Install openwakeword (pip install openwakeword)."]
-        if not HAS_PYAUDIO:              # H532: which part of recording is missing, and what helps on this system
-            steps.append(mic_environment.check().message)
-        return False, " ".join(["This computer may listen for the wake word, but it cannot.", *filter(None, steps), "Restart Nerva afterwards."])
+    if not HAS_PYAUDIO:                  # H532: which part of recording is missing, and what helps on this system
+        return False, " ".join(["This computer may listen for the wake word, but it cannot.",
+                                *filter(None, [mic_environment.check().message]), "Restart Nerva afterwards."])
     detector = getattr(getattr(adapter, "pipeline", None), "detector", None)
+    rows = wake_ears.plan(adapter.wake_words, detector.models() if detector is not None else ())
     if getattr(detector, "running", False):
-        return _listens(adapter.wake_words, detector.models())
+        return _listens(rows)
+    if getattr(adapter, "stopped_by_owner", False):
+        return True, "Somebody stopped this microphone. Start it again in Settings, Voice support, or press connect now."
     holder = mic.ARBITER.holder(mic.HOST_DEVICE)
     if holder and holder["surface"] != adapter.SURFACE:
         return False, f"The microphone of this computer is held by {holder['surface']}. Stop it there first."
     environment = mic_environment.check()
     if not environment.ok:
         return False, f"This computer may listen for the wake word, but it cannot. {environment.message}"
+    if not any(row.ear for row in rows):
+        return False, f"This computer may listen for the wake word, but it cannot. {_listens(rows)[1]}"
     return False, ("This computer may listen for the wake word, but does not yet. Press connect now; if it stays so, "
                    "check that a microphone is plugged in.")
 

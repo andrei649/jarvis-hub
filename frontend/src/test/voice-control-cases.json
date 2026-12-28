@@ -1,6 +1,6 @@
 {"what": "Stop words, talk key and thresholds of a voice conversation, as every client has to read them (H532). tests/test_h532_voice_control.py holds the hub to it and voice-controls.test.tsx the pages.",
  "defaults": {"talk_key": "mod+shift+m", "cues": true, "stop_phrases": ["stop", "gata", "oprește-te", "stop listening"],
-  "silence_ms": 1100, "speech_level": 0.025, "max_utterance_ms": 15000, "wait_speech_ms": 7000},
+  "silence_ms": 1100, "speech_level": 0.025, "max_utterance_ms": 15000, "wait_speech_ms": 7000, "wake_words": ["nerva", "jarvis", "hub"]},
  "stop": [["stop", true], ["Stop.", true], ["  STOP! ", true], ["Gata!", true], ["Oprește-te.", true], ["opreste-te", true],
   ["Opreşte-te", true], ["oprește te", true], ["\"Stop listening\"", true], ["Stop, listening…", true],
   ["stop the backup job", false], ["don't stop", false], ["gata de plecare?", false], ["stopped", false], ["non-stop", false],

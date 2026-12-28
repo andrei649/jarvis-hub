@@ -1,0 +1,32 @@
+{
+  "format": "nerva-wake-models/1",
+  "bundled": {
+    "id": "hey_jarvis",
+    "say": "Hey Jarvis",
+    "file": "hey_jarvis.tflite",
+    "bytes": 52272,
+    "sha256": "21a7976add39ee24ec96c63d96b7aaa18e24d1d9824b963e451da8feb4b78b77",
+    "cutoff": 0.97,
+    "window": 5,
+    "source": "https://github.com/esphome/micro-wake-word-models/blob/40ff33f57f8fc6ad71a75ef085abbf742495b225/models/v2/hey_jarvis.tflite",
+    "licence": "Apache-2.0"
+  },
+  "setup": [
+    {
+      "id": "any-word",
+      "title": "Any wake word",
+      "about": "A small speech model (Whisper base) that hears the wake words you type, such as Nerva. It runs on the processor of this computer.",
+      "folder": "whisper-base",
+      "package": "faster_whisper",
+      "source": "https://huggingface.co/Systran/faster-whisper-base",
+      "revision": "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66",
+      "licence": "MIT",
+      "files": [
+        {"name": "config.json", "bytes": 2309, "sha256": "56a6d8110d311f19c8f0471e562832c7527f146b567275bfca59fcf7c184da9a"},
+        {"name": "vocabulary.txt", "bytes": 459861, "sha256": "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913"},
+        {"name": "tokenizer.json", "bytes": 2203239, "sha256": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab"},
+        {"name": "model.bin", "bytes": 145217532, "sha256": "d01c3014881c9c6f3133c182f3d2887eb6ca1c789a7538c5c007196857a0a6a9"}
+      ]
+    }
+  ]
+}

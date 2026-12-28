@@ -242,28 +242,26 @@ def test_the_voice_card_says_what_is_missing_and_opens_the_microphone_the_owner_
 
     monkeypatch.setattr(voice_channel, "VoicePipeline", Pipeline)
     monkeypatch.setattr(voice_channel.VoiceChannel, "SETTLE_SECONDS", 0.1)
-    monkeypatch.setattr(local_check, "HAS_OWW", False)
-    values = {"voice.mic_surfaces": "hud, host", "general.wake_words": "Computer, nerva"}
+    monkeypatch.setattr(local_check, "HAS_PYAUDIO", False)
+    values = {"voice.mic_surfaces": "hud, host", "general.wake_words": "Computer, Jarvis"}
     saved = cards.ask("PUT", f"{CARDS}/voice/config", {"values": values})
-    assert saved["channel"]["restart_required"] is True
-    assert "pip install openwakeword" in cards.ask("POST", f"{CARDS}/voice/test")["test"]["detail"]
-    monkeypatch.setattr(local_check, "HAS_OWW", True)
+    assert saved["channel"]["restart_required"] is False                 # H533: a running channel follows both
+    assert "Restart Nerva afterwards" in cards.ask("POST", f"{CARDS}/voice/test")["test"]["detail"]
     monkeypatch.setattr(local_check, "HAS_PYAUDIO", True)
     monkeypatch.setattr(local_check.mic_environment, "check", lambda: local_check.mic_environment.Environment("ok", ""))
-    waiting = cards.ask("POST", f"{CARDS}/voice/test")["test"]
-    assert waiting["ok"] is False and "Press connect now" in waiting["detail"]
+    until = time.monotonic() + 10                                        # saved is enough: nobody pressed connect
+    while not cards.ask("POST", f"{CARDS}/voice/test")["test"]["ok"]:
+        assert time.monotonic() < until
+        time.sleep(0.01)
     on = cards.ask("POST", f"{CARDS}/voice/activate")
     assert on["ok"] and on["channel"]["restart_required"] is False
     channel = cards.web.orch.channels["voice"]
-    assert channel.pipeline.detector.WAKE_WORDS == ["computer", "nerva"]
-    assert "listens for: computer, nerva" in cards.ask("POST", f"{CARDS}/voice/test")["test"]["detail"]
-    # Only a word of an installed model is ever heard, whatever the settings say.
-    channel.pipeline.detector._owl = type("Models", (), {"models": {"hey_nerva_v0.1": None, "alexa": None}})()
+    assert channel.pipeline.detector.WAKE_WORDS == ["computer", "jarvis"]
+    # Only a word that a model here knows is ever heard, whatever the settings say.
     found = cards.ask("POST", f"{CARDS}/voice/test")["test"]
-    assert found["ok"] and "listens for: nerva." in found["detail"] and "No model here knows: computer." in found["detail"]
-    channel.pipeline.detector._owl.models.pop("hey_nerva_v0.1")
-    found = cards.ask("POST", f"{CARDS}/voice/test")["test"]
-    assert found["ok"] is False and "knows none of the wake words" in found["detail"] and "alexa" in found["detail"]
+    assert found["ok"] and "listens for: jarvis. Say: Hey Jarvis. It does not hear computer: No model here" in found["detail"]
+    channel.pipeline.detector._owl = type("Models", (), {"models": {"hey_computer_v0.1": None}})()
+    assert "listens for: computer, jarvis. Say: Hey Computer, Hey Jarvis." in cards.ask("POST", f"{CARDS}/voice/test")["test"]["detail"]
     pipeline = channel.pipeline
     assert cards.ask("POST", f"{CARDS}/voice/deactivate")["ok"] and pipeline.detector.running is False
 
@@ -282,7 +280,7 @@ def test_the_voice_card_says_what_is_missing_and_opens_the_microphone_the_owner_
         cards.ask("PUT", f"{CARDS}/voice/config", {"values": bad}, status=422)
     # A card writes its own settings only.
     cards.ask("PUT", f"{CARDS}/voice/config", {"values": {"general.wake_words": "x", "general.timezone": "x"}}, status=404)
-    assert cards.row("voice")["fields"][1]["value"] == "computer, nerva"
+    assert cards.row("voice")["fields"][1]["value"] == "computer, jarvis"
 
 
 @pytest.mark.parametrize("token", ["not a token", "../../x", BAD])

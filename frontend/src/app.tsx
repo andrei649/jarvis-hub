@@ -54,6 +54,7 @@ import { initAnalytics, trackPageview } from './analytics';
 import { useDemoMode } from './demo-mode';
 import { hasDesktopBridge, notifyDesktopConversation, showFloatingChat, useDesktopConversation, useDesktopDecisionNotifications, useQuickEntryFocus } from './desktop';
 import { useListeningIndicator } from './listening';
+import { MicrophoneBar } from './frame/MicrophoneBar';
 import { SessionRecovery } from './session-recovery';
 import { ChatSessionDialog, type ChatCommand } from './chat-session-dialog';
 import { plainWords } from './home/talk/HeldEdit';
@@ -273,7 +274,7 @@ function App({ floating = false }: {
   // backend data + honest empty states; ON → fills the seeded demo corpus.
   const [demo, setDemo] = useDemoMode();
   // Voice preferences (persisted): mode = hands-free | ptt; tts = server | browser | off;
-  // lang = auto | ro | en; talkOver = stop | quiet | off (what talking over a reply does; a new key, because every page saved barge: off without being asked); wake = off | on; cues = on | off, or left out: the owner's setting (H532)
+  // lang = auto | ro | en; talkOver = stop | quiet | off (what talking over a reply does; a new key, because every page saved barge: off without being asked); wake = off | on (the hub listens) | browser (its own recognition, H533); cues = on | off, or left out: the owner's setting (H532)
   const [voiceCfg, setVoiceCfg] = useState(() => { const d = { mode: 'hands-free', tts: 'server', lang: 'auto', talkOver: 'stop', wake: 'off' }; try { return { ...d, ...JSON.parse(localStorage.getItem('hud.voice') || '{}') }; } catch { return d; } });
   const setVoice = (patch) => setVoiceCfg((c) => ({ ...c, ...patch }));
 
@@ -1872,10 +1873,14 @@ function App({ floating = false }: {
       session: list.session, instance: list.instance, samePrincipal: () => recipientPrincipal() === principal, originTurn: -1 }) === true;
   }, [activeId, thinking, reconnectingTurns, submit]);
   // Hands-free voice loop: mic → local Whisper → runTurn → speak the reply, repeat.
-  const voice = useVoice({ lang: voiceCfg.lang === 'auto' ? lang : voiceCfg.lang, mode: voiceCfg.mode, ttsSource: voiceCfg.tts, micMuted: trust.mic === 'off', barge: voiceCfg.talkOver !== 'off', wakeWord: voiceCfg.wake === 'on',
+  const voice = useVoice({ lang: voiceCfg.lang === 'auto' ? lang : voiceCfg.lang, mode: voiceCfg.mode, ttsSource: voiceCfg.tts, micMuted: trust.mic === 'off', barge: voiceCfg.talkOver !== 'off', wakeWord: voiceCfg.wake === 'on' || voiceCfg.wake === 'browser', wakeBy: voiceCfg.wake === 'browser' ? 'browser' : 'hub',
     cues: voiceCfg.cues ? voiceCfg.cues === 'on' : undefined, onStop: () => { if (voiceTurn.current !== null) stopTextTurn(voiceTurn.current, true); }, onTurn: (text:string)=>runTurn(text,'voice'),
     onInterrupt: voiceCfg.talkOver === 'quiet' ? undefined : () => { if (voiceTurn.current !== null) stopTextTurn(voiceTurn.current, true); } });
-  useListeningIndicator(demo, voice.active && voice.micLive !== false, voice.standby);   // H222: the tray and the title say so
+  const microphoneState = useListeningIndicator(demo, voice.active && voice.micLive !== false, voice.standby);   // H222: the tray and the title say so
+  // H602: which microphone is open, with its stop, on every page and over the full-screen views.
+  const ownMicrophone = { open: voice.active && voice.micLive !== false, waiting: !!voice.standby,
+    stop: () => { voice.stop(); if (voiceCfg.wake !== 'off') setVoice({ wake: 'off' }); } };
+  const microphoneBar = (over = false) => <MicrophoneBar lang={frameLang} demo={demo} state={microphoneState} own={ownMicrophone} over={over} />;
   voiceRef.current = voice;
   if (voice.config) publishDefault(TALK, voice.config.talk_key);
   const talkNote = useTalkKey({ voice, overrides: shortcutOverrides, mic: trust.mic, trusted: sources?.trust === true, room: cinema, disabled: shortcutsOpen, lang: langOf(lang) });
@@ -2357,7 +2362,7 @@ function App({ floating = false }: {
       {sessionDialog}
       <ChatPage variant="floating" talk={talkInput()} turns={turns} hub={hub} lang={frameLang} demo={demo} navigate={navigateHud}
         awaitingAnswer={!!question}
-        notices={<><SettingsScope lang={frameLang} demo={demo} route={route} />{appearanceNotice}<Notices lang={frameLang} hub={hub} page={pageForRoute(route)} demo={demo} onExitDemo={exitDemo} />
+        notices={<>{microphoneBar()}<SettingsScope lang={frameLang} demo={demo} route={route} />{appearanceNotice}<Notices lang={frameLang} hub={hub} page={pageForRoute(route)} demo={demo} onExitDemo={exitDemo} />
           <ChatEdits lang={frameLang} demo={demo} signs={false} /></>} />
       <TalkNote text={talkNote} />
       {provModal && <ProvModal prov={provModal} onClose={() => setProvModal(null)} />}
@@ -2447,7 +2452,7 @@ function App({ floating = false }: {
       {page.kind === 'glance' ? (
         <RouteBoundary routeKey={`${route.path}:${demo}`}>
           <Glance hub={hub} lang={frameLang} demo={demo} clock={minuteClock} turns={turns} onExit={closeHudOverlay} navigate={navigateHud}
-            scope={<SettingsScope lang={frameLang} demo={demo} route={route} />} />
+            scope={<>{!cinema && microphoneBar()}<SettingsScope lang={frameLang} demo={demo} route={route} /></>} />
         </RouteBoundary>
       ) : (
         <Frame route={route} page={page} hub={hub} adminSettled={liveModes.adminSettled} lang={frameLang} setLang={setLang} scheme={scheme} schemePreference={schemePreference}
@@ -2455,7 +2460,7 @@ function App({ floating = false }: {
           demo={demo} onExitDemo={exitDemo} turns={turns} outcome={footOutcome} shortcutOverrides={shortcutOverrides} voiceStatus={voice.status}
           power={power} pressure={pressure} onDismissPressure={dismissPressure} routeNotice={notice}
           routeNoticePage={routeNoticeAt?.page ?? null} onDismissRouteNotice={dismissNotice}
-          appearanceNotice={appearanceNotice} firstRun={firstRunNotice} sessionId={activeSessionId}>
+          appearanceNotice={appearanceNotice} firstRun={firstRunNotice} sessionId={activeSessionId} microphone={cinema ? null : microphoneBar()}>
           {firstRun && offerSetup && <button type="button" className="n-btn" onClick={() => setSetupRequested(true)}>
             {frameLang === 'ro' ? 'Deschide configurarea asistentului' : 'Open assistant setup'}
           </button>}
@@ -2479,6 +2484,7 @@ function App({ floating = false }: {
         accent={accent} setAccent={setAccent} setLang={setLang} shortcutOverrides={shortcutOverrides}
         entities={{ open: openFound, demo }} pick={{ agent: activeId || 'jarvis', onModel: pickModel, onSkill: pickSkill }} />
       {shortcutsOpen && <ShortcutsPanel overrides={shortcutOverrides} onChange={changeShortcuts} onClose={() => setShortcutsOpen(false)} />}
+      {cinema && microphoneBar(true)}
       {cinema && <CinemaWithClock agents={agents} tasks={tasks} llm={llm} trust={trust} sources={sources} demo={demo} localPct={localPct} voice={voice} decisions={decisions} calendar={calendar} heartbeat={heartbeat} serverUp={serverUp} motion={motion} localPctSource={localPctSource} shortcutOverrides={shortcutOverrides} onExit={() => setCinema(false)} t={t} />}
       <TalkNote text={talkNote ?? pickNote} />
       <ScreenAskBox screen={screenAsk} lang={frameLang} onPanel={(path) => { setCinema(false); navigatePage(path); }} />

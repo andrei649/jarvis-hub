@@ -4,7 +4,7 @@ pages: /v2/chat, /v2/console/channels-config, /v2/console/support-voice
 commands: nerva channels test, nerva channels activate, nerva config set
 settings: voice.talk_over, voice.stop_phrases, voice.cues, voice.talk_key, voice.silence_ms, voice.stt_model_size, voice.stt_engine, voice.stt_server_url, voice.stt_language, voice.tts_voice, voice.local_only, voice.dictation_cleanup, voice.mic_surfaces, voice.mic_cue, general.wake_words, voice.persona_voice_consent, llm.tool_loop_enabled
 variables: XTTS_SERVER_URL, NERVA_VOICE_COMMANDS, NERVA_DESKTOP_QUICK_ENTRY
-tests: frontend/src/test/voice.test.tsx, frontend/src/test/voice-stream-speak.test.tsx, frontend/src/test/voice-early-speech.test.tsx, frontend/src/test/voice-talk-over.test.tsx, frontend/src/test/voice-controls.test.tsx, frontend/src/test/talk-key.test.tsx, tests/test_h532_voice_control.py, frontend/src/test/voice-barge-cancel.test.tsx, tests/test_h527_host_voice.py, tests/test_local_speech_packages.py, tests/test_voice_stt.py, tests/test_h613_piper_command_voice.py, tests/test_h247_mic_lease.py, tests/test_h222_cue_window.py, tests/test_h109_voice_round_trip.py, tests/test_learning_state_and_phone_mic.py, tests/test_h316_questions_as_shipped.py, tests/test_h529_transcripts.py, frontend/src/panels/heard-recording.test.tsx
+tests: tests/test_h602_wake_setup.py, tests/test_h533_wake_words.py, frontend/src/panels/wake-setup.test.tsx, frontend/src/frame/MicrophoneBar.test.tsx, frontend/src/test/voice.test.tsx, frontend/src/test/voice-stream-speak.test.tsx, frontend/src/test/voice-early-speech.test.tsx, frontend/src/test/voice-talk-over.test.tsx, frontend/src/test/voice-controls.test.tsx, frontend/src/test/talk-key.test.tsx, tests/test_h532_voice_control.py, frontend/src/test/voice-barge-cancel.test.tsx, tests/test_h527_host_voice.py, tests/test_local_speech_packages.py, tests/test_voice_stt.py, tests/test_h613_piper_command_voice.py, tests/test_h247_mic_lease.py, tests/test_h222_cue_window.py, tests/test_h109_voice_round_trip.py, tests/test_learning_state_and_phone_mic.py, tests/test_h316_questions_as_shipped.py, tests/test_h529_transcripts.py, frontend/src/panels/heard-recording.test.tsx
 ---
 # Voice
 
@@ -23,10 +23,11 @@ The **Voice** button under a chat turns what you say into a message and reads th
 - **Has one key for every page.** Hold **Ctrl+Shift+M** (**⌘⇧M** on a Mac), speak and let go: what you said is sent once and answered, on the wall screen and in the desktop app too. A line at the bottom says what the key does, also when Nerva is muted and the microphone stays closed. A short press starts listening, another ends it. **Esc**, or another window in front, throws away what you are saying.
 - **Ends when you say so.** Say only "stop", "gata", "oprește-te" or "stop listening". The conversation is over, with the answer that is being written, and nothing is sent. "Stop the backup" is still a question.
 - **Tells you by tones where you are**: two rising notes, speak now; one note, you were heard; a soft one now and then, Nerva is still working; two falling notes, it is over. Who speaks at once is not talked into.
-- **Wakes when it is called.** With **WAKE WORD** on, an open page starts to listen when you say "hey Nerva" or "hey Jarvis".
-- **Listens without a page**, if you allow it: the microphone of the computer that Nerva runs on, always waiting for its wake word.
+- **Wakes when it is called.** "Hey Jarvis" works at once. For any other word, such as "Nerva", you set up one model with a button, and your wake words are the ones you type. A name of an agent calls that agent.
+- **Listens without a page**, if you allow it: the microphone of the computer that Nerva runs on, always waiting for its wake word. With **WAKE WORD** on, an open page waits for it too and has its hub listen.
 - **Asks back aloud** when you spoke to that microphone and an agent that may use tools (`llm.tool_loop_enabled`) needs to know more. Your next words are the answer, without a wake word: say the choice, its number ("the second one" when the choices are numbers themselves), or something else. "Cancel" ends the question, unless it is one of the choices, and so do two silences or two minutes. "Stop" said to a question ends the conversation, unless it is one of the choices. No tone comes between the question and your answer.
 - **Shows who has the microphone.** Only one page or program uses a microphone at a time. **Voice settings…** names it, with **pause** and **stop**.
+- **Has a Stop wherever you are.** While a microphone is open, a bar on every page says whose it is, with **Stop**. The microphone of Nerva's computer then stays closed until you start it again or Nerva starts again. Another page closes its own within 20 seconds.
 - **Shows that a microphone is open, also when you see no page of Nerva.** The computer that Nerva runs on has a small sign with a red dot in front of every window. In a browser the title of the tab begins with "● mic open". The setting `voice.mic_cue` turns the sign off.
 - **Shows who says what in a recording, and when.** Under **Settings → Voice support**, **Words of a recording** takes an audio file. `faster-whisper` gives the times; to tell people apart you need a [speech program or server of your own](../VOICE.md#who-said-what-and-when-h529) that can.
 - **Answers voice notes** on [Telegram](telegram.md).
@@ -56,6 +57,15 @@ nerva config set voice.talk_key mod+shift+l
 
 `voice.cues` switches the tones off, and `voice.silence_ms` is the pause that ends what you say. An open page takes a new key when it is loaded again. In one browser, **TONES** in **Voice settings…** and the list of keys (**Ctrl+/**) have their own choice.
 
+To call Nerva without touching anything, on the computer it runs on: open **Settings → Voice support**. **Wake word** lists what is there and what is missing. Allow the microphone and choose the words:
+
+```bash
+nerva config set voice.mic_surfaces "host, hud, mobile"
+nerva config set general.wake_words "nerva, jarvis"
+```
+
+Press **set up** once for a word other than "jarvis", then say "Nerva, what is planned for today?".
+
 To let a transcription server of your own listen instead of `faster-whisper`, on this computer or in your home network:
 
 ```bash
@@ -77,8 +87,9 @@ nerva config set voice.local_only true
 - A page on another device gets the microphone only over `https`. On a page, LANG set to **AUTO** follows the language of the page. Voice notes are taken for Romanian until you change `voice.stt_language`.
 - The key works while a page of Nerva is in front and the cursor is in no text field. Ctrl+Shift+Space opens the floating window of the desktop app with the cursor in one: press Tab first. A talk key that works in other programs does not exist. On the wall screen it needs what the button there needs: a current status that says the microphone is on.
 - While it runs, the desktop app takes Ctrl+Shift+Space from every program, browsers included (not under Wayland), to open its floating chat (`NERVA_DESKTOP_QUICK_ENTRY`). Set to the same keys, the talk key does nothing there, so give the two different ones. The same holds for a key that your browser or another program keeps for itself. In a text field the browser may use Ctrl+Shift+M itself: Chrome opens its profile menu.
-- **WAKE WORD** uses the speech recognition of the browser, which may send the sound to the maker of the browser. Not every browser has it.
-- The computer's own microphone stays closed until you add `host` to `voice.mic_surfaces`. It needs `openwakeword` with its models, `pyaudio`, and `pygame` to play the answer. It can be talked over too; `voice.talk_over` says what that does (`stop`, `quiet` or `off`). When this computer cannot record, `nerva channels test voice` says what is missing and how to add it. These models know "hey Jarvis" and not "Nerva", and what follows is always taken for Romanian.
+- **WAKE WORD** set to **BROWSER** uses the speech recognition of the browser instead of your hub. It may send the sound to the maker of the browser, and not every browser has it.
+- "Hey Jarvis" is heard by a model of 52 KB; "Jarvis" alone is not, and a word that sounds like it, such as "Hey Travis", can wake Nerva too. Other words need `faster-whisper` and a model of 148 MB, and take a second or more to be recognised; what you say in the same breath is not lost. They have to be the first words you say, and a word that sounds almost the same can pass for one. Where somebody talks all day the model works at the beginning of every sentence.
+- The computer's own microphone stays closed until you add `host` to `voice.mic_surfaces`. It needs `pyaudio`, and `pygame` to play the answer. It can be talked over too; `voice.talk_over` says what that does (`stop`, `quiet` or `off`). When this computer cannot record, `nerva channels test voice` says what is missing and how to add it. What follows the wake word is always taken for Romanian there.
 - The sign needs a desktop. Where Nerva runs without one, or the sign cannot be drawn, **Voice settings…** says so and why. With several monitors it is on the main one. The microphone button of the Galaxy page has no sign: it listens to one sentence, and only the browser marks its tab. A microphone of another computer or a phone has no such sign there: a browser marks the tab, and on Windows the desktop app only says it when you point at its icon next to the clock.
 - Stopping an answer does not undo a step that has already begun. An action that waits for your approval keeps waiting.
 - To interrupt a loud loudspeaker you have to be louder than it is at the microphone. In the first second of the first answer Nerva still learns how the room sounds. With SPEAK set to **LOCAL** the browser speaks and Nerva cannot tell how loud, so you have to raise your voice.

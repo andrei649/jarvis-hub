@@ -544,7 +544,9 @@ job's configuration and its last attempts.
   `nerva channels trial telegram --steps reconnect` cuts the line on purpose and shows how it comes back.
 - **Nerva does not hear its wake word** — `GET /status` gives the microphone's state under the channel `voice`:
   `not_consented` (allow **host** under `voice.mic_surfaces`), `mic_busy` or `mic_paused` (another surface has the
-  microphone), `not_installed`, or `device` while a lost microphone is opened again.
+  microphone), `mic_stopped` (somebody pressed **Stop**: start it again in **Settings → Voice support**), `no_wake_word`
+  (no model here knows any of your words: set it up there), `not_installed`, or `device` while a lost microphone is
+  opened again. **Settings → Voice support → Wake word** lists all of it with what helps, also without the internet.
 - **No sign on the screen while a microphone is open** — **Voice settings…** → **MICROPHONES** and `cue` in
   `GET /api/voice/listening` give the reason: `turned_off` (`voice.mic_cue`), `no_display` (the hub has no
   desktop: start it as your own user, not as a service of the system) or `no_tkinter` (on Debian and Ubuntu

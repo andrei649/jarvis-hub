@@ -82,7 +82,7 @@ agents/
 │   │   ├── pipeline.py      # Voice pipeline
 │   │   ├── tts.py           # Text-to-speech (edge-tts)
 │   │   ├── stt.py           # Speech-to-text (faster-whisper)
-│   │   └── wake_word.py     # Wake word detection (openWakeWord)
+│   │   └── wake_word.py     # The hub's microphone, open for a wake word
 │   └── mcp/
 │       └── client.py        # MCP client
 ├── web.py                   # FastAPI web app (route surface counted live in STATUS.md — see docs/ARCHITECTURE.md)

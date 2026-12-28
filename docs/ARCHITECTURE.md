@@ -701,7 +701,10 @@ Two front-ends, shared engines — full subsystem doc: **`docs/VOICE.md`**.
 | `agents/core/voice/transcript.py` | H529: the one shape of what an engine heard (words, times, speakers) and the checked read of WhisperX's and OpenAI's JSON | `Heard`, `read` |
 | `agents/core/voice/transcribe_server.py` | H529: one transcription server with the OpenAI API (`voice.stt_server_url`: this computer or the home network, no cloud) | `server`, `transcribe` |
 | `agents/core/voice/openai_speech.py` | H524: one speech server with the OpenAI API (`voice.speech_server_url`: this computer, the home network or OpenAI), and `post_audio`, the bounded read of every HTTP speech service | `server`, `post_audio` |
-| `agents/core/voice/wake_word.py` | openWakeWord detection; a lost microphone is opened again on the reconnect ladder (H100) | `WakeWordDetector` |
+| `agents/core/voice/wake_word.py` | the hub's microphone, open for a wake word; a lost one is opened again on the reconnect ladder (H100) | `WakeWordDetector` |
+| `agents/core/voice/wake_ears.py`, `micro_wake.py`, `wake_models/` | H533: who hears each of `general.wake_words`: the bundled "Hey Jarvis" and the owner's microWakeWord models in numpy alone, any typed word through a small Whisper that was set up, `openwakeword` first when it is installed | `plan`, `Ears`, `MicroModel` |
+| `agents/core/voice/wake_setup.py` (+ `GET /api/voice/wake`, `POST /api/voice/wake/listen`, `POST`/`DELETE /api/voice/wake/models/{model_id}` in `routers/voice.py`, HUD `panels/wake-setup.tsx`, `frame/MicrophoneBar.tsx`) | H602: the check without the internet, the opt-in model with its pinned SHA-256 | `readiness`, `begin` |
+| `agents/core/voice/wake_feed.py` (+ `POST /api/voice/wake/feed`, HUD `wake-feed.ts`) | H533: the wake word of a page, heard on its hub | `Pages` |
 | `agents/core/voice/wyoming.py` | Wyoming protocol, gated `voice.wyoming_enabled` (port 10700) | `WyomingServer` |
 
 ### Ingestion (Howard Digital Twin)
@@ -1214,7 +1217,7 @@ says through `llm_control.written_by_a_person` which part a person wrote; only t
 | Key | Default | Description |
 |-----|---------|-------------|
 | `general.timezone` | `Europe/Bucharest` | |
-| `general.wake_words` | `["jarvis","hub"]` | |
+| `general.wake_words` | `["nerva","jarvis","hub"]` | read while the hub listens (H533) |
 | `llm.temperature` | `0.7` | |
 | `llm.max_tokens` | `2048` | Deep route uses `llm.deep_max_tokens` (`8192`) |
 | `llm.default_model` | `google/gemma-4-12b` | `DEFAULT_LOCAL_MODEL_SETTING`: the model the router looks for on the local server. An agent whose registry row names no model uses `DEFAULT_AGENT_MODEL`. Both are in `agents/core/llm/model_config.py`, beside the default Claude, Gemini, OpenAI and deep models |

@@ -263,7 +263,7 @@ def test_a_closed_microphone_is_not_called_running_and_says_why(hub, voice, monk
     voice.call(voice.channel.stop)
 
     monkeypatch.setattr(mic.ARBITER, "_allowed", lambda: ["host", "hud"])
-    monkeypatch.setattr(wake_word, "HAS_OWW", False)
+    monkeypatch.setattr(wake_word, "HAS_PYAUDIO", False)
     voice.call(voice.channel.start)
     assert (seen(hub, "voice")[0]["state"], seen(hub, "voice")[0]["error"]) == ("stopped", "not_installed")
     assert voice.channel.delivery_state() == (True, None)             # speaking needs no microphone

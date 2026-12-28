@@ -118,6 +118,7 @@ const CAUSE: Record<string, string> = { conflict: 'another program reads this bo
   unauthorized: 'Telegram does not accept the bot token', network: 'no network', timeout: 'no answer in time',
   device: 'the microphone cannot be opened', not_consented: 'the microphone of this computer is not allowed',
   mic_busy: 'the microphone is used elsewhere', mic_paused: 'the microphone is used elsewhere',
+  mic_stopped: 'somebody stopped the microphone', no_wake_word: 'no model here knows any of the wake words',
   not_installed: 'a program for the wake word is not installed' };
 
 function State({ row }: { row: ChannelRow }) {

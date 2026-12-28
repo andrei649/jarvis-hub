@@ -77,6 +77,7 @@ import { useApi, note, asLive, Card, State, Row, Tag, Json } from '../panel-kit'
 import { LABEL, MONO } from '../theme/type';
 import { showStamp } from '../clock';
 import { HeardRecordingCard } from './heard-recording';
+import { WakeSetup } from './wake-setup';
 import { VoiceConsent } from './voice-consent';
 
 /* The single error literal every bundle section degrades to. Returned verbatim so the
@@ -562,6 +563,7 @@ export function SupportVoicePanel() {
   return (
     <>
       <VoicePersonaCard />
+      <WakeSetup />
       <HeardRecordingCard />
       <SupportBundleCard />
       <WyomingCard />

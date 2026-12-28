@@ -3,6 +3,7 @@
      SkipLink ("Skip to the conversation" on Home, "Skip to the page" elsewhere)
      Masthead            header[data-frame="masthead"]
      SettingsScope       .n-scope, the profile every edit below it changes (H203)
+     microphone          .n-mic, only while a microphone is open, with its stop (H602)
      RunningHead         div[data-frame="runhead"]
      Notices             div[data-frame="notices"]
      ChatEdits           div[data-frame="chat-edits"], only while there is something to say
@@ -49,7 +50,7 @@ export function Frame(props: FrameProps) {
   const {
     route, page, hub, lang, setLang, scheme, schemePreference, setScheme, theme, navigation, onFind, onGlance, children,
     demo = false, onExitDemo, turns = NO_TURNS, outcome, shortcutOverrides, voiceStatus, power, pressure, onDismissPressure,
-    routeNotice, routeNoticePage, onDismissRouteNotice, appearanceNotice, firstRun, sessionId,
+    routeNotice, routeNoticePage, onDismissRouteNotice, appearanceNotice, firstRun, sessionId, microphone,
   } = props;
   const s = pick(PAGE_STRINGS, lang);
   useLayoutEffect(() => { noteOpenChat(sessionId ?? null); }, [sessionId]);
@@ -70,6 +71,7 @@ export function Frame(props: FrameProps) {
         theme={theme} attention={attention} findChord={findChord} onFind={() => onFind()} onGlance={onGlance}
         navigate={(path) => navigation.navigate(path)} demo={demo} onStopResult={setStopRefusal} />
       <SettingsScope lang={lang} demo={demo} route={route} />
+      {microphone}
       <RunningHead hub={hub} lang={lang} demo={demo} voiceStatus={voiceStatus ?? null} navigate={navigation.navigate} />
       <Notices lang={lang} hub={hub} page={page} demo={demo} onExitDemo={onExitDemo} power={power} pressure={pressure}
         onDismissPressure={onDismissPressure} routeNotice={routeNotice} routeNoticePage={routeNoticePage} onDismissRouteNotice={onDismissRouteNotice}

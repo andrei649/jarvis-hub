@@ -87,7 +87,7 @@ SILENT = {
         /api/plugins/extensions /api/preferences/appearance /api/preferences/appearance/theme /api/preferences/appearance/themes /api/presence/owner /api/profile-scope
         /api/skills/taps /api/skills/taps/search /api/sync
         /api/sync/peer/mailbox /api/toolrpc/tools /api/vlm/composer/status /api/vlm/status /api/voice/capabilities
-        /api/voice/config /api/voice/listening /api/voice/listening/stream /api/voice/mic /api/voice/wyoming /plugins
+        /api/voice/config /api/voice/listening /api/voice/listening/stream /api/voice/mic /api/voice/wake /api/voice/wyoming /plugins
         /sandbox/kernels /sandbox/status /skills /skills/hermes/catalog /skills/imported""",
     "what plays on a device, without what the owner marked private (tests/test_small_plugins_2.py)": "/api/media/session",
     "source code and the coding sessions of the repository": """/api/codeintel/search /api/oracle/conflicts

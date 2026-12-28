@@ -454,7 +454,6 @@ def test_a_computer_that_cannot_record_says_what_is_missing_and_what_helps_there
     monkeypatch.setattr(mic_environment, "_sound_service", lambda: service)
     monkeypatch.setitem(real_sys.modules, "pyaudio", pyaudio if package == "works" else None)
     monkeypatch.setattr(mic_environment.importlib.util, "find_spec", lambda name: object() if package == "broken" else None)
-    monkeypatch.setattr(local_check, "HAS_OWW", True)
     monkeypatch.setattr(local_check, "HAS_PYAUDIO", package == "works")
     monkeypatch.setattr(app.orch.channels["voice"], "_running", True)        # switched on, with no microphone
     voice_settings(mic_surfaces=["host", "hud"])

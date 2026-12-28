@@ -2596,6 +2596,9 @@ class Orchestrator:
             # the legacy MEMORY_EMBED_TURNS env default; off/no key preserves it.
             if getattr(self, "memory", None) is not None and "memory.embed_turns" in flat:
                 self.memory.embed_turns = bool(flat["memory.embed_turns"])
+            voice = (getattr(self, "channels", None) or {}).get("voice")
+            if hasattr(voice, "settings_changed"):       # H533: the wake words, and whether this computer may listen
+                voice.settings_changed(flat.get("general.wake_words"))
             # Propagate the live kill-switch to the controller (≤30s to take
             # effect via the settings watcher) — no restart needed to disable.
             for ctrl_name in ("lmstudio", "ollama"):
