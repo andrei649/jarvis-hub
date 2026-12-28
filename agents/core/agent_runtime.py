@@ -931,6 +931,8 @@ class AgentToolRuntime:
             logger.info("tool_loop_exit agent=%r reason=%s", _bounded_identity(agent_id), result.exit_reason.value)
         from .turn_stops import record_runtime_stop
         record_runtime_stop(result.exit_reason)
+        if result.exit_reason is ToolLoopExitReason.DEADLINE and not result.answered:
+            subagent_budget.note_deadline()
         if (not result.answered
                 and result.exit_reason not in (ToolLoopExitReason.MODEL_RESPONSE, ToolLoopExitReason.APPROVAL_REQUIRED)
                 or result.reply.startswith(_APPROVAL_REPLY)):   # an answer may come before the approval line

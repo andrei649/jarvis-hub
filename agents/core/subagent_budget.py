@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from .iteration_budget import TurnBudget
 from .turn_usage import TurnUsage, child_usage_scope
 
 logger = logging.getLogger("jarvis.subagent_budget")
@@ -78,6 +79,8 @@ class ChildMeter:
         self.turns = 0
         self.over: dict[str, Any] | None = None
         self.last_word = False      #: its turns ran out, and its model still wrote what it has (H416)
+        self.time: TurnBudget | None = None     #: the time of the run
+        self.out_of_time = False    #: its turn ended because that time was over, and gave no answer
         self.closed = False
         self._on_turn, self._on_over, self._on_spend = on_turn, on_over, on_spend
         self._lock = threading.Lock()
@@ -95,6 +98,9 @@ class ChildMeter:
         self.over = self.over or {
             "error": "budget_turns",
             "detail": f"it used the {limit} model turn{'' if limit == 1 else 's'} it was allowed and had not finished"}
+
+    def deadline(self) -> None:
+        self.out_of_time = self.out_of_time or (self.time is not None and self.time.used_up_by("answer"))
 
     # ── cost ─────────────────────────────────────────────────────────────────
 
@@ -152,11 +158,12 @@ class ChildMeter:
 
 
 @contextmanager
-def meter_scope(meter: ChildMeter | None) -> Iterator[None]:
-    """Run the block as the sub-agent of *meter*."""
+def meter_scope(meter: ChildMeter | None, time: TurnBudget | None = None) -> Iterator[None]:
+    """Run the block as the sub-agent of *meter*, which has *time*."""
     if meter is None:
         yield
         return
+    meter.time = time
     token = _METERS.set((*_METERS.get(), meter))
     try:
         with child_usage_scope(meter.usage):
@@ -202,6 +209,14 @@ def note_turns_ran_out(limit: int, *, last_word: bool = False) -> None:
         meter.turns_ran_out(meter.turns or limit, last_word=last_word)
 
 
+def note_deadline() -> None:
+    """A turn ran out of time without an answer. Its clock ends a little before that of the
+    sub-agent it is the turn of (H416); that sub-agent was then stopped at its time limit."""
+    meter = _mine()
+    if meter is not None:
+        meter.deadline()
+
+
 def _count(request: Any, backend: str) -> tuple[list[ChildMeter], str | None]:
     from .llm import cloud_ledger
 
@@ -242,4 +257,4 @@ def admit_sync(request: Any, backend: str) -> str | None:
 
 
 __all__ = ["ChildMeter", "LIMITS", "MAX_TURNS", "admit", "admit_sync", "limits_of", "limits_problem", "may_have_last_word",
-           "meter_scope", "note_turn", "note_turns_ran_out", "turn_limit"]
+           "meter_scope", "note_deadline", "note_turn", "note_turns_ran_out", "turn_limit"]

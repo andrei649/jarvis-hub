@@ -2472,7 +2472,7 @@ export function SubAgentsPanel() {
             <span style={{ marginLeft: 'auto', display: 'flex', flexWrap: 'wrap', gap: 5 }}>
               {[['timeout_seconds', 'seconds'], ['max_turns', 'model turns'], ['max_cost_usd', 'dollars']].map(([key, words]) => (
                 <input key={key} type="number" min={key === 'max_cost_usd' ? 0 : 1} step={key === 'max_cost_usd' ? 'any' : 1} style={{ ...inpS, width: 110 }}
-                  aria-label={`limit in ${words}`} placeholder={words} value={limits[key]} disabled={pending}
+                  aria-label={`limit in ${inWords(words)}`} placeholder={inWords(words)} value={limits[key]} disabled={pending}
                   onChange={(ev) => setLimits({ ...limits, [key]: ev.target.value })} />
               ))}
             </span>

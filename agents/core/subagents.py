@@ -1712,6 +1712,11 @@ class SubAgentManager:
                 # A child that ended in the same moment has its own result, unless what it lacked was money.
                 cut = ending.result() if ending.done() else None
                 finished = child.done() and (cut is None or cut["error"] == "stalled")
+                # Its turn ends a little before its time does (H416): that is its time limit too.
+                meter = self._meters.get(spawn_id)
+                late = (finished and cut is None and rec["status"] != "stopping" and meter is not None
+                        and meter.out_of_time and meter.over is None and not self._asked_for(rec))
+                finished = finished and not late
             except asyncio.CancelledError:
                 # The *parent* was cancelled (the awaiting task went away): stop the child,
                 # record it honestly and let the cancellation keep propagating upward.
@@ -1726,6 +1731,10 @@ class SubAgentManager:
                     "error": "timeout", "timeout_seconds": timeout,
                     "detail": self._why_stopped(rec, timeout, own_timeout, transcript)}
                 rec["stop_reason"] = payload["error"]
+                if late and not child.cancelled() and child.exception() is None:
+                    ran = child.result()                # what its turn says of the tools that ran
+                    if isinstance(ran, dict) and isinstance(ran.get("output"), str):
+                        payload["output"] = ran["output"]
                 # G18 (H401): what the hung child was doing, written before it is cancelled.
                 dump = await self._timeout_dump(rec, child, transcript) if payload["error"] != "budget_cost" else None
                 if dump is not None:
@@ -2664,7 +2673,7 @@ class SubAgentManager:
                 # H416: what the child's own turn may take, and no longer the time of the turn
                 # that started it.
                 seconds = (self._spawns.get(spawn_id) or {}).get("timeout_seconds") if spawn_id else None
-                stack.enter_context(budget_scope(TurnBudget(seconds if seconds else self.child_timeout())))
+                own_time = stack.enter_context(budget_scope(TurnBudget(seconds if seconds else self.child_timeout())))
                 lease = self._admission_leases.get(spawn_id) if spawn_id else None
                 if lease is not None:
                     stack.enter_context(lease.bind())
@@ -2684,7 +2693,7 @@ class SubAgentManager:
                     from .kernel.plan_mode import read_only_floor
 
                     stack.enter_context(read_only_floor("review", allowed=isolation.get("tools") or frozenset()))
-                stack.enter_context(subagent_budget.meter_scope(self._meters.get(spawn_id) if spawn_id else None))
+                stack.enter_context(subagent_budget.meter_scope(self._meters.get(spawn_id) if spawn_id else None, own_time))
                 if spawn_id in self._asked:       # H491: what this child asks the owner for
                     stack.enter_context(child_approvals(self._asked[spawn_id]))
                 if isolation.get("runtime") is not None:

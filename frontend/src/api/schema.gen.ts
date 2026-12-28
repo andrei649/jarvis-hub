@@ -13735,6 +13735,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/analytics/turn-limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Turn Limits
+         * @description H286 — what one answer may spend, as it is enforced now: time, model turns, money, tries and
+         *     sub-agents, each with its unit, the setting it comes from and what happens when it is reached
+         *     (``turn_limits.py``). A limit that cannot be read has ``source: unknown`` and no value.
+         */
+        get: operations["get_turn_limits_api_analytics_turn_limits_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/analytics/monitoring": {
         parameters: {
             query?: never;
@@ -52385,6 +52407,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_turn_limits_api_analytics_turn_limits_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

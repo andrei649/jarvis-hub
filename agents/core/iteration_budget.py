@@ -149,6 +149,12 @@ class TurnBudget:
         most, share = _SOONER.get(kind, (0.0, 0.0))
         return min(default, left - min(most, share * left))
 
+    def used_up_by(self, kind: str) -> bool:
+        """Whether something of *kind* that ran out of time now ran out of this budget's (it ends
+        sooner, see ``_SOONER``, and so does the tool loop in it), not of a limit of its own."""
+        most, share = _SOONER.get(kind, (0.0, 0.0))
+        return self.remaining() <= 2 * min(most, share * self.wall_seconds)
+
     # ── both ─────────────────────────────────────────────────────
     def fraction_spent(self) -> float:
         """The larger of the shares of time and of finished rounds that are used up."""

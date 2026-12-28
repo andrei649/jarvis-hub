@@ -17,6 +17,7 @@ from agents.core.autonomy.queue import TaskQueue
 from agents.core.autonomy_coordinator import make_subagent_runner
 from agents.core.delegate_tool import _child_view
 from agents.core.llm import cloud_ledger
+from agents.core.subagent_delivery import _block, was_interrupted
 from agents.core.subagents import SubAgentManager
 from agents.core.turn_usage import turn_usage_scope
 from tests import test_h374_provider_chain as chain
@@ -113,21 +114,19 @@ async def test_a_child_that_uses_up_the_hubs_own_rounds_fails_and_keeps_its_last
     asked, provider = [], children.claude
 
     async def answer(row):
-        asked.append(bool(row.body.get("tools")))
+        asked.append(row.body["tool_choice"]["type"] != "none")
         provider.calls = ["call"] if asked[-1] else []
         return provider(row)
 
     children.answers["anthropic"] = answer
     (child,) = await _batch(children, {"task": "Stamp until told to stop"})
-    assert asked == [True] * 8 + [False]
+    assert asked == [True] * 8 + [False], "and one request in which it may call nothing"
     assert (child["status"], child["result"]["error"]) == ("failed", "budget_turns")
     assert "the 8 model turns it was allowed" in child["result"]["detail"]
     assert child["result"]["output"].startswith("paid answer") and "model turns (8)" in child["result"]["output"]
     assert _child_view(child, "Stamp until told to stop")["output"] == child["result"]["output"]
     (row,) = (await _rows(children)).values()
     assert row["used"]["turns"] == 8 and row["used"]["model_calls"] == 9
-    from agents.core.subagent_delivery import _block
-
     assert "> paid answer" in _block({"spawn_id": child["id"], "goal": "Stamp", **child}, 1000)
 
 
@@ -259,6 +258,24 @@ async def test_a_child_is_stopped_at_its_own_time_limit(children):
     children.answers["anthropic"] = silent
     slow, quick = await _batch(children, {"task": "Say hello", "limits": {"timeout_seconds": 1}}, {"task": "Say hello", "agent": "ultron"})
     assert (slow["result"]["error"], slow["result"]["timeout_seconds"]) == ("timeout", 1) and quick["status"] == "done"
+
+
+async def test_a_child_that_ran_a_tool_before_its_time_was_over_was_stopped_at_its_limit_and_says_what_ran(children):
+    children.tools([])
+    asked = []
+
+    async def answer(row):
+        asked.append(row)
+        if len(asked) > 1:
+            await asyncio.Event().wait()
+        children.claude.calls = ["call"]
+        return children.claude(row)
+
+    children.answers["anthropic"] = answer
+    (child,) = await _batch(children, {"task": "Stamp once", "limits": {"timeout_seconds": 3}})
+    assert (child["status"], child["result"]["error"], child["result"]["timeout_seconds"]) == ("failed", "timeout", 3)
+    assert "the time it was given" in child["result"]["detail"] and "- stamp: 1 done" in child["result"]["output"]
+    assert was_interrupted(child["status"], child["result"]), "so it can go on once"
 
 
 @pytest.mark.parametrize("limits", [

@@ -8926,6 +8926,9 @@ class Orchestrator:
                 # task, not the turn's (Hermes absorption 5a).
                 return agent_id, resp, self.agents[agent_id].last_latency, current_action_origin()
             except asyncio.TimeoutError:
+                from .subagent_budget import note_deadline
+
+                note_deadline()
                 record_runtime_stop("deadline")
                 record_agent_observation(agent_id, "timeout")
                 self.agents[agent_id]._record_failure("timeout")
