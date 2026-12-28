@@ -77,6 +77,7 @@ NOTIFY_SETTING = "display.memory_notifications"
 #: Hermes's ``display.platforms.<platform>.memory_notifications``: one mode per platform
 #: (``telegram``, ``web`` …) that overrides the global one there.
 PLATFORM_NOTIFY_SETTING = "display.platform_memory_notifications"
+NOTIFY_HELD = "held"
 NOTIFY_MODES: tuple[str, ...] = ("off", "on", "verbose")
 NOTIFY_DEFAULT = "on"
 #: What a review reads of the conversation on a backend that does not report its context
@@ -338,20 +339,37 @@ def build_replay(turns: Any, mode: str, budget: int = FULL_REPLAY_CHARS) -> dict
 
 # ── notifications ────────────────────────────────────────────────────────────
 
-def notification_mode(get_setting: Callable[[str, Any], Any] | None, platform: str | None = None) -> str:
-    """``display.memory_notifications`` as stored, or the *platform*'s own entry of
-    ``display.platform_memory_notifications`` when it has one. A value that is not one of
-    the three, or a read that fails, is ``on``: the line that carries no content."""
+def notification_choice(get_setting: Callable[[str, Any], Any] | None, platform: str | None = None,
+                        said: tuple[str, str] | None = None) -> tuple[str, str]:
+    """How a review's line is shown on *platform*, and who says so. *said* is the verbosity the owner
+    set for the place of the reply and which place that is (H114): a chat's or a topic's comes before
+    the platform's own entry of ``display.platform_memory_notifications``, a channel's after it, and
+    ``normal`` leaves it to these settings. ``held``: not shown there, and kept for a place that
+    shows it. A value that is not one of the three modes, or a read that fails, is ``on``: the line
+    that carries no content."""
+    verbosity, place = said or ("", "")
+    level = {"quiet": NOTIFY_HELD, "detailed": "verbose"}.get(verbosity)
+    if level and place in ("topic", "chat"):
+        return level, place
+    source = "global"
     try:
         raw = get_setting(NOTIFY_SETTING, NOTIFY_DEFAULT) if callable(get_setting) else NOTIFY_DEFAULT
         per = get_setting(PLATFORM_NOTIFY_SETTING, {}) if callable(get_setting) and platform else {}
         if isinstance(per, dict) and str(platform or "") in per:
-            raw = per[str(platform)]
+            raw, source = per[str(platform)], "platform"
+        elif level:
+            return level, place
     except Exception:
-        return NOTIFY_DEFAULT
+        return NOTIFY_DEFAULT, source
     if raw is False:                      # a YAML 1.1 bare ``off``
-        return "off"
-    return raw if isinstance(raw, str) and raw in NOTIFY_MODES else NOTIFY_DEFAULT
+        return "off", source
+    return raw if isinstance(raw, str) and raw in NOTIFY_MODES else NOTIFY_DEFAULT, source
+
+
+def notification_mode(get_setting: Callable[[str, Any], Any] | None, platform: str | None = None,
+                      said: tuple[str, str] | None = None) -> str:
+    """The mode of :func:`notification_choice`."""
+    return notification_choice(get_setting, platform, said)[0]
 
 
 def _preview(text: Any) -> str:
@@ -561,5 +579,5 @@ __all__ = [
     "NOTIFY_SETTING", "PLATFORM_NOTIFY_SETTING", "STAGE_REASONS", "UNKNOWN_WINDOW_CHARS", "ReviewNotice",
     "ReviewNoticeStore", "ReviewScope", "build_replay", "unclean_explanation",
     "memory_disposition", "replay_budget", "review_notice",
-    "notification_lines", "notification_mode", "replay_mode",
+    "notification_choice", "notification_lines", "notification_mode", "replay_mode",
 ]

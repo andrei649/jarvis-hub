@@ -2,9 +2,9 @@
 summary: Write to Nerva from your phone through a Telegram bot of your own, and answer its requests there.
 pages: /v2/console/channels-config, /v2/console/pairing, /v2/console/decision-inbox
 commands: nerva channels setup, nerva channels status, nerva channels test, nerva channels trial, nerva pairing approve, nerva send
-settings: ambient.quiet_hours_start, ambient.quiet_hours_end, autonomy.interrupt_budget, autonomy.approval_expiry_minutes, autonomy.telegram_tool_cards, channels.unknown_dm, channels.max_inbound_media_bytes, channels.turn_reactions, commands.user_allowed_commands, llm.inbound_actuation, llm.tool_loop_enabled, sessions.reset_triggers
+settings: ambient.quiet_hours_start, ambient.quiet_hours_end, autonomy.interrupt_budget, autonomy.approval_expiry_minutes, autonomy.telegram_tool_cards, channels.unknown_dm, channels.max_inbound_media_bytes, channels.turn_reactions, commands.user_allowed_commands, llm.channel_overrides, llm.inbound_actuation, llm.tool_loop_enabled, sessions.reset_triggers
 variables: TELEGRAM_ALLOWED_USER_IDS, TELEGRAM_ALLOWED_CHAT_IDS, TELEGRAM_GROUP_ALLOWED_USER_IDS, TELEGRAM_GROUP_REQUIRE_MENTION, NERVA_CHANNEL_PAIRING
-tests: tests/test_h017_channel_setup.py, tests/test_h111_policy_precedence.py, tests/test_h113_thread_isolation.py, tests/test_h065_chat_approvals.py, tests/test_h108_real_attachment.py, tests/test_h107_media_every_channel.py, tests/test_job_quiet_hours.py, tests/test_tool_profiles.py, tests/test_h116_missed_while_offline.py, tests/test_h683_telegram_turn_lifecycle.py
+tests: tests/test_h017_channel_setup.py, tests/test_h111_policy_precedence.py, tests/test_h113_thread_isolation.py, tests/test_h065_chat_approvals.py, tests/test_h108_real_attachment.py, tests/test_h107_media_every_channel.py, tests/test_job_quiet_hours.py, tests/test_tool_profiles.py, tests/test_h116_missed_while_offline.py, tests/test_h683_telegram_turn_lifecycle.py, tests/test_h114_channel_profiles.py
 ---
 # Telegram
 
@@ -21,6 +21,7 @@ You write to a Telegram bot of your own, and Nerva answers there. Nerva fetches 
 - **Sends files and voice notes.** In your own chat a reply can carry up to four files that Nerva made. After `/voice voice` it answers a voice note with one.
 - **Stays quiet at night.** Reminders and results of scheduled jobs from 22 to 7 wait and come in the morning.
 - **Shows how a longer message goes**, with a reaction on it: eyes while Nerva works or the message waits behind another answer, then a thumb up, folded hands when something waits for you, or a thumb down when it failed.
+- **Answers each chat in its own way.** Give a channel, a chat or a topic its own personality, up to three skills that go with every message, and a level of detail: with `quiet` the answer comes alone and whole.
 - **Stops an answer, or takes it back.** `/cancel` ends the answer being written and nothing else. Reply to an answer with `/delete` and it goes from the chat, up to 48 hours later. The conversation saved in Nerva keeps it.
 
 ## Example
@@ -40,7 +41,7 @@ If you do not know your number, press Enter there, open the printed link on your
 nerva channels setup telegram --owner-id NUMBER
 ```
 
-In the app the same is under **Connect**, **Channels**: press **configure** beside Telegram and follow the five steps. **who is answered, and when** opens the rules for groups, topics and hours.
+In the app the same is under **Connect**, **Channels**: press **configure** beside Telegram and follow the five steps. **who is answered, and when** opens the rules for groups, topics and hours. **voice, skills and detail** says how each chat is answered and where that comes from, and changes it.
 
 Later, a request waits for you. In your own chat with the bot, with `4` as the number of the request and `f50055` as the code that the second line shows:
 
@@ -68,6 +69,7 @@ The first line lists what waits. The second shows request 4 whole, and the third
 - [Files and voice notes in Telegram](../INBOUND_MEDIA.md): what is read, and which folders files may leave from
 - [Where Nerva's own messages go, and what a long turn shows](../SESSION_COMMANDS.md#sethome-and-channels--where-nervas-own-messages-go)
 - [Stop an answer or take it back](../SESSION_COMMANDS.md#stop-an-answer-or-take-it-back-on-telegram): who may, and what stays
+- [Personality, skills and detail of a chat](../FLAGS.md#llmchannel_overrides-default-)
 - [Who is answered, by chat, topic and hour](../FLAGS.md#channelsinbound_rules-default-)
 - [Voice](voice.md) and [Tasks and approvals](tasks-and-approvals.md)
 - [When the bot stops answering](../TROUBLESHOOTING.md)

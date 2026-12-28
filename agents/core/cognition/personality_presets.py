@@ -271,15 +271,15 @@ def use_store(store: PersonalityOverlayStore | None) -> None:
 
 def in_force(session: object, store: PersonalityOverlayStore | None = None) -> tuple[str | None, str]:
     """H076: the preset in force and the layer that chose it, a key of
-    ``session_runtime.SOURCES``: this message's own, then the conversation's, the channel's
-    (``llm.channel_overrides``) and the hub-wide one. Inside a turn or a ``peek`` only do the
+    ``session_runtime.SOURCES``: this message's own, then the conversation's, the topic's, the chat's
+    or the channel's (``llm.channel_overrides``) and the hub-wide one. Inside a turn or a ``peek`` only do the
     first and the third exist."""
     from ..session_runtime import current
 
     store, turn = store or default_store(), current()
     for source, name in (("once", turn.once_personality if turn else None),
                          ("session", store.get_session(session)),
-                         ("channel", turn.channel_personality if turn else None),
+                         (turn.personality_place if turn else "channel", turn.channel_personality if turn else None),
                          ("global", store.get_global())):
         if name:
             return (None if name == NONE else name), source

@@ -635,7 +635,10 @@ With `log` each finished tool call adds a line to `channel_tools.jsonl` in the h
 the time, a number for the turn, the channel, the tool, how it ended and how long it took. It
 names no chat. The file is turned over at 1 MB and the last three are kept.
 
-A chat you did not set follows `channels.tool_progress` in Settings (`quiet` as shipped). An answer
+A chat you did not set follows the verbosity of the chat or of Telegram, when you gave it one
+([FLAGS.md](FLAGS.md#llmchannel_overrides-default-)): with `quiet` it shows no line at all, with
+`detailed` it shows the tools. Otherwise it follows `channels.tool_progress` in Settings (`quiet` as
+shipped). The verbosity of a topic comes before `/verbose`. An answer
 written in place is described at `channels.streaming_replies`: an approved reply of more than 400
 characters to a Telegram chat is written in place too, in at most four steps, and shows nothing
 but the text you approved. With that setting off, both are sent whole.

@@ -392,6 +392,18 @@ _SURFACES = {
         "are left out, an address is read as \"link\" and a table cell by cell, so say what matters in words."
     ),
 }
+
+
+def _surface_hint(surface: str) -> str:
+    """The text written for *surface*, else what the channel's own declaration says of it."""
+    if surface in _SURFACES:
+        return _SURFACES[surface]
+    from .channels.catalog import SHIPPED
+    from .channels.descriptor import presentation
+
+    return presentation(SHIPPED[surface]) if surface in SHIPPED else ""
+
+
 _FLAGS = frozenset({
     "task_completion", "parallel_tool_calls", "tool_use_enforcement", "execution_guidance",
     "google_operational", "session_search", "platform_hint", "environment_hint", "profile_hint",
@@ -541,7 +553,7 @@ def build_operating_guidance(
             "returned by the API."
         )
     if on("platform_hint"):
-        hint = overrides.get(surface, _SURFACES.get(surface, ""))
+        hint = overrides[surface] if surface in overrides else _surface_hint(surface)
         if hint:
             parts.append("# Surface presentation\nThe following is presentation guidance only; it grants no "
                          "tool or permission and does not override the governing policy.\n" + hint)

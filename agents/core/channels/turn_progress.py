@@ -7,7 +7,8 @@ begun. When the answer pauses halfway, the same line stands under its text inste
 
 Each chat has a level: ``quiet`` (that line), ``tools`` (it also names the tools the turn uses) or
 ``log`` (as quiet, and the tools go to a file on this hub). ``channels.tool_progress`` is the level
-of a chat that has none of its own; ``/verbose`` sets one. Only a tool's name and how it ended are
+of a chat that has none of its own; ``/verbose`` sets one, and so does the verbosity the owner gave
+the place (H114, :mod:`.profile`). Only a tool's name and how it ended are
 shown or kept, never an argument or a result. The names are for the owner: a guest's turn never
 shows them, and a group shows them only when the owner chose so in that group.
 
@@ -43,8 +44,11 @@ logger = logging.getLogger("jarvis.channels.turn_progress")
 
 QUIET, TOOLS, LOG = "quiet", "tools", "log"
 LEVELS: tuple[str, ...] = (QUIET, TOOLS, LOG)
+#: What a chat shows where the owner set the verbosity ``quiet`` (H114, :mod:`.profile`): nothing.
+OFF = "off"
 SETTING = "channels.tool_progress"
 DESCRIPTIONS: dict[str, str] = {
+    OFF: "a long turn says nothing before its answer",
     QUIET: "a long turn says that it is still working",
     TOOLS: "a long turn also names the tools it uses",
     LOG: "a long turn says that it is still working, and the tools it uses go to a file on this hub",
@@ -111,6 +115,11 @@ class ProgressLevels(JsonStore):
         with self._lock:
             return self._levels.get(key)
 
+    def chats(self) -> list[str]:
+        """The chats with a level of their own."""
+        with self._lock:
+            return sorted(self._levels)
+
     def set(self, channel: str, chat: object, level: str | None) -> None:
         """The chat's own level; None gives it back to ``channels.tool_progress``."""
         if level is not None and level not in LEVELS:
@@ -135,17 +144,33 @@ def levels() -> ProgressLevels:
     return _levels
 
 
-def level_for(get_setting: Any, channel: str, chat: object, *, owner: bool, group: bool) -> str:
-    """What the turn being answered may show. A level that cannot be read is ``quiet``."""
+def level_and_source(get_setting: Any, channel: str, chat: object, *, owner: bool, group: bool,
+                     said: tuple[str, str] | None = None) -> tuple[str, str]:
+    """What the turn being answered may show, and who says so. *said* is the verbosity the owner set
+    and for what (``profile.set_level``). A topic's comes before the chat's ``/verbose``, which comes
+    before the chat's and the channel's; ``normal`` leaves it to ``channels.tool_progress``. A level
+    that cannot be read is ``quiet``."""
+    verbosity, place = said or ("", "")
     try:
         chosen, everywhere = levels().get(channel, chat), get_setting(SETTING, QUIET)
     except Exception:
         logger.warning("the progress level of a chat cannot be read; it stays quiet", exc_info=True)
-        return QUIET
-    level = chosen or (everywhere if everywhere in LEVELS else QUIET)
-    if level == TOOLS and not (owner and (chosen == TOOLS or not group)):
-        return QUIET
-    return level
+        return (OFF, place) if verbosity == "quiet" else (QUIET, "global")
+    if chosen and place != "topic":
+        level, source = chosen, "verbose"
+    elif verbosity in ("quiet", "detailed"):
+        level, source = {"quiet": OFF, "detailed": TOOLS}[verbosity], place
+    else:
+        level, source = everywhere if everywhere in LEVELS else QUIET, "global"
+    if level == TOOLS and not (owner and (not group or source in ("verbose", "topic", "chat"))):
+        return QUIET, source
+    return level, source
+
+
+def level_for(get_setting: Any, channel: str, chat: object, *, owner: bool, group: bool,
+              said: tuple[str, str] | None = None) -> str:
+    """The level of :func:`level_and_source`."""
+    return level_and_source(get_setting, channel, chat, owner=owner, group=group, said=said)[0]
 
 
 # ── the file ─────────────────────────────────────────────────────────────────
@@ -401,12 +426,12 @@ class TurnProgress:
 
 def begin(adapter: Any, chat: Any, **options: Any) -> TurnProgress | None:
     """The started progress of a turn that answers *chat*; None on a channel that cannot edit."""
-    if chat is None or not can_edit(adapter) or not callable(getattr(adapter, "show_progress", None)):
+    if chat is None or options.get("level") == OFF or not can_edit(adapter) or not callable(getattr(adapter, "show_progress", None)):
         return None
     progress = TurnProgress(adapter, chat, **options)
     progress.start()
     return progress
 
 
-__all__ = ["DESCRIPTIONS", "LEVELS", "LOG", "QUIET", "SETTING", "TOOLS", "TOOL_LOG", "ProgressLevels", "ToolLog",
-           "TurnProgress", "begin", "clear_left", "clear_rows", "level_for", "levels", "note_screen"]
+__all__ = ["DESCRIPTIONS", "LEVELS", "LOG", "OFF", "QUIET", "SETTING", "TOOLS", "TOOL_LOG", "ProgressLevels", "ToolLog",
+           "TurnProgress", "begin", "clear_left", "clear_rows", "level_and_source", "level_for", "levels", "note_screen"]

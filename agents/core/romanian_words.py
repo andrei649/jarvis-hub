@@ -211,6 +211,10 @@ ANSWERS: dict[str, str] = {
         "doar pentru mesajul următor",
     "this conversation's choice":
         "alegerea acestei conversații",
+    "set for this topic":
+        "setată pentru acest subiect",
+    "set for this chat":
+        "setată pentru această conversație",
     "set for this channel":
         "setată pentru acest canal",
     "the hub-wide default":
@@ -231,6 +235,8 @@ ANSWERS: dict[str, str] = {
         "un mesaj vocal înapoi când trimiți unul",
     "a voice note with every reply":
         "un mesaj vocal cu fiecare răspuns",
+    "a long turn says nothing before its answer":
+        "un mesaj lung nu spune nimic înainte de răspuns",
     "a long turn says that it is still working":
         "un mesaj lung spune că încă se lucrează",
     "a long turn also names the tools it uses":

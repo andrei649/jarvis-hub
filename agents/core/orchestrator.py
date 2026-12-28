@@ -3881,7 +3881,11 @@ class Orchestrator:
             outcome_sink, outcome_token = current_turn_outcome(), None
             if outcome_sink is None:
                 outcome_sink, outcome_token = open_turn_outcome()
-            if carries and callable(getattr(draft, "show_footer", None)):
+            who = current_principal()
+            from .channels import profile
+
+            tells_recall = carries and profile.level(self, channel, who.chat, who.thread)[0] != profile.QUIET   # H114
+            if tells_recall and callable(getattr(draft, "show_footer", None)):
                 # Hermes shows the line right after the prefetch, not with the reply: a reply
                 # written in place carries it from its first frame (a later prefetch's line
                 # from the next one). Called from whichever thread the prefetch ran on.
@@ -3903,7 +3907,7 @@ class Orchestrator:
             finally:
                 turn_interrupts.unregister(live)
                 turn_sign.ended_as(outcome_sink.ended_as())
-                recall = outcome_sink.recall() if carries else []
+                recall = outcome_sink.recall() if tells_recall else []
                 failure = outcome_sink.failure() if carries else None
                 if outcome_token is not None:
                     outcome_sink.close()
@@ -4063,7 +4067,7 @@ class Orchestrator:
     def _begin_channel_progress(self, channel: str, source, kwargs: dict, draft, scope):
         """H068: the line that tells this chat a long turn still works, or None when the channel
         cannot edit a message or the answer would not go to this source."""
-        from .channels import turn_progress
+        from .channels import profile, turn_progress
         from .native_human_wait import person_waits, watch_person_waits
         from .observability.tool_events import turn_listener
 
@@ -4072,7 +4076,8 @@ class Orchestrator:
                 return None
             who, chat = current_principal(), kwargs.get("chat_id")
             level = turn_progress.level_for(self.get_setting, channel, chat, owner=who.admin is True,
-                                            group=who.scope != "dm")
+                                            group=who.scope != "dm", said=profile.set_level(
+                                                self, channel, chat, kwargs.get("message_thread_id")))
             waits = person_waits() or scope.enter_context(watch_person_waits())
             progress = turn_progress.begin(self.channels.get(channel), chat, level=level, draft=draft, waits=waits)
             if progress is not None:
@@ -6791,8 +6796,9 @@ class Orchestrator:
         from .chat_cloud_history import remember_current_inputs
         overlay = self._personality_overlay_block()   # H592: after the SOUL, before project files
         channel_block = session_runtime.instructions_block()   # H076: this turn's prompt only
+        place_skills = self._place_skills_block(agent_id)      # H114: likewise
         remember_current_inputs(agent_id, text, plugin_block, runtime_block,
-                                "\n\n".join(b for b in (overlay, channel_block) if b))
+                                "\n\n".join(b for b in (overlay, channel_block, place_skills) if b))
         message = text
         attachments = attached_block()   # H579: this turn's @file: section, never stored with the message
         if attachments:
@@ -6808,7 +6814,7 @@ class Orchestrator:
         persona_block = self._persona_prompt_block(agent_id)
         if persona_block:
             parts.append(persona_block)
-        parts.extend(block for block in (overlay, channel_block) if block)
+        parts.extend(block for block in (overlay, channel_block, place_skills) if block)
 
         # H648 review: what an agent keeps about the owner is not a guest's either, nor (H278) a group's.
         withheld = turn_withholds_private()
@@ -6860,7 +6866,7 @@ class Orchestrator:
         from . import prompt_prefix      # H646: which of these a later request no longer starts with
 
         prompt_prefix.note_built(agent_id, (
-            ("mood", persona_block), ("overlay", overlay), ("overlay", channel_block),
+            ("mood", persona_block), ("overlay", overlay), ("overlay", channel_block), ("place_skills", place_skills),
             ("agent_notes", f"Agent context: {agent_context}" if agent_context else ""),
             ("core_memory", core_memory_block),
             ("project", turn_project.block if turn_project is not None else ""),
@@ -6886,6 +6892,12 @@ class Orchestrator:
         from .prompt_builder import PromptBuilder
 
         return PromptBuilder.skills_prompt_context(self, agent, context)
+
+    def _place_skills_block(self, agent_id: str) -> str:
+        """H114 — the skills the owner set for this channel, chat or topic, or ""."""
+        from .prompt_builder import PromptBuilder
+
+        return PromptBuilder.place_skills_block(self, agent_id)
 
     def _bundle_prompt_block(self, agent) -> str:
         """H026 — the owner's ``/<bundle>`` load of this turn as ``agent`` reads it, or ""."""
@@ -7125,11 +7137,15 @@ class Orchestrator:
             # wait for a conversation that is the owner's alone.
             return cancelled
         from .action_origin import OPERATOR_TURN_CHANNELS
-        from .learning.review_policy import notification_mode
+        from .channels import profile
+        from .learning.review_policy import NOTIFY_HELD, notification_mode
 
         notices = self.__dict__.get("_review_notices") or {}
         platform = str(principal.channel or "").strip().lower() if bound is not None else ""
-        mode = notification_mode(getattr(self, "get_setting", None), platform or None)
+        said = profile.set_level(self, platform, principal.chat, principal.thread) if platform else None
+        mode = notification_mode(getattr(self, "get_setting", None), platform or None, said)
+        if mode == NOTIFY_HELD:              # H114: this place is quiet; another one tells it
+            return cancelled
         if mode == "off":
             # H443 (display.memory_notifications): no line. The reviews still ran and
             # wrote; nothing is kept to show later (H403: on disk neither).

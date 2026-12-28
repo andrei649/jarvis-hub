@@ -9,6 +9,7 @@ channel that is not here is refused, whatever adapter is registered under its na
 from __future__ import annotations
 
 from .descriptor import (
+    DIALECT_MARKDOWN,
     DIALECT_TELEGRAM_HTML,
     INBOUND_RULES,
     REPLY_KIND,
@@ -33,7 +34,9 @@ SHIPPED: dict[str, ChannelDescriptor] = {
         target_keys=("chat_id",),
         inbound_rules=INBOUND_RULES,
     ),
-    "web": ChannelDescriptor(send_kinds=(SEND_KIND, REPLY_KIND), target_keys=("client_id",),
+    # Its reader is a page of the hub, which renders Markdown and shows a turn as it runs.
+    "web": ChannelDescriptor(dialect=DIALECT_MARKDOWN, permanent_messages=False,
+                             send_kinds=(SEND_KIND, REPLY_KIND), target_keys=("client_id",),
                              inbound_rules=("schedule",)),
     "voice": ChannelDescriptor(speaks=True, send_kinds=(SEND_KIND,), inbound_rules=("schedule",)),
 }

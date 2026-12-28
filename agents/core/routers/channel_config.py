@@ -35,6 +35,12 @@ in ``agents/core/channel_config.py``:
   hours (H111, ``channels/inbound_policy.py``). The GET says what holds in each place and where
   each value comes from, and what the rules left unanswered since the hub started: counts, no text.
 
+* ``GET    /api/admin/channels/profiles`` and ``PUT`` of the same path (``{"place", "fields"}``) — the
+  personality, the skills and the verbosity of a channel, a chat or a topic (H114,
+  ``channels/profile.py``). The GET says what is in force in each place, where each value comes from
+  and why a skill is not read; ``?also=telegram:42`` adds one more chat. The PUT stores the fields it
+  names in ``llm.channel_overrides`` and leaves the rest of that entry alone; null takes one away.
+
 ``.env`` wins (409 ``env_managed``); an administrator's pin or managed mode refuses (409
 ``managed``, audited); a name on the shared denylist for persistent environment writes
 refuses (H499, 409 ``env_write_refused`` naming the variable, audited); an unknown channel or
@@ -49,7 +55,7 @@ import logging
 import time
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Path, Request
+from fastapi import APIRouter, Depends, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictStr
 
 from agents.core import channel_config as cc
@@ -280,6 +286,55 @@ async def channel_rules_put(body: RuleBody, request: Request):
         return await _managed(exc, "rules")
     await _audit(f"channels: the rule for {place} was {'removed' if body.rule is None else 'set'}", "channel_rule_set")
     return nocache_json({"ok": True, **await asyncio.to_thread(_rules, request)})
+
+
+# ── in whose voice, with which skills, how talkatively (H114) ────────────────
+
+class ProfileFields(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    personality: StrictStr | None = Field(default=None, max_length=64)
+    skills: list[StrictStr] | None = Field(default=None, max_length=8)
+    verbosity: StrictStr | None = Field(default=None, max_length=16)
+
+
+class ProfileBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    place: StrictStr = Field(min_length=1, max_length=80)
+    fields: ProfileFields
+
+
+@router.get("/api/admin/channels/profiles", dependencies=[Depends(admin_guard)])
+async def channel_profiles(also: str | None = Query(default=None, max_length=80)):
+    """What is in force on every channel, and in each chat and topic with a value of its own."""
+    from agents.core.channels import profile
+
+    try:
+        return nocache_json(await asyncio.to_thread(profile.view, get_orch(), also=also))
+    except profile.ProfileError as exc:
+        return nocache_json({"error": "invalid_place", "detail": str(exc)}, status_code=422)
+
+
+@router.put("/api/admin/channels/profiles", dependencies=WRITE_GUARDS)
+async def channel_profiles_put(body: ProfileBody):
+    from agents.core.autonomy.mode import locked_settings_write
+    from agents.core.channels import profile
+    from agents.core.session_runtime import CHANNEL_SETTING
+
+    orch, fields = get_orch(), body.fields.model_dump(exclude_unset=True)
+    try:
+        profile.split_place(body.place)
+        fields = await asyncio.to_thread(profile.known_names, orch, fields)
+        await asyncio.to_thread(locked_settings_write, orch, profile.save, body.place, fields)
+    except profile.StoredDamaged as exc:
+        return nocache_json({"error": "settings_damaged", "detail": f"what is stored is not valid ({exc}). Correct "
+                             f"{CHANNEL_SETTING} in Settings, or clear it with: nerva config unset {CHANNEL_SETTING}"},
+                            status_code=409)
+    except profile.ProfileError as exc:
+        return nocache_json({"error": "invalid_profile", "detail": str(exc)}, status_code=422)
+    except ManagedRefused as exc:
+        return await _managed(exc, "profiles")
+    await _audit(f"channels: {', '.join(sorted(fields)) or 'nothing'} set for {body.place}", "channel_profile_set")
+    return nocache_json({"ok": True, **await asyncio.to_thread(profile.view, orch, also=body.place)})
 
 
 # ── try it, and start it without a restart (H017, H101) ───────────────────────────

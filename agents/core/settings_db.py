@@ -405,7 +405,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm",     key="channel_tools", value={},                         label='Tools each channel may be offered: JSON {"telegram": ["web_*", "@toolset"]} (narrows, never widens)', kind="json"),
     # H076 — the model, effort, personality, instructions and example messages of a channel or
     # one chat ("telegram:42"). A cloud model here needs llm.chat_cloud_models as well.
-    dict(category="llm",     key="channel_overrides", value={},                     label='Model, reasoning, personality and instructions per channel: JSON {"telegram": {"provider": "ollama", "model": "...", "system_prompt": "..."}}', kind="json"),
+    dict(category="llm",     key="channel_overrides", value={},                     label='Model, reasoning, personality, skills, verbosity and instructions per channel: JSON {"telegram": {"provider": "ollama", "model": "...", "system_prompt": "..."}}', kind="json"),
     # H260 — one agent's own model and on/off switch, everywhere or on one surface; it lies
     # over agents.yaml and cannot widen the agent's approved models.
     dict(category="llm",     key="agent_overrides", value={},                       label='Model and on/off switch of one agent: JSON {"friday": {"provider": "ollama", "model": "...", "channels": {"telegram": {"enabled": false}}}} (Agents → an agent → Settings)', kind="json"),

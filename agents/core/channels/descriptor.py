@@ -46,6 +46,9 @@ class ChannelDescriptor:
     #: Is a reply heard instead of read? Then it is said sentence by sentence as it is written
     #: (``begin_stream`` supplies what says it), and nothing said is ever changed.
     speaks: bool = False
+    #: Does everything sent stay as it was sent? Then a line about work in progress is one more
+    #: message for good, so only the answer goes there (:mod:`.profile`).
+    permanent_messages: bool = True
     #: Can the channel carry images / files *outbound*?
     supports_media: bool = False
     #: Kinds of inbound non-text item the adapter recognises — enough to answer
@@ -100,7 +103,20 @@ class ChannelDescriptor:
                 f"reads_media not recognised by this channel: {sorted(unknown)}")
 
 
+def presentation(descriptor: ChannelDescriptor) -> str:
+    """How an answer for this channel is written, for the model, from what the channel can show."""
+    if descriptor.speaks:
+        return ("Your answer is heard, not read. Write what a person would say: short sentences, no Markdown, "
+                "table, link or code.")
+    shown = {DIALECT_PLAIN: "This channel shows plain text only: write no Markdown.",
+             DIALECT_MARKDOWN: "Markdown is rendered here, tables and code blocks included.",
+             DIALECT_TELEGRAM_HTML: "A part of Markdown is rendered here; avoid tables."}[descriptor.dialect]
+    cap = descriptor.max_message_length
+    return shown + (f" One message holds {cap:,} characters; a longer answer is sent in parts." if cap else "")
+
+
 __all__ = [
     "DIALECTS", "DIALECT_MARKDOWN", "DIALECT_PLAIN",
     "DIALECT_TELEGRAM_HTML", "INBOUND_RULES", "REPLY_KIND", "SEND_KIND", "SEND_KINDS", "ChannelDescriptor",
+    "presentation",
 ]

@@ -1302,7 +1302,7 @@ async def _voice(ctx: CommandContext) -> str:
 
 def _verbose(ctx: CommandContext) -> str:
     """Hermes ``/verbose``: what this chat is shown while a long turn runs (H068)."""
-    from .channels import reply_stream, turn_progress
+    from .channels import profile, reply_stream, turn_progress
 
     who = ctx.principal
     adapter = (getattr(ctx.orch, "channels", None) or {}).get(who.channel)
@@ -1320,10 +1320,15 @@ def _verbose(ctx: CommandContext) -> str:
     store = turn_progress.levels()
     if wanted:
         store.set(who.channel, who.chat, None if wanted == "default" else wanted)
-    level = turn_progress.level_for(ctx.orch.get_setting, who.channel, who.chat, owner=True, group=who.scope != "dm")
-    own = store.get(who.channel, who.chat) is not None
-    whose = (say("set for this chat", "ales pentru conversația aceasta") if own
-             else say(f"from {turn_progress.SETTING}", f"din {turn_progress.SETTING}"))
+    level, source = turn_progress.level_and_source(
+        ctx.orch.get_setting, who.channel, who.chat, owner=True, group=who.scope != "dm",
+        said=profile.set_level(ctx.orch, who.channel, who.chat, who.thread))
+    whose = {"verbose": say("set for this chat", "ales pentru conversația aceasta"),
+             "global": say(f"from {turn_progress.SETTING}", f"din {turn_progress.SETTING}"),
+             "topic": say("from the verbosity you gave this topic", "din nivelul de detaliu dat acestui subiect"),
+             "chat": say("from the verbosity you gave this chat", "din nivelul de detaliu dat acestei conversații"),
+             "channel": say("from the verbosity you gave this channel", "din nivelul de detaliu dat acestui canal"),
+             }[source]
     where = (say(" Everyone in this group reads the names.",
         " Toți cei din grup citesc numele.") if level == turn_progress.TOOLS and who.scope != "dm" else
              say(f" The file is {turn_progress.TOOL_LOG.path().name} in the hub's data folder.",
@@ -1848,6 +1853,7 @@ def _personality(ctx: CommandContext) -> str:
 
 
 _PERSONALITY_SOURCES = {"once": "for your next message only", "session": "this conversation's choice",
+                        "topic": "set for this topic", "chat": "set for this chat",
                         "channel": "set for this channel", "global": "the hub-wide default"}
 
 

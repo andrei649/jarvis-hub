@@ -3157,6 +3157,7 @@ the agents that only work locally. Safe mode forces it off.
 {
   "telegram": {"provider": "ollama", "model": "qwen3:8b", "personality": "concise",
                "reasoning": "none", "system_prompt": "Answer in two sentences.",
+               "skills": ["release-notes"], "verbosity": "quiet",
                "prefill": [{"role": "user", "content": "Are you open?"},
                            {"role": "assistant", "content": "Yes, until six."}]},
   "telegram:42": {"system_prompt": "This chat is about invoices."}
@@ -3166,11 +3167,37 @@ the agents that only work locally. Safe mode forces it off.
 A key is a channel (`web`, `telegram`, …), one chat of it, or one forum topic of a Telegram chat
 (`telegram:42:7`). The topic's fields come before its chat's and the chat's before its channel's,
 field by field. `model` and `provider` go together. `streaming` (`true` or `false`) says whether a
-reply there is written in place as it is produced; without it `channels.streaming_replies` decides. The instructions and the example
+reply there is written in place as it is produced; without it the verbosity and then
+`channels.streaming_replies` decide. The instructions and the example
 messages are added to each prompt of that channel and are never stored in a conversation. They
 add to the agent's identity and rules and do not replace them. Text that reads as a prompt
 injection is refused when you save. A value the hub cannot read holds every conversation to
 local models until it is fixed.
+
+**Personality, skills and verbosity of a place (H114).** Connect → Channels → **voice, skills and detail**
+(`GET` and `PUT /api/admin/channels/profiles`) edits these three fields and leaves the others alone. It
+shows for each channel, and for each chat and topic with a value of its own, what is in force, which place
+or setting it comes from, and why a skill is not read. `/platform show telegram` says the same in a chat.
+No message changes them. The owner's `/personality` in a conversation comes before them.
+
+- `skills`: up to three installed skills. The text of each goes with every message of that place to the
+  model that answers, **a cloud model included, and also when a guest writes there**. `[]` means none,
+  whatever the wider place has. The checks are those of any other load: a skill that is switched off
+  there, held for review, too large or for another agent is left out, the message is still answered, and
+  a Telegram chat of yours or the page names the reason once in each conversation since Nerva started
+  (not for a skill of another agent).
+- `verbosity`, for `telegram` and `web`: what stands beside an answer. `quiet` sends the answer whole, with
+  no line while it is made, none about recalled memories and none about what was learned; what was
+  learned is told in another place. `normal` leaves each of these to its own setting. `detailed` also names
+  the tools of a long turn, the skills of the place, and each fact that was learned. A group reads the
+  names of the tools only when the group itself or its topic is set to `detailed`. On `web` it changes the
+  lines about skills and what was learned; the page always shows an answer as it is written. Requests for
+  your approval, refusals, failures and warnings are shown at every level.
+- Which comes first: a topic's `verbosity`, then the chat's `/verbose`, then the `verbosity` of the chat and
+  of the channel. In the same place `streaming` comes before the verbosity, and a channel's entry in
+  `display.platform_memory_notifications` before the channel's verbosity. With nothing set, a channel
+  that can change or replace what it showed is `normal`, and one where everything stays as sent, or is
+  spoken, gives the answer alone.
 
 ### `llm.agent_overrides` (default `{}`) — H260
 

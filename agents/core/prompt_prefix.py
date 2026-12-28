@@ -63,6 +63,7 @@ REASONS = {
     "skills": "The list of skills, or a skill this conversation loaded, changed.",
     "mood": "The agent's personality line changed.",
     "overlay": "The personality or the channel instructions you chose changed.",
+    "place_skills": "The skills you set for this channel or chat changed.",
     "agent_notes": "What this agent keeps in its own notes changed.",
     "core_memory": "The curated memory (agent notes and user profile) changed.",
     "project": "The project files in the prompt changed.",

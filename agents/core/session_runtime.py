@@ -7,7 +7,9 @@ module is Nerva's version of that. It holds:
 - :class:`RuntimeChoiceStore` — what ``/model``, ``/reasoning`` and ``/personality --once``
   recorded: for one conversation, for its next message only, or for the whole hub.
 - ``llm.channel_overrides`` — an owner setting: per channel (or per chat, ``telegram:42``)
-  a model, a reasoning effort, a personality, instructions and example messages.
+  a model, a reasoning effort, a personality, instructions and example messages, skills that
+  hold for every message there and how much is shown beside an answer (H114:
+  :mod:`.channels.profile` says what the last two do and shows what is in force).
 - ``llm.agent_overrides`` (H260, :mod:`agent_overrides`) — one agent's own model and on/off
   switch, for every surface or for one; :func:`choice_for` weighs it for each agent.
 - :class:`TurnRuntime` — what is in force for one turn. ``Orchestrator`` resolves it once,
@@ -78,7 +80,7 @@ STAMPS_SETTING = "memory.message_timestamps"
 
 #: The narrowest source first; the text says it to the owner.
 SOURCES = {"message": "sent with this message", "once": "for this message only", "session": "set for this conversation",
-           "chat": "set for this chat", "agent_channel": "set for this agent here",
+           "topic": "set for this topic", "chat": "set for this chat", "agent_channel": "set for this agent here",
            "channel": "set for this channel", "agent": "set for this agent",
            "global": "the hub-wide choice",
            "policy": "Nerva's own routing"}
@@ -98,7 +100,8 @@ MAX_THINKING_CHARS = 2_000
 _MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,255}")
 _PROVIDER_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
 _CHAT_RE = re.compile(r"[A-Za-z0-9_.@+:-]{1,128}")
-_FIELDS = frozenset({"provider", "model", "reasoning", "personality", "system_prompt", "prefill", "streaming"})
+_FIELDS = frozenset({"provider", "model", "reasoning", "personality", "system_prompt", "prefill", "streaming",
+                     "skills", "verbosity"})
 
 UNREADABLE = ("The saved model choices could not be read, so conversations stay on local models. "
               "Send /model reset to set the damaged file aside and start a new one.")
@@ -479,6 +482,12 @@ def _channel_entry(name: str, raw: object) -> dict[str, Any]:
         if type(raw["streaming"]) is not bool:
             raise RuntimeChoiceError(f"{name}: streaming is true or false")
         entry["streaming"] = raw["streaming"]
+    from .channels import profile
+
+    try:
+        entry.update(profile.parse_fields(name.partition(":")[0], raw))
+    except profile.ProfileError as exc:
+        raise RuntimeChoiceError(f"{name}: {exc}") from None
     return entry
 
 
@@ -501,6 +510,22 @@ def parse_channel_overrides(value: object) -> dict[str, dict[str, Any]]:
     return table
 
 
+def table_of(orch: Any) -> dict[str, dict[str, Any]]:
+    """The whole table as a turn reads it; :class:`RuntimeChoiceError` when it is not valid."""
+    return parse_channel_overrides(_setting(orch, CHANNEL_SETTING, {}))
+
+
+def layers(table: dict[str, dict[str, Any]], channel: str, chat: str | None = None,
+           thread: str | None = None) -> list[tuple[str, dict[str, Any]]]:
+    """What is set for this topic, its chat and its channel, the narrowest first."""
+    rows = [("channel", table.get(channel, {}))]
+    if chat:
+        rows.insert(0, ("chat", table.get(f"{channel}:{chat}", {})))
+        if thread:
+            rows.insert(0, ("topic", table.get(f"{channel}:{chat}:{thread}", {})))
+    return rows
+
+
 def _chat_entry(table: dict[str, dict[str, Any]], channel: str, chat: str | None,
                 thread: str | None) -> dict[str, Any]:
     """What is set for this chat, with its forum topic's own fields over it."""
@@ -511,15 +536,10 @@ def _chat_entry(table: dict[str, dict[str, Any]], channel: str, chat: str | None
 
 
 def streams_replies(orch: Any, *, channel: str, chat: str | None = None, thread: str | None = None) -> bool:
-    """Whether a reply here is written in place as it is produced: the ``streaming`` field of
-    the topic, the chat or the channel, else the hub-wide ``channels.streaming_replies``."""
-    everywhere = _setting(orch, "channels.streaming_replies", True) is True
-    try:
-        table = parse_channel_overrides(_setting(orch, CHANNEL_SETTING, {}))
-    except RuntimeChoiceError:
-        return everywhere
-    here = {**table.get(channel, {}), **_chat_entry(table, channel, chat, thread)}
-    return here.get("streaming", everywhere)
+    """Whether a reply here is written in place as it is produced (:func:`.channels.profile.in_place`)."""
+    from .channels import profile
+
+    return profile.in_place(orch, channel, chat, thread)[0]
 
 
 def configuration_problem(value: object) -> str | None:
@@ -587,6 +607,12 @@ class TurnRuntime:
     show_thinking: bool = False
     once_personality: str | None = None
     channel_personality: str | None = None
+    #: Which of the topic, the chat and the channel says so.
+    personality_place: str = "channel"
+    #: The skills that hold for every message here (H114), and those each agent's prompt holds.
+    skills: tuple[str, ...] = ()
+    skills_read: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    verbosity: str = ""
     channel: str = ""
     session: str = ""
     #: The agent whose own setting chose the model (H260), or "".
@@ -596,6 +622,8 @@ class TurnRuntime:
     stamps: bool = False
     pending: dict[str, Any] = field(default_factory=dict)
     open: bool = True
+    #: Nothing runs with it: somebody asks what a message would run with (:func:`peek`).
+    looking: bool = False
     #: An agent of this turn (not a sub-agent it started) answered through a model.
     answered: bool = False
     thinking: list[str] = field(default_factory=list)
@@ -739,6 +767,8 @@ def resolve(orch: Any, *, channel: str, chat: str | None, session: object,
         table = parse_channel_overrides(_setting(orch, CHANNEL_SETTING, {}))
         here = _chat_entry(table, channel, chat, thread)
         entry = {**table.get(channel, {}), **here}
+        frame.personality_place = next((place for place, row in layers(table, channel, chat, thread)
+                                        if "personality" in row), "channel")
         chat_model = {"model": here["model"]} if "model" in here else {}
     except RuntimeChoiceError as exc:
         # The settings screen refuses such a value; only a store edited by hand holds one.
@@ -752,12 +782,14 @@ def resolve(orch: Any, *, channel: str, chat: str | None, session: object,
         if layer.get("reasoning") and frame.reasoning is None:
             frame.reasoning, frame.reasoning_source = layer["reasoning"], source
     frame.channel_personality = entry.get("personality")
+    frame.verbosity = entry.get("verbosity", "")
     from . import safe_mode
 
-    if entry.get("system_prompt") or entry.get("prefill"):
+    if entry.get("system_prompt") or entry.get("prefill") or entry.get("skills"):
         if safe_mode.enabled():
             safe_mode.note("personality_overlays")
         else:
+            frame.skills = entry.get("skills", ())
             frame.instructions = entry.get("system_prompt", "")
             frame.prefill = entry.get("prefill", ())
     return frame
@@ -770,6 +802,7 @@ def peek(orch: Any, *, channel: str, session: object, chat: str | None = None,
     Without *once*: what the messages after that one would."""
     frame = resolve(orch, channel=channel, chat=chat, session=session, thread=thread,
                     once=default_store().get("once", session) if once else None)
+    frame.looking = True
     token = _frame.set(frame)
     try:
         with surface_scope(channel):
@@ -1188,6 +1221,12 @@ def instructions_block() -> str:
         lines += [f"{role}: {content}" for role, content in frame.prefill]
     lines.append("[END CHANNEL INSTRUCTIONS]")
     return "\n".join(lines)
+
+
+def skills_set_for(agent: str) -> tuple[str, ...]:
+    """The skills of this place that *agent*'s prompt of this turn holds (H114)."""
+    frame = _frame.get()
+    return frame.skills_read.get(agent, ()) if frame is not None and frame.open else ()
 
 
 def _human_time(value: object) -> str:

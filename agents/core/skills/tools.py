@@ -974,8 +974,11 @@ class LoadedSkillLedger:
         from . import bundles
 
         explicit = bundles.current_load()
+        from ..session_runtime import skills_set_for
+
+        placed = skills_set_for(agent)       # H114: already in this prompt
         for name, entry in reversed(loads):
-            if explicit and name in explicit.members:
+            if explicit and name in explicit.members or name in placed:
                 continue
             if len(parts) >= CARRY_MAX_SKILLS:
                 break
