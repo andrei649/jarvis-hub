@@ -195,6 +195,43 @@ def test_the_app_is_given_the_named_profile_with_the_desktop_it_opens_on(desk, m
     assert env["JARVIS_PROFILE"] == "studio" and env["DISPLAY"] == ":77"
 
 
+@desktop_app_posix
+@pytest.mark.parametrize("before", ["another-hub", "open-app", "late-hub"])
+def test_a_hub_of_another_profile_is_never_reported_as_the_named_one(desk, monkeypatch, before):
+    """The app takes whatever hub answers on its port; the owner asked for this profile's data."""
+    from agents.core.paths import data_root
+
+    desk.install()
+    data_root({**desk.env, "JARVIS_PROFILE": "studio"}).mkdir(parents=True)
+    if before != "late-hub":
+        assert desk.run("--json")[0] == 0          # the hub, and the app, of the default profile
+    if before == "open-app":                       # its hub was not up yet when the command looked
+        first = [True]
+        real = desktop_launch._not_ours
+        monkeypatch.setattr(desktop_launch, "_not_ours", lambda root: not first.pop() if first else real(root))
+    desk.env["FAKE_APP"] = "handed-over" if before == "open-app" else "external"
+    for name, value in desk.env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(desktop_launch, "GUI_ENV", (*desktop_launch.GUI_ENV, "FAKE_APP", "FAKE_PORT", "FAKE_SEEN"))
+    already, out = len(desk.started()), io.StringIO()
+    code = nerva.main(["-p", "studio", "desktop", "--json"], context=nerva.Context(out=out, environ=desk.env))
+    answer = json.loads(out.getvalue())
+    assert code == 1 and answer["result"] == "hub_of_another_profile" and "studio" in answer["reason"]
+    assert len(desk.started()) - already == (before != "another-hub")      # known before: nothing was started
+
+
+@desktop_app_posix
+def test_a_hub_of_another_folder_is_used_and_told_apart_from_this_one(desk, monkeypatch):
+    desk.install()
+    desk.env["FAKE_APP"] = "external"
+    assert f"not the hub of {desk.env['JARVIS_HOME']}" in desk.run()[1]
+    monkeypatch.setattr(hub_process, "look", lambda root: hub_process.Hub(
+        hub_process.READY, "", pid=9, host="127.0.0.1", port=desktop_launch.HUB[1], run={}))
+    desk.env["FAKE_APP"] = "handed-over"
+    code, out, _ = desk.run()
+    assert code == 0 and "not the hub of" not in out
+
+
 # ── it does not come up: the reason has a name, and nothing pretends ─────────
 
 
@@ -310,6 +347,19 @@ def test_the_program_inside_an_installed_app_is_found_on_each_system(tmp_path, p
     target.chmod(0o755)
     found = desktop_launch.find_app({}, platform=platform, home=tmp_path, system_root=tmp_path / "none", app_root=tmp_path)
     assert found.program == target
+
+
+def test_of_several_appimages_the_newest_is_started(tmp_path):
+    folder = tmp_path / "Applications"
+    folder.mkdir()
+    where = {"platform": "linux", "home": tmp_path, "system_root": tmp_path / "system", "app_root": tmp_path}
+    for name in ("jarvis-hub_0.9.1", "Nerva_0.9.2", "Nerva_0.10.0", "Nerva_1.0.0"):       # each newer than the ones before
+        (folder / f"{name}_amd64.AppImage").write_bytes(b"x")
+        assert desktop_launch.find_app({}, **where).program.name == f"{name}_amd64.AppImage"
+    package = tmp_path / "system/usr/bin/jarvis-hub-desktop"
+    package.parent.mkdir(parents=True)
+    package.write_bytes(b"x")
+    assert desktop_launch.find_app({}, **where).program == package
 
 
 def test_status_and_grant_still_answer_under_the_same_verb(desk):

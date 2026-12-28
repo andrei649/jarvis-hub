@@ -15,6 +15,7 @@ import argparse
 import contextlib
 import os
 import plistlib
+import re
 import subprocess  # nosec B404 - one program with no arguments, no shell
 import sys
 import time
@@ -87,6 +88,14 @@ def _program(app: Path, platform: str) -> Path | None:
     return app if app.is_file() else None
 
 
+def _version(path: str) -> tuple[int, ...]:
+    """The version in the name of an AppImage. Any other place goes first, in the order of the list."""
+    if not path.endswith(".AppImage"):
+        return (sys.maxsize,)
+    named = re.search(r"_(\d+(?:\.\d+)*)", Path(path).name)
+    return tuple(int(part) for part in named.group(1).split(".")) if named else ()
+
+
 def find_app(environ: Mapping[str, str], *, platform: str, app_root: Path, source: bool = False, **where) -> Found:
     """The app to start. An installed one never gives way to a build, nor the other way round."""
     built = next((Path(p) for p in sorted(uninstall.source_built_artifacts(app_root, platform=platform),
@@ -99,6 +108,8 @@ def find_app(environ: Mapping[str, str], *, platform: str, app_root: Path, sourc
     if not platform.startswith("win") and platform != "darwin":
         home = where.get("home") or Path.home()
         looked += [str(Path(home) / folder / "Nerva_*.AppImage") for folder in ("Applications", ".local/bin")]
+    # Of several AppImages the newest: the list has them by name, the oldest first.
+    rows.sort(key=lambda row: _version(row["path"]), reverse=True)
     program = next((found for row in rows if row["exists"] and (found := _program(Path(row["path"]), platform))), None)
     return Found(program, tuple(dict.fromkeys(looked)), None if program else built)
 
@@ -178,8 +189,13 @@ def _elsewhere(root: Path) -> str | None:
     return hub.url if hub.state == hub_process.READY and hub.port not in (None, HUB[1]) else None
 
 
+def _not_ours(root: Path) -> bool:
+    """A hub answers where the app looks, and none runs on this data folder: it belongs to another one."""
+    return hub_process._ask(*HUB)[0] is not None and hub_process.look(root).state == hub_process.NOT_RUNNING
+
+
 def run(ns: argparse.Namespace, ctx) -> int:
-    from agents.core.paths import data_root
+    from agents.core.paths import data_root, profile_name
 
     platform = _platform()
     home = Path(ctx.environ.get("USERPROFILE" if platform.startswith("win") else "HOME") or Path.home())
@@ -216,6 +232,10 @@ def run(ns: argparse.Namespace, ctx) -> int:
                   "Take JARVIS_PORT out of its .env, or use the browser")
     if other := _elsewhere(root):
         return answer("hub_on_another_port", other_port.format(other), app=str(found.program))
+    named = profile_name(ctx.environ)
+    if named and _not_ours(root):
+        return answer("hub_of_another_profile", f"the hub on port {HUB[1]} is not the one of profile {named}, and the app would open "
+                      "that one. Stop it with `nerva hub stop` in the profile it belongs to, or use the browser", app=str(found.program))
     try:
         env = _app_environment(ctx, root, folders)
     except ValueError as exc:
@@ -231,10 +251,11 @@ def run(ns: argparse.Namespace, ctx) -> int:
     if ns.no_wait:
         return answer("started", f"started {found.program} (pid {child.pid}); whether it came up was not checked", ok=True,
                       pid=child.pid, **facts)
-    return _follow(ns, answer, child, path, offset, root, folders, facts, other_port)
+    return _follow(ns, answer, child, path, offset, root, folders, facts, other_port, named)
 
 
-def _follow(ns, answer, child, path: Path, offset: int, root: Path, folders: Folders, facts: dict, other_port: str) -> int:
+def _follow(ns, answer, child, path: Path, offset: int, root: Path, folders: Folders, facts: dict, other_port: str,
+            named: str | None) -> int:
     """Wait until the app is up, or until it says or shows that it will not be."""
     until, slow_look = time.monotonic() + max(0.0, ns.timeout), 0.0
     handed_over = False
@@ -256,14 +277,20 @@ def _follow(ns, answer, child, path: Path, offset: int, root: Path, folders: Fol
         if (why := _after(lines, NOT_READY_LINE)) is not None:
             return answer("hub_not_ready", f"the app has no hub: {why}. {still}", **here)
         if (handed_over or any(READY_LINE in line for line in lines)) and hub_process._ask(*HUB)[0]:
+            owner = "someone_else" if handed_over else _hub_owner(folders, child.pid)
+            strange = owner != "app" and _not_ours(root)
+            if strange and named:
+                return answer("hub_of_another_profile", f"the app is open, but on a hub that is not the one of profile {named}. Quit the "
+                              "app, stop that hub, and run this again", **(facts if handed_over else here))
+            note = f". That is not the hub of {root}" if strange else ""
             if handed_over:
-                return answer("already_open", "the app was open already and was brought to the front; its hub is ready", ok=True, **facts)
+                return answer("already_open", "the app was open already and was brought to the front; its hub is ready" + note,
+                              ok=True, **facts)
             time.sleep(SETTLE_SECONDS)
             if child.poll() is None and _after(_said(path, offset), NO_WINDOW_LINE) is None:
-                owner = _hub_owner(folders, child.pid)
                 whose = ("It started the hub, and quitting the app stops that hub" if owner == "app"
                          else "The hub was running already and keeps running when you quit the app")
-                return answer("ready", f"the desktop app is up (pid {child.pid}, {facts['app']}). {whose}", ok=True,
+                return answer("ready", f"the desktop app is up (pid {child.pid}, {facts['app']}). {whose}{note}", ok=True,
                               hub_started_by=owner, **here)
             continue
         if time.monotonic() >= until:

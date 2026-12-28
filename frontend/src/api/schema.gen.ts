@@ -20301,6 +20301,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/host/desktop-access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Desktop Access Check
+         * @description May this hub really see the screen: one look, one picture, nothing kept (H044).
+         */
+        post: operations["desktop_access_check_api_host_desktop_access_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/power": {
         parameters: {
             query?: never;
@@ -62097,6 +62117,26 @@ export interface operations {
         };
     };
     host_probe_api_host_probe_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    desktop_access_check_api_host_desktop_access_post: {
         parameters: {
             query?: never;
             header?: never;

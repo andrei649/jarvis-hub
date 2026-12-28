@@ -64,11 +64,13 @@ nerva desktop            # python scripts/nerva.py desktop
 
 starts the installed app and waits until it is up. It looks where the installers put it: `/usr/bin`,
 `/Applications` and `~/Applications`, `%LOCALAPPDATA%\Nerva` and Program Files, and for a
-`Nerva_*.AppImage` in `~/Applications` and `~/.local/bin`. `--app PATH` names one kept elsewhere, and
-`--source` starts the one built in this checkout. It never builds.
+`Nerva_*.AppImage` in `~/Applications` and `~/.local/bin`, the newest if there are several.
+`--app PATH` names one kept elsewhere, and `--source` starts the one built in this checkout. It never builds.
 
 The app is given `NERVA_DESKTOP_HUB_DIR`, the checkout the command belongs to, unless you set the
-variable or have a `hub-dir.txt`. With `nerva -p NAME desktop` its hub serves that profile.
+variable or have a `hub-dir.txt`. With `nerva -p NAME desktop` the hub it starts serves
+that profile. The app takes any hub that already runs on port 8080, so when that is the hub of another
+profile, the command says so and does not start the app.
 
 It reports success (exit status 0) only when the app still runs, says its hub is ready, `/readyz`
 answers and no window was refused; or when a copy was open already, which comes to the front.
@@ -81,6 +83,8 @@ Otherwise it names what happened. `--json` gives that name as `result`:
 | `not_startable`, `app_ended` | The program could not be run, or ended before it was up. The last lines of its output are shown. |
 | `hub_not_started`, `hub_not_ready` | The app is open without a hub, with the app's own reason. |
 | `hub_on_another_port` | This installation's hub is not on port 8080, the only one the app uses. |
+| `hub_of_another_profile` | With `-p NAME`: the hub on port 8080 belongs to another profile. |
+| `no_such_profile` | With `-p NAME`: there is no such profile. |
 | `window_not_opened` | The hub is ready and the window failed. |
 | `not_ready_in_time` | Still not up after `--timeout` seconds (150). The app goes on. |
 

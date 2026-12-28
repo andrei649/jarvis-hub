@@ -18,6 +18,7 @@ Three limits keep it a check:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import io
@@ -105,7 +106,7 @@ async def check_access(look: Callable[[str], Awaitable[Any]], probe: HostProbe) 
             state, reason, detail = *withheld, ""
         else:
             result = await look(action)
-            state, reason, detail = _judge(action, result)
+            state, reason, detail = await asyncio.to_thread(_judge, action, result)    # a large picture takes a while
         own = str(result.get("hint") or "") if isinstance(result, Mapping) else ""
         hint = "" if state == EFFECTIVE else HINTS.get(reason) or own or _OTHERWISE
         checks.append({"key": action, "title": title, "state": state, "reason": reason, "detail": detail, "hint": hint})
