@@ -17,7 +17,8 @@ from .checkpoint_payloads import EMPTY_BLOB_SHA, CheckpointPayloadStore, Payload
 from .checkpoint_windows_write import is_reparse_or_link, sqlite_ro_uri
 from .commands import Principal
 from .file_checkpoint_history import HISTORY_SUPPORTED
-from .file_tools import FileScope, SnapshotStore
+from .file_tools import FileScope, FileScopeError, SnapshotStore
+from .worktrees import checkout_label
 
 MAX_LIMIT = 500
 MAX_INDEX_ROWS = 5_000
@@ -72,11 +73,26 @@ class CheckpointInventory:
                 or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in project)):
             raise ValueError("invalid_project")
 
-    def _root_state(self, root: str, dev: int | str, ino: int | str) -> str:
-        # Exact lexical root matching is intentional: never resolve or probe a
-        # stored path outside the owner's configured scope.
-        if root not in {str(item) for item in self.scope.roots}:
-            return "unconfigured"
+    def _root_state(self, root: str, dev: int | str, ino: int | str,
+                    tree_mark: str | None = None) -> str:
+        # Exact lexical matching is intentional: never resolve or probe a stored
+        # path outside the owner's configured scope. A folder strictly inside a
+        # configured root (a git worktree, the folder a command ran in) is in it.
+        inside = root in {str(item) for item in self.scope.roots}
+        if not inside:
+            if (os.path.normpath(root) != root or not os.path.isabs(root)
+                    or self.scope.root_for(Path(root)) is None):
+                return "unconfigured"
+            try:
+                info = os.stat(root, follow_symlinks=False)
+                if not stat.S_ISDIR(info.st_mode) or is_reparse_or_link(Path(root)):
+                    return "changed"
+                if str(self.scope.resolve(root)) != root:
+                    return "changed"
+            except FileScopeError:
+                return "unconfigured"
+            except OSError:
+                return "unreachable"
         try:
             info = os.stat(root, follow_symlinks=False)
         except OSError:
@@ -84,6 +100,8 @@ class CheckpointInventory:
         if (is_reparse_or_link(Path(root)) or not stat.S_ISDIR(info.st_mode)
                 or stored_file_ids(info.st_dev, info.st_ino) != (dev, ino)):
             return "changed"
+        if tree_mark is not None and checkout_label(root)[1] != tree_mark:
+            return "changed"        # a worktree made again under the name of one that was removed
         return "live"
 
     def _storage(self) -> tuple[dict, list[tuple], bool]:
@@ -239,12 +257,15 @@ class CheckpointInventory:
             rows, raw_group_files, has_groups, index_complete, index_state = [], [], False, False, "invalid"
         else:
             rows, raw_group_files, has_groups, index_complete, index_state = self._read_index()
+        states: dict[tuple, str] = {}
         for row in rows:
-            try:
-                row["root_state"] = self._root_state(
-                    row["root"], row["root_dev"], row["root_ino"])
-            except (TypeError, ValueError):
-                row["root_state"] = "unconfigured"
+            place = (row["root"], row["root_dev"], row["root_ino"], row.get("tree_mark"))
+            if place not in states:
+                try:
+                    states[place] = self._root_state(*place)
+                except (TypeError, ValueError):
+                    states[place] = "unconfigured"
+            row["root_state"] = states[place]
         rows.sort(key=lambda row: (-float(row["created_at"]), row["id"]))
         complete = storage_complete and index_complete
         if index_state not in {"ready", "absent"}:
@@ -424,8 +445,14 @@ class CheckpointInventory:
     @staticmethod
     def _public_row(row: dict) -> dict:
         keys = ("id", "type", "path", "root", "root_dev", "root_ino",
-                "root_state", "op", "status", "created_at", "observed_post_bytes")
-        return {key: row[key] for key in keys if key in row}
+                "root_state", "branch", "op", "status", "created_at", "observed_post_bytes")
+        public = {key: row[key] for key in keys if key in row}
+        if row["type"] == "group":
+            # What was kept together, and how many files it changed.
+            public["covers"] = "file changes of one turn" if row.get("source_kind") == "file_turn" else "commands"
+            public["files"] = sum(item.get("change_kind") in {"modified", "created", "deleted"}
+                                  for item in row["_generation"].get("files", []))
+        return public
 
     def status(self, principal: Principal, project: str | None = None,
                limit: int = 100) -> dict:

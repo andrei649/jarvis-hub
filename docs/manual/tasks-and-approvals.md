@@ -4,7 +4,7 @@ pages: /v2, /v2/work, /v2/console/decision-inbox, /v2/console/permissions, /v2/c
 commands: nerva approvals list, nerva approvals accept, nerva approvals reject, nerva approvals mode, nerva approvals allow, nerva approvals rules, nerva approvals revoke, nerva approvals test, nerva approvals suggest, nerva checkpoints list, nerva checkpoints diff, nerva checkpoints restore, nerva estop engage, nerva estop resume, nerva kernel explain
 settings: autonomy.mode, autonomy.mode_floor, autonomy.agent_modes, autonomy.approval_expiry_minutes, system.autonomy_tick, security.unattended_policy
 variables: NERVA_ACTION_KERNEL, NERVA_TASK_MEDIATION, NERVA_TERMINAL_CHECKPOINTS, NERVA_FILE_TOOLS
-tests: tests/test_h065_chat_approvals.py, tests/test_h484_approval_mode.py, tests/test_h482_command_rules.py, tests/test_h020_what_a_command_becomes.py, tests/test_h066_chat_edit_permission.py, tests/test_h011_checkpoint_owner_pipeline.py, tests/test_estop.py, tests/test_audit_hardening.py, frontend/src/docket/Docket.test.tsx
+tests: tests/test_h065_chat_approvals.py, tests/test_h484_approval_mode.py, tests/test_h482_command_rules.py, tests/test_h020_what_a_command_becomes.py, tests/test_h066_chat_edit_permission.py, tests/test_h011_checkpoint_owner_pipeline.py, tests/test_h643_two_branches_rollback.py, tests/test_estop.py, tests/test_audit_hardening.py, frontend/src/docket/Docket.test.tsx
 ---
 # Tasks and approvals
 
@@ -17,7 +17,7 @@ Nerva reads and looks things up by itself. Before it changes a file, runs a comm
 - **Takes answers in a chat too.** `/approve` lists what waits, and a short code approves one request exactly as you read it. There is no way to approve everything at once. `/deny all` refuses everything.
 - **Lets you choose how much waits.** With **Approval mode** on **Auto**, as shipped, the risk of each step decides. With **Ask**, everything that changes something waits. With **Off**, everything waits and Nerva starts nothing of its own. An agent can have a mode of its own, and a room can be stricter than the rest.
 - **Can stop asking for one thing.** Allow one kind of command, for one agent in one folder, until you end it. Or allow file edits in one chat and one folder for 15, 30 or 60 minutes, under **Options** at the message box. For some commands, such as code written on the command line, the request itself offers **Allow this session** and **Allow always**.
-- **Undoes changes to files.** It keeps the text from before each edit. You can look at the difference first, and putting it back is a request like any other.
+- **Undoes changes to files**, one by one or all that one message led to. It keeps the text from before each edit. You can look at the difference first, and putting it back is a request like any other. A file you changed since is left as it is and named.
 - **Stops at once.** **Stop all agents**, at the top of every page, needs no second click.
 - **Keeps a record.** Each decision, yours or Nerva's, is one line in a chain. **Trust** says **Intact**, or **Broken** when a line no longer fits the one before it.
 
@@ -72,11 +72,13 @@ To take back a change to a file, list the changes, look at the newest one, then 
 
 The answers are written for programs. In the second one, look for the line `diff`: "-old text +new text". The third files a request, which you approve like the one above.
 
+A line with `file changes of one turn` stands for all the file changes of one message or one sub-agent, and `branch` says in which branch of a git project. Use its `id` in place of the `1`. If you work in two worktrees at once, undoing in one leaves the other alone.
+
 ## Limits
 
 - What you approve starts at Nerva's next round, up to a minute later. `system.autonomy_tick` sets the pause.
 - Commands, steps in a browser and undos run only while the mode is **Auto**. If you approve one under **Ask** or **Off**, it fails and is gone. Go back to **Auto** and have Nerva ask again. A change to a file does run after your yes in every mode.
-- Undo covers what Nerva's file tools changed. For commands that delete or move files, set `NERVA_TERMINAL_CHECKPOINTS=1`. Other programs, web pages and sent messages have no undo. A request to write a file says "cannot be undone" even so.
+- Undo covers what Nerva's file tools changed. For commands that delete or move files, set `NERVA_TERMINAL_CHECKPOINTS=1`. Other programs, web pages and sent messages have no undo. [What is kept, and how to clear it](../FLAGS.md#jarvis_terminal_checkpoints). A request to write a file says "cannot be undone" even so.
 - Putting a file back needs `NERVA_ACTION_KERNEL=1` and `NERVA_TASK_MEDIATION=enforce`; without them Nerva shows the difference and nothing more. The first also lets steps that can be undone run without a request. With the second, requests from before you set it do not run. The undo takes the last exchange out of the chat, and it is refused if you write there before it has run.
 - There are two stops. **Stop all agents** ends under **Trust → Emergency stop**, where you type `DISENGAGE`. The one of `/pause` and `nerva estop engage` ends with `/resume` or `nerva estop resume`. Neither lifts the other. Both hold back new work, but a step that is already running goes on and chats still answer. Only the second one ends [programs in the background](files-and-code.md). `/stop` does the same and also ends the answer of the chat it is typed in.
 - File edits without asking end with a restart. They also end when the chat holds more than your own words, the model's answers and files of that folder: a web page, an attached file, the result of a search.

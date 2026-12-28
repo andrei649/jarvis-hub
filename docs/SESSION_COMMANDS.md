@@ -31,7 +31,7 @@ that the model answers is an exchange.
 | `/sessions pin`, `unpin`, `archive`, `unarchive` `[title or ID]` | The owner's: keep a conversation, or put it away and bring it back; without a name, this one. Deleting is not done from chat. |
 | `/save` | Write the conversation, with known secrets removed, to a JSON file under `reports/` in the data folder. On Telegram the file is also sent to the chat as a document. With the Action Kernel on, it first asks for your approval; see below. |
 | `/usage`, `/insights [days]` | What this conversation used; totals for the last days (7 unless you say, at most 30). No model is called. |
-| `/rollback`, `/rollback ID` | List checkpoints, preview a restore. `--execute` asks for an approval; nothing is restored before you approve it. |
+| `/rollback`, `/rollback ID` | List checkpoints, preview a restore. `--execute` asks for an approval; nothing is restored before you approve it. All file changes of one message can be undone together, and each git worktree has a history of its own: [what is kept](FLAGS.md#jarvis_terminal_checkpoints). |
 | `/stop [reason]` | Engages the emergency stop, ends the reply being written in this conversation and pauses it: [what you write next waits](chat-reconnect.md#after-stop-new-messages-wait). It does not wait for that reply. `/pause` engages the emergency stop only. |
 | `/cancel` | Ends the answer being written in this conversation and nothing else: no emergency stop, no pause. What was written so far stays, with a line that says it was stopped. Messages that wait behind it are answered next. |
 | `/delete` | On Telegram, sent as a reply to an answer of Nerva: [deletes that answer from the chat](#stop-an-answer-or-take-it-back-on-telegram). |

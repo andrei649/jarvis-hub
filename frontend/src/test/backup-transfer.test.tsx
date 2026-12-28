@@ -288,12 +288,17 @@ describe('BackupPanel — H162 restore, download, upload, checkpoints', () => {
 
   it('lists checkpoints read-only', async () => {
     route([
-      ['/api/admin/backup/checkpoints', { reply: { body: { ok: true, items: [{ id: 'file:abc123', type: 'file', path: 'src/a.py' }] } } }],
+      ['/api/admin/backup/checkpoints', { reply: { body: { ok: true, items: [
+        { id: 'file:abc123', type: 'file', path: 'src/a.py' },
+        { id: 'group:7f', type: 'group', root: '/p/.worktrees/one', branch: 'nerva/one' },
+      ] } } }],
       ['/api/admin/backup', { reply: { body: { backups: [] } } }],
     ]);
     render(<BackupPanel />);
     await waitFor(() => expect(screen.getByText('file:abc123')).toBeTruthy());
     expect(screen.getByText('src/a.py')).toBeTruthy();
+    expect(screen.getByText('/p/.worktrees/one')).toBeTruthy();
+    expect(screen.getByText('nerva/one')).toBeTruthy();
     expect(screen.getByText('CHECKPOINTS')).toBeTruthy();
   });
 

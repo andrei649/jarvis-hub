@@ -356,6 +356,14 @@ class SessionCheckouts:
         except Exception:  # noqa: BLE001
             logger.warning("which conversation asked for a call was not recorded", exc_info=True)
 
+    def asking_child(self, task_id: object) -> str:
+        """The sub-agent that asked for a queued call, or ""."""
+        try:
+            return self._asked_by(task_id)[1]
+        except Exception:  # noqa: BLE001
+            logger.warning("which sub-agent asked for a call could not be read", exc_info=True)
+            return ""
+
     def _asked_by(self, task_id: object) -> tuple[str, str]:
         store = self._store()
         if store is None or type(task_id) is not int:

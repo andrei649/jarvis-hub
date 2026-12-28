@@ -55,6 +55,7 @@ MAX_SCOPE_FILES = 2000
 MAX_SCOPE_DEPTH = 16
 MAX_SCAN_SECONDS = 10
 SCOPE_POLICY_VERSION = 1
+MAX_NAMED_SKIPS = 50
 _EXCLUDED_DIRS = frozenset({
     ".git", ".hg", ".svn", ".worktrees", ".venv", "venv", "node_modules",
     "vendor", "__pycache__", ".mypy_cache", ".pytest_cache", "build", "dist", "logs",
@@ -115,6 +116,14 @@ def _canonical_selection(paths: object) -> bool:
             return False
         seen.add(path)
     return True
+
+
+def _checkout_label(root: Path) -> tuple[str | None, str | None]:
+    from .worktrees import checkout_label
+
+    branch, mark = checkout_label(root)
+    printable = branch is not None and len(branch) <= 255 and branch.isprintable()
+    return (branch if printable else None), mark
 
 
 @contextlib.contextmanager
@@ -364,6 +373,12 @@ class FileCheckpointHistory:
                 argv_sha256 TEXT, status TEXT NOT NULL,
                 started_at REAL NOT NULL, finished_at REAL
             )""")
+            for table in ("entries", "groups"):
+                # H643: the branch it happened on, and which worktree that was. Labels, never authority.
+                present = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+                for column in ("branch", "tree_mark"):
+                    if column not in present:
+                        connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
             connection.commit()
             yield connection
         finally:
@@ -674,6 +689,8 @@ class FileCheckpointHistory:
         run_id = secrets.token_hex(16)
         with _locked(self.snapshots.directory), self._connection() as db:
             overlap = False
+            scanned = None
+            label = _checkout_label(root)
             if source_kind in {"terminal_turn", "terminal_task"}:
                 db.row_factory = sqlite3.Row
                 active = db.execute("""SELECT id FROM groups WHERE root=?
@@ -692,9 +709,15 @@ class FileCheckpointHistory:
                     ORDER BY created_at DESC LIMIT 1""",
                     (str(root), *identity, source_kind, source_key,
                      SCOPE_POLICY_VERSION)).fetchone()
-                if previous is not None and not overlap:
+                if (previous is not None and not overlap
+                        and previous["tree_mark"] == label[1]):
+                    scanned = self._scan_group(root, identity)
+                if scanned is not None and self._unchanged_since(
+                        db, dict(previous), scanned, source_key):
                     # Sequential commands share the original preimage. A
-                    # concurrently running group is never composed into it.
+                    # concurrently running group is never composed into it, and
+                    # neither is a file somebody else changed in between: undoing
+                    # the group would then take that change too.
                     db.execute("UPDATE groups SET status='running' WHERE id=?",
                                (previous["id"],))
                     db.execute("""INSERT INTO group_runs
@@ -710,17 +733,17 @@ class FileCheckpointHistory:
                             "reused": True}
             db.execute("""INSERT INTO groups
                 (id, root, root_dev, root_ino, source_kind, source_key,
-                 status, created_at, note)
-                VALUES (?, ?, ?, ?, ?, ?, 'capturing', ?, ?)""",
+                 status, created_at, note, branch, tree_mark)
+                VALUES (?, ?, ?, ?, ?, ?, 'capturing', ?, ?, ?, ?)""",
                 (group_id, str(root), *identity, source_kind, source_key,
-                 time.time(), "non_composable_overlap" if overlap else None))
+                 time.time(), "non_composable_overlap" if overlap else None, *label))
             db.execute("""INSERT INTO group_runs
                 (id, group_id, target, argv_sha256, status, started_at)
                 VALUES (?, ?, ?, ?, 'capturing', ?)""",
                 (run_id, group_id, target, argv_sha256, time.time()))
             db.commit()
             try:
-                observed, excluded_paths = self._scan_group(root, identity)
+                observed, excluded_paths = scanned or self._scan_group(root, identity)
                 for rel, (_, _, mode, data) in observed.items():
                     snap = self._take_checkpoint(
                         root / rel, existed=True, data=data, mode=mode
@@ -751,6 +774,101 @@ class FileCheckpointHistory:
                 "root_identity": identity,
                 "status": "no_process" if abandoned else "ready", "covered": len(observed),
                 "excluded": len(excluded_paths), "reused": False}
+
+    def _unchanged_since(self, db: sqlite3.Connection, group: dict,
+                         scanned: tuple[dict, set[str]], turn: str) -> bool:
+        """Whether every file the finished *group* covers is still as its last command left it.
+
+        A change that this turn's own file tools made, and nothing else since, does not count."""
+        observed, excluded = scanned
+        outside = {path for (path,) in db.execute(
+            "SELECT path FROM group_exclusions WHERE group_id=?", (group["id"],))} | excluded
+        left = {row["path"]: (bool(row["post_existed"]), row["post_sha"], row["post_size"], row["post_mode"])
+                for row in db.execute("SELECT * FROM group_files WHERE group_id=?", (group["id"],))
+                if row["post_existed"] is not None}
+        absent = (False, _sha(b""), 0, 0)
+        for rel in {*left, *observed}:
+            if any(rel == prefix or rel.startswith(prefix + "/") for prefix in outside):
+                continue
+            expected = left.get(rel, absent)
+            now = (True, *observed[rel][:3]) if rel in observed else absent
+            if now == expected:
+                continue
+            for entry in db.execute("""SELECT * FROM entries WHERE path=? AND root=? AND root_dev=?
+                    AND root_ino=? AND tool_turn=? AND status='applied' ORDER BY id""",
+                    (str(Path(group["root"]) / rel), group["root"], group["root_dev"], group["root_ino"], turn)):
+                if self._entry_pre(entry) == expected:
+                    expected = self._entry_post(entry)
+            if now != expected:
+                return False
+        return True
+
+    def _entry_pre(self, entry: Mapping | sqlite3.Row) -> tuple | None:
+        snap = self.load_snapshot(entry["pre_ref"])
+        return (snap.existed, snap.blob_sha, snap.size, snap.mode) if snap is not None else None
+
+    @staticmethod
+    def _entry_post(entry: Mapping | sqlite3.Row) -> tuple:
+        return (bool(entry["post_existed"]), entry["post_sha"], entry["post_size"], entry["post_mode"])
+
+    def _join_turn(self, db: sqlite3.Connection, entry_id: int) -> None:
+        """Keep the file changes of one turn in one checkout as one checkpoint (H643).
+
+        It exists from the turn's second change on; each change stays a checkpoint of its own
+        too. A file that somebody else changed between two of them starts another one, so
+        undoing the turn never takes that change with it."""
+        db.row_factory = sqlite3.Row
+        entry = db.execute("SELECT * FROM entries WHERE id=?", (entry_id,)).fetchone()
+        if not entry["tool_turn"]:
+            return
+        try:
+            self._group_root(Path(entry["root"]))
+        except (OSError, CheckpointRefusal):
+            return                       # no group of a folder this broad can be restored
+        place = (entry["root"], entry["root_dev"], entry["root_ino"])
+        group = db.execute("""SELECT id, status, tree_mark FROM groups WHERE root=? AND root_dev=?
+            AND root_ino=? AND source_kind='file_turn' AND source_key=?
+            ORDER BY rowid DESC LIMIT 1""", (*place, entry["tool_turn"])).fetchone()
+        group_id = (group["id"] if group is not None and group["status"] == "finished"
+                    and group["tree_mark"] == entry["tree_mark"] else None)
+        pending = [entry]
+        if group_id is None:
+            pending = db.execute("""SELECT * FROM entries WHERE root=? AND root_dev=? AND root_ino=?
+                AND tool_turn=? AND tree_mark IS ? AND status='applied' AND id<=? AND NOT EXISTS (
+                    SELECT 1 FROM group_runs WHERE target='file:' || entries.id)
+                ORDER BY id""", (*place, entry["tool_turn"], entry["tree_mark"], entry_id)).fetchall()
+            if len(pending) < 2:
+                return
+        for item in pending:
+            pre, post = self._entry_pre(item), self._entry_post(item)
+            if pre is None:
+                return
+            rel = Path(item["path"]).relative_to(item["root"]).as_posix()
+            known = db.execute("SELECT * FROM group_files WHERE group_id=? AND path=?",
+                               (group_id, rel)).fetchone() if group_id is not None else None
+            if known is not None and self._entry_post(known) != pre:
+                group_id = known = None
+            if group_id is None:
+                group_id = secrets.token_hex(16)
+                db.execute("""INSERT INTO groups (id, root, root_dev, root_ino, source_kind,
+                    source_key, status, created_at, finished_at, branch, tree_mark)
+                    VALUES (?, ?, ?, ?, 'file_turn', ?, 'finished', ?, ?, ?, ?)""",
+                    (group_id, *place, item["tool_turn"], item["created_at"], time.time(),
+                     item["branch"], item["tree_mark"]))
+            if known is not None:
+                before = (self._entry_pre(known) if known["pre_existed"] else (False, _sha(b""), 0, 0))
+            else:
+                before = pre
+                db.execute("INSERT INTO group_files (group_id, path, pre_ref, pre_existed) VALUES (?, ?, ?, ?)",
+                           (group_id, rel, item["pre_ref"] if pre[0] else None, int(pre[0])))
+            change = ("unchanged" if before == post else "deleted" if not post[0]
+                      else "modified" if before and before[0] else "created")
+            db.execute("""UPDATE group_files SET post_existed=?, post_sha=?, post_size=?, post_mode=?,
+                change_kind=? WHERE group_id=? AND path=?""", (int(post[0]), *post[1:], change, group_id, rel))
+            db.execute("""INSERT INTO group_runs (id, group_id, target, status, started_at, finished_at)
+                VALUES (?, ?, ?, 'finished', ?, ?)""",
+                (secrets.token_hex(16), group_id, f"file:{item['id']}", item["created_at"], time.time()))
+            db.execute("UPDATE groups SET finished_at=? WHERE id=?", (time.time(), group_id))
 
     def mark_scope_no_process(self, group_id: str, *, reason: str,
                               run_id: str | None = None) -> None:
@@ -1151,6 +1269,14 @@ class FileCheckpointHistory:
             if selection_error or [item["path"] for item in selected] != selected_paths:
                 return {"ok": False, "reason": selection_error or "selection_changed"}
             skipped = 0
+            left_alone: list[dict] = []
+
+            def leave(item: dict, reason: str) -> None:
+                nonlocal skipped
+                skipped += 1
+                if len(left_alone) < MAX_NAMED_SKIPS:
+                    left_alone.append({"path": item["path"], "reason": reason})
+
             candidates: list[tuple[dict, bytes, int, tuple]] = []
             for item in selected:
                 target = root / item["path"]
@@ -1158,7 +1284,7 @@ class FileCheckpointHistory:
                        for prefix in protected):
                     if force:
                         return {"ok": False, "reason": "private_scope"}
-                    skipped += 1
+                    leave(item, "private_scope")
                     continue
                 snap = self.load_snapshot(item["pre_ref"]) if item["pre_ref"] else None
                 before = self._blob_bytes(snap.blob_sha, snap.size) if snap else b""
@@ -1167,7 +1293,7 @@ class FileCheckpointHistory:
                         or self._blob_bytes(item["post_sha"], item["post_size"]) is None):
                     if force:
                         return {"ok": False, "reason": "snapshot_changed"}
-                    skipped += 1
+                    leave(item, "snapshot_changed")
                     continue
                 try:
                     if self._group_root(root)[1] != identity:
@@ -1189,7 +1315,7 @@ class FileCheckpointHistory:
                 except (OSError, CheckpointRefusal, ValueError) as exc:
                     if force:
                         return {"ok": False, "reason": getattr(exc, "reason", "path_changed")}
-                    skipped += 1
+                    leave(item, getattr(exc, "reason", "path_changed"))
 
             prepared: list[tuple[dict, bytes, int, str]] = []
             for item, before, pre_mode, current in candidates:
@@ -1207,7 +1333,7 @@ class FileCheckpointHistory:
                     if force:
                         db.rollback()
                         return {"ok": False, "reason": getattr(exc, "reason", "snapshot_changed")}
-                    skipped += 1
+                    leave(item, getattr(exc, "reason", "snapshot_changed"))
             undo_group_id = secrets.token_hex(16) if prepared else None
             if prepared:
                 db.execute("""UPDATE groups SET status='restore_incomplete',
@@ -1223,7 +1349,7 @@ class FileCheckpointHistory:
                 db.execute("UPDATE groups SET status='partial' WHERE id=?", (group_id,))
                 db.commit()
                 return {"ok": False, "reason": reason, "status": "partial",
-                        "restored": restored, "skipped": skipped,
+                        "restored": restored, "skipped": skipped, "skipped_paths": left_alone,
                         "excluded": row["excluded"], **coverage,
                         "undo_group_id": undo_group_id,
                         "undo_snapshot_refs": undo_refs}
@@ -1271,7 +1397,7 @@ class FileCheckpointHistory:
                     undo_refs.append(undo_ref)
                 except (OSError, CheckpointRefusal, ValueError, sqlite3.Error) as exc:
                     if not physical_started:
-                        skipped += 1
+                        leave(item, getattr(exc, "reason", "path_changed"))
                         return close_partial(getattr(exc, "reason", "path_changed"))
                     return {"ok": False, "reason": "effect_state_incomplete",
                             "restored": restored, "skipped": skipped + 1,
@@ -1282,7 +1408,7 @@ class FileCheckpointHistory:
             db.execute("UPDATE groups SET status=? WHERE id=?", (status, group_id))
             db.commit()
             return {"ok": True, "status": status, "restored": restored,
-                    "skipped": skipped, "excluded": row["excluded"], **coverage,
+                    "skipped": skipped, "skipped_paths": left_alone, "excluded": row["excluded"], **coverage,
                     "undo_group_id": undo_group_id,
                     "undo_snapshot_refs": undo_refs}
 
@@ -1365,11 +1491,11 @@ class FileCheckpointHistory:
             post_sha = self._put_blob(data if op == "write" else b"")
             cursor = db.execute("""INSERT INTO entries
                 (path, root, root_dev, root_ino, op, pre_ref, status,
-                 source_kind, tool_turn, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'prepared', 'file_tools', ?, ?)""",
+                 source_kind, tool_turn, created_at, branch, tree_mark)
+                VALUES (?, ?, ?, ?, ?, ?, 'prepared', 'file_tools', ?, ?, ?, ?)""",
                 (str(target), str(root), *identity, op, snap.ref,
                  tool_turn if isinstance(tool_turn, str) and len(tool_turn) <= 128 else None,
-                 time.time()))
+                 time.time(), *_checkout_label(root)))
             entry_id = int(cursor.lastrowid)
             db.commit()
             effect_started = False
@@ -1423,6 +1549,13 @@ class FileCheckpointHistory:
                     db.commit()
                     if observed is not None:
                         observed('verified' if verified else 'applied_unverified')
+                    try:
+                        self._join_turn(db, entry_id)
+                        db.commit()
+                    except Exception:
+                        # The change stands and has its own checkpoint; only the turn's is missing.
+                        db.rollback()
+                        logger.warning("a file change could not join the checkpoint of its turn", exc_info=True)
             except BaseException as exc:
                 # A crash or uncertain effect leaves the durable prepared row visible.
                 if effect_started:

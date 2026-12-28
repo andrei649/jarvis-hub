@@ -14,6 +14,7 @@ import os
 import stat
 from pathlib import Path
 
+from . import worktrees
 from .autonomy.queue import KernelRefused
 from .checkpoint_inventory import CheckpointInventory
 from .checkpoint_maintenance import CheckpointMaintenance
@@ -21,7 +22,7 @@ from .checkpoint_operations import CheckpointOperationStore
 from .checkpoint_selection import CheckpointSelection
 from .checkpoint_windows_write import is_reparse_or_link, stat_file_ids
 from .commands import Principal
-from .file_checkpoint_history import FileCheckpointHistory
+from .file_checkpoint_history import MAX_NAMED_SKIPS, FileCheckpointHistory
 from .file_tools import FileScope, SnapshotStore
 from .kernel import Action, Verdict, kernel_enabled
 from .memory import persistence
@@ -32,6 +33,8 @@ CHECKPOINT_KINDS = ("checkpoint.restore", "checkpoint.maintenance")
 _OWNER = Principal(channel="web", admin=True)
 _MACHINE = frozenset({"", "policy", "system", "kernel", "auto", "worker", "scheduler",
                       "smart_approval", "owner_once", "consent", "session_grant"})
+_CHANGED_SINCE = ("Nothing was changed: what is there now is not what this checkpoint left. Undo the newer checkpoint of "
+                  "it first, or ask again with --force to replace what is there now.")
 
 
 def _refused(reason: str, *, unavailable: bool = False, detail: str = "") -> dict:
@@ -118,7 +121,15 @@ class CheckpointController:
                         CheckpointSelection(snapshots, scope).plan, principal, query.get("identifier"),
                         project=query.get("project"), paths=query.get("paths"), force=query["force"])
                     if plan.get("ok") is not True:
-                        return _refused(plan.get("reason", "checkpoint_unavailable"))
+                        reason = plan.get("reason", "checkpoint_unavailable")
+                        return _refused(reason, detail=_CHANGED_SINCE if reason == "changed_since_checkpoint" else "")
+                    held_back = [item for item in plan["storage_plan"].get("paths", ()) if item["reason"] != "ready"]
+                    if held_back and plan["storage_plan"]["eligible"] == 0:
+                        # H643: nothing is left that this could take back without losing a later change.
+                        reason = held_back[0]["reason"]
+                        return {**_refused(reason, detail=_CHANGED_SINCE if reason == "changed_since_checkpoint"
+                                           and not query["force"] else ""),
+                                "paths": [item["path"] for item in held_back[:MAX_NAMED_SKIPS]], "skipped": len(held_back)}
                     ticket_memory = self.orch.memory
                     ticket = await self._ticket(sid)
                     intent.update(checkpoint_id=plan["checkpoint_id"], plan=_json_copy(plan),
@@ -134,6 +145,10 @@ class CheckpointController:
                                "force": query["force"],
                                "instruction_sensitive_paths": plan["instruction_sensitive_paths"],
                                "skipped": storage.get("skipped", 0),
+                               "skipped_paths": [item["path"] for item in held_back[:MAX_NAMED_SKIPS]],
+                               "branch": plan["branch"],
+                               **({"branch_now": plan["branch_now"]}
+                                  if plan["branch_now"] != plan["branch"] else {}),
                                "conversation_removed_turns": intent["rewind"]["removed_turns"]}
                 else:
                     plan = await asyncio.to_thread(
@@ -307,7 +322,9 @@ class CheckpointController:
                             root = Path(intent["plan"]["root"])
                             info = os.stat(root, follow_symlinks=False)
                             if (not stat.S_ISDIR(info.st_mode) or is_reparse_or_link(root)
-                                    or stat_file_ids(info) != (intent["plan"]["root_dev"], intent["plan"]["root_ino"])):
+                                    or stat_file_ids(info) != (intent["plan"]["root_dev"], intent["plan"]["root_ino"])
+                                    or (intent["plan"]["tree_mark"] is not None and
+                                        worktrees.checkout_label(root)[1] != intent["plan"]["tree_mark"])):
                                 return False
                             if not self._tail_current(ticket, ticket_memory, ticket_checkpoints):
                                 return False
@@ -330,11 +347,12 @@ class CheckpointController:
                     kwargs = {"force": intent["force"], "effect_check": effect_current,
                               "expected_current": (intent["plan"]["storage_plan"].get("current")
                                                    if intent["force"] else None)}
-                    if ident.startswith("file:"):
-                        filesystem = await asyncio.to_thread(history.restore, int(ident[5:]), **kwargs)
-                    else:
-                        filesystem = await asyncio.to_thread(history.restore_group, ident[6:],
-                                                              paths=intent["paths"], **kwargs)
+                    with worktrees.lease(intent["plan"]["root"]):      # no reclaim takes the tree meanwhile
+                        if ident.startswith("file:"):
+                            filesystem = await asyncio.to_thread(history.restore, int(ident[5:]), **kwargs)
+                        else:
+                            filesystem = await asyncio.to_thread(history.restore_group, ident[6:],
+                                                                  paths=intent["paths"], **kwargs)
                     complete = (filesystem.get("ok") is True
                                 and filesystem.get("complete", True) is True
                                 and filesystem.get("skipped", 0) == 0)

@@ -173,7 +173,7 @@ export function CheckpointList() {
           <div key={it.id ?? i} style={{ display: 'flex', gap: 6, fontSize: 'var(--n-fs-meta)', alignItems: 'center' }}>
             <span style={{ ...mono, color: 'var(--ink-2)' }}>{String(it.id ?? '')}</span>
             <span style={{ color: 'var(--ink-2)' }}>{String(it.path ?? it.root ?? '')}</span>
-            <span style={{ marginLeft: 'auto' }}>{it.type && <Tag>{String(it.type)}</Tag>}</span>
+            <span style={{ marginLeft: 'auto' }}>{it.branch && <Tag>{String(it.branch)}</Tag>} {it.type && <Tag>{String(it.type)}</Tag>}</span>
           </div>
         ))}
       {(d as any)?.truncated && items.length > 0 && (

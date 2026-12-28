@@ -151,7 +151,7 @@ class CheckpointMaintenance:
             raw = dict(source)
             rows.append({"id": f"file:{raw['id']}", "root": raw["root"],
                          "root_state": inventory._root_state(
-                             raw["root"], raw["root_dev"], raw["root_ino"]),
+                             raw["root"], raw["root_dev"], raw["root_ino"], raw.get("tree_mark")),
                          "created_at": raw["created_at"], "_generation": raw})
         tables = {item[0] for item in db.execute(
             "SELECT name FROM sqlite_master WHERE type='table' "
@@ -179,7 +179,7 @@ class CheckpointMaintenance:
                 raw = dict(source)
                 rows.append({"id": "group:" + str(raw["id"]), "root": raw["root"],
                              "root_state": inventory._root_state(
-                                 raw["root"], raw["root_dev"], raw["root_ino"]),
+                                 raw["root"], raw["root_dev"], raw["root_ino"], raw.get("tree_mark")),
                              "created_at": raw["created_at"],
                              "_generation": {"group": raw,
                                              "files": group_files.get(raw["id"], [])}})

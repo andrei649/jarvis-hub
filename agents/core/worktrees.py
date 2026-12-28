@@ -966,9 +966,8 @@ def child_tree_scope(row: dict) -> Iterator[Path]:
             _CHILD.reset(token)
 
 
-def tree_branch(path: Path | str) -> tuple[Path, str] | None:
-    """``(the repository's .git, the branch)`` of the linked worktree at *path*, or None. Read from git's own files,
-    without a program, so it is cheap enough to ask again right before a command starts."""
+def _linked_git_dir(path: Path | str) -> Path | None:
+    """git's own folder for the linked worktree at *path* (``<.git>/worktrees/<name>``), or None when it is none."""
     try:
         tree = Path(path)
         pointer = tree / ".git"
@@ -978,10 +977,43 @@ def tree_branch(path: Path | str) -> tuple[Path, str] | None:
         # The repository lists it: a pointer to a folder of somebody's making is no worktree.
         if own.parent.name != "worktrees" or tree.resolve() in own.parents or (own / (own / "gitdir").read_text(encoding="utf-8").strip()).resolve() != pointer.resolve():
             return None
-        head = (own / "HEAD").read_text(encoding="utf-8").strip()
-        return (own.parent.parent, head.removeprefix("ref: refs/heads/")) if head.startswith("ref: refs/heads/") else None
+        return own
     except (OSError, ValueError, RuntimeError):
         return None
+
+
+def _head_branch(git_dir: Path) -> str | None:
+    try:
+        head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return None
+    return head.removeprefix("ref: refs/heads/") if head.startswith("ref: refs/heads/") else None
+
+
+def tree_branch(path: Path | str) -> tuple[Path, str] | None:
+    """``(the repository's .git, the branch)`` of the linked worktree at *path*, or None. Read from git's own files,
+    without a program, so it is cheap enough to ask again right before a command starts."""
+    own = _linked_git_dir(path)
+    branch = _head_branch(own) if own is not None else None
+    return (own.parent.parent, branch) if own is not None and branch is not None else None
+
+
+def checkout_label(path: Path | str) -> tuple[str | None, str | None]:
+    """``(branch, mark)`` of the checkout whose top is *path*: what a file checkpoint notes beside its folder.
+
+    The branch is None on a detached HEAD and in a folder that is no checkout. The mark is there for a linked
+    worktree alone: one that is removed and made again under the same name has another, even when the folder gets
+    the same inode, so what the first one kept is never put into the second. Read without a program."""
+    path = Path(path)
+    own = _linked_git_dir(path)
+    if own is not None:
+        try:
+            pointer = os.stat(path / ".git", follow_symlinks=False)
+        except OSError:
+            return None, None
+        return _head_branch(own), f"{pointer.st_ino}-{pointer.st_mtime_ns}"
+    git_dir = path / ".git"
+    return (_head_branch(git_dir) if git_dir.is_dir() and not git_dir.is_symlink() else None), None
 
 
 def child_tree_facts(child: Any) -> dict[str, str] | None:

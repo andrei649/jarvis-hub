@@ -2098,7 +2098,7 @@ class FileTools:
 
         try:
             if HISTORY_SUPPORTED:
-                from .turn_outcome import record_file_mutation_result
+                from .turn_outcome import file_execution_turn, record_file_mutation_result
 
                 verification: list[bool] = []
                 def observed(outcome):
@@ -2107,7 +2107,7 @@ class FileTools:
 
                 await asyncio.to_thread(recorded, self.history.apply_mutation, target, root, snap, op, data,
                                         expected_root=identity,
-                                        tool_turn=current_tool_turn(),
+                                        tool_turn=file_execution_turn() or current_tool_turn(),
                                         verification=verification,
                                         observed=observed)
             else:

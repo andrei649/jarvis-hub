@@ -12,6 +12,7 @@ import logging
 import math
 import threading
 import time
+import uuid
 import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -439,6 +440,31 @@ def file_execution_scope(origin: FileExecutionOrigin | None):
         yield
     finally:
         _file_execution.reset(token)
+
+
+#: The sub-agent that asked for the approved file change in flight, or "".
+_file_child: ContextVar[str] = ContextVar('file_mutation_child', default='')
+
+
+@contextmanager
+def file_child_scope(child: str):
+    token = _file_child.set(child)
+    try:
+        yield
+    finally:
+        _file_child.reset(token)
+
+
+def file_execution_turn() -> str | None:
+    """Who asked for the approved file change in flight, as one name for all of its changes: a
+    sub-agent for its whole task, else the chat turn. A label for a checkpoint, never an authority."""
+    if child := _file_child.get():
+        return f"sub-agent:{child}"
+    origin = _file_execution.get()
+    try:
+        return str(uuid.UUID(hex=origin.origin_id)) if origin is not None else None
+    except (TypeError, ValueError, AttributeError):
+        return None
 
 
 def record_file_mutation_result(target_key: str, op: str, outcome: str, attempt_id: str) -> bool:

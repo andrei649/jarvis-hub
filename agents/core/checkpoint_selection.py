@@ -25,6 +25,7 @@ from .file_tools import (
     instruction_labels,
     looks_instruction_name,
 )
+from .worktrees import checkout_label
 
 _FILE_ID = re.compile(r"file:[1-9][0-9]*\Z")
 _GROUP_ID = re.compile(r"group:[0-9a-f]{32}\Z")
@@ -188,6 +189,8 @@ class CheckpointSelection:
     def _metadata(row: dict, signature: str) -> dict:
         return {"checkpoint_id": row["id"], "root": row["root"],
                 "root_dev": row["root_dev"], "root_ino": row["root_ino"],
+                "branch": row.get("branch"), "branch_now": checkout_label(row["root"])[0],
+                "tree_mark": row.get("tree_mark"),
                 "indexed_signature": signature, "requires_authority": True}
 
     def plan(self, principal: Principal, identifier: object, *,

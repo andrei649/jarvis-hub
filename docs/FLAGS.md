@@ -426,8 +426,50 @@ lies: do not put such a folder in `JARVIS_FILE_ROOTS`. A restore you run yoursel
 (`restore_snapshot`, a checkpoint rollback) is not held to the write roots.
 
 **Cost:** the model loop can read and — after your approval — replace or delete files
-inside the roots you named. Snapshots have no retention/GC yet.
+inside the roots you named. What a file was before each change is kept as a checkpoint until you
+clear it ([below](#jarvis_terminal_checkpoints)).
 **Revert:** unset + restart; the tools disappear from the allowlist.
+
+### `JARVIS_TERMINAL_CHECKPOINTS`
+
+**Default: OFF.** The file tools keep a checkpoint of each change without it. This one is for commands.
+
+**ON:** before an approved command that can delete or replace files runs on this computer, the files of
+its folder are kept, and compared again when it ends. That is `rm`, `rmdir`, `mv`, `cp`, `install`,
+`truncate`, `dd`, `shred`, `sed -i` and `git checkout`, `restore`, `reset` and `clean`. What any other
+program changes is not kept. If the copy cannot be made, the command does not run.
+
+**What you can take back.** `/checkpoints list` in a chat, or `nerva checkpoints list`:
+
+- `file:N`, one change by a file tool;
+- `group:…` with `covers: file changes of one turn`, all the file changes that one message of yours in the
+  app or on Telegram led to, or that one sub-agent made for its task, from the second one on. A file that
+  somebody else changed between two of them starts a new group;
+- `group:…` with `covers: commands`, what the commands of one message did to their folder.
+
+`diff ID` shows the change, `restore ID` what a restore would do, and `restore ID --execute` files the
+request. A file that is no longer as the checkpoint left it is kept and named under `skipped_paths`; the
+rest is put back. When that is true of every file, there is no request. Undo the newest first, or add
+`--force`: it replaces the file only while it still is what the request showed.
+
+**Branches.** Each git worktree has a history of its own, with its branch in the list, and a restore
+changes that worktree alone. `--project FOLDER` lists one. The history of a worktree that was removed is
+never put into one made again under the same name.
+
+**What is left out:** `.git`, `.worktrees`, `node_modules`, `venv`, `build`, `dist`, `logs` and the like,
+pictures, archives, databases, other binary files, files whose name says that they hold a secret, and
+files over 16 MiB. In a folder with more than 2,000 files or 128 MiB such a command does not run. Undoing
+commands in a folder that holds any of what is left out, as every git project does, ends as `partial` with
+`restore_not_complete` also when all that was kept is back; the last exchange then stays in the chat.
+
+**Retention.** Nothing is cleared by itself. `prune --keep-last N` and `prune --max-bytes N` keep the
+newest of each folder, `--include-orphans` adds folders that are gone, and `clear` takes all that are
+complete. Each shows a list first and needs `--execute` and your approval.
+
+A restore needs `NERVA_ACTION_KERNEL=1` and `NERVA_TASK_MEDIATION=enforce`.
+
+**Cost:** disk space, and a second or more before each such command in a large folder.
+**Revert:** unset + restart; the checkpoints that exist stay and can still be restored.
 
 ### `JARVIS_TERMINAL_LOCAL_HOST` · `JARVIS_TERMINAL_LOCAL_ROOTS` · `JARVIS_TERMINAL_TIMEOUT_S`
 

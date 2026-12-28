@@ -1589,7 +1589,7 @@ class ToolRPCServer:
                 }
         try:
             from .approval_outcomes import approved_conversation_scope
-            from .turn_outcome import file_execution_scope
+            from .turn_outcome import file_child_scope, file_execution_scope
 
             conversation = None
             if self._is_mcp(name, spec):
@@ -1601,15 +1601,17 @@ class ToolRPCServer:
                 except Exception:
                     # Without its conversation a call has no conversation's consent.
                     logger.warning("conversation of an approved call unavailable", exc_info=True)
-            origin = None
+            origin, child = None, ""
             if name in {'file_write', 'file_patch', 'file_delete'} and callable(self._file_origin_lookup):
                 try:
                     origin = self._file_origin_lookup(task)
                 except Exception:
                     logger.warning('file origin lookup unavailable', exc_info=True)
+                if self.checkouts is not None:       # H643: a sub-agent's changes are undone together
+                    child = await asyncio.to_thread(self.checkouts.asking_child, getattr(task, "id", None))
             card = _RUNNING_CARD.set(getattr(task, "id", None))
             try:
-                with file_execution_scope(origin), approved_conversation_scope(conversation):
+                with file_execution_scope(origin), file_child_scope(child), approved_conversation_scope(conversation):
                     result = await self._invoke_handler(spec, args, effective_actor, name=name)
             finally:
                 _RUNNING_CARD.reset(card)
