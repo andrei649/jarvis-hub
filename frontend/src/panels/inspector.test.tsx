@@ -132,6 +132,40 @@ describe('InspectorPanel — H227', () => {
     await waitFor(() => expect(screen.getByText('no agent named jarvis')).toBeTruthy());
   });
 
+  it('looks at one conversation, through its own door unless a view is chosen', async () => {
+    reply = { status: 200, body: { ...PAYLOAD, view: 'inbound-owner@telegram', session: { id: 'ch_telegram_sender_1', title: 'Garden' },
+      status: { ...PAYLOAD.status, context: { used: 5200, window: 32768, percent: 15.9, turns: 12, history_tokens: 900 } },
+      tools: { ...PAYLOAD.tools, plan_mode: true, offered: [{ ...PAYLOAD.tools.offered[0], refused: 'plan_mode' }, PAYLOAD.tools.offered[1]] },
+      skills: { in_prompt: true, count: 2, loaded: ['weather'], rows: PAYLOAD.skills.rows, groups: [
+        { category: 'home', names_only: false, skills: [{ skill: 'weather', text: 'weather: the forecast (commands: weather)' },
+          { skill: 'house-style', text: 'house-style: how we write' }] }] },
+      mcp: { connected: 1, servers: [{ ...PAYLOAD.mcp.servers[0], offered: 1, one_conversation: true }] } } };
+    render(<InspectorPanel />);
+    await waitFor(() => expect(calls.length).toBe(1));
+    fireEvent.change(screen.getByLabelText('Conversation'), { target: { value: 'Garden' } });
+    fireEvent.submit(screen.getByLabelText('Conversation').closest('form'));
+    await waitFor(() => expect(calls.some((u) => u.endsWith('/api/admin/inspector?agent=jarvis&session=Garden'))).toBe(true));
+    await waitFor(() => expect(screen.getByText(/what the next message of this conversation would find: Garden · inbound-owner@telegram/)).toBeTruthy());
+    expect(screen.getByText('context about 5200 of 32768 tokens (15.9%) · 12 messages kept, about 900 tokens of them')).toBeTruthy();
+    expect(screen.getAllByText('refused in plan mode').length).toBe(1);
+    expect(screen.getByText('how we write')).toBeTruthy();          // a skill with no command
+    expect(screen.getByText('read in full by this conversation: weather')).toBeTruthy();
+    expect(screen.getByText('only this conversation')).toBeTruthy();
+    expect(screen.getByText('2 tools, 1 offered: search, read')).toBeTruthy();
+    fireEvent.click(screen.getByText('guest · HUD'));
+    await waitFor(() => expect(calls.some((u) => u.endsWith('?agent=jarvis&view=guest&session=Garden'))).toBe(true));
+  });
+
+  it('says why a conversation cannot be looked at', async () => {
+    render(<InspectorPanel />);
+    await waitFor(() => expect(calls.length).toBe(1));
+    reply = { status: 404, body: { error: 'session_not_found' } };
+    fireEvent.change(screen.getByLabelText('Conversation'), { target: { value: 'gone' } });
+    fireEvent.submit(screen.getByLabelText('Conversation').closest('form'));
+    await waitFor(() => expect(screen.getByText('no saved conversation has that id or title')).toBeTruthy());
+    expect(screen.queryByText(/no agent named/)).toBeNull();
+  });
+
   it('builds its path and status line, and is an admin console panel', () => {
     expect(INSPECTOR_VIEWS).toEqual(['owner', 'guest', 'inbound-owner', 'group-owner', 'inbound', 'internal']);
     expect(inspectorPath('  ', 'guest')).toBe('/api/admin/inspector?agent=jarvis&view=guest');

@@ -691,16 +691,19 @@ def _tree_of_this_turn(orch, session: str, record: dict) -> None:
     worktrees.note_saved(getattr(orch, "checkpoints", None), session, record)
 
 
-async def _begin_project_context(orch) -> None:
+async def _begin_project_context(orch, *, looking: bool = False) -> None:
     """H594 — read the project's convention files for this turn (the file root's git root
     down to it, and every directory the tools touched this session), off the event loop.
     A turn given any is tainted like one that recalled untrusted memory: an action planned
-    from it asks. A guest's turn, or one a group reads, is given none of the owner's files."""
+    from it asks. A guest's turn, or one a group reads, is given none of the owner's files.
+    *looking* is the inspector's look at a conversation (H227): it reads the same, and loads,
+    saves and prepares nothing."""
     from . import worktrees
 
     # H343: an installed skill whose files changed since it was loaded is checked and loaded
     # again before this turn, anyone's, can use it.
-    await asyncio.to_thread(load_check.refresh, getattr(orch, "skills", None))
+    if not looking:
+        await asyncio.to_thread(load_check.refresh, getattr(orch, "skills", None))
     if turn_withholds_private():
         worktrees.apply_session_tree(None)   # G18: a guest's turn is never in the owner's tree
         project_context.set_turn(None)
@@ -727,14 +730,14 @@ async def _begin_project_context(orch) -> None:
         from .file_tools import FileScope
 
         record = await asyncio.to_thread(worktrees.session_tree_or_none, session)
-        if record is not None:
+        if record is not None and not looking:
             await asyncio.to_thread(_tree_of_this_turn, orch, session, record)
         if record is None:
             # G11 (H542): an editor conversation (``nerva acp``) works in the editor's
             # folder — bound like a session tree, and like one only inside the file roots.
             from .acp import sessions as acp_sessions
 
-            editor_cwd = acp_sessions.cwd_for(session)
+            editor_cwd = (acp_sessions.folder_of if looking else acp_sessions.cwd_for)(session)
             if editor_cwd is not None:
                 record = {"path": str(editor_cwd)}
             elif acp_sessions.is_editor_conversation(session):
@@ -759,7 +762,7 @@ async def _begin_project_context(orch) -> None:
     works_in = workspace.cwd if workspace is not None else tree
     project_skills.set_turn(await asyncio.to_thread(project_skills.read_for, getattr(orch, "skills", None),
                                                     works_in, chosen))
-    if state is not None and state.workdir:
+    if state is not None and state.workdir and not looking:
         from .verify.coding import prewarm   # G5: the session's workspace snapshot, off the loop
 
         await asyncio.to_thread(prewarm, session, state.workdir)

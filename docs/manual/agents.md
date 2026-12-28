@@ -4,7 +4,7 @@ pages: /v2/agents, /v2/chat, /v2/console/agent-autonomy, /v2/console/sub-agents,
 commands: nerva agents list, nerva agents create, nerva agents rename, nerva agents retire, nerva agents restore, nerva agents config, nerva inspect, nerva rooms discuss, nerva rooms show, nerva rooms stop
 settings: llm.agent_overrides, llm.delegate_task, llm.tool_loop_enabled, autonomy.subagent_timeout_seconds, autonomy.subagent_model, autonomy.subagent_worktrees, autonomy.heartbeat_weather_news, autonomy.heartbeat_channels
 variables: NERVA_PUBLIC_PROFILE, NERVA_DEEP_MODEL
-tests: tests/test_agent_roster_routes.py, tests/test_h260_agent_overrides.py, tests/test_soul_edit_route.py, tests/test_agent_chat_routing.py, tests/test_agent_opinions.py, tests/test_subagents_h20_6.py, tests/test_h402_child_tree_terminal.py, tests/test_heartbeat_rounds.py, tests/test_heartbeat_delivery.py, frontend/src/test/agent-roster.test.tsx, frontend/src/test/soul-edit.test.tsx, frontend/src/test/seeded-corpora-honesty.test.tsx, frontend/src/test/agent-page-runs.test.tsx, tests/test_h244_agent_card.py, tests/test_h656_room_discussion.py
+tests: tests/test_h227_one_conversation.py, tests/test_agent_roster_routes.py, tests/test_h260_agent_overrides.py, tests/test_soul_edit_route.py, tests/test_agent_chat_routing.py, tests/test_agent_opinions.py, tests/test_subagents_h20_6.py, tests/test_h402_child_tree_terminal.py, tests/test_heartbeat_rounds.py, tests/test_heartbeat_delivery.py, frontend/src/test/agent-roster.test.tsx, frontend/src/test/soul-edit.test.tsx, frontend/src/test/seeded-corpora-honesty.test.tsx, frontend/src/test/agent-page-runs.test.tsx, tests/test_h244_agent_card.py, tests/test_h656_room_discussion.py
 ---
 # The agents
 
@@ -38,11 +38,12 @@ Give it a model of its own, look at what it can do, and put it away again:
 ```bash
 nerva agents config gardener --model ollama:qwen3:8b
 nerva inspect gardener
+nerva inspect gardener --session "Tulips"
 nerva agents retire gardener
 nerva agents restore gardener
 ```
 
-`config` prints a line for each place where the agent works, with its model and who set it. `retire` asks you to type the name first.
+`config` prints a line for each place where the agent works, with its model and who set it. `inspect` shows the tools, skills, MCP servers and system prompt of the agent; with `--session` they are the ones the next message of that conversation would find, with how full its context is. In `nerva chat -i` type `/inspect`, in the app open **Settings → Inspector**. `retire` asks you to type the name first.
 
 ## Limits
 

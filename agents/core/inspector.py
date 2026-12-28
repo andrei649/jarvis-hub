@@ -14,10 +14,11 @@ this surface, for this principal*. :func:`build_inspector` does, from the code a
   registry; each row says whether it is gated and whether its output is fenced as
   untrusted. With the loop off the model is offered none of them: the rows are what the
   posture would offer once it is on, and ``loop_enabled`` says which is the case;
-- **skills** — the rows ``prompt_catalog`` gives the prompt under that principal and that
-  offer (a skill that needs a tool the turn lacks is not named);
-- **mcp** — each server's transport, trust tier, transport-aware liveness and visible
-  tools (no endpoint, no command line: those can carry credentials);
+- **skills** — ``groups`` is the index the prompt carries, category by category, with a skill
+  that has no command too; ``rows`` are the commands ``prompt_catalog`` names under that principal
+  and that offer (a skill that needs a tool the turn lacks is not named);
+- **mcp** — each server's transport, trust tier, transport-aware liveness, visible tools and
+  the ones the model is offered (no endpoint, no command line: those can carry credentials);
 - **system_prompt** — the agent's system prompt and the user part ``Agent.build_prompt``
   would send for an empty user turn: persona, agent context, the core-memory block, the
   runtime/language/grounding rails, the skills block. Per-turn material (history, plugin
@@ -45,6 +46,16 @@ turn could use (:mod:`agents.core.tool_setup`: no request, no server text). When
 cannot say why (its profile failed closed, or the recording failed), the offer stands as
 resolved and ``reasons_error`` says so; no reason is made up.
 
+**One conversation.** With a *session* every section is what the next message of that saved
+conversation would find, resolved with the conversation bound as a turn binds it: its model,
+personality and channel instructions, plan mode (``tools.plan_mode``, and ``refused`` on each
+tool that would only be refused while it is on), the MCP servers an editor handed to it and none
+of another's, the skills of the project it works in and the ones it has loaded (``skills.loaded``),
+its project's convention files and its frozen core-memory block in the prompt, and how full its
+context is (``status.context``, the context meter's own figures). Its history is counted there and
+not printed. Without a view, a conversation is looked at through the door it belongs to
+(:func:`session_view`); ``session`` in the payload names it.
+
 **No side effects.** The tools section first runs the MCP sync every turn starts with, so a
 server that came up or went down since the last turn is shown as the next turn will find it.
 Nothing else is changed. The work runs in a task of its own, so the principal and origin it
@@ -56,8 +67,11 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import json
 import logging
+import re
 from collections.abc import Awaitable, Callable, Iterable
+from contextlib import contextmanager
 from dataclasses import replace
 from typing import Any
 
@@ -159,15 +173,35 @@ def _setting(orch, key: str, default: Any) -> Any:
         return default
 
 
-async def build_inspector(orch, agent_id: str, *, view: str = "owner",
-                          sections: Iterable[str] | None = None,
-                          inventory: Inventory | None = None) -> dict:
-    """The inspector payload for *agent_id* as *view* sees it.
+class SessionUnreadable(RuntimeError):
+    """The conversation exists and its next message would be refused; the text says why."""
 
-    Raises ``ValueError`` for an unknown view or section and ``LookupError`` for an agent
-    the orchestrator does not have. *inventory* is the local-model inventory reader; the
+
+def session_view(orch, session: str) -> str:
+    """The view a saved conversation is looked at through when none is named: its channel's
+    owner for a chat of a channel, the owner on the HUD for any other."""
+    base = session
+    moved = getattr(orch, "__dict__", {}).get("_channel_sessions")
+    if not session.startswith("ch_") and isinstance(moved, dict):
+        base = next((key for key, current in moved.items() if current == session), session)
+    found = re.match(r"ch_([a-z0-9]+)_(?:sender|thread|client)_[0-9a-f]{20}\Z", str(base))
+    view = f"inbound-owner{CHANNEL_SEPARATOR}{found.group(1)}" if found else "owner"
+    return view if known_view(view) else "owner"
+
+
+async def build_inspector(orch, agent_id: str, *, view: str | None = None,
+                          sections: Iterable[str] | None = None,
+                          inventory: Inventory | None = None, session: str | None = None) -> dict:
+    """The inspector payload for *agent_id* as *view* sees it, in *session* when one is named (its
+    id; the caller has checked that it exists).
+
+    Raises ``ValueError`` for an unknown view or section, ``LookupError`` for an agent
+    the orchestrator does not have and :class:`SessionUnreadable` for a conversation no message
+    can go on in. *inventory* is the local-model inventory reader; the
     status section says ``unknown`` without one.
     """
+    if view is None:
+        view = session_view(orch, session) if session else "owner"
     view_binding(view)                  # raises ValueError for a view it cannot place
     wanted = _wanted(sections)
     agents = getattr(orch, "agents", None) or {}
@@ -175,10 +209,29 @@ async def build_inspector(orch, agent_id: str, *, view: str = "owner",
         raise LookupError(agent_id)
     # A task of its own: what the look binds, and what the runtime notes while resolving the
     # offer, stay in the task's copy of the context.
-    return await asyncio.create_task(_inspect(orch, agent_id, agents[agent_id], view, wanted, inventory))
+    return await asyncio.create_task(_inspect(
+        orch, agent_id, agents[agent_id], view, wanted, inventory, session))
 
 
-async def _inspect(orch, agent_id, agent, view, wanted, inventory) -> dict:
+async def _bind_session(orch, session: str) -> None:
+    """Bind *session* for the rest of this task as its next turn would, and change nothing of it."""
+    from agents.core import project_context
+    from agents.core.orchestrator import _begin_project_context
+    from agents.core.session_continuation import EDITOR_SESSION_CLOSED, ContinuationRefused
+    from agents.core.skills import project_skills
+
+    orch._resolve_session(session)
+    project_context.bind()
+    project_skills.bind_turn()
+    try:
+        await _begin_project_context(orch, looking=True)
+    except ContinuationRefused as exc:
+        why = ("The editor it belongs to is not connected, so no message can go on in it."
+               if exc.reason == EDITOR_SESSION_CLOSED else "No message can go on in this conversation now.")
+        raise SessionUnreadable(why) from exc
+
+
+async def _inspect(orch, agent_id, agent, view, wanted, inventory, session) -> dict:
     """Runs as its own task (see build_inspector): the bindings end with it."""
     from agents.core.orchestrator import bind_turn_principal
     from agents.core.tool_profiles import classify_turn
@@ -186,33 +239,112 @@ async def _inspect(orch, agent_id, agent, view, wanted, inventory) -> dict:
     principal, origin = view_binding(view)
     bind_turn_principal(principal)
     bind_action_origin(origin)          # what a real turn from that door binds
-    posture = classify_turn(principal, origin)
-    out: dict[str, Any] = {"agent": agent_id, "view": view, "posture": posture.key}
+    out: dict[str, Any] = {"agent": agent_id, "view": view, "posture": ""}
     from agents.core import session_runtime
+    from agents.core.llm.request_context import session_scope
 
-    # H076: the channel's own model and instructions, and the hub-wide choices; a look is at
-    # no conversation, so none of one conversation's.
-    with session_runtime.peek(orch, channel=principal.channel, session=None) as frame:
-        await _sections(orch, agent_id, agent, posture, wanted, inventory, frame, out)
+    if session:
+        out["session"] = await asyncio.to_thread(_session_row, orch, session)
+        await _bind_session(orch, session)
+    # H076: the channel's own model and instructions, and the hub-wide choices. A look at no
+    # conversation has none of one conversation's.
+    with (session_scope(session),
+          session_runtime.peek(orch, channel=principal.channel, session=session) as frame):
+        posture = classify_turn(principal, origin)      # with the conversation bound, as its turn is
+        out["posture"] = posture.key
+        await _sections(orch, agent_id, agent, posture, wanted, inventory, frame, out, session)
     return out
 
 
-async def _sections(orch, agent_id, agent, posture, wanted, inventory, frame, out) -> None:
+def _session_row(orch, session: str) -> dict:
+    read = getattr(getattr(orch, "checkpoints", None), "session_title", None)
+    try:
+        title = str((read(session) if callable(read) else {}).get("title") or "")
+    except Exception:
+        title = ""
+    return {"id": session, "title": title[:200]}
+
+
+async def _sections(orch, agent_id, agent, posture, wanted, inventory, frame, out, session) -> None:
     for name in wanted:
         if name == "status":
             from agents.core.runtime_commands import effective
 
             out[name] = await _status(orch, inventory)
-            out[name]["runtime"] = effective(orch, frame, session=None, agent=agent_id)
+            out[name]["runtime"] = effective(orch, frame, session=session, agent=agent_id)
+            if session:
+                out[name]["context"] = await _context(orch, agent_id, session)
         elif name == "tools":
             await _sync_offer(orch)
             out[name] = _tools(orch, agent_id, posture)
+            _plan_mode(orch, session, out[name])
         elif name == "skills":
             out[name] = _skills(orch, agent)
         elif name == "mcp":
-            out[name] = _mcp(orch)
+            await _sync_offer(orch)
+            out[name] = _mcp(orch, agent_id, session)
         else:
-            out[name] = await _prompt(orch, agent_id, agent)
+            with _as_its_turn(session, posture):
+                out[name] = await _prompt(orch, agent_id, agent, session)
+
+
+@contextmanager
+def _as_its_turn(session: str | None, posture):
+    """What a turn of a conversation binds besides the conversation, because its prompt speaks of
+    it: that the owner can steer it, and that a reply on the HUD may carry files."""
+    from agents.core.reply_attachments import offered
+    from agents.core.steering import SteerChannel, steering_scope
+    from agents.core.tool_profiles import PRINCIPAL_OWNER
+
+    owner = bool(session) and posture.principal == PRINCIPAL_OWNER and bool(posture.channel)
+    if not owner:
+        yield
+        return
+    with steering_scope(SteerChannel("inspector")), offered(posture.channel == "web"):
+        yield
+
+
+async def _context(orch, agent_id: str, session: str) -> dict:
+    """How full this conversation's context is, from the meter every other surface shows (H412)."""
+    from agents.core.context_meter import MeterUnavailable, breakdown
+
+    kept = getattr(getattr(orch, "memory", None), "conversation", None)
+    if kept is not None and session not in kept.sessions and session not in getattr(kept, "evicted", ()):
+        # Its messages are still in its file: a count now would say that there are none.
+        return {"error": "nobody opened this conversation since the hub started; it is measured once it is open"}
+    try:
+        meter = await breakdown(orch, session, agent=agent_id)
+    except MeterUnavailable as exc:
+        return {"error": str(exc)}
+    except Exception:
+        logger.warning("the inspector could not measure a conversation", exc_info=True)
+        return {"error": "unavailable"}
+    turns = next((row.get("turns") for row in meter["categories"] if row["name"] == "history"), None)
+    history = next((row["tokens"] for row in meter["categories"] if row["name"] == "history"), 0)
+    return {"used": meter["used"], "window": meter["window"], "percent": meter["percent"],
+            "history_tokens": history, "turns": turns, "estimated": True}
+
+
+def _plan_mode(orch, session: str | None, tools: dict) -> None:
+    """H668 — while a conversation is in plan mode the tools stay offered and most are refused at the
+    door. Each such row says so, by the rule of that door."""
+    if not session:
+        return
+    from agents.core.kernel.plan_mode import tool_denial
+
+    declared = getattr(getattr(orch, "tool_rpc", None), "declared_effect", None)
+    refused = 0
+    for row in tools.get("offered") or []:
+        try:
+            effect = declared(row["name"]) if callable(declared) else None
+            held = tool_denial(row["name"], gated=row["gated"], risk=effect[0] if effect else None,
+                               session_id=session) is not None
+        except Exception:
+            held = True                             # the door refuses too when it cannot tell
+        if held:
+            row["refused"] = "plan_mode"
+            refused += 1
+    tools["plan_mode"] = refused > 0
 
 
 # ── the sections ─────────────────────────────────────────────────────────────
@@ -406,17 +538,77 @@ def _skills(orch, agent) -> dict:
     if not _setting(orch, "llm.skills_in_prompt", True):
         return {"in_prompt": False, "count": 0, "rows": []}
     context = getattr(orch, "_prompt_context", None)
-    rows = list((context(agent, {}) if callable(context) else {}).get("skills") or [])
+    from .skills.tools import bind_carry_preview, reset_carry_turn
+
+    carry_token = bind_carry_preview()                # H326: a look counts no turn of the loaded skills
+    try:
+        carried = context(agent, {}) if callable(context) else {}
+    finally:
+        reset_carry_turn(carry_token)
+    rows = list(carried.get("skills") or [])
+    groups = _skill_groups(carried.get("skills_index"))
     rows = [{"skill": str(r.get("skill") or ""), "command": str(r.get("command") or ""),
              "description": str(r.get("description") or "")} for r in rows]
-    return {"in_prompt": True, "count": len(rows), "rows": rows}
+    return {"in_prompt": True, "rows": rows, "groups": groups, "loaded": _loaded_skills(carried),
+            "count": sum(len(group["skills"]) for group in groups) or len(rows)}
 
 
-def _mcp(orch) -> dict:
+def _skill_groups(index: Any) -> list[dict]:
+    """The index of the prompt as it stands there, category by category. A line of it is
+    ``name: description (commands: …)``, or in a ``names_only`` category the name alone."""
+    from .skills.loader import INDEX_NAMES_ONLY
+
+    groups: list[dict] = []
+    for line in (index if isinstance(index, str) else "").split("\n")[1:]:
+        if line.startswith("    - "):
+            if groups:
+                text = line[len("    - "):]
+                groups[-1]["skills"].append({"skill": re.split(r": | \(commands: ", text, maxsplit=1)[0], "text": text})
+        elif line.startswith("  "):
+            category, names_only, names = line[2:].partition(INDEX_NAMES_ONLY)
+            groups.append({"category": category if names_only else category.rstrip(":"), "names_only": bool(names_only),
+                           "skills": [{"skill": name, "text": name} for name in names.split(", ")] if names_only else []})
+    return groups
+
+
+def _loaded_skills(carried: dict) -> list[str]:
+    """The skills whose whole text this prompt carries: the ones the conversation loaded before."""
+    names = []
+    for found in re.findall(r'^<loaded-skill digest="[^"]*" name=(".*")>$', str(carried.get("skills_loaded") or ""), re.MULTILINE):
+        try:
+            names.append(str(json.loads(found)))
+        except ValueError:
+            continue
+    return names
+
+
+def _offered_by_server(orch, agent_id: str) -> dict[str, list[str]] | None:
+    """The MCP tools the model is offered, by server; None when the offer cannot be resolved."""
+    runtime = getattr(orch, "agent_tool_runtime", None)
+    targets = getattr(getattr(orch, "tool_rpc", None), "_mcp_targets", None)
+    if runtime is None or not isinstance(targets, dict):
+        return None
+    try:
+        names = [str(tool.get("name") or "") for tool in runtime._resolve_offer(agent_id)]
+    except Exception:
+        return None
+    out: dict[str, list[str]] = {}
+    for name in names:
+        if name in targets:
+            server, tool = targets[name]
+            out.setdefault(server, []).append(tool)
+    return out
+
+
+def _mcp(orch, agent_id: str, session: str | None) -> dict:
     manager = getattr(orch, "mcp", None)
     servers = getattr(manager, "servers", None) or {}
+    offered = _offered_by_server(orch, agent_id)
     rows = []
     for name, srv in sorted(servers.items()):
+        scope = getattr(srv, "session_scope", None)
+        if session and scope and scope != session:
+            continue                                  # another conversation's own (H545)
         try:
             connected = srv.is_connected() is True
         except Exception:
@@ -429,6 +621,9 @@ def _mcp(orch) -> dict:
             "connected": connected,
             "tools": len(tools),
             "tool_names": [str(getattr(t, "name", "") or "") for t in tools[:MAX_MCP_TOOL_NAMES]],
+            "offered": None if offered is None else len(offered.get(str(name), [])),
+            "offered_names": [] if offered is None else sorted(offered.get(str(name), []))[:MAX_MCP_TOOL_NAMES],
+            **({"one_conversation": True} if scope else {}),
         })
     return {"servers": rows, "connected": sum(1 for r in rows if r["connected"])}
 
@@ -440,7 +635,7 @@ def _cap(text: str, budget: int) -> str:
     return raw[:max(0, budget)].decode("utf-8", "ignore")
 
 
-async def _prompt(orch, agent_id: str, agent) -> dict:
+async def _prompt(orch, agent_id: str, agent, session: str | None) -> dict:
     from agents.core.llm.tokenizer import estimate_tokens
     from agents.core.orchestrator import _system_prompt_of
 
@@ -474,6 +669,11 @@ async def _prompt(orch, agent_id: str, agent) -> dict:
             route_info.update(resolved=True, model=model, route=route)
         except Exception:
             route_info["route_error"] = "unavailable"
+    clock = getattr(getattr(orch, "checkpoints", None), "clock_snapshot", None) if session else None
+    if callable(clock):
+        from .operating_prompt import clocked_prompt
+
+        system = clocked_prompt(system, await asyncio.to_thread(clock, session, seed=False))
     # What every turn pays before history, the user's words and the tool schemas.
     tokens = estimate_tokens(system) + estimate_tokens(turn)
     system, turn = redactor.redact_text(system), redactor.redact_text(turn)

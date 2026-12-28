@@ -798,10 +798,14 @@ def build_parser() -> argparse.ArgumentParser:
     inspect = verbs.add_parser("inspect", help="what an agent can do right now: status, tools, "
                                "skills, MCP servers and its resolved prompt (admin)")
     inspect.add_argument("agent", nargs="?", default="jarvis")
-    inspect.add_argument("--as", dest="view", choices=INSPECT_VIEWS, default="owner",
+    inspect.add_argument("--session", metavar="CONVERSATION",
+                         help="what the next message of this saved conversation would find: its id, its title, "
+                              "the start of either, or 'latest'")
+    inspect.add_argument("--as", dest="view", choices=INSPECT_VIEWS, default=None,
                          help="whose turn: the owner or a guest on the HUD, the owner or a "
                               "stranger on an external channel, the owner in a group whose "
-                              "members read the answer, or no human (internal)")
+                              "members read the answer, or no human (internal); without it, the owner, "
+                              "on the channel of the --session if it has one")
     inspect.add_argument("--section", choices=tuple(INSPECT_SECTIONS), help="only this section")
     # H030 — any named channel, not only the one a view stands for (Telegram, the HUD).
     inspect.add_argument("--channel", help="look at this channel (whatsapp, email, voice, ...): "
@@ -4542,6 +4546,8 @@ def cmd_inspect(ns: argparse.Namespace, ctx: Context) -> int:
     from urllib.parse import urlencode
 
     view = ns.view
+    if view is None and (ns.channel is not None or ns.session is None):
+        view = ns.view = "owner"
     if ns.channel is not None:
         # H030 — the look binds the named channel: `<view>@<channel>`, checked here first.
         from agents.core.inspector import CHANNEL_SEPARATOR, CHANNEL_VIEWS, known_view
@@ -4554,17 +4560,41 @@ def cmd_inspect(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.err.write(f"--channel {_plain(ns.channel, 40)!r}: no turn is bound with that channel "
                           "name (lower case, at most 32 characters, not 'unknown')\n")
             return EXIT_USAGE
-    query = [("agent", ns.agent), ("view", view)]
+    query = [("agent", ns.agent), *([("view", view)] if view is not None else [])]
     if ns.section:
         query.append(("section", INSPECT_SECTIONS[ns.section]))
-    reply = ctx.client().get(f"/api/admin/inspector?{urlencode(query)}") or {}
+    if ns.session is not None:
+        query.append(("session", ns.session))
+    try:
+        reply = ctx.client().get(f"/api/admin/inspector?{urlencode(query)}") or {}
+    except HubError as exc:
+        if ns.session is None or exc.status not in {400, 404, 409, 422} or exc.reason == "unknown_agent":
+            raise
+        ctx.err.write(f"--session {_plain(ns.session, 80)!r}: {_no_session(exc)}\n")
+        return EXIT_USAGE if exc.status in {400, 422} else EXIT_FAILED
     if ns.json:
         ctx.dump(reply)
         return EXIT_OK
     only = INSPECT_SECTIONS[ns.section] if ns.section else None
     for line in render_inspector(reply, only=only):
-        ctx.say(line)
+        ctx.say(_answer_text(line))              # an MCP server and a skill name their own tools and rows
     return EXIT_OK
+
+
+def _no_session(exc: HubError) -> str:
+    """Why a conversation could not be looked at, in words."""
+    return {"session_not_found": "no saved conversation has that id or title",
+            "ambiguous_selector": "more than one conversation matches; give more of its id",
+            "session_unavailable": "no message can go on in it now; if an editor opened it, open it there first",
+            }.get(exc.reason, f"it cannot be looked at ({_plain(exc.reason, 80)})")
+
+
+def inspector_summary(payload: Mapping[str, Any]) -> list[str]:
+    """One line for each part of the answer: the panel of `/inspect` in a terminal chat."""
+    shown = {**payload, "system_prompt": {**(payload.get("system_prompt") or {}), "system": "", "turn": ""}}
+    lines = render_inspector(shown)
+    end = lines.index("--- system ---") if "--- system ---" in lines else len(lines)
+    return [line for line in lines[:end] if not line.startswith("  ")]
 
 
 def _held_elsewhere(status: Mapping[str, Any]) -> str:
@@ -4575,8 +4605,11 @@ def _held_elsewhere(status: Mapping[str, Any]) -> str:
 def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> list[str]:
     """The inspector payload as text, in the payload's section order (*only*: one section)."""
     if only is not None:
-        payload = {k: v for k, v in payload.items() if k in ("agent", "view", "posture", only)}
+        payload = {k: v for k, v in payload.items() if k in ("agent", "view", "posture", "session", only)}
     lines = [f"{payload.get('agent', '?')} as {payload.get('view', '?')} — posture {payload.get('posture', '?')}"]
+    session = payload.get("session")
+    if isinstance(session, Mapping):
+        lines.append(f"chat     {_plain(session.get('title') or 'no title', 120)} · {_plain(session.get('id'), 128)}")
     status = payload.get("status")
     if isinstance(status, Mapping):
         loaded = status.get("loaded_model")
@@ -4594,6 +4627,12 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
                 f" · chosen by {runtime.get('source')} · reasoning {runtime.get('reasoning') or 'default'}"
                 f" · personality {runtime.get('personality') or 'none'}"
                 + (" · channel instructions" if runtime.get("channel_instructions") else ""))
+        context = status.get("context")
+        if isinstance(context, Mapping):     # the meter of this conversation, as /context shows it
+            lines.append(f"context  could not be measured: {_plain(context['error'], 200)}" if context.get("error") else
+                         f"context  about {context.get('used', 0):,} of {context.get('window', 0):,} tokens "
+                         f"({context.get('percent', 0)}%) · {context.get('turns') or 0} messages kept, "
+                         f"about {context.get('history_tokens', 0):,} tokens of them")
     tools = payload.get("tools")
     if isinstance(tools, Mapping):
         offered = list(tools.get("offered") or [])
@@ -4607,11 +4646,15 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
             head += " — the offer could not be resolved, so nothing is offered"
         elif not tools.get("loop_enabled"):
             head += " — the tool loop is off: none of these reach the model until llm.tool_loop_enabled is on"
+        if tools.get("plan_mode"):
+            refused = sum(1 for row in offered if row.get("refused"))
+            head += f" — plan mode: {refused} of them are refused until it is left"
         lines.append(head)
         lines.extend(_inspector_channel_lines(tools))
         for row in offered:
             marks = [m for m, on in (("gated", row.get("gated")),
-                                     ("untrusted output", row.get("untrusted_output"))) if on]
+                                     ("untrusted output", row.get("untrusted_output")),
+                                     ("refused in plan mode", row.get("refused"))) if on]
             description = str(row.get("description") or "")
             if len(description) > 60:
                 description = description[:59] + "…"
@@ -4627,8 +4670,14 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
             lines.append("skills   none in the prompt (llm.skills_in_prompt is off)")
         else:
             lines.append(f"skills   {skills.get('count', 0)} in the prompt")
-        for row in skills.get("rows") or []:
+        groups = [group for group in skills.get("groups") or [] if isinstance(group, Mapping)]
+        for group in groups:                 # the index as the prompt carries it, commandless skills too
+            lines.append(f"  {_plain(group.get('category'), 64)}" + (" (names only)" if group.get("names_only") else ""))
+            lines += [f"    {_plain(row.get('text'), 600)}" for row in group.get("skills") or [] if isinstance(row, Mapping)]
+        for row in [] if groups else skills.get("rows") or []:
             lines.append(f"  {row.get('command', '?'):24s} {row.get('description', '')}".rstrip())
+        if skills.get("loaded"):
+            lines.append("  read in full by this conversation: " + ", ".join(_plain(name, 64) for name in skills["loaded"]))
     mcp = payload.get("mcp")
     if isinstance(mcp, Mapping):
         servers = list(mcp.get("servers") or [])
@@ -4637,7 +4686,9 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
             names = ", ".join(row.get("tool_names") or [])
             lines.append(f"  {row.get('name', '?'):16s} {row.get('transport', ''):16s} {row.get('trust', ''):10s} "
                          f"{'connected' if row.get('connected') else 'down':10s} {row.get('tools', 0)} tools"
-                         + (f": {names}" if names else ""))
+                         + (f", {row['offered']} offered" if type(row.get("offered")) is int else "")
+                         + (f": {names}" if names else "")
+                         + (" (only for this conversation)" if row.get("one_conversation") else ""))
     prompt = payload.get("system_prompt")
     if isinstance(prompt, Mapping):
         if prompt.get("withheld"):

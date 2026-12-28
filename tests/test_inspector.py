@@ -385,7 +385,9 @@ async def test_mcp_rows_use_the_transport_aware_liveness(tmp_path):
     mcp = (await ins.build_inspector(o, "jarvis", sections=["mcp"]))["mcp"]
     rows = {r["name"]: r for r in mcp["servers"]}
     assert rows["notes"] == {"name": "notes", "transport": "streamable-http", "trust": "read-only",
-                             "connected": True, "tools": 2, "tool_names": ["search", "read"]}
+                             "connected": True, "tools": 2, "tool_names": ["search", "read"],
+                             # its trust lets only a tool marked read-only through, and none is
+                             "offered": 0, "offered_names": []}
     assert rows["fs"]["connected"] is False and rows["fs"]["trust"] == "full" and rows["fs"]["tools"] == 0
     assert mcp["connected"] == 1
     assert "https://notes.example" not in json.dumps(mcp)     # no endpoints, no commands
@@ -607,7 +609,8 @@ async def test_nerva_inspect_section_prints_only_that_section(tmp_path):
     code, out, _err, _calls = _cli(["inspect", "--section", "skills"], payload)
     assert code == 0 and "skills   2 in the prompt" in out
     assert [line.split() for line in out.splitlines() if line.startswith("  ")] == [
-        ["pomodoro", "run", "pomodoro"], ["weather", "run", "weather"]]
+        ["general"], ["pomodoro:", "pomodoro", "does", "things", "(commands:", "pomodoro)"],
+        ["weather:", "weather", "does", "things", "(commands:", "weather)"]]
     code, out, _err, calls = _cli(["inspect", "jarvis", "--section", "mcp"], payload)
     assert code == 0 and "notes" in out and "Available skills:" not in out
     assert calls == ["/api/admin/inspector?agent=jarvis&view=owner&section=mcp"]
@@ -629,7 +632,7 @@ def test_nerva_inspect_is_in_the_command_tree():
     tree = command_tree(build_parser())
     assert "inspect" in tree
     ns = build_parser().parse_args(["inspect"])
-    assert (ns.agent, ns.view, ns.section, ns.json) == ("jarvis", "owner", None, False)
+    assert (ns.agent, ns.view, ns.section, ns.session, ns.json) == ("jarvis", None, None, None, False)
     with pytest.raises(SystemExit):
         build_parser().parse_args(["inspect", "--as", "root"])
     with pytest.raises(SystemExit):

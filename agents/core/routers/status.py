@@ -430,24 +430,43 @@ async def api_status():
 
 
 @router.get("/api/admin/inspector", dependencies=[Depends(admin_guard)])
-async def admin_inspector(agent: str = "jarvis", view: str = "owner",
-                          section: Annotated[list[str] | None, Query()] = None):
+async def admin_inspector(agent: str = "jarvis", view: Annotated[str | None, Query(max_length=80)] = None,
+                          section: Annotated[list[str] | None, Query()] = None,
+                          session: Annotated[str | None, Query(max_length=128)] = None):
     """H227 — what *agent* can do right now as *view* sees it: status, the tools its
     profile offers, the skills its prompt names, the MCP servers and the resolved prompt
     (secrets masked, 64 KB at most). Read-only; ``section`` narrows it (repeatable).
-    H030: a human view may name a channel, ``inbound-owner@whatsapp``."""
-    from agents.core.inspector import SECTIONS, VIEWS, build_inspector, known_view
+    H030: a human view may name a channel, ``inbound-owner@whatsapp``. ``session`` names one saved
+    conversation (its id, title or the start of either): every section is then what its next message
+    would find, through the door it belongs to unless ``view`` names another."""
+    from agents.core.inspector import (
+        SECTIONS,
+        VIEWS,
+        SessionUnreadable,
+        build_inspector,
+        known_view,
+    )
 
     orch = get_orch()
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
-    if not known_view(view):
+    if view is not None and not known_view(view):
         return nocache_json({"error": "unknown_view", "views": list(VIEWS)}, status_code=400)
     if section and any(name not in SECTIONS for name in section):
         return nocache_json({"error": "unknown_section", "sections": list(SECTIONS)}, status_code=400)
+    if session is not None:
+        from agents.core.session_selectors import SessionSelectionError, resolve_with_instance
+
+        try:
+            session, _instance = await asyncio.to_thread(
+                resolve_with_instance, getattr(orch, "checkpoints", None), session)
+        except SessionSelectionError as exc:
+            return nocache_json({"error": exc.reason}, status_code=exc.status)
     try:
         payload = await build_inspector(orch, agent, view=view, sections=section or None,
-                                        inventory=_web()._list_local_models)
+                                        inventory=_web()._list_local_models, session=session)
+    except SessionUnreadable as exc:
+        return nocache_json({"error": "session_unavailable", "detail": str(exc)}, status_code=409)
     except LookupError:
         return nocache_json({"error": "unknown_agent", "agent": agent}, status_code=404)
     return nocache_json(payload)

@@ -3387,6 +3387,27 @@ a human view and a channel name a turn can be bound with: lower case, at most 32
 characters, and not `unknown`. Anything else stops the command with exit code 2 before it
 contacts the hub. The HUD's Inspector panel still shows only the five fixed views.
 
+### H227 — see what one conversation can do
+
+`nerva inspect --session "Shelf plans"` shows what the next message of that saved conversation would
+find: its id, its title, the start of either, or `latest` names it. `/inspect` in `nerva chat -i` does so for
+the chat you are in, and **Settings → Inspector** has a field for it. It is one read of
+`GET /api/admin/inspector?session=…` with the admin token.
+
+- **Status**: the model, reasoning and personality chosen in it, and how full its context is.
+- **Tools**: the offer of that conversation. In plan mode the tools stay offered, and each one that
+  would be refused is marked.
+- **Skills**: the list as the prompt carries it, with skills that have no command and those of the project it
+  works in, and the ones it has read in full.
+- **MCP servers**: how many tools of each are offered. A server that an editor handed to one conversation is
+  shown there and in no other.
+- **Prompt**: the system prompt word for word, with secrets masked and at most 64 KB, and what goes beside an empty
+  message. Its history is counted and not printed. What is looked up for one message, such as recalled
+  memories or live data, is not there.
+
+A chat of a channel is looked at as you on that channel, unless `--as` names another view. Looking
+changes nothing: no message is stored, no model is asked, and a next-message choice is not used up.
+
 ## H076 — the model, effort and instructions of a conversation or a channel
 
 Settings, edited in Admin → Settings (`PUT /api/admin/settings/{category}`). `/model`, `/reasoning` and

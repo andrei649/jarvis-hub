@@ -105,6 +105,8 @@ LOCAL_COMMANDS: dict[str, str] = {
     "/attached": "files the replies here handed over; /attached N saves one in this folder, /attached N PATH elsewhere",
     "/copy": "copy the last answer to the clipboard (OSC 52; the terminal must allow it)",
     "/where": "this terminal: working directory, git branch and battery",
+    "/inspect": "what this conversation can do right now: status, tools, skills, MCP servers and its prompt; "
+                "/inspect tools (skills, mcp, prompt, status) shows one of them whole (owner only)",
     "/mouse": "the mouse in the draft and its menus: /mouse on, /mouse off (as shipped: the terminal selects and scrolls)",
     "/keys": "the keyboard reference",
     "/exit": "leave (also /quit, Ctrl+D, or Ctrl+C twice)",
@@ -115,6 +117,7 @@ LOCAL_COMMANDS: dict[str, str] = {
 LOCAL_ARGUMENTS: dict[str, tuple[str, ...]] = {
     "/switch": ("new",),
     "/preload": ("clear",),
+    "/inspect": ("tools", "skills", "mcp", "prompt", "status"),
     "/queue": ("clear", "drop", "edit", "send", "hold", "resume"),
 }
 
@@ -1182,6 +1185,44 @@ class Repl:
             return
         self.say("(the turn could not be stopped: the hub did not answer. It may still finish there)")
 
+    def inspect(self, section: str) -> None:
+        """H227: what the next message of this conversation would find (``GET /api/admin/inspector``)."""
+        from urllib.parse import urlencode
+
+        from .client import HubError, HubUnavailable
+        from .nerva import (
+            INSPECT_SECTIONS,
+            _answer_text,
+            _no_session,
+            inspector_summary,
+            render_inspector,
+        )
+
+        if section and section not in INSPECT_SECTIONS:
+            self.say(f"/inspect takes one of: {', '.join(INSPECT_SECTIONS)}")
+            return
+        asked = [("agent", self.agent or "jarvis"), *([("session", self.session_id)] if self.session_id else []),
+                 *([("section", INSPECT_SECTIONS[section])] if section else [])]
+        try:
+            found = self.ctx.client().get(f"/api/admin/inspector?{urlencode(asked)}")
+        except HubUnavailable:
+            self.say("no hub is reachable")
+            return
+        except HubError as exc:
+            self.say("only the owner can look: this terminal has no admin token" if exc.status in {401, 403}
+                     else _no_session(exc))
+            return
+        if not isinstance(found, dict):
+            self.say("the hub's answer is malformed")
+            return
+        if not self.session_id:
+            self.say("(no message was sent yet: this is what a first one would find)")
+        for line in render_inspector(found, only=INSPECT_SECTIONS[section]) if section else inspector_summary(found):
+            for part in _answer_text(line).split("\n"):
+                self.say(part)
+        if not section:
+            self.say("/inspect tools, skills, mcp or prompt shows that part whole")
+
     # client commands --------------------------------------------------------
     def local(self, line: str) -> None:
         try:
@@ -1212,6 +1253,8 @@ class Repl:
             self.queue_command(rest)
         elif head == "/mouse":
             self.mouse(rest)
+        elif head == "/inspect":
+            self.inspect(rest)
         elif head == "/switch":
             self.switch(rest)
         elif head == "/preload":

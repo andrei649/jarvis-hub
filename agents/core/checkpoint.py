@@ -1379,14 +1379,15 @@ class CheckpointManager:
             ).fetchone()
         return row[0] if row else None
 
-    def clock_snapshot(self, session_id: str):
-        """Read/seed an immutable clock from an existing durable session birth."""
+    def clock_snapshot(self, session_id: str, *, seed: bool = True):
+        """Read/seed an immutable clock from an existing durable session birth. Without *seed*
+        nothing is written: a conversation that has none answers None (H227)."""
         if not self._conn:
             return None
         try:
             with reading(self) as conn:         # H426: seeded with its session, so only read here
                 seeded, snapshot = self._clock_of(conn, session_id)
-            if seeded:
+            if seeded or not seed:
                 return snapshot
             with self._lock, self._conn:
                 self._seed_clock_locked(session_id)

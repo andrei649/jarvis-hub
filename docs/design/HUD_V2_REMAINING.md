@@ -1110,6 +1110,8 @@ H227 inspector (2026-10-04): the existing Inspector panel now shows the resolved
 model/route and distinguishes unresolved base, legacy and withheld previews.
 Refresh replaces stale route/prompt details. Its estimate is a fixed empty-turn
 preview; history, user input, tool schemas and active cache state are omitted.
+Since 2026-12-28 its **Conversation** field looks at one saved chat: every section is what the next
+message there would find, with its context use and what plan mode would refuse.
 
 H075/H581 Kanban (2026-10-05, partial): the pinned durable SQLite state and local
 tool handlers are registered behind `llm.kanban` (default off) in the existing
