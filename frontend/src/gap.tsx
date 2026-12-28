@@ -4236,7 +4236,7 @@ export function RoomsPanel() {
   const whyNot = (err: any, otherwise: string) => (typeof err?.body?.detail === 'string' ? err.body.detail : refusalReason(err, otherwise));
   const send = () => {
     if (!sel || !msg.trim()) return;
-    apiPost('/api/rooms/' + encodeURIComponent(sel) + '/message', { message: msg.trim() })
+    void answering(apiPost('/api/rooms/' + encodeURIComponent(sel) + '/message', { message: msg.trim() }))
       .then(() => { setMsg(''); hist.reload(); rep.reload(); })
       .catch((err: any) => { setFailoverNote(whyNot(err, 'message refused')); rep.reload(); });
   };
@@ -4278,6 +4278,9 @@ export function RoomsPanel() {
         rep.reload();
       });
   };
+  // The hub answers these when the room's reply is written; until then, and while the agents discuss, no tip comes (pointer.tsx).
+  const [waits, setWaits] = useState(0);
+  const answering = <T,>(step: Promise<T>): Promise<T> => { setWaits((n) => n + 1); return step.finally(() => setWaits((n) => n - 1)); };
   const roomStep = (step: Promise<unknown>, done: (r: any) => string) => { step
     .then((r: any) => { setFailoverNote(done(r)); hist.reload(); reload(); })
     .catch((err: any) => setFailoverNote(whyNot(err, 'refused'))); };
@@ -4321,10 +4324,10 @@ export function RoomsPanel() {
       <input value={name} onChange={(ev) => setName(ev.target.value)} placeholder="new room" style={inp} />
       <button className="tool-btn" onClick={create}>+ room</button>
     </div>
-    {sel && <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+    {sel && <div style={{ display: 'flex', gap: 6, marginTop: 6 }} data-answering={waits || selRoom?.discussion?.running ? '' : undefined}>
       <input value={msg} onChange={(ev) => setMsg(ev.target.value)} placeholder={'message ' + sel + ' (@agent)'} onKeyDown={(ev) => { if (ev.key === 'Enter') send(); }} style={{ ...inp, fontFamily: 'var(--n-font-ui)' }} />
       <button className="tool-btn" onClick={send}>send</button>
-      <button className="tool-btn" onClick={() => roomStep(apiPost(`/api/rooms/${encodeURIComponent(sel)}/retry`, {}), () => '')} title="let an agent answer the last message once more">retry</button>
+      <button className="tool-btn" onClick={() => roomStep(answering(apiPost(`/api/rooms/${encodeURIComponent(sel)}/retry`, {})), () => '')} title="let an agent answer the last message once more">retry</button>
       <button className="tool-btn" onClick={() => roomStep(apiPost(`/api/rooms/${encodeURIComponent(sel)}/stop`, {}, { admin: true }), (r) => (r?.stopped || r?.discussion_ended ? 'stopped' : 'nothing is being answered here'))} title="end the answer that is being written, or the discussion of the agents">stop</button>
       <button className="tool-btn" onClick={renameRoom}>rename…</button>
       {selRoom && <DeleteRoom room={selRoom.id} role={selRoom.authority_role} onRefused={(reason) => setFailoverNote(`not deleted · ${reason}`)}

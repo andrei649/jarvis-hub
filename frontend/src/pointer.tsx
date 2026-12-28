@@ -16,7 +16,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { apiGet } from './api/client';
 import { defineStrings, fmt, pick, type Lang } from './frame/strings';
 import { FRAME_PAGE_ID } from './frame/ids';
-import { closeTip, takeTip, type Tip } from './tips';
+import { closeTip, takeTip, tipWords, type Tip } from './tips';
 import { LABEL } from './theme/type';
 import { areaAnchor, areaOfMode } from './nav/routes';
 import { pageForMode } from './nav/areas';
@@ -262,12 +262,15 @@ const isEditable = (node: EventTarget | null): node is HTMLElement => node insta
 const wordsIn = (field: Element | null) => (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement ? field.value : field?.textContent ?? '').trim();
 
 /** Whether the page itself shows that the owner is in the middle of something. App adds what only it
- *  knows (a reply, a question, the voice). */
-export function occupied(): boolean {
+ *  knows (a reply, a question, the voice). *written* holds the fields the owner wrote in: one that still has
+ *  words is a draft, also when the focus has left it. */
+export function occupied(written: Set<HTMLElement> = new Set()): boolean {
   if (document.visibilityState === 'hidden') return true;
-  if (document.querySelector('dialog[open], [role="dialog"]:not([data-pointer]), [role="alertdialog"], [role="menu"], [data-staged]')) return true;
+  if (document.querySelector('dialog[open], [role="dialog"]:not([data-pointer]), [role="alertdialog"], [role="menu"], [data-staged], [data-attached], [data-answering]')) return true;
   if ([...document.querySelectorAll('[data-composer]')].some((field) => wordsIn(field))) return true;
   if (isEditable(document.activeElement) && wordsIn(document.activeElement)) return true;
+  for (const field of written) if (!field.isConnected || !wordsIn(field)) written.delete(field);
+  if (written.size) return true;
   return [...document.querySelectorAll<HTMLMediaElement>('video, audio')].some((media) => !media.paused && !media.ended);
 }
 
@@ -301,12 +304,13 @@ export function PointerOverlay({ enabled = true, tips = true, busy = false, lang
   const [free, setFree] = useState({ posted: false, own: null as { tip: Tip; target: PointerAnchor } | null });
   const acted = useRef(performance.now());      // the last key, press or movement, or the end of a reply; opening the page counts
   const typed = useRef(-Infinity);
+  const written = useRef(new Set<HTMLElement>());
   const drawn = useRef<Tip | null>(null);       // the tip taken from the ring, until it is closed
   const since = useRef(Infinity);               // when it came on the screen; Infinity while it is not there
   const waiting = !!posted;
   const look = useCallback(() => {
     const now = performance.now();
-    const working = busy || occupied();
+    const working = busy || occupied(written.current);
     if (working) acted.current = now;           // who has just got an answer is reading it
     const calm = on && !working && now - typed.current >= TYPING_MS;
     let own: { tip: Tip; target: PointerAnchor } | null = null;
@@ -326,7 +330,11 @@ export function PointerOverlay({ enabled = true, tips = true, busy = false, lang
       const inside = event.target instanceof Element && !!event.target.closest('[data-pointer]');
       if (!inside) acted.current = performance.now();
       // what changes a field is typing; a key alone may be the Escape that closes the bubble
-      if (!inside && event.type === 'input') { typed.current = performance.now(); look(); }
+      if (!inside && event.type === 'input') {
+        typed.current = performance.now();
+        if (isEditable(event.target) && !event.target.matches('[type="search"]')) written.current.add(event.target);
+        look();
+      }
     };
     const back = () => { acted.current = performance.now(); look(); };
     const heard = ['keydown', 'input', 'pointerdown', 'pointermove', 'wheel', 'touchstart'] as const;
@@ -366,6 +374,6 @@ export function PointerOverlay({ enabled = true, tips = true, busy = false, lang
     {/* Keyed by the pointer: a new tour mounts at its first step, never a frame of the old one's. */}
     {pointer && <PointerView key={pointer.id} pointer={pointer} onClose={close} onOff={off} lang={lang} say={setSaid} />}
     {own && <PointerView key={`tip:${own.tip.id}`} own onClose={close} onOff={off} lang={lang} say={setSaid}
-      pointer={{ id: `tip:${own.tip.id}`, kind: 'tip', title: '', untrusted: false, agent: 'Nerva', steps: [{ target: own.target, caption: own.tip.text[lang] }] }} />}
+      pointer={{ id: `tip:${own.tip.id}`, kind: 'tip', title: '', untrusted: false, agent: 'Nerva', steps: [{ target: own.target, caption: tipWords(own.tip, lang) }] }} />}
   </>;
 }

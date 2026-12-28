@@ -1038,6 +1038,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
   const ready = !sendDisabled && (!!val.trim() || draft.enabled || officeActive || boardResult.active || !!vault.selected.length);
   // the staged images and their review show only while there is something to show
   const previousImageDisabled = boardInUse || officeActive || !!currentHistory;
+  const hasAttachment = draft.enabled || !!vault.selected.length || officeActive || boardInUse || !!currentHistory;
   const showImages = draft.enabled || !!draft.note || draft.activeState !== 'idle' || draft.xaiUnsupported;
   const keyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (slash.onKey(e)) return;
@@ -1109,7 +1110,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
   const closeAttach = () => { setAttachOpen(false); attachButton.current?.focus(); };
   const chevron = <svg className="n-composer__chev-sm" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6l4.5 4.5L12.5 6" /></svg>;
   return (
-    <div className={`n-composer-wrap n-composer-wrap--${variant}`} data-composer-root="" data-composer-variant={variant}
+    <div className={`n-composer-wrap n-composer-wrap--${variant}`} data-composer-root="" data-composer-variant={variant} data-attached={hasAttachment ? '' : undefined}
       style={{position:'relative',display:'flex',flexDirection:'column',minHeight:0,flexShrink:1}} onPaste={event => onTransfer(event, event.clipboardData, false)} onDrop={event => onTransfer(event, event.dataTransfer, true)} onDragOver={event=>{if(Array.from(event.dataTransfer.types).includes('Files'))event.preventDefault();}}>
       {selectedTurn && !demo && <UnsentCopies instance={draftInstance} draft={val} agent={agent} session={sessionId || ''} held={heldFollowups || []} attached={attachedNames}
         lang={lang} open={copiesOpen} onClose={() => { setCopiesOpen(false); if (copiesOpen) optionsButton.current?.focus(); }}/>}
@@ -1235,7 +1236,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
       {showComparison && <CompareAgentsDialog question={comparison.question} agent={agent} agents={choices}
         lang={lang} opener={comparison.opener} onClose={() => setComparison(null)}/>}
       {historyOpener?.scope === historyScope && <ChatHistorySearch lang={lang} opener={historyOpener.node} onClose={() => setHistoryOpener(null)}
-        hasDraft={!!val.trim()} hasAttachment={draft.enabled || !!vault.selected.length || officeActive || boardInUse || !!currentHistory}
+        hasDraft={!!val.trim()} hasAttachment={hasAttachment}
         turnActive={turnActive} canContinue={canContinue} recipient={agent}
         canUse={() => historyOpener.scope === historyUseCurrent.current.scope && historyUseCurrent.current.allowed}
         onUse={(reference, role) => {

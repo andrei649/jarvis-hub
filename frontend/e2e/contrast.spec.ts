@@ -444,6 +444,11 @@ async function settleAndFreeze(page: Page) {
     // the same real frame of the same animation. (For `.tex-scanbar` specifically the two happen
     // to coincide: `@keyframes scanmove` has an implicit `from`, so cancel() and currentTime=0
     // land on the same pixels. The reason to pause is the general case, not that element.)
+    // A transition is ended instead. Held at its start, a colour on its way to the look of this run
+    // is read as the colour of the look before (light on light, 1.22:1, on some runs).
+    const still = document.createElement('style');
+    still.textContent = '*,*::before,*::after{transition:none !important;}';
+    document.head.appendChild(still);
     document.getAnimations().forEach((a) => { a.pause(); try { a.currentTime = 0; } catch { /* some are unseekable */ } });
   });
   expect(

@@ -7,14 +7,16 @@
    owner closed never comes back in this browser. The record is kept in the browser: losing it only
    shows a tip again. pointer.tsx draws the tip and decides when nobody is disturbed. */
 import { basePath } from './base-path';
+import { fmt, type Lang } from './frame/strings';
 import type { PointerAnchor } from './pointer';
+import { chordOf, displayChord, loadOverrides } from './shortcuts';
 
 export interface Tip { readonly id: string; readonly anchors: readonly PointerAnchor[]; readonly text: { readonly en: string; readonly ro: string } }
 
 export const TIPS: readonly Tip[] = [
   { id: 'find', anchors: ['console'], text: {
-    en: 'Ctrl+K (⌘K on a Mac) finds any page, command, conversation or project. Type a few letters.',
-    ro: 'Ctrl+K (⌘K pe Mac) găsește orice pagină, comandă, conversație sau proiect. Scrie câteva litere.' } },
+    en: '{find} finds any page, command, conversation or project. Type a few letters.',
+    ro: '{find} găsește orice pagină, comandă, conversație sau proiect. Scrie câteva litere.' } },
   { id: 'decisions', anchors: ['decisions', 'mode.autonomy'], text: {
     en: 'What Nerva may not do alone waits for your yes under Work → Decisions.',
     ro: 'Ce nu poate face Nerva singură așteaptă acordul tău la Lucru → Decizii.' } },
@@ -46,6 +48,9 @@ export const TIPS: readonly Tip[] = [
     en: 'Settings → Backup keeps a copy of Nerva that you can restore later.',
     ro: 'Setări → Copie de rezervă păstrează o copie a Nervei pe care o poți restaura mai târziu.' } },
 ];
+
+/** The words of a tip, with the key that opens the search in this browser. */
+export const tipWords = (tip: Tip, lang: Lang): string => fmt(tip.text[lang], { find: displayChord(chordOf(loadOverrides(), 'session.palette')) });
 
 export const TIP_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 

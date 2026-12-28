@@ -9,7 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from '../app';
 import { composerSend } from '../home/talk/test-support';
 import { POINTER_ANCHORS, PointerOverlay, TIP_IDLE_MS } from '../pointer';
-import { TIPS, TIP_COOLDOWN_MS } from '../tips';
+import { TIPS, TIP_COOLDOWN_MS, tipWords } from '../tips';
 
 vi.mock('../voice', () => ({ useVoice: () => ({ active: false, toggle: () => {} }) }));
 vi.mock('../mesh', () => ({ NeuralMesh: () => null, isExecutingAgent: () => false }));
@@ -86,9 +86,9 @@ it('shows no tip during a reply or beside a draft, then one after the quiet time
   expect(bubble()).toBeNull();
   await pass(3_000);
   const tip = screen.getByRole('region', { name: 'Tip from Nerva' });
-  expect(tip.textContent).toContain(TIPS[0].text.en);
+  expect(tip.textContent).toContain(tipWords(TIPS[0], 'en'));
   expect(document.activeElement).toBe(composer());
-  expect(document.querySelector('[data-pointer-said]')!.textContent).toBe(`Tip from Nerva: ${TIPS[0].text.en} Escape closes it.`);
+  expect(document.querySelector('[data-pointer-said]')!.textContent).toBe(`Tip from Nerva: ${tipWords(TIPS[0], 'en')} Escape closes it.`);
   expect(document.querySelector('[data-pointer-said]')!.getAttribute('aria-live')).toBe('polite');
   // starting to write puts it away at once, and it is not closed for that: after a quiet time it is there again
   say('W');
@@ -99,7 +99,65 @@ it('shows no tip during a reply or beside a draft, then one after the quiet time
   fireEvent.keyDown(composer(), { key: 'Escape' });
   expect(bubble()).toBeNull();
   expect(JSON.parse(localStorage.getItem(LEDGER)!).closed).toEqual(['find']);
-});
+}, 20_000);
+
+it('keeps away from an image without words, and from words left in a field that is not the message box', async () => {
+  URL.createObjectURL ??= () => 'blob:tip'; URL.revokeObjectURL ??= () => {};
+  await mount();
+  fireEvent.change(screen.getByLabelText('Attach images'), { target: { files: [new File([new Uint8Array([137, 80, 78, 71])], 'plan.png', { type: 'image/png' })] } });
+  await pass(TIP_IDLE_MS + 5_000);
+  expect(screen.getByText(/plan\.png/)).toBeTruthy();
+  expect(bubble()).toBeNull();
+  cleanup();
+
+  const view = render(<><button data-anchor="console">Find</button><textarea aria-label="Note" /><input type="search" aria-label="Filter" /><PointerOverlay /></>);
+  const [note, filter] = [screen.getByLabelText('Note') as HTMLTextAreaElement, screen.getByLabelText('Filter')];
+  note.focus();
+  fireEvent.input(note, { target: { value: 'Half a sentence' } });
+  act(() => note.blur());
+  await pass(TIP_IDLE_MS + 5_000);
+  expect(bubble()).toBeNull();
+  note.value = '';                                                  // saved, and the page emptied it
+  filter.focus();
+  fireEvent.input(filter, { target: { value: 'invoices' } });       // what a list is filtered by is no draft
+  act(() => filter.blur());
+  await pass(TIP_IDLE_MS + 5_000);
+  expect(bubble()).toBeTruthy();
+  view.unmount();
+}, 20_000);
+
+it('holds back while a room is being answered', async () => {
+  let answered: (reply: Response) => void = () => {};
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => path.endsWith('/retry') ? new Promise<Response>((done) => { answered = done; })
+    : path === '/api/rooms' ? json({ rooms: [{ id: 'room-1', name: 'project-alpha', agents: ['jarvis'] }] }) : json({ history: [], elements: [] })));
+  const { RoomsPanel } = await vi.importActual<typeof import('../gap')>('../gap');
+  render(<><button data-anchor="console">Find</button><RoomsPanel /><PointerOverlay /></>);
+  fireEvent.click(await screen.findByText('project-alpha'));
+  fireEvent.click(screen.getByRole('button', { name: 'retry' }));
+  await pass(TIP_IDLE_MS + 5_000);
+  expect(bubble()).toBeNull();
+  await act(async () => { answered(json({ ok: true })); });
+  await pass(TIP_IDLE_MS + 2_000);
+  expect(bubble()).toBeTruthy();
+}, 20_000);
+
+it('holds back while the agents of the open room discuss', async () => {
+  let running = true;
+  const discussion = () => ({ id: 'd1', topic: 'the garden', agents: ['jarvis', 'friday'], turn: 2, max_turns: 8, replies: 1, running,
+    reason: running ? '' : 'turns', detail: '', speaking: running ? 'friday' : '', ends_by: Date.now() / 1000 + 600 });
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => path === '/api/rooms'
+    ? json({ rooms: [{ id: 'room-1', name: 'project-alpha', agents: ['jarvis', 'friday'], discussion: discussion() }] }) : json({ history: [], elements: [] })));
+  const { RoomsPanel } = await vi.importActual<typeof import('../gap')>('../gap');
+  render(<><button data-anchor="console">Find</button><RoomsPanel /><PointerOverlay /></>);
+  fireEvent.click(await screen.findByText('project-alpha'));
+  await pass(TIP_IDLE_MS + 5_000);
+  expect(bubble()).toBeNull();
+  running = false;
+  await pass(3_000);      // the page asks every two seconds
+  await screen.findByText('over: all turns were used');
+  await pass(TIP_IDLE_MS + 2_000);
+  expect(bubble()).toBeTruthy();
+}, 20_000);
 
 it('keeps six hours between two tips, goes on from the last one, and never shows a closed one again', async () => {
   const page = <><button data-anchor="console">Find</button><div data-register="docket" /><textarea data-composer="" />
@@ -109,7 +167,7 @@ it('keeps six hours between two tips, goes on from the last one, and never shows
   for (const tip of TIPS) {
     await pass(TIP_IDLE_MS + 1_000);
     seen.push(bubble()!.dataset.pointer!);
-    expect(bubble()!.textContent).toContain(tip.text.en);
+    expect(bubble()!.textContent).toContain(tipWords(tip, 'en'));
     fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(bubble()).toBeNull();
     // a reload, and most of the six hours, change nothing
@@ -155,7 +213,7 @@ it('holds back the tip of an agent until the reply has ended and no dialog is op
   await pass(100);
   expect(screen.getByRole('dialog', { name: 'Search or run a command' })).toBeTruthy();
   expect(bubble()).toBeNull();
-});
+}, 20_000);
 
 it('turns every tip off from the bubble, for the owner everywhere, and gives the focus back', async () => {
   pointers = [agentTip];
@@ -174,14 +232,15 @@ it('turns every tip off from the bubble, for the owner everywhere, and gives the
   await pass(5 * TIP_IDLE_MS);
   expect(bubble()).toBeNull();
   expect(localStorage.getItem(LEDGER)).toBeNull();
-});
+}, 20_000);
 
 it('speaks Romanian with the pages', async () => {
   preferences = { ...preferences, lang: 'ro' };
+  localStorage.setItem('hud.shortcuts', JSON.stringify({ 'session.palette': 'mod+j' }));
   await mount();
   await pass(TIP_IDLE_MS + 1_000);
   const tip = screen.getByRole('region', { name: 'Sfat de la Nerva' });
-  expect(tip.textContent).toContain(TIPS[0].text.ro);
+  expect(tip.textContent).toContain('Ctrl+J găsește orice pagină');      // the key of this browser
   expect(within(tip).getAllByRole('button').map((b) => b.getAttribute('aria-label') || b.textContent)).toEqual(['Închide', 'Nu mai arăta sfaturi']);
 });
 
