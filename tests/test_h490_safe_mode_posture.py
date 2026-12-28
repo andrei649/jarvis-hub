@@ -279,6 +279,8 @@ _NUMBERS_NOT_FORCED = {
     # H282: the export itself is forced off (observability.trace_export_enabled), so its share and its
     # length send nothing. The pause that ends a spoken sentence is timing only.
     "observability.trace_export_sample_rate", "observability.trace_export_max_chars", "voice.silence_ms",
+    # how much of a reply that is being spoken anyway is read aloud (200..20000); it grants nothing
+    "voice.spoken_reply_max_chars",
 }
 
 

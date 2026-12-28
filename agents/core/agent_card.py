@@ -147,6 +147,12 @@ def _said(ask: Any, agent: str) -> str | None:
     return said if type(said) is str else None
 
 
+def _policy(ask: Any, agent: str) -> str | None:
+    """A model policy that the hub knows; any other word of a router is not passed on to a page."""
+    said = _said(ask, agent)
+    return said if said in ("local", "cloud", "claude", "auto") else None
+
+
 def registry_facts(orch: Any, agent: str) -> dict[str, Any]:
     """``channel``, ``heartbeat`` and ``plugins`` as the registry holds them; ``heartbeat_file``, what
     the agent's HEARTBEAT file says, for the scheduler follows that instead; and ``policy``, the
@@ -159,7 +165,7 @@ def registry_facts(orch: Any, agent: str) -> dict[str, Any]:
     return {"channel": str(held["channel"]) if held.get("channel") else None,
             "heartbeat": "no" if beat is False else str(beat) if beat and beat is not True else None,
             "heartbeat_file": _said(getattr(getattr(orch, "heartbeat_scheduler", None), "file_schedule", None), agent),
-            "policy": _said(getattr(getattr(orch, "llm_router", None), "get_agent_policy", None), agent),
+            "policy": _policy(getattr(getattr(orch, "llm_router", None), "get_agent_policy", None), agent),
             "plugins": [str(name) for name in plugins] if isinstance(plugins, list) else None}
 
 
