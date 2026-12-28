@@ -1163,6 +1163,12 @@ def session_tree(session_id: str) -> dict | None:
         return _read_sessions().get(str(session_id or "default"))
 
 
+def session_bindings() -> dict[str, dict]:
+    """Every conversation that is bound to a tree, with its record."""
+    with _SESSIONS_LOCK:
+        return _read_sessions()
+
+
 def set_session_tree(session_id: str, record: dict | None) -> None:
     with _SESSIONS_LOCK:
         data = _read_sessions()

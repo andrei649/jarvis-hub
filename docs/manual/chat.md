@@ -2,9 +2,9 @@
 summary: Talk to Nerva in the app or the terminal, keep many conversations, find one again, copy it, and steer or stop an answer.
 pages: /v2/chat, /v2/console/sessions, /v2/console/context-meter, /v2/console/transcript, /v2/projects
 commands: nerva chat, nerva sessions list, nerva sessions search, nerva sessions branch, nerva sessions move, nerva sessions transcript, nerva sessions restore, nerva sessions undelete
-settings: channels.web_detached_seconds, channels.hold_after_stop, channels.keep_interrupted_replies, memory.context_window, memory.session_titles, memory.auto_archive_days, sessions.reset_mode, llm.operating_guidance, llm.tool_loop_enabled, channels.pending_inputs_enabled, agents.clarify_timeout_seconds
+settings: llm.project_dir, llm.kanban, channels.web_detached_seconds, channels.hold_after_stop, channels.keep_interrupted_replies, memory.context_window, memory.session_titles, memory.auto_archive_days, sessions.reset_mode, llm.operating_guidance, llm.tool_loop_enabled, channels.pending_inputs_enabled, agents.clarify_timeout_seconds
 variables: NERVA_FILE_ROOTS, NERVA_CHAT_HISTORY, NERVA_SESSION_BACKUP_KEEP
-tests: frontend/src/test/chat-history-search.test.tsx, frontend/src/test/chat-held-on-hub.test.tsx, frontend/src/test/composer-steer.test.tsx, frontend/src/test/sessions-transfer.test.tsx, tests/test_btw_command.py, tests/test_h316_questions_as_shipped.py, tests/test_session_branch.py, tests/test_chat_reconnect.py, tests/test_h441_resume_selectors.py, tests/test_h388_surface_contexts.py
+tests: frontend/src/test/chat-history-search.test.tsx, frontend/src/test/chat-held-on-hub.test.tsx, frontend/src/test/composer-steer.test.tsx, frontend/src/test/sessions-transfer.test.tsx, tests/test_btw_command.py, tests/test_h316_questions_as_shipped.py, tests/test_session_branch.py, tests/test_chat_reconnect.py, tests/test_h441_resume_selectors.py, tests/test_h388_surface_contexts.py, tests/test_h196_repo_lanes.py, frontend/src/projects/project-lanes.test.tsx
 ---
 # Chat
 
@@ -22,6 +22,7 @@ You write, Nerva answers. The app and the terminal show the same conversations, 
 - **Takes files and pictures.** Under **Attach**, **Whole file** sends the text of a PDF, Office or text file and keeps the file with the chat; **Files** lets you choose a passage ([Documents](documents.md)). **Images…** takes up to eight pictures of 4 MB each, once you have [a model that can see](pictures.md). In the text, `@file:PATH` and `@url:ADDRESS` add a text file or a web page to one message.
 - **Fits the answer to the place where you read it.** The model is told that the app draws headings, lists, tables and code, that a terminal shows plain text, and that an answer to the microphone of the computer Nerva runs on is heard. `llm.operating_guidance` turns this off or takes your own words for a place.
 - **Files a conversation under a project** of the [Workshop](workshop.md), and moves one to another Nerva as a file.
+- **Gives a chat a lane in a git project.** Open **Projects** in the side column of the chat page. **New lane…** makes a second folder of the repository on a branch of its own, begun at the **base branch** you pick, with a new chat or this one in it. **Move this chat here** puts the chat you have open into a lane that is there. From its next message on, it reads and changes files only in that lane.
 
 ## Example
 
@@ -56,6 +57,7 @@ The second command, on the other computer, changes nothing yet. It shows the nam
 - An answer that is being written does not survive a restart of Nerva. The words you already had are kept, marked as cut off.
 - As shipped no model that can see is set, and the page says "Vision model unavailable". A photo in HEIC format and an animated picture are refused with the reason. **Files** and `@file` take no PDF; **Whole file** does, and `@url` reads one from the web. `@file` reads only from the folders you shared with Nerva: as shipped, a folder `workspace` in its data folder, which you make yourself. `NERVA_FILE_ROOTS` names others. See [Files and code](files-and-code.md).
 - The file for another Nerva holds the text of the last 100 messages at most. Pictures, tools, approvals and the project stay behind, and known secrets are masked.
+- One chat at a time works in a lane. A lane with work that is not committed, pushed or merged is not removed. Only folders you shared with Nerva can be projects. The folder set as `llm.project_dir` is listed as shipped; to give projects names of your own, turn on the board (`llm.kanban`).
 - A deleted conversation can come back with `nerva sessions undelete`, as long as it is among the ten newest deletes.
 
 ## More

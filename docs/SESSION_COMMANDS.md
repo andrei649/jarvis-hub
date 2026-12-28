@@ -802,6 +802,13 @@ From a terminal, `nerva chat -w login "fix the login test"` does this in one ste
 for it, or goes on with the conversation that works there. `--from` and `--fetch` go with a new tree. When it cannot
 have the tree, the message is not sent and the exit code is 1.
 
+In the app, open **Projects** in the side column of the chat page (H196). A project is a name for folders of yours, as in
+`nerva project`; its git repositories show their trees, called lanes there, each with its branch, where it began, what is not
+committed and the chat that works in it. **New lane…** takes a name, a **base branch** from the list and who works in it: a
+new chat, the one you have open, or nobody yet. **Move this chat here** attaches the open chat to a lane, also to one of
+another project than `llm.project_dir`; in such a chat `/worktree` speaks of that project. **Remove** follows the rules above. The
+folder of `llm.project_dir` is always listed; projects with a name need the board (`llm.kanban`).
+
 ## /processes — programs that run in the background (H302)
 
 ```

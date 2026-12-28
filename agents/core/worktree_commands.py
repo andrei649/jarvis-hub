@@ -75,13 +75,25 @@ def _session(orch: Any) -> str:
 
 def _project(orch: Any) -> tuple[Path | None, str]:
     """``(the project's primary checkout, "")`` or ``(None, why not)``."""
-    from .file_tools import FileScope
-
     getter = getattr(orch, "get_setting", None)
     raw = getter("llm.project_dir", "") if callable(getter) else ""
     if not isinstance(raw, str) or not raw.strip():
         return None, "no project folder is set (llm.project_dir)"
-    folder = Path(raw).expanduser()
+    return repo_at(Path(raw).expanduser())
+
+
+def _project_here(orch: Any, session: str) -> tuple[Path | None, str]:
+    """The project whose trees this conversation speaks of: the one its own tree belongs to, which can be
+    another than ``llm.project_dir`` (H196), else that folder's."""
+    record = worktrees.session_tree_or_none(session) or {}
+    repo = repo_at(Path(record["repo"]))[0] if record.get("repo") else None
+    return (repo, "") if repo is not None else _project(orch)
+
+
+def repo_at(folder: Path) -> tuple[Path | None, str]:
+    """``(the primary checkout of the repository that holds *folder*, "")`` or ``(None, why not)``."""
+    from .file_tools import FileScope
+
     if not folder.is_dir():
         return None, "the project folder does not exist"
     top = worktrees.repo_root(folder)
@@ -270,7 +282,7 @@ async def worktree_command(ctx: Any) -> str:
         if not record:
             return "This conversation works in the project folder itself. /worktree new moves it into its own tree."
         return await asyncio.to_thread(_status, record)
-    repo, why = await asyncio.to_thread(_project, orch)
+    repo, why = await asyncio.to_thread(_project_here, orch, session)
     if repo is None:
         return f"No worktree: {why}."
     if action == "list":
@@ -288,6 +300,9 @@ async def worktree_command(ctx: Any) -> str:
         if not Path(record["path"]).is_dir():
             return f"This conversation is back in the project folder. Its tree {record['path']} was gone already."
         name = Path(record["path"]).name
+        if (await asyncio.to_thread(_project, orch))[0] != repo:     # a lane of another project (H196)
+            return (f"This conversation is out of the tree {record['path']}, which is kept with everything in it. "
+                    "Projects, beside the chat page, puts a conversation back into it while its project is listed there.")
         return (f"This conversation is back in the project folder. The tree {record['path']} is kept with everything "
                 f"in it; /worktree use {name} goes on in it, and /worktree prune reclaims it once it is clean and pushed.")
     refusal = worktrees.write_refusal(session_id=session)
@@ -445,10 +460,11 @@ async def _use(orch: Any, session: str, repo: Path, name: str) -> dict:
     return await asyncio.to_thread(work)
 
 
-async def _make(orch: Any, session: str, repo: Path, name: str, spec: str | None, ask_remote: bool) -> dict:
-    """A new tree *name* for *session*, from *spec*; raises with the reason, and has then made none."""
+async def _make(orch: Any, session: str | None, repo: Path, name: str, spec: str | None, ask_remote: bool) -> dict:
+    """A new tree *name* for *session* (None: for nobody yet), from *spec*; raises with the reason, and has then
+    made none."""
     def work() -> dict:
-        existing = worktrees.session_tree(session)
+        existing = worktrees.session_tree(session) if session is not None else None
         if existing:
             raise worktrees.WorktreeRefused(f"This conversation already works in {existing['path']}. /worktree off first")
         path, branch = repo / worktrees.TREES_DIR / _name(name), f"nerva/{name}"
@@ -479,14 +495,15 @@ async def _make(orch: Any, session: str, repo: Path, name: str, spec: str | None
                 tree = worktrees.create(repo, path, branch, base=commit)
                 try:
                     worktrees.remember_tree(tree.path, facts)
-                    worktrees.claim_session_tree(session, _binding(orch, session, repo, tree, facts.get("base") or ""),
-                                                 HubOwners(orch), leased=1)
+                    if session is not None:
+                        worktrees.claim_session_tree(session, _binding(orch, session, repo, tree, facts.get("base") or ""),
+                                                     HubOwners(orch), leased=1)
                 except REFUSED as exc:
                     raise _MadeOnly(f"The tree {name} was made, but this conversation is not in it: {refused_text(exc)} "
                                     f"/worktree use {name} tries again.") from exc
             finally:
                 worktrees.release(path)
-        logger.info("session %s moved into worktree %s", session[:80], tree.path)
+        logger.info("session %s moved into worktree %s", (session or "nobody")[:80], tree.path)
         return {"path": tree.path, "branch": tree.branch, "made": True, "begun_at": worktree_base.said(facts),
                 "base": facts.get("base") or "", "changed": 0, "new_files": 0, "commits": 0, "note": note}
 
@@ -513,10 +530,12 @@ async def _new(orch: Any, session: str, repo: Path, argv: list[str]) -> str:
         return f"No worktree was made: {refused_text(exc)}"
 
 
-async def enter(orch: Any, session: str | None, name: str, *, base: str | None = None, ask_remote: bool = False) -> dict:
+async def enter(orch: Any, session: str | None, name: str, *, base: str | None = None, ask_remote: bool = False,
+                repo: Path | None = None) -> dict:
     """``nerva chat -w NAME`` (H474): the tree *name*, made when it is not there, and the conversation
     that works in it. Without *session* that is the one that holds the tree already, else a new
-    one; the hub's current conversation stays where it is. Raises with the reason."""
+    one; the hub's current conversation stays where it is. *repo*: the project, when it is not
+    ``llm.project_dir``'s (H196). Raises with the reason."""
     from uuid import uuid4
 
     from .session_commands import discard
@@ -524,9 +543,10 @@ async def enter(orch: Any, session: str | None, name: str, *, base: str | None =
     refusal = worktrees.write_refusal(session_id=session)
     if refusal is not None:
         raise worktrees.WorktreeRefused(refusal)
-    repo, why = await asyncio.to_thread(_project, orch)
     if repo is None:
-        raise worktrees.WorktreeRefused(why)
+        repo, why = await asyncio.to_thread(_project, orch)
+        if repo is None:
+            raise worktrees.WorktreeRefused(why)
     path = (repo / worktrees.TREES_DIR / _name(name)).resolve()
     there = await asyncio.to_thread(lambda: any(Path(t.path) == path for t in worktrees.list_trees(repo)))
     if there and (base or ask_remote):

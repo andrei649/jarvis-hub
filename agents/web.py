@@ -3710,6 +3710,8 @@ from agents.core.routers.code_review import router as _code_review_router  # noq
 app.include_router(_code_review_router)
 from agents.core.routers.git_review import router as _git_review_router  # noqa: E402  (H186)
 app.include_router(_git_review_router)
+from agents.core.routers.projects import router as _projects_router  # noqa: E402  (H196)
+app.include_router(_projects_router)
 from agents.core.routers.research_reports import router as _research_reports_router  # noqa: E402
 app.include_router(_research_reports_router)
 from agents.core.routers.profile_bundles import router as _profile_bundles_router  # noqa: E402

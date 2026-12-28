@@ -1,5 +1,7 @@
 # Mobile ⇄ Browser parity ledger
 
+**A lane in a git project is made from a base branch and a chat is attached to it (`H196`, mobile: frozen, 2026-11-25).**
+Desktop chat page, **Projects** in its side column (`frontend/src/projects/ProjectLanes.tsx`, `GET /api/projects`). Mobile: frozen, 2026-11-25.
 **Ctrl K finds sessions, projects and skills in one ranked list (`H189`, mobile: frozen, 2026-11-25).**
 Desktop search and command sheet (`frontend/src/nav/entities.ts`, `suggest` on `POST /sessions/resolve`). Mobile: frozen, 2026-11-25.
 **Your private things stay out of groups (`H278`, mobile: frozen, 2026-11-25).**

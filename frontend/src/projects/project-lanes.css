@@ -1,0 +1,20 @@
+/* H196: the projects under the pages of the chat page's side column. The rows are the column's own
+   (n-toc-more, n-toc-group in nav/contents.css); only what lies inside them is set here. */
+/* Both halves of the column keep a part of it and scroll by themselves. */
+.n-areapage__contents > .n-projects { flex: 0 1 auto; min-height: 2.5rem; max-height: 65%; overflow-y: auto; scrollbar-width: thin; }
+.n-projects { border-top: var(--n-hair) solid var(--n-rule); padding: var(--n-s-2) 0 var(--n-s-3); font-family: var(--n-font-ui); font-size: var(--n-fs-label); line-height: var(--n-lh-label); color: var(--n-text-2); }
+.n-projects__head { font-weight: var(--n-w-semi); }
+.n-projects .n-toc-more { color: var(--n-text); }
+.n-projects .n-toc-more::before { content: '▸' / ''; }
+.n-projects .n-toc-more[aria-expanded="true"]::before { content: '▾' / ''; }
+.n-projects ul { margin: 0; padding: 0; list-style: none; }
+.n-projects p { margin: var(--n-s-1) 0; overflow-wrap: anywhere; }
+.n-projects__body { padding-left: var(--n-s-3); overflow-wrap: anywhere; }
+.n-projects__lane { padding: var(--n-s-2) 0 var(--n-s-2) var(--n-s-2); border-left: var(--n-heavy) solid transparent; }
+.n-projects__lane[aria-current="true"] { border-left-color: var(--n-emph); }
+.n-projects__path { font-family: var(--n-font-mono); font-size: var(--n-fs-meta); overflow-wrap: anywhere; }
+.n-projects__acts, .n-projects__menu { display: flex; flex-wrap: wrap; gap: var(--n-s-1) var(--n-s-3); }
+.n-projects__menu { display: block; }
+.n-projects__menu .n-link { display: block; }
+.chat-task-dialog .n-projects__tick { display: flex; align-items: start; gap: var(--n-s-2); font-weight: var(--n-w-reg); }
+.chat-task-dialog .n-projects__tick input { width: auto; min-height: 0; margin-top: 4px; }

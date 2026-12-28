@@ -1001,6 +1001,7 @@ NOT_MEMORY = {
     "agents/core/routers/stored_secrets.py: settings_audit",
     "agents/core/git_actions.py: book.rows",                               # what was done to a project in git (H186)
     "agents/core/git_actions.py: audit",
+    "agents/core/routers/projects.py: repo_lanes",                          # a git worktree the owner takes away (H196)
     "agents/core/hub_update_apply.py: hub_update",
     "agents/core/llm/key_pools.py: meta['removed']",                       # the numbers of keys taken out
     "agents/core/mcp/review.py: self.manager.under_review",                # servers being looked at
