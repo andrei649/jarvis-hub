@@ -14570,7 +14570,13 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Admin Memory Clear */
+        /**
+         * Admin Memory Clear
+         * @description Close every conversation the hub holds open (``MemoryManager.close_conversations``). The
+         *     saved ones stay and load again; what waits to be sent, unfinished answers and the steps
+         *     under replies go for good. ``left_open`` counts those that stay in memory: with pictures,
+         *     imported, taken back to an earlier message, or not on the disk whole.
+         */
         post: operations["admin_memory_clear_api_admin_memory_clear_post"];
         delete?: never;
         options?: never;
