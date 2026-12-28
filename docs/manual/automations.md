@@ -2,9 +2,9 @@
 summary: Reminders, regular questions to the model, scripts and goals that run at the hour you set.
 pages: /v2/jobs, /v2/console/jobs, /v2/console/company-room
 commands: nerva jobs create, nerva jobs list, nerva jobs run, nerva jobs pause, nerva jobs doctor, nerva goal propose
-settings: jobs.run_timeout_seconds, jobs.wake
+settings: jobs.run_timeout_seconds, jobs.wake, jobs.name_in_messages, autonomy.brief_channels
 variables: JARVIS_COMPANY_MODE
-tests: tests/test_h450_schedule_words.py, tests/test_jobs_routes.py, tests/test_job_scripts.py, tests/test_jobs_doctor.py, tests/test_h462_goal_entry_e2e.py
+tests: tests/test_h450_schedule_words.py, tests/test_jobs_routes.py, tests/test_job_scripts.py, tests/test_jobs_doctor.py, tests/test_h462_goal_entry_e2e.py, tests/test_h115_proactive_delivery.py
 ---
 # Automations
 
@@ -17,7 +17,7 @@ Nerva can do something later or again and again, and keeps a record of each run.
 - **Runs a script** of yours, or watches a file or a page and speaks up only when something changed.
 - **Works towards a goal**: you write the steps and how anyone would know that it is done. Nothing starts before you accept the card, and Nerva checks the result by itself where the check can be checked.
 - **Keeps every run**, with its time, result and error. A run that was missed while the computer was off is named, not hidden.
-- **Sends the result where you say**: the chat it came from, Telegram, or only the list of runs.
+- **Sends the result where you say**: the chat it came from (also one in Nerva, without Telegram), your home channel, a chat you named, or only the list of runs. `autonomy.brief_channels` does the same for the morning brief, and `jobs.name_in_messages` adds the job's name to each message.
 
 ## Example
 

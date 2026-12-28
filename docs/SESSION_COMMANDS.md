@@ -539,7 +539,9 @@ stay in the owner chat.** In a group, everyone in it reads what is sent there; t
 the command says so.
 
 `/remind` sent in Telegram is the exception: the reminder comes back to the chat and topic you
-typed it in, and to the home channel when that chat cannot be used. See
+typed it in, and to the home channel when that chat cannot be used. A reminder typed in the app comes
+back to its chat when Telegram is not set up. The brief and the retro go to other chats as well when
+`autonomy.brief_channels` names them. See
 [Get the result in the chat that asked](automations-operations.md#get-the-result-in-the-chat-that-asked).
 
 A reminder that sends files is tied to the chat it was saved for. After you change the home it

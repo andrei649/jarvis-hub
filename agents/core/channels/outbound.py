@@ -42,7 +42,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -62,10 +62,18 @@ DIRECT_SEND_CHANNELS = sending(SEND_KIND)
 #: keeps a script from handing the transport an unbounded string.
 MAX_TEXT_CHARS = 4_000
 
+#: The same bound for a text the hub composed itself, such as the brief.
+MAX_COMPOSED_CHARS = 100_000
+
+#: Where the brief and the retro go (``autonomy.brief_channels``).
+BRIEF_SETTING = "autonomy.brief_channels"
+MAX_PLACES = 8
+
 #: A subject is a line, not a paragraph.
 MAX_SUBJECT_CHARS = 200
 
 #: What a caller may name one delivery with: a build number, a date, a job's id.
+_NAME = directory._NAME
 _KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}")
 KEY_RULE = "a key is 1 to 100 letters, digits or . _ : / @ + -, and starts with a letter or a digit"
 #: A second try of a keyed message would have to know which of its files arrived or wait for the owner.
@@ -93,6 +101,16 @@ def _owner_chat_id(orch: Any, *, configured_owner: Any = _UNSET_OWNER_CHAT) -> s
     if not callable(get_setting):
         return ""
     return str(get_setting(OWNER_CHAT_SETTING, "") or "").strip()
+
+
+def places_problem(value: Any) -> str | None:
+    """Why *value* is not a list of places a brief can go to, or None. A name nobody declared
+    yet is accepted; the send says that it does not exist."""
+    good = isinstance(value, list) and len(value) <= MAX_PLACES and len(set(map(str, value))) == len(value) and all(
+        isinstance(place, str) and (place in DIRECT_SEND_CHANNELS or (
+            place.startswith("#") and _NAME.fullmatch(place[1:]) is not None)) for place in value)
+    return None if good else (f"brief_channels: expected up to {MAX_PLACES} different places, each one of "
+                              f"{', '.join(DIRECT_SEND_CHANNELS)} or a chat you named, such as #family")
 
 
 @dataclass(frozen=True)
@@ -169,6 +187,29 @@ def resolve_destination(orch: Any, channel: str) -> tuple[dict[str, Any] | None,
         return {"chat_id": int(owner)}, ""
     except (TypeError, ValueError):
         return None, f"{OWNER_CHAT_SETTING} is not a chat id: {owner!r}"
+
+
+async def send_to_places(orch: Any, places: Sequence[str], text: str, *, source: str) -> list[str]:
+    """Send *text*, which the hub composed on a schedule, to each of *places* (channel ids and
+    ``#names``) and return why each one that did not get it did not. Every try is on record, also
+    one for a name that does not resolve; two that mean the same chat get one message."""
+    reached, problems = set(), []
+    for place in places:
+        target, reason = resolve_target(orch, place)
+        if target is None:
+            _audit(orch, {"channel": "telegram" if place.startswith("#") else place, "chars": len(text), "source": source,
+                          "requested": place, "delivered": False, "reason": reason})
+        else:
+            where = (target.channel, tuple(sorted(target.kwargs.items())))
+            if where in reached:
+                continue
+            reached.add(where)
+            outcome = await send_to_target(orch, place, text, source=source, max_chars=MAX_COMPOSED_CHARS,
+                                           provenance={"requested": place})
+            reason = "" if outcome["ok"] else outcome["reason"]
+        if reason:
+            problems.append(f"{place}: {reason}")
+    return problems
 
 
 def _takes_files(orch: Any, channel: str, kwargs: dict[str, Any]) -> bool:
@@ -266,7 +307,8 @@ def _receipt(result: SendResult, kwargs: dict[str, Any]) -> dict[str, Any]:
 
 async def send_to_target(orch: Any, channel: str, text: str, *, subject: str = "",
                          source: str = "api", plain: bool = False, mirror: bool = True,
-                         key: str = "", attachments: Sequence[str] = ()) -> dict:
+                         key: str = "", attachments: Sequence[str] = (), max_chars: int = MAX_TEXT_CHARS,
+                         provenance: Mapping[str, Any] | None = None) -> dict:
     """Send *text* to a channel id or a declared ``#name``. Never raises; every outcome is a dict.
 
     ``{"ok": True, "channel": …, "audited": bool}`` or
@@ -292,6 +334,9 @@ async def send_to_target(orch: Any, channel: str, text: str, *, subject: str = "
     adds ``files``, how many arrived, and ``waiting``, the requests for those the owner must
     approve first. ``partial`` is there when the channel did not take everything: whether
     anything arrived.
+
+    *max_chars* and *provenance* are for the hub's own callers: the bound on a text the hub
+    composed (the channel splits it), and what else the audit row says about where it came from.
     """
     from agents.core import safe_mode
 
@@ -322,13 +367,13 @@ async def send_to_target(orch: Any, channel: str, text: str, *, subject: str = "
     body, kwargs = _with_subject(name, body, title, kwargs)
     if plain and name == "telegram":
         kwargs = {**kwargs, "plain": True, "voice": False}
-    if len(body) > MAX_TEXT_CHARS:
-        return {"ok": False, "reason": f"the message is longer than {MAX_TEXT_CHARS} characters"}
+    if len(body) > max_chars:
+        return {"ok": False, "reason": f"the message is longer than {max_chars} characters"}
 
     from agents.core.channels.outbound_safety import is_silence
     from agents.core.channels.send_rate_limit import allow_send
 
-    record = {"channel": name, "chars": len(body), "source": source, **addressed}
+    record = {"channel": name, "chars": len(body), "source": source, **(provenance or {}), **addressed}
     manager = getattr(orch, "channel_manager", None)
     if key and manager is None:
         return {"ok": False, "reason": "this hub keeps no delivery receipts, so a key cannot be held to"}
@@ -449,7 +494,7 @@ async def _send_files(orch: Any, manager: Any, record: dict[str, Any], body: str
 
 
 __all__ = [
-    "DIRECT_SEND_CHANNELS", "KEY_RULE", "KEY_WORDS_ONLY", "MAX_SUBJECT_CHARS", "MAX_TEXT_CHARS", "OWNER_CHAT_SETTING",
-    "Target", "carried_length", "configured_names", "configured_targets", "ending", "resolve_destination",
-    "resolve_target", "send_to_target", "subject_problem", "valid_key",
+    "BRIEF_SETTING", "DIRECT_SEND_CHANNELS", "KEY_RULE", "KEY_WORDS_ONLY", "MAX_SUBJECT_CHARS", "MAX_TEXT_CHARS", "OWNER_CHAT_SETTING",
+    "Target", "carried_length", "configured_names", "configured_targets", "ending", "places_problem", "resolve_destination",
+    "resolve_target", "send_to_places", "send_to_target", "subject_problem", "valid_key",
 ]

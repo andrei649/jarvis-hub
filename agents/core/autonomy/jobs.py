@@ -177,7 +177,7 @@ class Job:
     options: dict = field(default_factory=dict)
     attempts: int = 0
     last_delivery_status: str | None = None
-    #: H455: the Telegram chat the owner scheduled it from (jobs_routes.origin_of), or None.
+    #: H455, H115: the chat the owner scheduled it from (jobs_routes.origin_of), or None.
     #: Not configuration: it takes no part in the job's fingerprint and no edit changes it.
     origin: dict | None = field(default=None, repr=False)
     _frozen_kv: list[dict] | None = field(default=None, compare=False, repr=False)
@@ -2420,12 +2420,16 @@ class JobRunner:
         never a stored option. Returns the job, the request's receipt (None when none
         was queued) and the confirmation every surface prints.
         """
+        from .jobs_routes import where_nobody_chose
+
         create_key = kwargs.pop('create_key', None)
         payload_hash = kwargs.pop('payload_hash', None)
         if not kwargs.pop("approved_goal", False) and (kwargs.get("action") or {}).get("type") == "goal":
             raise ValueError(GOAL_CARD_ONLY)
         self._toolset_names(kwargs.get('options'))
         self._check_chosen_agent(kwargs.get("action"), kwargs.get("options"))
+        kwargs["options"] = where_nobody_chose(self.text_delivery, kwargs.get("action"), kwargs.get("options"),
+                                               kwargs.get("origin"))
         binding = self.media.prepare(kwargs.get("action") or {}, kwargs.get("options"))
         job = self.store.create(**kwargs, create_key=create_key, payload_hash=payload_hash)
         self.media.bind(job, binding)

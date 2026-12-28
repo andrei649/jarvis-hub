@@ -116,7 +116,7 @@ def blueprint_command(ctx: Any) -> str:
                                  + _asks(blueprint, params))
         name, schedule_text, action = instantiate_blueprint(blueprint, params)
         job, _first_run, confirmation = runner.arm(name=name, schedule_text=schedule_text, action=action,
-                                                   blueprint=blueprint, origin=origin_of(ctx.principal))
+                                                   blueprint=blueprint, origin=origin_of(ctx.principal, ctx.orch))
     except ValueError as exc:
         words = _schedule_words(rest)
         if owner_language.of(words) == owner_language.ROMANIAN and hasattr(exc, "romanian"):
@@ -380,7 +380,7 @@ def _suggestions(ctx: Any) -> str:
                     f"/blueprint {runner.store.suggestions.row(key)['blueprint']} still sets it up.")
         shown = runner.store.suggestions.view(key)
         job, replayed, confirmation = runner.accept_suggestion(key, shown["revision"] if shown else "",
-                                                                 origin=origin_of(ctx.principal))
+                                                                 origin=origin_of(ctx.principal, ctx.orch))
     except KeyError:
         return f"No suggestion is called {words[1][:40]!r}. /suggestions lists them."
     except ValueError as exc:
@@ -423,7 +423,7 @@ def _decide(ctx: Any, runner: Any, decision: str, reference: str) -> str:
     try:
         if "operation" in proposal:
             return _changed(*runner.apply_change(proposal["id"], proposal["operation"]), was=proposal)
-        job, _first_run, confirmation = runner.accept_proposal(proposal["id"], origin=origin_of(ctx.principal))
+        job, _first_run, confirmation = runner.accept_proposal(proposal["id"], origin=origin_of(ctx.principal, ctx.orch))
     except JobCreateReplay as exc:
         return _already(runner, exc.receipt)
     except KeyError:

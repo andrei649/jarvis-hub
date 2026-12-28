@@ -590,6 +590,7 @@ DEFAULTS: list[dict[str, Any]] = [
     # Owner-authored media reminders: one deadline for the complete delivery.
     dict(category="jobs", key="media_send_timeout_seconds", value=300, label="Scheduled media total delivery deadline (1–300 seconds)", kind="number"),
     # H459: who starts the hub when a job is due and it is not running.
+    dict(category="jobs", key="name_in_messages", value=False, label="End each message of a scheduled job with a line that names the job and its run (everyone in the chat reads it)", kind="toggle"),
     dict(category="jobs", key="wake", value="off", label="Start the hub for its next scheduled job when it is not running: off, computer (the operating system's own timer) or file (another scheduler reads jobs/wake.json)", kind="select", opts=["off", "computer", "file"]),
     # H288 (Hermes HERMES_CRON_TIMEOUT): one wall clock for a whole plain cron run.
     dict(category="jobs", key="run_timeout_seconds", value=900, label="Scheduled job run deadline, delivery included (0 = unbounded, 1–86400 seconds)", kind="number"),
@@ -774,6 +775,7 @@ DEFAULTS: list[dict[str, Any]] = [
     # never runs). 0 = it waits until answered; /approvals expire <30m|off> sets it in chat.
     dict(category="autonomy", key="approval_expiry_minutes", value=0, label="Approval requests expire unanswered after (minutes, 0 = never)", kind="number"),
     dict(category="autonomy", key="escalation_channels", value=[], label="Channels that may get a request for your decision while you are away, such as telegram (empty = every connected one)", kind="tags"),
+    dict(category="autonomy", key="brief_channels", value=["telegram"], label="Where the morning brief and the evening retro go: telegram (your home channel, else your own chat), web, voice, or a chat you named, such as #family, where everyone in it reads them (empty = nowhere)", kind="tags"),
     dict(category="autonomy", key="presence_ttl", value=900, label="Take you for gone or here for this long after the last report of your desk (seconds, 60-86400, restart to apply)", kind="number"),
     dict(category="autonomy", key="learning_loop_interval_hours", value=168, label="Look for agents and prompts that did better every (hours, 0-720, 0 = never, restart to apply); each finding waits for your yes", kind="number"),
     # H487: requests that wait outside the task queue (an MCP server's question, an older
@@ -2409,6 +2411,10 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
         if err is None and (cat, key) == ("autonomy", "escalation_channels") and (
                 len(value) > 20 or not all(re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", name) for name in value)):
             err = "escalation_channels: expected up to 20 names of channels, such as telegram"
+        if err is None and (cat, key) == ("autonomy", "brief_channels"):
+            from .channels.outbound import places_problem
+
+            err = places_problem(value)        # H115: channel ids and the owner's #names
         if err is None and (cat, key) == ("mcp", "oauth_secret") and value and len(value) < 32 and not _references_only(value):
             err = "oauth_secret: expected 32 characters or more, or empty for the key the hub made"
         if err is None and (cat, key) == ("desktop", "app_launchers"):

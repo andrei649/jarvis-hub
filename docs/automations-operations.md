@@ -432,7 +432,7 @@ In the job editor, **Delivery** keeps three separate choices.
 - **Run history only** sends nothing.
 - **Chosen channels** lists the channels this hub has and the chats you named (`#dev`). Tick up to eight. If nothing is ticked, the result stays in run history.
   Two more rows are decided when the job runs, not when you save it:
-  - **Chat that asked** (`origin`) is the Telegram chat, and topic, you scheduled the job from.
+  - **Chat that asked** (`origin`) is the chat you scheduled the job from: a Telegram chat, and topic, or a chat in Nerva.
   - **Every connected channel** (`all`) is each channel that can receive at that moment, so it includes one you connect
     later and leaves out one that is stopped. **Web** counts only while a browser window is open. The chats you named are
     not channels; tick them as well if you want them. A job of a strictly local agent cannot use this row.
@@ -457,13 +457,21 @@ and still saves the job, because the channel may be connected by the time it run
 
 ### Get the result in the chat that asked
 
-`/remind` sent in Telegram answers in that chat and topic. The reply names the place. A job made with `/blueprint`
-or `/suggestions` keeps the usual owner channel, like the same job made in the app, and remembers the chat: tick
-**Chat that asked**, or run `nerva jobs edit JOB_ID --deliver origin`.
+`/remind` sent in Telegram answers in that chat and topic. The reply names the place. `/remind` typed in the app or
+in `nerva chat` goes to your usual owner channel; where Telegram is not set up, the reminder comes back to the chat you
+typed it in. A job made with `/blueprint`
+or `/suggestions` keeps the usual owner channel, like the same job made in the app, and remembers the chat. For each
+of these you can tick **Chat that asked**, or run `nerva jobs edit JOB_ID --deliver origin`.
+
+In a chat in Nerva the result is added as a message of that conversation, which is marked unread. It waits until an
+answer being written there is finished. Two things are never put there: text from outside (the output of a script, a
+watched page, the brief), which goes to the home channel, and the answer of an agent that stays on this computer,
+which is not sent to the home channel either: such a job pauses and says why.
 
 The home channel (the one you set with `/sethome`, else the owner chat) gets the result instead when:
 
-- the job was not created from a Telegram chat;
+- the job was not created from a chat;
+- it was a chat in Nerva that you deleted or archived;
 - the chat is no longer confirmed as yours, for example after you changed the owner in Settings;
 - it is a group that is not one of your named channels. Everyone in a group reads what arrives there, so send
   `/channels name NAME` in the group first;
@@ -474,6 +482,27 @@ Two choices that mean the same chat send one message.
 
 Each profile keeps its own jobs, pauses, missed-run records and deliveries. A retry in one profile cannot reach
 a message saved in another.
+
+### Send the brief and the retro elsewhere
+
+The morning brief (7:00) and the evening retro (20:00) go to the home channel. The setting `autonomy.brief_channels`
+is the list of places for both: `telegram`, `web`, `voice` or a chat you named. An empty list sends neither.
+
+```bash
+nerva config set autonomy.brief_channels '["telegram", "#family"]'
+```
+
+Everyone in a named group reads the titles of your tasks. A place that cannot be reached does not stop the others.
+
+### See what sent a message
+
+Each attempt to deliver the text of a job, the brief or the retro is a `channel.send` row of the audit log.
+For a job it names the job, the run, the delivery, the place, why that place was chosen, and whether the message was
+sent. It holds neither the text nor a chat's number.
+
+To see it in the message, turn on `jobs.name_in_messages`. Each message then ends with a line such as
+`Scheduled: Stand-up, run 12`. It is off as shipped, because everyone in the chat reads the job's name. The voice
+channel leaves the line out, and so does a reminder with files.
 
 ## Recover one text delivery
 

@@ -1226,7 +1226,7 @@ def _remind(ctx: CommandContext) -> str:
             schedule_text=when,
             action={"type": "remind", "message": message},
             blueprint="reminder",
-            **answer_here(ctx.principal),
+            **answer_here(ctx.principal, ctx.orch),
         )
     except ValueError as exc:
         return (f"Nu am programat nimic: {owner_language.reason(exc, when)}" if romanian

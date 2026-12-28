@@ -20,7 +20,7 @@ from agents.core.paths import data_path
 
 from .autonomy.digest import build_evening_retro, build_morning_brief
 from .autonomy.observer import notice_title
-from .channels.outbound import resolve_destination
+from .channels.outbound import BRIEF_SETTING, send_to_places
 from .orchestrator_bindings import bind_external_orchestrator_attribute
 
 logger = logging.getLogger("jarvis.orchestrator")
@@ -807,21 +807,16 @@ class SchedulerService:
         except Exception as e:
             logger.warning(f"Digest build failed ({kind}): {e}")
             return {"_scheduler_status": "failed"}
-        from .channels.session_mirror import mirror_delivery
-
-        destination, reason = resolve_destination(self._orch, "telegram")
-        tg = self._orch.channels.get("telegram")
-        if tg and destination is not None:
-            try:
-                if not await tg.send(text, **destination):
-                    return {"_scheduler_status": "failed"}
-                # Its titles and notes can come from outside, so the copy is quoted (H062).
-                mirror_delivery(self._orch, "telegram", destination, text, source=f"brief:{kind}")
-            except Exception as e:
-                logger.warning(f"Digest send failed ({kind}): {e}")
-                return {"_scheduler_status": "failed"}
-        else:
-            logger.warning("Digest not sent (%s): %s", kind, reason or "telegram is not connected")
+        places = self._orch.get_setting(BRIEF_SETTING, None)
+        if not isinstance(places, list):
+            places = ["telegram"]
+        if not places:
+            logger.info("Daily digest (%s): the owner chose no place for it", kind)
+            return {"_scheduler_status": "skipped"}
+        # Its titles and notes can come from outside, so its copy in the chat is quoted (H062).
+        problems = await send_to_places(self._orch, places, text, source=f"brief:{kind}")
+        if problems:
+            logger.warning("Digest not sent everywhere (%s): %s", kind, "; ".join(problems))
             return {"_scheduler_status": "failed"}
         logger.info(f"Daily digest ready: {kind}")
 

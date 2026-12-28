@@ -251,6 +251,7 @@ _CONSENT = frozenset().union(
     _names("autonomy", "allow_agent_scheduling earned_autonomy_enabled night_shift subagent_worktrees "
                        "worktree_auto_reclaim tech_scout_enabled company_tick_seconds"),
     _names("observability", "trace_export_enabled trace_export_sample_rate trace_export_content trace_export_max_chars"),
+    _names("jobs", "name_in_messages"),
     _names("retention", "artifact_ttl_days enabled conversation_ttl_days audit_ttl_days ingestion_ttl_days "
                         "min_interval_hours vacuum_after_prune min_vacuum_interval_days"),
     _names("pets", "image_backend"),
@@ -276,7 +277,7 @@ _MACHINE = frozenset().union(
     _names("skills", "import_source"),
     _names("mcp", "servers exposed_agents client_metadata_url authorization_servers"),
     _names("autonomy", "owner_chat_id owner_user_ids subagent_model subagent_provider priority_senders "
-                       "finance_min_ron finance_min_eur health_min_sleep health_min_hrv room_modes escalation_channels"),
+                       "finance_min_ron finance_min_eur health_min_sleep health_min_hrv room_modes escalation_channels brief_channels"),
     _names("ambient", "generation"),
     _names("pets", "active_id"),
 )

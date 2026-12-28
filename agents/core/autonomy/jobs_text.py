@@ -8,9 +8,10 @@ import sqlite3
 
 from .. import estop, reply_attachments, safe_mode
 from ..channels import delivery_ledger, directory, media_delivery, outbound_files
-from ..channels.outbound import _owner_chat_id
+from ..channels.outbound import _audit, _owner_chat_id
 from ..channels.session_mirror import NERVA_TEXT, OUTSIDE_TEXT, OWNER_TEXT, mirror_delivery
 from . import jobs_monitor, jobs_routes
+from .jobs_conversation import Conversation, NotStored, is_conversation
 from .jobs_delivery import DeliveryCapacity
 from .jobs_dispatch import identity
 
@@ -42,8 +43,18 @@ _COPY_GONE = "its copy is no longer kept"
 _PLACE_GONE = {"chat_not_found", "thread_not_found", "forbidden"}
 
 
+#: H115: say in the message which job and run sent it. Off: the job's name then leaves with the text.
+NAME_SETTING = "jobs.name_in_messages"
+#: What a name could format or link with, on a channel that reads markup.
+_MARKUP = str.maketrans(dict.fromkeys("[]()<>`*_~|\\", " "))
+
+
 class _OriginGone(RuntimeError):
-    """Telegram refused the chat a job came from; nothing arrived there."""
+    """The chat a job came from is gone; nothing arrived there. *why* is said in the receipt."""
+
+    def __init__(self, message, why):
+        super().__init__(message)
+        self.why = why
 
 
 def _author(job):
@@ -105,6 +116,8 @@ class ScheduledText:
     @staticmethod
     def destination_problem(target, destination):
         adapter, owner = destination
+        if isinstance(adapter, Conversation):
+            return None if is_conversation(owner) else owner[1:]
         if not callable(getattr(adapter, "send", None)):
             return f"channel {in_words(target)!r} is not connected"
         if transport(target) == "telegram":
@@ -250,14 +263,25 @@ class ScheduledText:
         outcome, token = delivery_ledger.begin_outcome()
         status = "unknown"
         try:
-            fragment = await self.runner._send_tracked(
-                claimed["text"], claimed["target"], claimed["job_id"], destination=destination)
+            text = self._signed(claimed)
+            if is_conversation(destination[1]):
+                # It waits for the answer being written there, longer than a channel's send may take.
+                await destination[0].deliver(destination[1], text, check=lambda: self._live(claimed))
+                fragment = ""
+            else:
+                fragment = await self.runner._send_tracked(
+                    text, claimed["target"], claimed["job_id"], destination=destination)
             if outcome.partial or outcome.ambiguous:
                 raise RuntimeError("Delivery was incomplete or unconfirmed")
             status = "sent"
             self._mirror(claimed, destination)
             sent = f"delivered to {claimed['route']}" if claimed["target"] == jobs_routes.ORIGIN else fragment
         except TimeoutError:
+            raise
+        except NotStored as exc:
+            status = "unsent"
+            if exc.gone:
+                raise _OriginGone(str(exc), str(exc)) from exc
             raise
         except Exception as exc:
             if not outcome.partial and not outcome.ambiguous and outcome.kind in {
@@ -266,13 +290,42 @@ class ScheduledText:
             }:
                 status = "unsent"
                 if outcome.kind in _PLACE_GONE and claimed["resolved_from"] == jobs_routes.ORIGIN:
-                    raise _OriginGone(str(exc)) from exc
+                    raise _OriginGone(str(exc), "Telegram refused the chat that asked") from exc
             raise
         finally:
             delivery_ledger.end_outcome(token)
-            self.receipts.settle(claimed["id"], claimed["revision"], status)
+            try:
+                recorded = self._record(claimed, destination, status)
+            finally:
+                self.receipts.settle(claimed["id"], claimed["revision"], status)
+        if not recorded:
+            sent += " (not in the audit log)"
         await self._send_files(claimed, destination)
         return sent
+
+    def _signed(self, row):
+        """The text of *row*, with the job and run it comes from when the owner wants them named."""
+        getter = getattr(self.runner._orch, "get_setting", None)
+        job = self.store.get(row["job_id"])
+        if job is None or row["target"] == "voice" or not callable(getter) or getter(NAME_SETTING, False) is not True:
+            return row["text"]
+        name = " ".join(job.name.translate(_MARKUP).split())
+        return f"{row['text']}\n\nScheduled: {name}, run {row['run_id']}"
+
+    def _record(self, row, destination, status):
+        """H115: one row of the audit log for one attempt: which job and run sent what where, and how
+        it ended. False when there is a log and it did not take it. The place is named as in the
+        receipt, never by the chat's number, and the words are not repeated."""
+        orch = self.runner._orch
+        if getattr(orch, "action_audit", None) is None:
+            return True
+        job = self.store.get(row["job_id"])
+        source = f"job:{row['job_id']}"
+        return _audit(orch, {
+            "channel": "web" if is_conversation(destination[1]) else transport(row["target"]), "chars": len(row["text"]),
+            "source": source, "kind": source, "job_id": row["job_id"], "job": job.name if job else "",
+            "run_id": row["run_id"], "delivery_id": row["id"], "requested": row["requested"],
+            "resolved_from": row["resolved_from"], "route": row["route"], "state": status, "delivered": status == "sent"})
 
     async def _send_files(self, row, destination):
         """H580: the files this run handed over, after its words. The words are out, so whatever
@@ -282,7 +335,7 @@ class ScheduledText:
             source = reply_attachments.run_source(row["job_id"], row["run_id"])
             kept = await asyncio.to_thread(reply_attachments.Store().of_sources, [source])
             files = kept.get(source, {}).get("files", [])
-            if not files or transport(target) != "telegram":
+            if not files or transport(target) != "telegram" or is_conversation(destination[1]):
                 return
             problems = await self._files_to_chat(row, destination, files)
             if problems:
@@ -334,23 +387,23 @@ class ScheduledText:
         return problems
 
     async def _attempt_or_home(self, row, destination, *, recovery=False):
-        """One attempt, and the home channel when Telegram says the chat that asked is gone.
+        """One attempt, and the home channel when the chat that asked turns out to be gone.
         Only that refusal moves a message: anything less certain stays with the owner."""
         try:
             return await self._attempt(row, destination)
         except _OriginGone as exc:
-            moved = self._to_home(row, destination)
+            moved = self._to_home(row, destination, exc.why)
             if moved is None:
                 raise RuntimeError(str(exc)) from exc      # the owner reads the error's type too
         return await self._attempt(moved, self._live(moved, recovery=recovery))
 
-    def _to_home(self, row, origin):
+    def _to_home(self, row, origin, why):
         """The receipt re-addressed to the home channel, or None when that is no other place,
         cannot be used, or gets this run's text by a receipt of its own."""
         job, current = self.store.get(row["job_id"]), self.receipts.get(row["id"])
         if job is None or current is None or current["status"] != "unsent":
             return None
-        home = jobs_routes.fallback(self, job, "Telegram refused the chat that asked")
+        home = jobs_routes.fallback(self, job, why)
         if home.destination[1] == origin[1] or self.destination_problem(home.target, home.destination):
             return None
         for other in self.receipts.of_run(row["run_id"]):
@@ -382,6 +435,7 @@ class ScheduledText:
 
     async def batch(self, job, run_id, text, targets, *, held=False, script=False, check=None):
         routes, left_out = self.routes(job, targets)
+        routes.sort(key=lambda r: is_conversation(r.destination[1]))     # a busy chat holds back no channel
         bindings = {r.target: self._binding(job, r.target, r.destination) for r in routes}
         try:
             rows = self.receipts.prepare(
