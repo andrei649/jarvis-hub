@@ -389,7 +389,8 @@ depends on it:
 **A command** can print plain text, lines with whisper.cpp's times (`[00:00:00.000 --> 00:00:02.500]  text`), or one
 JSON object as WhisperX and OpenAI write it: `text`, `segments` with `start`, `end`, `text` and `speaker`, and `words`
 with `word`, `start` and `end`. With a script around WhisperX or pyannote this is the way to tell people apart without
-a server.
+a server. The `(speaker 0)` that whisper.cpp writes in a line when it is started with `--diarize` is read as who
+speaks, when the line has its time, and is never part of the words.
 
 **A server** is one that answers `POST /v1/audio/transcriptions` as OpenAI does, for example LocalAI,
 Speaches, or whisper.cpp's server started with `--convert --inference-path /v1/audio/transcriptions` (`--convert`
@@ -406,10 +407,11 @@ channel of a stereo recording). Start it, then set `voice.stt_server_url`, such 
 
 `POST /api/voice/stt?detail=1` answers all of it: `engine`, `duration`, `words`, `segments`, `speakers` and `problems`.
 A field is null when the engine does not give it, so "one speaker" and "cannot tell" stay apart. Times that cannot be
-right (backwards, past the end, not a number) are left out and `problems` says so. Speakers are numbered in the order
-they speak; the names a program or a server gives them are not used. **Settings → Voice support → Words of a
-recording** shows it for a file. A voice note or an audio file on Telegram in which two or more people are told apart
-reaches the model as `Speaker 1: …`, `Speaker 2: …`.
+right (backwards, past the end, not a number) are left out and `problems` says so. whisper.cpp's server gives a time
+for each piece of a word; the pieces are put together, and the word lasts from the first to the last. Speakers are
+numbered in the order they speak; the names a program or a server gives them are not used. **Settings → Voice support
+→ Words of a recording** shows it for a file. A voice note or an audio file on Telegram in which two or more people
+are told apart reaches the model as `Speaker 1: …`, `Speaker 2: …`.
 
 The tests use made-up times and a stand-in for each engine. No real model or server has been compared with them.
 

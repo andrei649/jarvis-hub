@@ -30,10 +30,16 @@ WORDS_REFUSED = "word_times_unusable"
 SEGMENTS_REFUSED = "segment_times_unusable"
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f\u2028\u2029]+")
-#: What whisper.cpp's server puts before each part of ``text`` when it is asked for speakers; nobody said it.
-_WHO = re.compile(r"^\(speaker [01?]\)", re.MULTILINE)
+#: What whisper.cpp writes before each part when it is asked for speakers, and after a part when the speaker
+#: changes; nobody said it.
+_WHO = re.compile(r"^[ \t]*\(speaker ([01?])\)", re.MULTILINE)
+_TURN = re.compile(r"\[SPEAKER_TURN\][ \t]*$", re.MULTILINE)
 #: Labels that say "cannot tell": they are no person.
 _NOBODY = frozenset({"", "?", "unknown"})
+#: Letters of scripts that put no space between words, so that a missing space says nothing about them.
+_UNSPACED = re.compile("[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
+#: The same and their full-width stops: a letter after one of these starts a word.
+_UNSPACED_END = re.compile("[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uff0f\uff1a-\uff20]")
 
 
 @dataclass(frozen=True)
@@ -101,6 +107,11 @@ def line(value: Any) -> str:
     return " ".join(_CONTROL.sub(" ", value).split()) if isinstance(value, str) else ""
 
 
+def unmarked(text: str) -> str:
+    """*text* without whisper.cpp's marks of who speaks."""
+    return _TURN.sub("", _WHO.sub("", text))
+
+
 def _seconds(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -122,25 +133,47 @@ class _Unusable(ValueError):
     pass
 
 
-def _placed(rows: Any, name: str, most: int, length: float | None, *, may_miss: bool) -> list[tuple[Any, Any, str, Mapping]]:
-    """``(start, end, text, row)`` of each row that has a text, or :class:`_Unusable`."""
+def _starts(parts: list[list[Any]]) -> list[bool]:
+    """For each row of *parts*, whether a word starts there. Whisper's rows are pieces of words, and the space in
+    front of one says that a word starts; without any such space every row is a word."""
+    texts = [[row.get("word", row.get("text")) if isinstance(row, Mapping) else None for row in part] for part in parts]
+    if not any(isinstance(text, str) and text[:1] == " " for part in texts for text in part):
+        return [True for part in texts for _text in part]
+    starts = []
+    for part in texts:
+        before = " "
+        for text in part:
+            text = text if isinstance(text, str) and text else before[-1]       # an empty row changes nothing
+            starts.append(text[0].isspace() or before[-1].isspace() or text[0].isalnum() and bool(
+                _UNSPACED.match(text) or _UNSPACED_END.match(before[-1])))
+            before = text
+    return starts
+
+
+def _placed(rows: Any, name: str, most: int, length: float | None, *, may_miss: bool,
+            starts: list[bool] | None = None) -> list[tuple[Any, Any, str, Mapping]]:
+    """``(start, end, text, row)`` of each row that has a text, or :class:`_Unusable`. A row that *starts* no word
+    belongs to the word before it; its own time is checked all the same."""
     if not isinstance(rows, list) or len(rows) > most:
         raise _Unusable
     found, before = [], 0.0
-    for row in rows:
+    for at, row in enumerate(rows):
         if not isinstance(row, Mapping):
             raise _Unusable
         text = line(row.get(name, row.get("text")))
         if not text:
             continue
-        if may_miss and row.get("start") is None and row.get("end") is None:
-            found.append((None, None, text, row))
-            continue
         start, end = _seconds(row.get("start")), _seconds(row.get("end"))
-        if (start is None or end is None or end < start or start < before - SLACK_S
-                or (length is not None and end > length + SLACK_S)):
-            raise _Unusable
-        before = start
+        if not (may_miss and row.get("start") is None and row.get("end") is None):
+            if (start is None or end is None or end < start or start < before - SLACK_S
+                    or (length is not None and end > length + SLACK_S)):
+                raise _Unusable
+            before = start
+        if starts and found and not starts[at]:
+            since, until, piece, row = found.pop()
+            start = since if start is None or since is not None and since < start else start
+            end = until if end is None or until is not None and until > end else end
+            text = piece + text
         found.append((start, end, text, row))
     return found
 
@@ -162,18 +195,20 @@ def read(payload: Any, *, engine: str = "", language: str = "", length: float | 
                              for start, end, text, row in placed)
         except _Unusable:
             problems.append(SEGMENTS_REFUSED)
-    spoken = payload.get("words", payload.get("word_segments"))
-    if spoken is None and isinstance(rows, list) and any(isinstance(row, Mapping) and row.get("words") for row in rows):
-        inside = [row.get("words") or [] for row in rows if isinstance(row, Mapping)]
-        spoken = [word for part in inside for word in part] if all(isinstance(part, list) for part in inside) else inside
-    if spoken is not None:
+    parts = [payload.get("words", payload.get("word_segments"))]
+    if parts == [None] and isinstance(rows, list) and any(isinstance(row, Mapping) and row.get("words") for row in rows):
+        parts = [row.get("words") or [] for row in rows if isinstance(row, Mapping)]
+    if parts != [None]:
         try:
+            if not all(isinstance(part, list) for part in parts):
+                raise _Unusable
             words = tuple(Word(start, end, text) for start, end, text, _row in
-                          _placed(spoken, "word", MAX_WORDS, length, may_miss=True))
+                          _placed([row for part in parts for row in part], "word", MAX_WORDS, length, may_miss=True,
+                                  starts=_starts(parts)))
         except _Unusable:
             problems.append(WORDS_REFUSED)
     text = payload.get("text")
-    text = line(_WHO.sub("", text) if isinstance(text, str) else text)
+    text = line(unmarked(text) if isinstance(text, str) else text)
     if not text and isinstance(rows, list):
         text = " ".join(filter(None, (line(row.get("text")) for row in rows if isinstance(row, Mapping))))
     if not text and words:
@@ -215,8 +250,9 @@ def stamped(output: str, *, engine: str = "") -> tuple[Segment, ...] | None:
         found = _STAMPED.fullmatch(text)
         if found is None:
             return None
-        if not _BLANK.fullmatch(found[3]):
-            rows.append({"start": _clock(found[1]), "end": _clock(found[2]), "text": found[3]})
+        who, said = _WHO.match(found[3]), unmarked(found[3])
+        if not _BLANK.fullmatch(said):
+            rows.append({"start": _clock(found[1]), "end": _clock(found[2]), "text": said, "speaker": who and who[1]})
     heard = read({"segments": rows}, engine=engine) if rows else None
     return heard.segments if heard is not None else None
 
@@ -229,4 +265,4 @@ def _clock(text: str) -> float:
 
 
 __all__ = ["MAX_SEGMENTS", "MAX_WORDS", "SEGMENTS_REFUSED", "SILENCE", "WORDS_REFUSED", "Heard", "Segment", "Word",
-           "from_whisper", "line", "read", "stamped"]
+           "from_whisper", "line", "read", "stamped", "unmarked"]

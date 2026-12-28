@@ -1249,9 +1249,9 @@ def is_stt_sentinel(text: Any) -> bool:
 
 
 def _transcript(stdout: bytes) -> str:
-    """The command's stdout as one line of text: whisper.cpp timestamps and blank-audio
-    markers dropped, control characters gone, whitespace collapsed, capped."""
-    lines = [_TIMESTAMP_RE.sub("", line) for line in stdout.decode("utf-8", errors="replace").splitlines()]
+    """The command's stdout as one line of text: whisper.cpp timestamps, speaker marks and
+    blank-audio markers dropped, control characters gone, whitespace collapsed, capped."""
+    lines = [transcript.unmarked(_TIMESTAMP_RE.sub("", line)) for line in stdout.decode("utf-8", errors="replace").splitlines()]
     text = _BLANK_AUDIO_RE.sub(" ", _CONTROL_RE.sub(" ", " ".join(lines)))
     return " ".join(text.split())[:MAX_TRANSCRIPT_CHARS]
 

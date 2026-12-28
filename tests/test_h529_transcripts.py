@@ -197,6 +197,23 @@ async def test_whisper_cpp_lines_keep_their_times(client, env):
         (0.4, 2.1, "Good morning."), (62.5, 64.3, "Yes, he came.")]
 
 
+async def test_whisper_cpp_lines_name_who_speaks_and_the_mark_is_not_read_out(client, env):
+    await command(env, b"\n[00:00:00.000 --> 00:00:01.000]  (speaker 1) Good morning.\n"
+                       b"[00:00:01.000 --> 00:00:02.000]  (speaker ?) [BLANK_AUDIO]\n"
+                       b"[00:00:02.000 --> 00:00:03.000]  (speaker ?) Hello.\n"
+                       b"[00:00:03.000 --> 00:00:04.000]  (speaker 0) Turn on the light. [SPEAKER_TURN]\n")
+    body = heard(client)
+    assert body["text"] == "Good morning. Hello. Turn on the light." and body["speakers"] == 2
+    assert [(part["speaker"], part["text"]) for part in body["segments"]] == [
+        (1, "Good morning."), (None, "Hello."), (2, "Turn on the light.")]
+
+
+async def test_whisper_cpp_lines_without_times_lose_the_mark_too(client, env):
+    await command(env, b"\n(speaker ?) Good morning.\n(speaker ?) Ask the (speaker 1) again.\n")
+    body = heard(client)
+    assert body["text"] == "Good morning. Ask the (speaker 1) again." and body["speakers"] is None
+
+
 async def test_a_command_that_prints_plain_text_is_heard_as_before(client, env):
     await command(env, b"{laughs} salut lume\n")
     body = heard(client)
@@ -352,6 +369,55 @@ def test_a_part_whose_speaker_the_server_does_not_know_is_not_another_person(cli
     assert [part["speaker"] for part in body["segments"]] == [1, None, 2]
 
 
+def pieces(*parts):
+    """whisper.cpp's ``verbose_json``: every token is a "word", and a space in front marks where a word starts."""
+    clock, segments = iter(range(1000)), []
+    for part in parts:
+        words = [{"word": piece, "start": at / 10, "end": at / 10 + 0.1, "probability": 0.9}
+                 for piece, at in ((piece, next(clock)) for piece in part)]
+        segments.append({"start": words[0]["start"], "end": words[-1]["end"], "text": "".join(part), "words": words})
+    return {"text": "\n".join(part["text"] for part in segments), "segments": segments}
+
+
+@pytest.mark.parametrize("parts, words", [
+    ([[" The", " pl", "umb", "er", ",", " he", "'s", " here", "."], [" Yes", "!"]],
+     [(0.0, 0.1, "The"), (0.1, 0.5, "plumber,"), (0.5, 0.7, "he's"), (0.7, 0.9, "here."), (0.9, 1.1, "Yes!")]),
+    ([[" Stop", "."], ["(", "la", "ughs", ")"]], [(0.0, 0.2, "Stop."), (0.2, 0.6, "(laughs)")]),
+    ([[" Hello", " ", "there"]], [(0.0, 0.1, "Hello"), (0.2, 0.3, "there")]),
+    ([[" Ner", "va", "\u662f", "\u4ec0\u4e48", "\uff1f", "OK"]],
+     [(0.0, 0.2, "Nerva"), (0.2, 0.3, "\u662f"), (0.3, 0.5, "\u4ec0\u4e48\uff1f"), (0.5, 0.6, "OK")]),
+], ids=["split-words", "a-part-starts-a-word", "a-space-of-its-own", "no-spaces-in-the-script"])
+def test_pieces_of_a_word_are_shown_as_one_word_with_the_time_of_all_of_them(client, server, parts, words):
+    server.answers.append((200, json.dumps(pieces(*parts)).encode(), {}))
+    body = heard(client)
+    assert [(word["start"], pytest.approx(word["end"]), word["text"]) for word in body["words"]] == [
+        (start, end, text) for start, end, text in words] and body["problems"] == []
+
+
+def test_words_without_whispers_spaces_stay_as_the_server_gave_them(client, server):
+    said = {"text": "Hello there.", "words": [{"word": word, "start": at, "end": at + 1}
+                                              for at, word in enumerate(["Hello", "there", "."])]}
+    server.answers.append((200, json.dumps(said).encode(), {}))
+    assert [word["text"] for word in heard(client)["words"]] == ["Hello", "there", "."]
+
+
+def test_a_piece_without_a_time_leaves_its_word_the_time_of_the_others(client, server):
+    said = pieces([" un", "believ", "able", " ho", "w"])
+    for at in (0, 2, 3, 4):
+        said["segments"][0]["words"][at].update(start=None, end=None)
+    server.answers.append((200, json.dumps(said).encode(), {}))
+    assert [(word["start"], word["end"], word["text"]) for word in heard(client)["words"]] == [
+        (0.1, 0.2, "unbelievable"), (None, None, "how")]
+
+
+def test_a_piece_with_a_time_that_cannot_be_is_not_hidden_in_its_word(client, server):
+    said = pieces([" un", "believ", "able"])
+    said["segments"][0]["words"][1]["start"] = -3
+    server.answers.append((200, json.dumps(said).encode(), {}))
+    body = heard(client)
+    assert body["words"] is None and body["problems"] == ["word_times_unusable"]
+
+
 def test_an_invented_sentence_is_silence_with_no_times(client, server):
     server.answers.append((200, json.dumps({"text": "Thanks for watching!", "words": [{"word": "Thanks", "start": 0, "end": 1}]}).encode(), {}))
     body = heard(client)
@@ -392,5 +458,7 @@ def test_a_long_transcript_does_not_hold_the_checks_up():
     rows = [{"word": "word", "start": at / 10, "end": at / 10 + 0.05} for at in range(transcript.MAX_WORDS)]
     before = time.perf_counter()
     found = transcript.read({"text": "word " * transcript.MAX_WORDS, "words": rows})
+    one = transcript.read({"text": " " * 400_000 + "word", "words": [{**rows[0], "word": " word"}, *rows[1:]]})
     assert len(found.words) == transcript.MAX_WORDS and time.perf_counter() - before < 5
+    assert one.text == "word" and len(one.words) == 1
     assert transcribe_server.DEFAULT_MODEL == "whisper-1"
