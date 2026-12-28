@@ -121,14 +121,23 @@ Nerva then hears an accept like any other. Leave such a mode off to decide yours
 Your answer is posted to the same route the HUD's card and `nerva approvals` use
 (`POST /autonomy/tasks/{id}/decision`). It is one decision with two surfaces: a card already
 decided in the HUD is not asked, and an answer to a card decided meanwhile elsewhere is
-refused by the hub and reported. The rules:
+refused by the hub and reported. What each answer allows:
 
-| Editor answer | What Nerva does |
-|---|---|
-| Accept | `accept` on the card; the hub runs it and the card follows the result |
-| Allow matching requests (session / always) | only offered when the hub itself offers a reusable consent for that card, and never for an irreversible card; posted to the hub's consent route |
-| Reject | `reject` on the card |
-| no answer within the timeout, Cancel, editor closed | **reject** (deny by default) |
+| Editor answer | What it covers | How long |
+|---|---|---|
+| Accept | this one request: exactly the text of the diff, the command or the arguments that were shown | once; the hub runs it and the card follows the result |
+| Reject | this one request. The file stays as it is, the command does not run | the model may ask again, and you are asked again |
+| no answer within the timeout, Cancel, chat or editor closed | the same as **Reject**. A yes that comes later does nothing | |
+
+An edit of a passage is made in the file as it is when it runs: if another program changed the file after you saw
+the diff, its change stays, and when the passage itself is no longer there the edit is refused.
+
+There is no answer that covers more than one request. For some commands the desktop app offers
+**Allow this session** and **Allow always**. A command cannot be taken back, and for a request like
+that the editor offers only Accept and Reject. The permissions that save you questions, one kind of
+command until you end it and file edits in one chat for up to an hour, are asked for and given in
+Nerva, not in an editor ([Tasks and approvals](manual/tasks-and-approvals.md)). Nerva's own approval
+mode (`/approvals`) applies to a chat in an editor as to any other.
 
 Nerva never writes files through the editor (`fs/write_text_file` is not used): an accepted
 write goes through the hub's governed file tool, with its snapshot and rollback, and the
@@ -145,6 +154,25 @@ The hub records the decision like any admin decision (`decided_by: admin`); the 
 carries says the editor made it ("accepted in the editor", "no answer from the editor", …).
 
 Timeout: `--permission-timeout SECONDS`, or `NERVA_ACP_PERMISSION_TIMEOUT` (default 300).
+
+## Modes: an editor can only make Nerva stricter
+
+Each conversation has two modes, in the editor's own mode picker (`session/set_mode`):
+
+| Mode | What it does |
+|---|---|
+| `default` | Nerva's own settings decide what asks you first |
+| `plan` (**Read only**) | Only tools that read run. A change, a command or a message is refused before it becomes a request, so you are not asked about it either |
+
+- **Read only** is the plan mode of `/plan`, without its prompt: the hub keeps it for this conversation, also over a
+  restart, and the Action Kernel checks it at every call. It counts from the next step of an answer that already
+  runs. A request that is already on your screen is still yours to answer.
+- `/plan <task>` turns it on and `/plan off` turns it off, and the picker follows. So it does when you change it in
+  the desktop app, within a minute.
+- A conversation that is opened again, copied (`session/fork`, or continued in the app) or that the hub had closed
+  keeps it. If the hub cannot make the new conversation read-only, it does not send your message.
+- There is no "accept edits", "don't ask" or "bypass": such a mode is an error and changes nothing, and so are config
+  options and the choice of a model (`session/set_config_option`, `session/set_model`).
 
 ## MCP servers the editor hands over
 
@@ -295,9 +323,7 @@ environment. stdout carries only protocol messages; diagnostics go to stderr.
   fenced as content and scanned for injection, never stores it as your words, and the turn is
   treated as having read untrusted content (actions it plans ask for approval). At most 8
   attachments of 64,000 characters.
-- Images and audio in prompts are not accepted. Session modes, config options and model
-  switching are not offered: an editor cannot widen Nerva's approval mode, and the model is the
-  hub's routing.
+- Images and audio in prompts are not accepted. The model is the hub's routing; an editor cannot switch it.
 - A clarify question that offers choices is put to you as a choice. A question that needs
   typed text is shown and skipped, because a permission dialog cannot take free text.
 - Tool-call cards carry the tool, its status and kind only; the HUD's tool trail has the same
@@ -331,6 +357,6 @@ yet.
 Code: `agents/core/acp/` (protocol, rendering, path confinement, the agent),
 `agents/cli/acp_hub.py` (the hub backend and stdio), `agents/core/routers/acp.py` (session and
 MCP routes). Tests: `tests/test_g11_acp.py`, `tests/test_h542_acp_sessions.py`,
-`tests/test_h056_editor_lifecycle.py`, `tests/test_h542_editor_profile.py`, and with the editors
+`tests/test_h056_editor_lifecycle.py`, `tests/test_h543_editor_approvals.py`, `tests/test_h542_editor_profile.py`, and with the editors
 `tests/test_h542_two_hosts.py`.
 `nerva acp --version` prints the agent's and the protocol's version.

@@ -981,10 +981,10 @@ async def test_review_lease_heartbeat_and_timer_reap(tmp_path, monkeypatch):
     try:
         _init_reply, sid = await _init(editor, tmp_path)
         for _ in range(100):
-            if backend.renewed:
+            if len(backend.renewed) > 1:         # the first is the look at the mode, when it opened
                 break
             await asyncio.sleep(0.02)
-        assert backend.renewed and backend.renewed[0] == sid
+        assert len(backend.renewed) > 1 and set(backend.renewed) == {sid}
     finally:
         await close()
 

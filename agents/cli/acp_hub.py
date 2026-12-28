@@ -15,6 +15,7 @@ decide a card               ``POST /autonomy/tasks/{id}/decision`` / ``/consent`
 follow a decided card       ``GET /autonomy/tasks``
 answer a clarify question   ``POST /chat/pending/{id}/answer``
 an editor's MCP server      ``POST /api/acp/sessions/{id}/mcp``
+its mode, read and chosen   ``POST /api/acp/sessions/{id}/lease`` / ``/mode``
 the plan panel              ``GET /sessions/{id}/todo``
 ==========================  ===============================================
 
@@ -115,8 +116,14 @@ class HubBackend:
         finally:
             self._holders.pop(session_id, None)
 
-    async def renew(self, session_id: str) -> None:
-        await self._call("POST", f"/api/acp/sessions/{quote(session_id, safe='')}/lease",
+    async def renew(self, session_id: str) -> str:
+        """Keep the conversation; the mode it is in."""
+        reply = await self._call("POST", f"/api/acp/sessions/{quote(session_id, safe='')}/lease",
+                                 headers=self._held(session_id))
+        return str(reply.get("mode") or "") if isinstance(reply, dict) else ""
+
+    async def set_mode(self, session_id: str, mode: str) -> None:
+        await self._call("POST", f"/api/acp/sessions/{quote(session_id, safe='')}/mode", {"mode": mode},
                          headers=self._held(session_id))
 
     async def commands(self) -> list[dict[str, Any]]:

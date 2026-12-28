@@ -1,6 +1,7 @@
 """Explicit continuation: immutable seed and lineage share the checkpoint commit."""
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import sqlite3
@@ -830,20 +831,30 @@ async def create_continuation(orch, source, request, *, child_id=None):
         # in between never leaves an unclean conversation's copy reading as unproven. A
         # reason for a copy that was then refused names no conversation.
         child_id = child_id or "session_" + uuid.uuid4().hex
+        planning = False
         if is_valid_session_id(child_id) and child_id != source and not _session_exists(orch, child_id):
             await _inherit_standing(orch, source, {"session_id": child_id})
-        async with orch.memory._lock, orch.memory.conversation._lock:
-            clock = orch.checkpoints.clock_snapshot(source)
-            if clock is None:
-                raise ContinuationRefused("source_clock_unavailable")
-            try:
-                turns = _load_locked(orch, source)
-                carried = _carried(turns)
-                # No await from captured history through the one SQLite activation
-                # commit. Cancellation/response loss after commit resolves by request ID.
-                created = store.create(source, request, carried, clock, child_id=child_id)
-            except ForeignHistoryRefused as exc:
-                raise ContinuationRefused(exc.reason, exc.status) from exc
+            planning = await _stay_read_only(source, child_id)
+        created = None
+        try:
+            async with orch.memory._lock, orch.memory.conversation._lock:
+                clock = orch.checkpoints.clock_snapshot(source)
+                if clock is None:
+                    raise ContinuationRefused("source_clock_unavailable")
+                try:
+                    turns = _load_locked(orch, source)
+                    carried = _carried(turns)
+                    # No await from captured history through the one SQLite activation
+                    # commit. Cancellation/response loss after commit resolves by request ID.
+                    created = store.create(source, request, carried, clock, child_id=child_id)
+                except ForeignHistoryRefused as exc:
+                    raise ContinuationRefused(exc.reason, exc.status) from exc
+        finally:
+            if planning and (created is None or created.get("session_id") != child_id):
+                from .kernel import plan_mode
+
+                with contextlib.suppress(OSError):              # it names no conversation
+                    plan_mode.default_store().exit(child_id, owner=True, by="continuation")
         from .session_transcript import whole_history
 
         # H640: what stays behind, the messages the source no longer loads included.
@@ -861,6 +872,17 @@ async def create_continuation(orch, source, request, *, child_id=None):
         if not editors_copy and await asyncio.to_thread(move_session_tree, source, created["session_id"]):
             await asyncio.to_thread(note_saved, orch.checkpoints, created["session_id"])
     return created
+
+
+async def _stay_read_only(source, child_id):
+    """H543: a copy is no way out of plan mode. Written before the copy exists, as its standing
+    is; True when the copy is read-only because its source is."""
+    from .kernel import plan_mode
+
+    try:
+        return await asyncio.to_thread(plan_mode.default_store().carry, source, child_id)
+    except OSError:
+        raise ContinuationRefused("plan_mode_unavailable", 503) from None
 
 
 def _session_exists(orch, sid):

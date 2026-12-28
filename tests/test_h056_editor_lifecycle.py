@@ -107,7 +107,7 @@ async def test_a_conversation_is_opened_prompted_closed_and_loaded_with_its_hist
         editor.updates.clear()
         listed = (await editor.ask("session/list", cwd=editor.cwd))["sessions"]
         assert [row["sessionId"] for row in listed][0] == sid
-        assert await editor.ask("session/load", sessionId=sid, cwd=editor.cwd, mcpServers=[]) == {}
+        assert "modes" in await editor.ask("session/load", sessionId=sid, cwd=editor.cwd, mcpServers=[])
         assert [u["content"]["text"] for u in editor.kinds("user_message_chunk")] == ["which drawer is it?"]
         assert editor.said == "It is drawer 7."
         hub.model.play(["The one you asked about."])
@@ -199,7 +199,7 @@ async def test_an_editor_that_ends_its_agent_with_a_signal_lets_the_conversation
     assert hub.client.get("/autonomy/approvals", headers=OWNER).json()["pending"] == []    # rejected, not left behind
     assert not target.exists()
     async with Program(hub) as again:
-        assert await again.ask("session/load", sessionId=sid, cwd=again.cwd, mcpServers=[]) == {}
+        assert "modes" in await again.ask("session/load", sessionId=sid, cwd=again.cwd, mcpServers=[])
 
 
 async def test_closing_rejects_the_cards_it_still_asks_about_and_says_when_the_hub_did_not_hear(tmp_path):

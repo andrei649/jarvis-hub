@@ -39,6 +39,11 @@ approval state and no bypass: no answer, a timeout, a cancel or a closed editor 
 **reject** the card. An irreversible card is marked as such and never offered "always";
 the hub still applies its own tier rules when the accept arrives.
 
+**Modes (H543).** ``session/set_mode`` knows two: ``default``, where the hub's own settings decide
+what asks, and ``plan``, the hub's plan mode for this conversation, in which only tools that read
+run. The hub holds the mode and its kernel reads it at every call; what is kept here is what the
+editor was last told. A mode or an option that would ask less than the hub does is refused.
+
 **MCP servers (H545).** A server the editor hands over on ``session/new`` is a new MCP
 server for Nerva, so it needs the owner's consent like any other: at the session's first
 prompt the editor is asked (command, arguments and environment *names* shown), and only an
@@ -52,6 +57,7 @@ What this module never does: run a tool, write a file, or decide an approval by 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 import secrets
@@ -107,6 +113,14 @@ _ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
 _TERMINAL = {"done", "failed", "rejected", "quarantined", "expired"}
 
 
+#: The modes of a conversation, in the editor's own picker. They only narrow.
+MODES = (
+    {"id": "default", "name": "Default", "description": "Nerva's own settings decide what asks you first."},
+    {"id": "plan", "name": "Read only", "description": "Only tools that read run. Changes, commands and messages are "
+                                                       "refused, and you are not asked about them."},
+)
+
+
 class BackendRefused(Exception):
     """The hub refused (a status worth telling the owner about)."""
 
@@ -135,7 +149,8 @@ class Backend(Protocol):
     async def answer_question(self, prompt_id: str, answer: str | None) -> bool: ...
     async def add_session_mcp(self, session_id: str, server: dict[str, Any]) -> dict[str, Any]: ...
     async def todo(self, session_id: str) -> list[dict[str, Any]]: ...
-    async def renew(self, session_id: str) -> None: ...
+    async def renew(self, session_id: str) -> str | None: ...     # the mode it is in
+    async def set_mode(self, session_id: str, mode: str) -> None: ...
 
 
 @dataclass
@@ -152,6 +167,9 @@ class _Session:
     open_cards: set[int] = field(default_factory=set)
     tool_calls: dict[str, str] = field(default_factory=dict)
     closed: bool = False
+    #: What the editor was last told of the mode the hub holds, and how often it chose one.
+    mode: str = ""
+    chosen: int = 0
 
     def __post_init__(self) -> None:
         if not self.hub:
@@ -260,8 +278,10 @@ class AcpServer:
             return await self._close_session(params)
         if method == "session/list":
             return await self._list_sessions(params)
-        if method in ("session/set_mode", "session/set_model", "session/set_config_option"):
-            # Deliberately absent: an editor never widens Nerva's approval mode or model.
+        if method == "session/set_mode":
+            return await self._set_mode(params)
+        if method in ("session/set_model", "session/set_config_option"):
+            # Deliberately absent: the model and what asks first are the hub's own settings.
             raise RpcError(METHOD_NOT_FOUND, f"{method} is not supported")
         raise RpcError(METHOD_NOT_FOUND, "method not found")
 
@@ -293,6 +313,41 @@ class AcpServer:
         fs = self.client_caps.get("fs")
         return isinstance(fs, dict) and fs.get("readTextFile") is True
 
+    # ── modes (H543) ─────────────────────────────────────────────────────────
+
+    async def _set_mode(self, params: Any) -> dict[str, Any]:
+        session = self._session(params)
+        mode = params.get("modeId")
+        if mode not in [m["id"] for m in MODES]:
+            raise RpcError(INVALID_PARAMS, "modeId is default or plan: an editor cannot make Nerva ask less")
+        try:
+            await self.backend.set_mode(session.hub, mode)
+        except BackendRefused as exc:
+            if exc.reason == "plan_mode_unreadable":
+                raise RpcError(INVALID_REQUEST, "the hub cannot read which conversations are read-only, so all of them "
+                                                "are; /plan off in a chat starts that list over") from None
+            raise RpcError(INVALID_REQUEST, _hub_refusal("the hub did not change the mode", exc)) from None
+        session.mode = mode
+        session.chosen += 1
+        return {}
+
+    async def _sync_mode(self, session: _Session) -> None:
+        """Renew the lease, and tell the editor when the mode is another one than it shows."""
+        chosen = session.chosen
+        mode = await self.backend.renew(session.hub)
+        if chosen != session.chosen or mode == session.mode or mode not in [m["id"] for m in MODES]:
+            return                      # the editor chose one meanwhile, and that is newer
+        session.mode = mode
+        await self._notify(session, {"sessionUpdate": "current_mode_update", "currentModeId": mode})
+
+    async def _modes(self, session: _Session) -> dict[str, Any]:
+        """The ``modes`` of a conversation that opens."""
+        try:
+            session.mode = await self.backend.renew(session.hub) or ""
+        except Exception:  # noqa: BLE001 - it is told when the hub next answers
+            logger.info("the mode of editor session %s is unavailable", session.id)
+        return {"modes": {"currentModeId": session.mode or "default", "availableModes": [dict(m) for m in MODES]}}
+
     # ── session/new ──────────────────────────────────────────────────────────
 
     async def _new_session(self, params: Any) -> dict[str, Any]:
@@ -311,8 +366,9 @@ class AcpServer:
             raise RpcError(INVALID_REQUEST, _hub_refusal("the hub did not open a session", exc)) from None
         session = _Session(id=session_id, root=root, pending_mcp=servers)
         self.sessions[session_id] = session
+        modes = await self._modes(session)
         asyncio.ensure_future(self._advertise_commands(session))
-        return {"sessionId": session_id}
+        return {"sessionId": session_id, **modes}
 
     async def _earlier_session(self, how: str, params: Any) -> dict[str, Any]:
         """``session/load``, ``session/resume`` or ``session/fork`` of a conversation an
@@ -343,8 +399,9 @@ class AcpServer:
         self.sessions[session_id] = session
         if how == "load":
             await self._replay(session)
+        modes = await self._modes(session)
         asyncio.ensure_future(self._advertise_commands(session))
-        return {"sessionId": session_id} if how == "fork" else {}
+        return {"sessionId": session_id, **modes} if how == "fork" else modes
 
     async def _replay(self, session: _Session) -> None:
         """The conversation so far, as the hub's redacted transcript, before ``session/load``
@@ -562,6 +619,9 @@ class AcpServer:
                                          "new thread in the editor for a fresh one.")
                 return {"stopReason": "end_turn"}
             end = await self._run_turn(session, text, attachments)
+            if end is not None and not session.cancel.is_set():
+                with contextlib.suppress(Exception):    # /plan, /plan off; the next beat asks again
+                    await self._sync_mode(session)
             if session.cancel.is_set():
                 return {"stopReason": "cancelled"}
             await self._decide_cards(session, (end or {}).get("pending_approvals"))
@@ -631,6 +691,15 @@ class AcpServer:
                                                   "open a new one", exc))
             session.closed = True
             return False
+        if session.mode == "plan":              # a new conversation is no way out of it
+            try:
+                await self.backend.set_mode(session.hub, "plan")
+            except BackendRefused as exc:
+                await self._say(session, _hub_refusal("The hub closed this editor session, and the new one could not be "
+                                                      "made read-only like it, so nothing was sent", exc))
+                with contextlib.suppress(Exception):    # its lease ends by itself; the next message tries again
+                    await self.backend.close_session(session.hub)
+                return False
         await self._say(session, "The hub had closed this editor session (a restart or an expired "
                                  "lease), so this thread now runs in a new Nerva conversation for the "
                                  "same folder. Earlier messages and editor MCP servers did not carry over.\n\n")
@@ -645,7 +714,7 @@ class AcpServer:
                 if session.closed:
                     continue
                 try:
-                    await self.backend.renew(session.hub)
+                    await self._sync_mode(session)
                 except BackendRefused as exc:
                     if exc.status in (404, 410):
                         logger.info("hub dropped editor session %s; reopened at its next prompt", session.id)

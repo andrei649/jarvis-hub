@@ -51,7 +51,8 @@ def tool(name: str, ident: str = "call-1", **args) -> dict:
 
 class Model:
     """A loopback model server. A step of ``script`` is a tool call or the words of an answer; the
-    word ``HOLD`` keeps the answer there until ``go`` is set. Off script it answers ``done``."""
+    word ``HOLD`` keeps the answer there until ``go`` is set, and as a step of its own it keeps the
+    model there before the next one. Off script it answers ``done``."""
 
     HOLD = object()
 
@@ -84,6 +85,10 @@ class Model:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
                 turn = bool(body.get("tools") or body.get("stream"))
                 step = outer.script.pop(0) if turn and outer.script else ["done"]
+                if step is outer.HOLD:
+                    outer.held.set()
+                    outer.go.wait(30)
+                    step = outer.script.pop(0)
                 if turn:
                     outer.asked.append(json.dumps(body.get("messages", []), ensure_ascii=False))
                     outer.offered.append({row["function"]["name"] for row in body.get("tools") or []})
