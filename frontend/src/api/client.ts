@@ -954,14 +954,18 @@ export async function postReconnectStream(path: string, body: unknown, onEvent: 
   }
 }
 
-export async function apiPut<T = unknown>(path: string, body?: unknown, opts?: { admin?: boolean; conflictIsExpected?: boolean; timeoutMs?: number }): Promise<T> {
+export async function apiPut<T = unknown>(path: string, body?: unknown, opts?: { admin?: boolean; conflictIsExpected?: boolean; accept?: AcceptRefusal; timeoutMs?: number }): Promise<T> {
   const res = await request('PUT', path, body, opts);
   if (res.status === 409 && opts?.conflictIsExpected) {
     // The refusal body says whether this is a changed revision or a question for the owner.
     const refusal = await res.json().catch(() => undefined);
     throw Object.assign(new Error('Revision changed'), {status:409, body: refusal});
   }
-  if (!res.ok) await failMutation('PUT', path, res, body);
+  if (!res.ok) {
+    const refusal: unknown = await res.json().catch(() => undefined);
+    if (opts?.accept?.(res.status, refusal)) return refusal as T;
+    failWithBody('PUT', path, res, refusal, body);
+  }
   return res.json() as Promise<T>;
 }
 /* PATCH is the repo's first partial-update verb (DRA-53, `/api/notes/blocks/{id}`):

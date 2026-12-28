@@ -193,9 +193,11 @@ describe('actions and the appearance rows', () => {
       'Accent · Cyan', 'Accent · Amber', 'Accent · Green', 'Accent · Violet', 'Language · English ✓', 'Language · Română',
       'Font · Theme Default ✓', 'Font · System Sans', 'Font · JetBrains Mono', 'Look · Ledger ✓', 'Look · Obsidian', 'Look · Graphite',
       'Scheme · Dark ✓', 'Scheme · Light', 'Scheme · System', 'Density · Compact', 'Density · Normal ✓', 'Density · Comfy',
-      'Motion · System', 'Motion · Lively ✓', 'Motion · Calm', 'Scanline · On', 'Dot grid · On',
+      'Layout · Standard ✓', 'Layout · Wide', 'Layout · Centred', 'Motion · System', 'Motion · Lively ✓', 'Motion · Calm', 'Scanline · On', 'Dot grid · On',
     ]) expect(labels, row).toContain(row);
     const classic = buildCommands(ctx({ ui: { look: 'obsidian', scheme: 'light', scanline: 'off', dotgrid: 'on' } })).filter((x) => x.group === 'appearance').map((x) => x.label.en);
+    const own = buildCommands(ctx({ ui: { look: 'ledger', ownTheme: { name: 'Harbour', on: true } } })).filter((x) => x.group === 'appearance').map((x) => x.label.en);
+    expect(own).toEqual(expect.arrayContaining(['Look · Harbour ✓', 'Look · Ledger']));   // one look is ticked, the one on screen
     expect(classic).toEqual(expect.arrayContaining(['Look · Obsidian ✓', 'Look · Graphite', 'Scheme · Light ✓', 'Dot grid · Off']));
   });
 

@@ -481,6 +481,21 @@
 }
 .ap-mini-dot { flex: none; width: 7px; height: 7px; border-radius: var(--n-r-pill); background: var(--n-ok); }
 
+/* ---------- the owner's own theme (owner-theme.tsx) -------------------------------------- */
+.ap-own { display: grid; gap: var(--n-s-4); min-width: 0; }
+.ap-own-top { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); gap: var(--n-s-5); align-items: start; }
+.ap-own-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); gap: var(--n-s-3); }
+.ap-pick { display: grid; gap: var(--n-s-1); min-width: 0; max-width: 320px; color: var(--n-text-2); font-size: var(--n-fs-label); line-height: var(--n-lh-label); }
+.ap-own-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--n-s-4) var(--n-s-5); }
+.ap-own-group { min-width: 0; margin: 0; padding: var(--n-s-2) 0 0; border: 0; border-top: 1px solid var(--n-rule); }
+.ap-own-group legend { padding: 0 var(--n-s-2) 0 0; color: var(--n-text); font-size: var(--n-fs-label); font-weight: var(--n-w-semi); }
+.ap-own-role { display: flex; align-items: center; gap: var(--n-s-2); min-height: 36px; font-size: var(--n-fs-label); }
+.ap-own-role label { display: flex; flex: 1 1 auto; align-items: center; gap: var(--n-s-2); min-width: 0; }
+.ap-own-role code { color: var(--n-text-2); font-family: var(--n-font-mono); font-size: var(--n-fs-meta); }
+.ap-own-role input { flex: none; width: 36px; height: 28px; padding: 2px; }
+.ap-own-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--n-s-2) var(--n-s-3); }
+@media (max-width: 759px) { .ap-own-top { grid-template-columns: minmax(0, 1fr); } }
+
 /* ---------- forced colours: backgrounds and shadows are dropped, so state moves to rules -- */
 @media (forced-colors: active) {
   .ap-opt-text { border-bottom-style: none; padding-bottom: 2px; }

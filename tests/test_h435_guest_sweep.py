@@ -83,7 +83,7 @@ SILENT = {
         /api/oauth/mcp/callback /api/onboarding/command-center /api/onboarding/model-plan /api/onboarding/wizard
         /api/packs /api/packs/{key}/verify /api/permissions /api/pets /api/pets/doctor /api/pets/gallery
         /api/pets/{pet_id}/cells /api/pets/{pet_id}/export /api/pets/{pet_id}/meta /api/pets/{pet_id}/thumb
-        /api/plugins/extensions /api/preferences/appearance /api/presence/owner /api/profile-scope
+        /api/plugins/extensions /api/preferences/appearance /api/preferences/appearance/theme /api/presence/owner /api/profile-scope
         /api/skills/taps /api/skills/taps/search /api/sync
         /api/sync/peer/mailbox /api/toolrpc/tools /api/vlm/composer/status /api/vlm/status /api/voice/capabilities
         /api/voice/config /api/voice/listening /api/voice/listening/stream /api/voice/mic /api/voice/wyoming /plugins

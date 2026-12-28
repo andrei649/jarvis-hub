@@ -220,7 +220,7 @@ export function PluginFrame({ plugin, onClose }: { plugin: Plugin; onClose: (why
       if (changes.some((one) => one.attributeName === 'lang')) host.tell('language');
       if (changes.some((one) => one.attributeName !== 'lang')) host.tell('theme');
     });
-    look.observe(document.documentElement, { attributes: true, attributeFilter: ['lang', 'data-look', 'data-scheme'] });
+    look.observe(document.documentElement, { attributes: true, attributeFilter: ['lang', 'data-look', 'data-scheme', 'data-own-theme'] });
     element.addEventListener('load', loaded, { once: true });
     window.addEventListener('message', left);
     const keyboard = guardFocus(element, box.current, setInside, () => close.current(said.current.focus));

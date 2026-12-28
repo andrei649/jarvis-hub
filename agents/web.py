@@ -2048,6 +2048,14 @@ async def v2_service_worker(request: Request):
         headers={"Service-Worker-Allowed": request.app.root_path + "/", "Cache-Control": "no-cache"},
     )
 
+async def _hud_page(built: Path, request: Request) -> HTMLResponse:
+    """The HUD's page, already in the look the owner saved (H134)."""
+    from agents.core.appearance_bootstrap import dressed
+
+    page = render_ui_html(built.read_text(encoding="utf-8"), request.app.root_path)
+    return HTMLResponse(await asyncio.to_thread(dressed, page), headers={"Cache-Control": "no-store"})
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
     # The V2 cockpit is the PRIMARY HUD (default). Set JARVIS_HUD=v1 for the legacy
@@ -2056,7 +2064,7 @@ async def index(request: Request):
     if os.environ.get("JARVIS_HUD", "").lower() != "v1":
         v2_html = HERE / "v2" / "index.html"
         if v2_html.is_file():
-            return HTMLResponse(render_ui_html(v2_html.read_text(encoding="utf-8"), request.app.root_path), headers={"Cache-Control": "no-store"})
+            return await _hud_page(v2_html, request)
     return HTMLResponse((HERE / "templates" / "index.html").read_text(encoding="utf-8"))
 
 
@@ -2077,7 +2085,7 @@ async def hud_v2(request: Request, path: str = ""):
             "&amp;&amp; npm run build</code> (outputs to agents/web/v2/).</p>",
             status_code=503,
         )
-    return HTMLResponse(render_ui_html(html.read_text(encoding="utf-8"), request.app.root_path), headers={"Cache-Control": "no-store"})
+    return await _hud_page(html, request)
 
 
 

@@ -74,6 +74,7 @@ for source in ("public", "server.py", "local_map.py", "vault_fs.py", "vault_inde
 
 # H264: the variables that `nerva config env` and the documentation tell about.
 datas.append((os.path.join(ROOT, "agents", "core", "env_registry.json"), os.path.join("agents", "core")))
+datas.append((os.path.join(ROOT, "agents", "core", "appearance_bases.json"), os.path.join("agents", "core")))
 
 # H575: the pages that the app shows as its documentation, and nothing else of docs/.
 documentation = "docs/public-docs.json"

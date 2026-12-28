@@ -101,6 +101,11 @@ describe('Nerva or Classic', () => {
     expect(themeOf(element())).toEqual({ look: 'ledger', scheme: 'dark' });
     expect(themeOf()).toEqual({ look: 'ledger', scheme: 'dark' });
     expect(paletteKey()).toBe('ledger|dark');
+    // the owner's theme over the same look is another palette, on the page and not in a preview
+    root().setAttribute('data-own-theme', '0123456789ab');
+    expect(paletteKey()).toBe('ledger|dark|0123456789ab');
+    expect(paletteKey(inside)).toBe('atlas|light');
+    root().removeAttribute('data-own-theme');
   });
 });
 

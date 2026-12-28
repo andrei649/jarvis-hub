@@ -171,7 +171,7 @@ export function writeSteps(row: Element, steps: readonly string[]): void {
 }
 
 /** The attributes on <html> that change every width: the look, the typeface, the density, the language. */
-const ROOT_ATTRIBUTES = ['data-look', 'data-font', 'data-density', 'lang'];
+const ROOT_ATTRIBUTES = ['data-look', 'data-own-theme', 'data-font', 'data-density', 'lang'];
 
 export interface FitWatchOptions {
   /** Attributes inside the row whose change changes a width (the row's own data-fit never is one). */

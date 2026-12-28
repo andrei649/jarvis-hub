@@ -94,7 +94,7 @@ async def isolated(scope, receive, send):
             yield 'data: {"type":"test","text":"ready"}\n\n'
         return await StreamingResponse(frames(), media_type='text/event-stream')(scope, receive, send)
     if scope['method'] not in ('GET', 'HEAD') and scope['path'] not in (
-            '/api/schedule/parse', '/api/preferences/appearance',
+            '/api/schedule/parse', '/api/preferences/appearance', '/api/preferences/appearance/theme',
             '/api/admin/backup/download-ticket', '/api/backup/download'):
         # Observe body delivery/streaming without invoking business mutations.
         body = b''

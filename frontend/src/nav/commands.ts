@@ -103,6 +103,9 @@ export interface PaletteUi {
   look?: string; setLook?: (id: string) => void;
   scheme?: string; setScheme?: (id: string) => void;
   density?: string; setDensity?: (id: string) => void;
+  layout?: string; setLayout?: (id: string) => void;
+  /** The owner's own theme (H134): its name and whether it is on; `look` is the one chosen beside it. */
+  ownTheme?: { name: string; on: boolean } | null; useOwnTheme?: () => void;
   motion?: string; setMotion?: (id: string) => void;
   scanline?: string; setScanline?: (id: string) => void;
   dotgrid?: string; setDotgrid?: (id: string) => void;
@@ -224,7 +227,7 @@ const SCHEMES: ReadonlyArray<readonly [string, string]> = [['dark', 'Dark'], ['l
 /** The appearance rows of the old palette, word for word (a ✓ marks the active choice). */
 function appearanceCommands(ctx: CommandContext): Command[] {
   const u = ctx.ui;
-  const look = u.look || 'ledger';
+  const look = u.ownTheme?.on ? '' : u.look || 'ledger';
   const scheme = u.scheme || 'dark';
   const hint = both(pick(COMMAND_STRINGS, 'en').displayHint, pick(COMMAND_STRINGS, 'ro').displayHint);
   const row = (id: string, name: string, run: () => void): Command => ({
@@ -239,10 +242,15 @@ function appearanceCommands(ctx: CommandContext): Command[] {
   }
   out.push(row('look-obsidian', `Look · ${look === 'obsidian' ? 'Obsidian ✓' : 'Obsidian'}`, () => u.setLook?.('obsidian')));
   out.push(row('look-graphite', `Look · ${look === 'graphite' ? 'Graphite ✓' : 'Graphite'}`, () => u.setLook?.('graphite')));
+  if (u.ownTheme) out.push(row('look-own', `Look · ${u.ownTheme.name}${u.ownTheme.on ? ' ✓' : ''}`, () => u.useOwnTheme?.()));
   for (const [id, name] of SCHEMES) out.push(row(`scheme-${id}`, `Scheme · ${name}${scheme === id ? ' ✓' : ''}`, () => u.setScheme?.(id)));
   const density = u.density || 'normal';
   for (const [id, name] of [['compact', 'Compact'], ['normal', 'Normal'], ['comfy', 'Comfy']] as const) {
     out.push(row(`density-${id}`, `Density · ${density === id ? `${name} ✓` : name}`, () => u.setDensity?.(id)));
+  }
+  const layout = u.layout || 'standard';
+  for (const [id, name] of [['standard', 'Standard'], ['wide', 'Wide'], ['centred', 'Centred']] as const) {
+    out.push(row(`layout-${id}`, `Layout · ${layout === id ? `${name} ✓` : name}`, () => u.setLayout?.(id)));
   }
   const motion = u.motion || 'lively';
   for (const [id, name] of [['system', 'System'], ['lively', 'Lively'], ['calm', 'Calm']] as const) {

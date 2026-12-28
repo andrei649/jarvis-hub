@@ -2,15 +2,18 @@
  * Mirrors the owner's appearance onto <html> (contract v1, see ./CONTRACT.md §2 and §7).
  *
  * The theme files select on `<html data-look data-scheme>`, so these attributes colour the whole
- * document: the page behind `.hud-root` and anything rendered outside it. `applyInitialAppearance()`
- * runs in main.tsx before React renders, from the browser's cached choices, so the first paint is
- * already in the owner's theme (there is no inline script: the CSP forbids one). `App` then calls
- * `applyAppearanceToDocument()` whenever a preference or the OS colour scheme changes.
+ * document: the page behind `.hud-root` and anything rendered outside it. The first paint is already
+ * the owner's: the hub writes the saved look into the page and the script `nerva-first-look` in
+ * index.html settles what only the browser knows (contract §7). `applyInitialAppearance()` runs in
+ * main.tsx before React renders and comes to the same attributes, for a page served without the hub.
+ * `App` then calls `applyAppearanceToDocument()` whenever a preference, the owner's theme or the OS
+ * colour scheme changes.
  *
  * Every browser API used here may be missing (jsdom, an old engine) or throw (blocked storage); the
  * page then keeps what it has and the HUD still renders.
  */
-import { readCachedAppearance } from '../appearance';
+import { readFirstAppearance } from '../appearance';
+import { ownThemeInUse, showOwnTheme, type OwnTheme } from './own-theme';
 import {
   DEFAULT_SCHEME_PREFERENCE, SCHEME_PREFERENCES, resolveScheme, themeById, type Scheme, type SchemePreference,
 } from './registry';
@@ -136,28 +139,35 @@ function syncThemeColor(root: HTMLElement) {
 
 /**
  * Puts the appearance on <html>: `data-look` (an unknown look becomes the default theme),
- * `data-scheme` (resolved, never `system`), `data-font`, `data-density`, `data-motion` (resolved),
+ * `data-scheme` (resolved, never `system`), `data-font`, `data-density`, `data-layout`, `data-motion`
+ * (resolved), `data-own-theme` (the id of the owner's theme while it is in use; `data-look` is then
+ * the look it lies over),
  * `color-scheme`, and the theme colour from the resolved `--n-bg`. Returns the resolved scheme.
  * `prefersDark` is the OS preference (`readPrefersDark()`); it only matters for `scheme: system`.
  */
-export function applyAppearanceToDocument(preferences: Preferences, prefersDark: boolean | null): Scheme {
-  const theme = themeById(preferences.look);
+export function applyAppearanceToDocument(preferences: Preferences, prefersDark: boolean | null, ownTheme: OwnTheme | null = null): Scheme {
+  const own = ownThemeInUse(preferences, ownTheme);
+  const theme = themeById(own?.base ?? preferences.look);
   const scheme = resolveScheme(theme, schemePreference(preferences.scheme), prefersDark);
   if (typeof document === 'undefined') return scheme;
   const root = document.documentElement;
+  showOwnTheme(own);
+  if (own) setAttribute(root, 'data-own-theme', own.id);
+  else root.removeAttribute('data-own-theme');
   setAttribute(root, 'data-look', theme.id);
   setAttribute(root, 'data-scheme', scheme);
   setAttribute(root, 'data-font', preferences.font || 'theme');
   setAttribute(root, 'data-density', preferences.density || 'normal');
+  setAttribute(root, 'data-layout', preferences.layout || 'standard');
   setAttribute(root, 'data-motion', resolvedMotion(preferences.motion));
   try { root.style.colorScheme = scheme; } catch { /* an engine without color-scheme */ }
   syncThemeColor(root);
   return scheme;
 }
 
-/** main.tsx, before React renders: the cached choices onto <html>, so the first paint is themed. */
+/** main.tsx, before React renders: the known choices onto <html>, so the first paint is themed. */
 export function applyInitialAppearance(): Scheme {
-  let preferences: Preferences = {};
-  try { preferences = readCachedAppearance(); } catch { /* storage blocked: the defaults */ }
-  return applyAppearanceToDocument(preferences, readPrefersDark());
+  let known: { preferences: Preferences; theme: OwnTheme | null } = { preferences: {}, theme: null };
+  try { known = readFirstAppearance(); } catch { /* storage blocked: the defaults */ }
+  return applyAppearanceToDocument(known.preferences, readPrefersDark(), known.theme);
 }

@@ -1,9 +1,9 @@
 /* Settings → Personalisation — theme contract v1, §8 (src/theme/CONTRACT.md).
 
    One page for every appearance choice, in the contract's order: the theme (a card per
-   registry entry, each holding a live miniature of the Ledger home drawn in that theme), the
-   colour scheme, density, motion, typeface, language and, only while a Classic theme is in
-   use, the accent. Every control applies at once through setPreference and shows the sync
+   registry entry, each holding a live miniature of the Ledger home drawn in that theme, then the
+   owner's own theme and its editor, owner-theme.tsx), the colour scheme, density, layout, motion,
+   typeface, language and, only while a Classic theme is in use, the accent. Every control applies at once through setPreference and shows the sync
    state, exactly like a palette edit.
 
    Appearance is read and written only through useAppearanceContext(): App owns the one
@@ -16,16 +16,19 @@
    data-accent, the owner's Classic accent, so it shows the accent chosen on this page whatever
    theme is in use (bridge.css restates that accent on the scope; contract §6). All styling
    lives in appearance.css and comes from --n-* roles only: this file holds no colour and no
-   inline style. */
-import React, { useId, useState, useSyncExternalStore, type ReactNode } from 'react';
+   inline style. The owner's own theme is previewed by its id (data-own-theme), which its rules in
+   the page select on. */
+import React, { useId, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { LANGUAGES } from '../data';
 import { useAppearanceContext, type AppearanceApi } from '../theme/appearance-context';
 import { readPrefersDark, subscribePrefersDark } from '../theme/apply';
+import { ownThemeInUse, showOwnTheme } from '../theme/own-theme';
 import {
   DEFAULT_SCHEME_PREFERENCE, SCHEME_PREFERENCES, THEMES, resolveScheme, themeById,
   type Scheme, type SchemePreference, type ThemeId, type ThemeInfo,
 } from '../theme/registry';
 import { NotificationSettings } from './notification-settings';
+import { OwnThemeSection, ownThemeWords } from './owner-theme';
 import './appearance.css';
 import { defineCatalog } from '../frame/strings';
 
@@ -34,6 +37,7 @@ type SyncState = 'loading' | 'local' | 'synced' | 'saving' | 'unsynced';
 
 /* The values each field accepts (appearance.ts and the server's OPTIONS), in display order. */
 const DENSITIES = ['normal', 'compact', 'comfy'] as const;
+const LAYOUTS = ['standard', 'wide', 'centred'] as const;
 const MOTIONS = ['system', 'calm', 'lively'] as const;
 const FONTS = ['theme', 'system-sans', 'system-serif', 'system-mono', 'jetbrains-mono'] as const;
 const ACCENTS = ['cyan', 'amber', 'green', 'violet'] as const;
@@ -42,6 +46,7 @@ const DEFAULT_ACCENT: Accent = 'cyan';
 const SYNC_STATES: readonly SyncState[] = ['loading', 'local', 'synced', 'saving', 'unsynced'];
 
 type Density = typeof DENSITIES[number];
+type Layout = typeof LAYOUTS[number];
 type Motion = typeof MOTIONS[number];
 type Font = typeof FONTS[number];
 type Accent = typeof ACCENTS[number];
@@ -49,8 +54,8 @@ type Accent = typeof ACCENTS[number];
 interface Copy {
   intro: string;
   outside: string;
-  title: { theme: string; scheme: string; density: string; motion: string; font: string; lang: string; accent: string };
-  hint: { theme: string; density: string; motion: string; font: string; lang: string; accent: string };
+  title: { theme: string; scheme: string; density: string; layout: string; motion: string; font: string; lang: string; accent: string };
+  hint: { theme: string; density: string; layout: string; motion: string; font: string; lang: string; accent: string };
   inUse: string;
   /** The schemes a theme designs, as its card says them. */
   schemes: { dark: string; light: string; darkLight: string; lightDark: string };
@@ -64,6 +69,7 @@ interface Copy {
   systemNow: (scheme: string) => string;
   systemUnread: (scheme: string) => string;
   density: Record<Density, string>;
+  layout: Record<Layout, string>;
   motion: Record<Motion, string>;
   motionNow: { calm: string; lively: string };
   font: Record<Font, string>;
@@ -84,12 +90,13 @@ const COPY = defineCatalog<Copy, Lang>({
     intro: 'Choose how Nerva looks. Each change applies at once and syncs to your hub.',
     outside: 'Appearance is available inside the HUD.',
     title: {
-      theme: 'Theme', scheme: 'Colour scheme', density: 'Density', motion: 'Motion',
+      theme: 'Theme', scheme: 'Colour scheme', density: 'Density', layout: 'Layout', motion: 'Motion',
       font: 'Typeface', lang: 'Language', accent: 'Accent',
     },
     hint: {
       theme: 'Every screen takes the theme’s colours, typefaces and shapes. Layout, words and behaviour stay the same.',
       density: 'How much room rows and controls get.',
+      layout: 'How a page uses a large screen. A window narrower than 1340 pixels looks the same in all three.',
       motion: 'Calm keeps movement to a minimum.',
       font: 'Theme default keeps the faces each theme was designed with.',
       lang: 'The language of the HUD’s own words.',
@@ -105,6 +112,7 @@ const COPY = defineCatalog<Copy, Lang>({
     systemNow: (scheme) => `Now ${scheme}, as your system asks.`,
     systemUnread: (scheme) => `Your system’s choice cannot be read here, so this theme shows ${scheme}.`,
     density: { normal: 'Normal', compact: 'Compact', comfy: 'Comfortable' },
+    layout: { standard: 'Standard', wide: 'Wide', centred: 'Centred' },
     motion: { system: 'Same as system', calm: 'Calm', lively: 'Lively' },
     motionNow: {
       calm: 'Calm now: your system asks for reduced motion.',
@@ -141,12 +149,13 @@ const COPY = defineCatalog<Copy, Lang>({
     intro: 'Alege cum arată Nerva. Fiecare schimbare se aplică imediat și se sincronizează cu hubul.',
     outside: 'Aspectul se poate schimba din HUD.',
     title: {
-      theme: 'Temă', scheme: 'Schemă de culori', density: 'Densitate', motion: 'Mișcare',
+      theme: 'Temă', scheme: 'Schemă de culori', density: 'Densitate', layout: 'Așezare', motion: 'Mișcare',
       font: 'Font', lang: 'Limbă', accent: 'Accent',
     },
     hint: {
       theme: 'Fiecare ecran preia culorile, fonturile și formele temei. Așezarea, textele și comportamentul rămân la fel.',
       density: 'Cât spațiu primesc rândurile și controalele.',
+      layout: 'Cum folosește o pagină un ecran mare. O fereastră mai îngustă de 1340 de pixeli arată la fel în toate trei.',
       motion: 'Mișcarea calmă reduce animațiile la minimum.',
       font: 'Fontul temei păstrează fonturile cu care a fost desenată fiecare temă.',
       lang: 'Limba în care îți vorbește HUD-ul.',
@@ -165,6 +174,7 @@ const COPY = defineCatalog<Copy, Lang>({
     systemNow: (scheme) => `Acum ${scheme}, cum cere sistemul.`,
     systemUnread: (scheme) => `Alegerea sistemului nu poate fi citită aici, așa că tema apare ${scheme}.`,
     density: { normal: 'Normală', compact: 'Compactă', comfy: 'Confortabilă' },
+    layout: { standard: 'Standard', wide: 'Lată', centred: 'Centrată' },
     motion: { system: 'La fel ca sistemul', calm: 'Calmă', lively: 'Vie' },
     motionNow: {
       calm: 'Calmă acum: sistemul cere mișcare redusă.',
@@ -293,9 +303,10 @@ function Miniature({ t }: { t: Copy['mini'] }) {
     makes axe compare it with EVERY word drawn in the card, the preview's and the tagline's
     included, and it never matched (label-content-name-mismatch in the e2e lane).
     aria-describedby still reads the hidden tagline and schemes. */
-function ThemeCard({ theme, lang, t, active, scheme, accent, onChoose }: {
+function ThemeCard({ theme, lang, t, active, scheme, accent, own, onChoose }: {
   theme: ThemeInfo; lang: Lang; t: Copy; active: boolean; scheme: Scheme; accent: Accent;
-  onChoose: (id: ThemeId) => void;
+  /** The id of the owner's theme when this card is its: `theme` is then the look it lies over. */
+  own?: string; onChoose: (id: ThemeId) => void;
 }) {
   const id = useId();
   const taglineId = `${id}-tagline`;
@@ -312,6 +323,7 @@ function ThemeCard({ theme, lang, t, active, scheme, accent, onChoose }: {
         <span
           className="n-theme-scope ap-mini"
           data-look={theme.id}
+          data-own-theme={own}
           data-scheme={scheme}
           data-accent={theme.family === 'classic' ? accent : undefined}
           aria-hidden="true"
@@ -419,14 +431,17 @@ function Personalisation({ api }: { api: AppearanceApi }) {
   const preferences = api.preferences || {};
   const lang = asLang(preferences.lang);
   const t = COPY[lang];
-  const active = themeById(preferences.look);
+  const ownTheme = api.theme ?? null;
+  const own = ownThemeInUse(preferences, ownTheme);
+  useLayoutEffect(() => { showOwnTheme(ownTheme); }, [ownTheme]);   // its card is drawn also while it is not in use
+  const active = themeById(own?.base ?? preferences.look);
   const classic = active.family === 'classic';
   const schemePreference = asSchemePreference(preferences.scheme);
   const accent = asAccent(preferences.accent);
   const state = asSyncState(api.status);
 
   const choose = (key: string, value: string) => {
-    if (preferences[key] === value) return;
+    if (preferences[key] === value && !(key === 'look' && own)) return;   // back from the owner's theme to the same look
     setLastKey(key);
     api.setPreference(key, value);
   };
@@ -457,7 +472,7 @@ function Personalisation({ api }: { api: AppearanceApi }) {
       <div className="ap-section">
         <div className="ap-section-head">
           <h3 id={themeTitleId} className="ap-section-title">{t.title.theme}</h3>
-          {mark('look')}
+          {mark('look') ?? mark('own_theme')}
         </div>
         <p id={themeHintId} className="ap-hint">{t.hint.theme}</p>
         <ul role="list" className="ap-themes" aria-labelledby={themeTitleId} aria-describedby={themeHintId}>
@@ -467,15 +482,31 @@ function Personalisation({ api }: { api: AppearanceApi }) {
                 theme={theme}
                 lang={lang}
                 t={t}
-                active={theme.id === active.id}
+                active={!own && theme.id === active.id}
                 scheme={resolveScheme(theme, schemePreference, prefersDark)}
                 accent={accent}
                 onChoose={(id) => choose('look', id)}
               />
             </li>
           ))}
+          {ownTheme ? (
+            <li>
+              <ThemeCard
+                theme={{ ...themeById(ownTheme.base), name: { en: ownTheme.name || ownThemeWords('en').mine, ro: ownTheme.name || ownThemeWords('ro').mine },
+                  tagline: { en: ownThemeWords('en').mine, ro: ownThemeWords('ro').mine } }}
+                lang={lang}
+                t={t}
+                active={!!own}
+                scheme={resolveScheme(themeById(ownTheme.base), schemePreference, prefersDark)}
+                accent={accent}
+                own={ownTheme.id}
+                onChoose={() => choose('own_theme', 'on')}
+              />
+            </li>
+          ) : null}
         </ul>
       </div>
+      <OwnThemeSection api={api} lang={lang} scheme={resolveScheme(active, schemePreference, prefersDark)} preview={() => <Miniature t={t.mini} />} />
 
       <Choice
         title={t.title.scheme}
@@ -495,6 +526,14 @@ function Personalisation({ api }: { api: AppearanceApi }) {
         options={DENSITIES.map((value) => ({ value, label: t.density[value] }))}
         mark={mark('density')}
         onChange={(value) => choose('density', value)}
+      />
+      <Choice
+        title={t.title.layout}
+        hint={t.hint.layout}
+        value={preferences.layout ?? 'standard'}
+        options={LAYOUTS.map((value) => ({ value, label: t.layout[value] }))}
+        mark={mark('layout')}
+        onChange={(value) => choose('layout', value)}
       />
       <Choice
         title={t.title.motion}

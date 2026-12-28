@@ -4,7 +4,7 @@ pages: /v2/console/appearance, /v2/console/pets
 commands: nerva skin list, nerva skin use, nerva skin render, nerva skin reset, nerva pets show, nerva pets on, nerva pets off
 settings: pets.enabled, pets.overlay_enabled, pets.scale, pets.roam
 variables: NERVA_SKIN
-tests: frontend/src/test/appearance-panel.test.tsx, frontend/src/test/theme-contrast.test.ts, frontend/src/test/shortcuts.test.tsx, frontend/src/test/shortcuts-ledger.test.ts, tests/test_appearance_preferences.py, tests/test_lot4_hermes_equivalents.py, tests/test_h214_h238_h590_pets.py
+tests: frontend/src/test/appearance-panel.test.tsx, frontend/src/test/theme-contrast.test.ts, frontend/src/test/first-look.test.ts, tests/test_h134_owner_theme.py, frontend/src/test/shortcuts.test.tsx, frontend/src/test/shortcuts-ledger.test.ts, tests/test_appearance_preferences.py, tests/test_lot4_hermes_equivalents.py, tests/test_h214_h238_h590_pets.py
 ---
 # Look, language and keys
 
@@ -13,8 +13,10 @@ tests: frontend/src/test/appearance-panel.test.tsx, frontend/src/test/theme-cont
 ## What it does
 
 - **Nine themes.** Ledger, Presence, Briefing, Workbench, Threshold, Console and Atlas each have a dark and a light form. Obsidian and Graphite are dark only. Each card shows a small preview before you choose.
+- **A theme of your own.** **Make a theme** starts from one of the seven themes with a light form and lets you change its colours, typefaces and corners, with a preview. Nerva refuses one that would be hard to read and says which colours to change. The colours of a signature, of the stop and of the states stay as they are, so a request for approval always looks like one. You can save a theme to a file and open it in another Nerva.
 - **Colour scheme**: **Dark**, **Light**, or **Same as system**, which changes together with your computer.
 - **English and Romanian.** Press **EN** or **RO** at the top of any page, or choose under **Language**. The model is asked to answer in the language you write in, whatever the pages speak.
+- **Layout.** On a large screen, **Wide** uses the whole width and **Centred** keeps the page in a column in the middle.
 - **Density, motion and typeface.** **Compact** fits more on the screen, and **Comfortable** gives each line more room. **Calm** keeps movement to a minimum. The typeface can be the one of the theme or one of your system.
 - **Readable text.** The colours of the seven themes with a light form are tested for a contrast of at least 4.5 to 1 between text and ground.
 - **Keys for the places you visit most.** You can change each key, and Nerva names the clash when two actions share one.
@@ -23,7 +25,7 @@ tests: frontend/src/test/appearance-panel.test.tsx, frontend/src/test/theme-cont
 
 ## Example
 
-Press Ctrl+K (⌘K on a Mac), type `briefing` and choose **Look · Briefing**. The page changes at once. **Settings → Personalisation** says "Saved and synced to your hub.", so another browser that opens this Nerva looks the same.
+Press Ctrl+K (⌘K on a Mac), type `briefing` and choose **Look · Briefing**. The page changes at once. **Settings → Personalisation** says "Saved and synced to your hub.", so another browser that opens this Nerva looks the same, from the first moment of the page.
 
 Then press Ctrl+/ for the list of keys. These are the ones you start with:
 
@@ -45,6 +47,8 @@ To see the companion, press Ctrl+K, type `companions`, open **Companions** and p
 
 ## Limits
 
+- You can keep one theme of your own; more fit in files. It holds colours, typefaces and corners only: no pictures, no fonts from a file and no CSS. It changes these pages, not Nerva Workspace, Galaxy or the terminal.
+- Home shows the agents and the record beside the rest only from 2200 pixels up, and not in the **Centred** layout.
 - There is no setting for the size of the text. In a browser, use the zoom of the browser. **Presence** has the largest letters on buttons and in menus.
 - There is no separate theme for high contrast. The two dark-only themes are not held to the contrast test above.
 - Keys are kept in the browser where you changed them; the look and the language follow you. The single-letter keys rest while you type.
