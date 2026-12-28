@@ -135,6 +135,28 @@ def test_undoing_a_restore_is_refused_in_the_preview_once_the_skill_moved_on(lib
     assert look(library, "rollback", ledger_id=restored["ledger_id"])["reason"] == reason
 
 
+def test_undoing_a_large_pass_saves_the_usage_file_once_and_plans_each_step_once(library, monkeypatch):  # noqa: F811
+    """Each save writes every skill's row, and each plan reads every file of every skill that comes back."""
+    for n in range(6):
+        add_skill(library, f"old-{n}", idle=200)
+    before = standing(library)
+    ran = apply(library, "run")
+    assert len(ran["archived"]) == 7
+    saves, read = [], []
+    save, revision = library.orch.skill_usage._save, curator_operations._tree_revision
+    monkeypatch.setattr(library.orch.skill_usage, "_save", lambda: (saves.append(1), save())[1])
+    monkeypatch.setattr(curator_operations, "_tree_revision", lambda path: (read.append(path.name), revision(path))[1])
+    shown = look(library, "rollback", ledger_id=ran["ledger_id"])
+    assert shown["ok"] and len(read) == 7
+    pending = library.client.post("/api/curator/request", json={
+        "operation": "rollback", "args": {"ledger_id": ran["ledger_id"]},
+        "preview_fingerprint": shown["preview_fingerprint"]}, headers=HEADERS).json()
+    assert pending["status"] == "pending" and len(read) == 14, "the request measures once more, not twice"
+    assert library.decide(pending["card_id"])["status"] == "applied"
+    assert standing(library) == before
+    assert len(saves) == 1
+
+
 # ── whole, or not at all ─────────────────────────────────────────────────────
 
 def test_a_name_in_use_again_refuses_the_undo_before_the_first_move_and_it_works_once_it_is_free(library):  # noqa: F811

@@ -958,6 +958,41 @@ async def test_a_stop_engaged_while_a_server_starts_does_not_leave_it_down_for_g
         await manager.close_all()
 
 
+async def test_a_server_the_stop_kept_down_at_boot_is_connected_once_it_is_lifted(boot, peer, monkeypatch):
+    monkeypatch.setattr("agents.core.estop.is_engaged", lambda: True)
+    docs, unwanted = peer(), peer("unwanted")
+    manager = await boot(docs, unwanted, policy=ReconnectPolicy(base_delay=0.0, jitter=0.0), interval=0.05)
+    await _until(lambda: manager._boot is not None and manager._boot.done())
+    await manager.servers["unwanted"].close()                     # the owner says no to this one meanwhile
+    await asyncio.sleep(0.2)                                      # several passes of the supervisor
+    assert docs.pids == [] and manager.model_tools() == []
+    monkeypatch.setattr("agents.core.estop.is_engaged", lambda: False)
+    await _until(lambda: "read" in _names(manager))
+    await asyncio.sleep(0.2)
+    assert len(docs.pids) == 1 and unwanted.pids == []
+
+
+async def test_a_server_the_owner_disconnects_while_the_boot_waits_its_turn_stays_down(boot, peer, monkeypatch):
+    free, waiting = asyncio.Event(), asyncio.Event()
+
+    @contextlib.asynccontextmanager
+    async def held():
+        waiting.set()
+        await free.wait()
+        yield
+
+    monkeypatch.setattr(process_guard, "discovery_lock", held)    # another hub connects its servers first
+    docs, unwanted = peer(), peer("unwanted")
+    manager = await boot(docs, unwanted)
+    await asyncio.wait_for(waiting.wait(), 10)
+    await manager.servers["unwanted"].close()
+    free.set()
+    await _until(lambda: "read" in _names(manager))
+    await _until(lambda: manager._boot.done())
+    assert unwanted.pids == [] and not manager.servers["unwanted"].wanted
+    assert await manager.connect_server("unwanted") is True       # asked for again, it comes up
+
+
 # ── bounded shutdown ────────────────────────────────────────────────────────
 
 

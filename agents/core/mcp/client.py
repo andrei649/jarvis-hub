@@ -3171,13 +3171,14 @@ class MCPManager:
     async def connect_all(self, names=None) -> dict[str, bool]:
         """Connect every server (or *names*) at once, at most :attr:`connect_concurrency`
         in flight. Each connect has its own deadline (``connect_timeout``), so one hung
-        server costs its own slot, never the others' answers."""
-        if self._halted():
-            logger.warning("MCP connect_all refused: %s", self._halted())
-            return {}
+        server costs its own slot, never the others' answers. Under a stop none is started; the
+        supervisor connects them once it is lifted."""
         chosen = [srv for name, srv in self.servers.items() if names is None or name in names]
         for srv in chosen:
             srv.wanted = True                            # the owner's (or autoconnect's) ask
+        if self._halted():
+            logger.warning("MCP connect_all refused: %s", self._halted())
+            return {}
         gate = asyncio.Semaphore(max(1, int(self.connect_concurrency)))
         results = await asyncio.gather(*(self._wake(srv, gate, supervised=False) for srv in chosen))
         return {srv.name: bool(ok) for srv, ok in zip(chosen, results, strict=True)}
@@ -3637,12 +3638,18 @@ class MCPManager:
         if self._supervisor is not None and not self._supervisor.done():
             return
         loop = asyncio.get_running_loop()
+        epochs = {name: srv._epoch for name, srv in self.servers.items()}
+
+        def still_asked(name: str) -> bool:
+            """Not one that the owner has disconnected, or removed, since the hub began to start."""
+            srv = self.servers.get(name)
+            return srv is not None and (srv.wanted or srv._epoch == epochs.get(name, 0))
 
         async def connect_rest(names: set[str]) -> None:
             try:
                 # One process connects the saved servers at a time (shared data dir).
                 async with process_guard.discovery_lock():
-                    await self.connect_all(names)
+                    await self.connect_all({name for name in names if still_asked(name)})
             except Exception:
                 logger.warning("MCP background connect failed", exc_info=True)
 

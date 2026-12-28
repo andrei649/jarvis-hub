@@ -17,6 +17,7 @@ import io
 import itertools
 import json
 import re
+import threading
 import time
 
 import httpx
@@ -511,6 +512,35 @@ def test_strangers_pull_requests_cannot_use_up_the_owners_sub_agents(hub, monkey
     assert children.budget.remaining == 2
     for _ in range(2):
         assert hub.client.portal.call(children.spawn, "Say hello", "friday")["ok"] is True
+
+
+def test_strangers_pull_requests_leave_a_place_for_the_owners_sub_agent(hub, monkeypatch):
+    children, held = hub.orch.subagents, threading.Event()
+    monkeypatch.setattr(hub.router, "REVIEW_ANSWER_SECONDS", 0.1)
+    monkeypatch.setattr(children, "max_concurrent", 3)
+    hub.during = lambda: held.wait(20)
+    hook = hub.hook()
+    try:
+        pushes = [hub.deliver(hook, opened("opened", number=n, head=f"{n:040x}")) for n in (1, 2, 3)]
+        assert [reply.status_code for reply in pushes] == [202, 202, 503]
+        assert "one place is kept for your own sub-agents" in pushes[2].json()["error"]
+        assert "one place is kept" in hub.listed(hook)["last_delivery"]["reason"]
+        own = hub.client.portal.start_task_soon(children.spawn, "Say hello", "friday")
+        deadline = time.monotonic() + 10
+        while children.stats()["active"] < 3 and not own.done() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert children.stats()["active"] == 3 and not own.done()
+    finally:
+        held.set()
+    assert own.result(10)["ok"] is True
+    deadline = time.monotonic() + 10
+    while len(hub.cards(hook)) < 2 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    # The two that ran are drafted, and the third runs when GitHub sends it again.
+    assert hub.deliver(hook, opened("opened", number=3, head=f"{3:040x}")).status_code in (200, 202)
+    while len(hub.cards(hook)) < 3 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert len(hub.cards(hook)) == 3
 
 
 def test_the_guides_filter_reviews_only_people_who_work_on_the_repository(hub):

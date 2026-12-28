@@ -1149,6 +1149,7 @@ class SubAgentManager:
         # (ToolRPC adds them through ``bind_sync_thread_sink``): a slot is given back only
         # when its child's task has ended AND its last tool thread has returned.
         self._held: set[str] = set()
+        self._outside_held: set[str] = set()     # H648: those of them somebody outside set off
         self._threads: dict[str, set] = {}
         # H681: where a child's model comes from when its spawn names none (the
         # autonomy.subagent_* settings in prod), and what it would run on without it.
@@ -1445,7 +1446,8 @@ class SubAgentManager:
         spawn whose result nobody waits for: it is delivered once, later, by a claim.
         `outside` marks a spawn somebody other than the owner set off (a webhook's sender,
         H648): together those may use half of the total-spawn budget, so a stranger cannot
-        spend the owner's own delegations (``outside_budget_exhausted``).
+        spend the owner's own delegations (``outside_budget_exhausted``), and all slots but one
+        at a time, so one is left for the owner (``outside_concurrency_cap``).
         `runtime` (H421) is a program with an agent loop of its own (``outside_agents.py``)
         that does the task in place of Nerva's: it brings its own tree and time limit, and gets
         no tool, model or schema of Nerva's. `origin` is the conversation its end is told in when
@@ -1525,6 +1527,9 @@ class SubAgentManager:
             if self._active >= self.max_concurrent:
                 return {"ok": False, "reason": "concurrency_cap",
                         "active": self._active, "cap": self.max_concurrent}
+            if outside and len(self._outside_held) >= self.outside_slots():
+                return {"ok": False, "reason": "outside_concurrency_cap",
+                        "active": len(self._outside_held), "cap": self.outside_slots()}
             if output_schema is not None and not isinstance(output_schema, dict):
                 return {"ok": False, "reason": "invalid_output_schema"}
             try:
@@ -1624,6 +1629,8 @@ class SubAgentManager:
                 self._channels[spawn_id] = chan
                 self._active += 1
                 self._held.add(spawn_id)
+                if outside:
+                    self._outside_held.add(spawn_id)
                 if lease is not None:
                     self._admission_leases[spawn_id] = lease
                 registered = True
@@ -2918,6 +2925,7 @@ class SubAgentManager:
         """Give back one slot — once per spawn, whoever calls."""
         if spawn_id in self._held:
             self._held.discard(spawn_id)
+            self._outside_held.discard(spawn_id)
             self._active -= 1
             if spawn_id in self._admission_leases:
                 self._admission_slots_done.add(spawn_id)
@@ -3110,6 +3118,12 @@ class SubAgentManager:
     def outside_cap(self) -> int:
         """How many spawns of the budget people outside may set off: half of it, rounded up."""
         return (self.budget.max_total + 1) // 2 if self.budget is not None else 0
+
+    def outside_slots(self) -> int:
+        """How many children people outside may have running at once: all slots but one. With a
+        single slot (``autonomy.max_subagents`` 1) they may use that one, or nothing of theirs
+        would ever run."""
+        return max(1, self.max_concurrent - 1)
 
     def get(self, spawn_id: str) -> Optional[dict]:
         r = self._spawns.get(spawn_id)

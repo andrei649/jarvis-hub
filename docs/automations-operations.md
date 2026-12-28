@@ -893,7 +893,11 @@ What happens to each delivery:
 **On a public repository anyone can open a pull request**, and each push to it starts a
 review, which costs a model call and leaves a card. All review hooks together can start at
 most half of the sub-agents one hub start allows (25 of 50 by default), so strangers cannot
-use up the ones you need. After that no pull request is reviewed until the hub restarts. To
+use up the ones you need. After that no pull request is reviewed until the hub restarts. At one
+time reviews can take all places but one (2 of the 3 that `autonomy.max_subagents` allows by
+default), so reviews alone never keep you from starting a sub-agent. With that setting at 1 there
+is no place to keep: a review that runs has it until it ends. A pull request that finds no place is
+answered with 503 and is reviewed when you press **Redeliver**. To
 review only people who work on the repository, give the hook this payload filter:
 `[{"path": "pull_request.author_association", "op": "in", "value": ["OWNER", "MEMBER", "COLLABORATOR"]}]`.
 
@@ -906,8 +910,8 @@ If no draft appears, check in this order:
 
 1. **GitHub, Webhooks, Recent Deliveries.** No delivery: the event is not selected. A
    connection error: GitHub cannot reach the address. 401: the secret differs. 403: the
-   hook is switched off. 503: the receiver is off, sub-agents are paused or all of them are
-   busy; the answer says which.
+   hook is switched off. 503: the receiver is off, sub-agents are paused or no place is free
+   for a review; the answer says which.
 2. **The answer to the delivery.** `skipped` names the reason, such as another repository,
    a draft or a commit that was already reviewed.
 3. **The hook's last delivery.** 401, 403 or 404 for the diff means the stored token cannot

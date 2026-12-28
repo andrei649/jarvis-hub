@@ -78,7 +78,7 @@ INSTALL_POLICY: dict[str, dict[str, str]] = {
 
 #: Raise it with a change to :mod:`agents.core.skills.pipelines` or to a check in this file: only
 #: the rules' own text is in the version by itself.
-SCAN_REVISION = 5
+SCAN_REVISION = 6
 MAX_FILES = 50                         # more is unusual for a skill
 MAX_FILE_BYTES = 256 * 1024
 MAX_PACKAGE_BYTES = 1024 * 1024

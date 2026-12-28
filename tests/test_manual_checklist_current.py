@@ -230,6 +230,13 @@ def test_every_line_number_an_active_step_cites_is_inside_the_file() -> None:
     assert not outside, "these lines do not exist:\n" + "\n".join(outside)
 
 
+@pytest.mark.parametrize("name", ["04-console-panels-a.md", "05-console-panels-b.md"])
+def test_the_panel_chapters_name_the_panels_file_without_a_line_number(name: str) -> None:
+    """The panels move by thousands of lines in ``gap.tsx``: a number there sends a tester to another panel."""
+    cited = re.findall(r"gap\.tsx`?:\d+", _read(f"docs/test-manual/{name}"))
+    assert not cited, f"search for the quoted text instead: {cited}"
+
+
 def _panel_groups() -> dict[str, int]:
     """How many panels each group of ``console-routes.ts`` holds, by the group's name."""
     groups = re.findall(r'"group": "([^"]+)"', _read("frontend/src/console-routes.ts"))

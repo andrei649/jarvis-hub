@@ -1296,9 +1296,14 @@ class CuratorOperations:
         return targets, kept, considered
 
     def preview(self, operation: str, args: dict | None = None) -> dict:
+        return self._previewed(operation, args)[0]
+
+    def _previewed(self, operation: str, args: dict | None) -> tuple[dict, dict, dict]:
+        """:meth:`preview`, with the plan and the state it was made from."""
         with self._lock:
             try:
-                plan = self._plan(operation, args or {}, self._state())
+                state = self._state()
+                plan = self._plan(operation, args or {}, state)
                 shown = {"ok": True, "status": "preview", "operation": operation,
                          "targets": [{k: v for k, v in item.items() if k not in {"path", "folder"}} for item in plan["targets"]],
                          "preview_fingerprint": _plan_fingerprint(plan)}
@@ -1307,10 +1312,10 @@ class CuratorOperations:
                     shown |= {"kept": plan["kept"], "considered": plan["considered"], "snapshot_first": True}
                 elif plan["kept"]:
                     shown["kept"] = plan["kept"]
-                return shown
+                return shown, plan, state
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 return {"ok": False, "status": "refused", "operation": operation,
-                        "reason": _refusal(exc)}
+                        "reason": _refusal(exc)}, {}, {}
 
     def _authorize(self, authorize, plan: dict, phase: str, *, card_id: str | None = None) -> str:
         if not callable(authorize):
@@ -1347,14 +1352,12 @@ class CuratorOperations:
     def request(self, operation: str, args: dict | None = None, *, preview_fingerprint: str,
                 actor: str, authorize) -> dict:
         with self._lock:
-            result = self.preview(operation, args)
+            result, plan, state = self._previewed(operation, args)     # measured once, under this lock
             if not result["ok"] or result["preview_fingerprint"] != preview_fingerprint:
                 return {"ok": False, "status": "refused", "reason": "stale_preview"}
             if actor != "owner":
                 return {"ok": False, "status": "refused", "reason": "untrusted_actor"}
             try:
-                state = self._state()
-                plan = self._plan(operation, args or {}, state)
                 verdict = self._authorize(authorize, plan, "request")
                 if verdict not in {"grant", "queue"}:
                     return {"ok": False, "status": "refused", "reason": "authorization_denied"}
@@ -2283,11 +2286,10 @@ class CuratorOperations:
                         cleared.append((self._clear(place), place))
                     place.parent.mkdir(parents=True, exist_ok=True)
                     started.append((source, place, _move_tree(source, place, keep=True) or item["from_snapshot"]))
-                for name, old in [*((item["name"], item["state"]) for item in returns), *revived.items()]:
-                    if before[name] is not None:
-                        # Only the lifecycle state: a pass never changes a pin, so undoing one
-                        # does not either.
-                        self.usage.reconcile_controls(name, state=old)
+                # Only the lifecycle state: a pass never changes a pin, so undoing one does not
+                # either. In one save: each save writes the rows of the whole library.
+                self.usage.restore_states({name: old for name, old in [
+                    *((item["name"], item["state"]) for item in returns), *revived.items()] if before[name] is not None})
                 for item in returns:
                     self._approve_again(item)
                 self._rediscover()
@@ -2299,9 +2301,7 @@ class CuratorOperations:
                 for item in returns:
                     if item["folder"] is not None and not item["place"].exists():
                         self.loader.skills.pop(item["name"], None)
-                for name, old in before.items():
-                    if old is not None:
-                        self.usage.reconcile_controls(name, state=old)
+                self.usage.restore_states({name: old for name, old in before.items() if old is not None})
                 self._rediscover()
                 if stuck:
                     raise RuntimeError(f"still in their places: {', '.join(stuck)}") from exc

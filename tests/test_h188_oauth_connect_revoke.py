@@ -211,6 +211,23 @@ def test_the_owner_who_says_no_at_the_provider_is_told_so(owner):
     assert owner.row()["sign_in"]["state"] == "failed" and owner.google.asked == []
 
 
+def test_after_google_failed_to_answer_connect_opens_a_new_sign_in_that_works(owner):
+    first = owner.begin()
+    page = owner.browser.to_the_provider(first["url"])
+    owner.google.down = httpx.ConnectError("no route")
+    back = owner.google.approve(page)
+    failed = owner.browser.get(back)
+    assert failed.status_code == 400 and "Token exchange failed" in failed.text
+    assert owner.row()["sign_in"]["state"] == "failed"
+    owner.google.down = None
+    assert "Invalid or expired state" in owner.browser.get(back).text      # the used address stays used
+    second = owner.begin()
+    page_again = owner.browser.to_the_provider(second["url"])
+    assert second["url"] != first["url"] and asked_of(page_again)["state"] != asked_of(page)["state"]
+    assert owner.browser.get(owner.google.approve(page_again)).status_code == 200
+    assert owner.row()["connected"] is True
+
+
 # ── a disconnect holds ───────────────────────────────────────────────────────
 
 def test_a_disconnect_ends_a_sign_in_that_was_still_open(owner):

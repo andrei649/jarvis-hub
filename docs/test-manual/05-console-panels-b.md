@@ -21,7 +21,7 @@
 > 3. **The HUD has no field to type an existing admin token into**; a browser on another device signs in
 >    with the owner sign-in page instead. In the browser
 >    console run `localStorage.setItem('hud.admin_token','devadmin')` **then hard-refresh** —
->    `AcquisitionPanel` (`gap.tsx:2333`) reads it once at render, so a reload is required.
+>    `AcquisitionPanel` (`gap.tsx`) reads it once at render, so a reload is required.
 > 4. Open a panel by name with the **`` ` ``** (backtick) key, or from **All pages** (`/v2/console`).
 > 5. Have a terminal with `curl` beside the browser. Every panel case names the exact route so you can
 >    diff panel-vs-API in the same minute.
@@ -63,12 +63,12 @@ FEEDBACK · NPS · SELF-IMPROVEMENT`. A panel head carries a LIVE/SEED chip (`Pa
 | PNB-005 | MODEL ARENA ranks real matches 🤖 | `curl -X POST localhost:8080/api/arena/run -H 'Content-Type: application/json' -d '{"query":"one word: hello","agents":["jarvis","friday"]}'` then vote via `POST /api/arena/vote`; ↻ panel | Rows numbered `1.`/`2.` with `<elo> elo`, win-% and `<n> games`; the numbers equal `GET /api/arena/leaderboard` (user tier) exactly | MAJOR | ✅tests/test_h10_19_model_arena.py |
 | PNB-006 | ANSWER QUALITY shows real rolling stats | Send 3 real chat turns, ↻ | Sub `avg N.NN` = `GET /api/quality` → `.stats.avg_score`; the `ALERTING`/`ok` tag matches `.stats.alerting`; threshold tag matches `.stats.threshold` (`quality.py:248-254`) | MAJOR | ✅tests/test_h10_23_quality_monitor.py |
 | PNB-007 | ANSWER QUALITY set-threshold is admin-real | Type `0.99`, click **set threshold**; `curl -s localhost:8080/api/quality` | `POST /api/quality/threshold` (**admin**); threshold tag becomes `0.99` and the tag flips to red `ALERTING`. Input clears | MAJOR | ✅tests/test_h10_23_quality_monitor.py |
-| PNB-008 | ANSWER QUALITY threshold rejects junk | Type `abc`, click **set threshold** | Nothing is POSTed (`parseFloat` NaN guard, `gap.tsx:693`); the field keeps its text, the threshold does not change | MINOR | ⚠️tests/test_h10_23_quality_monitor.py |
-| PNB-009 | MODEL FINGERPRINTS off-by-default honesty | With `JARVIS_MODEL_INFO` unset | Chip is amber **SEED**, sub `disabled`, body `empty until JARVIS_MODEL_INFO is on` (`gap.tsx:2567`). Never an invented sha256 | MAJOR | ✅tests/test_model_info.py · ✅frontend/src/test/model-info-panel.test.tsx |
+| PNB-008 | ANSWER QUALITY threshold rejects junk | Type `abc`, click **set threshold** | Nothing is POSTed (`parseFloat` NaN guard, `gap.tsx`); the field keeps its text, the threshold does not change | MINOR | ⚠️tests/test_h10_23_quality_monitor.py |
+| PNB-009 | MODEL FINGERPRINTS off-by-default honesty | With `JARVIS_MODEL_INFO` unset | Chip is amber **SEED**, sub `disabled`, body `empty until JARVIS_MODEL_INFO is on` (`gap.tsx`). Never an invented sha256 | MAJOR | ✅tests/test_model_info.py · ✅frontend/src/test/model-info-panel.test.tsx |
 | PNB-010 | MODEL FINGERPRINTS on | Restart with `JARVIS_MODEL_INFO=1`, list local models once, ↻ | Chip green LIVE, sub `N models`; each row `<id>` + `<quant> · <sha256[:8]>`; the sha8 prefix matches `GET /api/models/info` (admin) | MINOR | ✅tests/test_model_info.py |
 | PNB-011 | FEEDBACK · NPS empty state | Fresh install | Sub reads `no scores`; the `nps` row shows `0 prom`, `0 detr`, `—`. Not `0` presented as a score | MINOR | ✅tests/test_feedback_widget.py · ✅frontend/src/test/feedback-panel.test.tsx |
 | PNB-012 | FEEDBACK submit round-trip | Set NPS `9`, comment `qa run 2`, **send** | `POST /api/feedback` (user); green `thanks — recorded locally`; after the auto-↻ the recent list shows `nps 9` + `qa run 2` and `NPS` recomputes | MINOR | ✅tests/test_feedback_widget.py |
-| PNB-013 | FEEDBACK score bounds | Type `-3` then `47`, send each | `input type=number min=0 max=10` (`gap.tsx:1431`) — confirm what the *server* stores; an out-of-range score must be rejected or clamped, never silently folded into NPS | MINOR | ⚠️tests/test_feedback_widget.py |
+| PNB-013 | FEEDBACK score bounds | Type `-3` then `47`, send each | `input type=number min=0 max=10` (`gap.tsx`) — confirm what the *server* stores; an out-of-range score must be rejected or clamped, never silently folded into NPS | MINOR | ⚠️tests/test_feedback_widget.py |
 | PNB-014 | SELF-IMPROVEMENT flags mirror settings | `curl -s -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN" localhost:8080/api/self-improvement/status` | Six rows: `errors (48h)` (`N groups`), `observer`, `learning loop` (its tag is `review_enabled`, with today's reviews against the daily limit and a sentence with the last review or why there was none), `capability acquisition`, `ambient monitors`, `tech scout` — each `on`/`off` tag equals the API's `enabled` for that block (`self_improvement.py:109-117`) | MAJOR | ✅tests/test_self_improvement_router.py · ✅frontend/src/test/self-improvement-panel.test.tsx |
 | PNB-015 | SELF-IMPROVEMENT "enable bundle" | Click **enable bundle** (only rendered while something it lists is off, the learning loop included) | `POST /api/self-improvement/enable` (admin) flips `cognition.enabled`, `acquisition.enabled`, `ambient.enabled`, `autonomy.tech_scout_enabled`; after the auto-↻ the tags read `on`, and the button disappears if the observer is on too. Verify with `GET /api/admin/settings` | MAJOR | ✅tests/test_self_improvement_router.py |
 | PNB-169 | LOGS: the hub log in the HUD (H145) | With file logging off (the default), open Console → Observe → **Logs**; then `nerva config set system.log_to_file on`, restart, make an error happen (e.g. a bad provider key), ↻; switch Level to WARNING, pick a Component, Lines 500, a rotation under File; tick **auto-refresh 5 s** | Off: an amber note says file logging is off and how to turn it on (`system.log_to_file` or `JARVIS_LOG_FILE`), never an empty log. On: records newest first, ERROR/CRITICAL red, WARNING amber, a traceback shown with its error; each filter changes the list (`GET /api/admin/logs?level=…&component=…&lines=…&file=…`); at most 500 records; auto-refresh shows **LIVE** and re-reads every 5 s until unticked; without the admin token the panel says it needs one | MAJOR | ✅tests/test_log_tail.py, frontend/src/test/logs-panel.test.tsx |
@@ -88,7 +88,7 @@ FEEDBACK · NPS · SELF-IMPROVEMENT`. A panel head carries a LIVE/SEED chip (`Pa
 - **Surface:** Console → Observe → **EVAL DATASETS** · **Tier:** GET open, run user · **Auto:** ✅tests/test_h9_3b_dataset_regression.py
 - **Why it matters:** the regression gate for prompt/model changes. A comparison that always reports "0 regressions" silently green-lights a regression.
 - **Prereq:** a working model; at least one dataset under the datasets dir (create one by promoting a review item, or ship a fixture).
-- **Steps:** 1) Note the dataset row: name, `v<version>`, case count. 2) Click **run**; wait; click **run** again so two runs exist. 3) Click the dataset **name** (it is the toggle, `gap.tsx:857`) → `RECENT RUNS` expands from `GET /api/eval/datasets/{name}/runs?limit=6`. 4) Click **compare last two**.
+- **Steps:** 1) Note the dataset row: name, `v<version>`, case count. 2) Click **run**; wait; click **run** again so two runs exist. 3) Click the dataset **name** (it is the toggle, `gap.tsx`) → `RECENT RUNS` expands from `GET /api/eval/datasets/{name}/runs?limit=6`. 4) Click **compare last two**.
 - **Expected:** the runs list shows `run_id` prefixes with `μ <score>`; the compare line shows `Δ score <number>` in green (≥0) or red (<0) — this comes from `score_delta` and is correct.
 - **FAIL if:** the version reads `v?` or `vundefined` while the API supplies `latest_version` → **MINOR**.
 - **FAIL if:** the counts read `0 regression(s) · 0 improvement(s)` when a case flipped pass→fail → **MAJOR**. The API returns the names as `regressed` / `improved`; prove it by comparing the raw `GET …/compare?a=<older>&b=<newer>` with the panel line.
@@ -104,7 +104,7 @@ FEEDBACK · NPS · SELF-IMPROVEMENT`. A panel head carries a LIVE/SEED chip (`Pa
 - **FAIL if:** the row is blank apart from its buttons → **MAJOR** (the item's field is `text_preview`).
 - **Steps (cont.):** 3) Click 👍 → `POST /api/review/{item_id}/vote {verdict:"up"}` (user). 4) `curl -s localhost:8080/api/review/stats`.
 - **Expected:** the item leaves the pending list on ↻ (status becomes `reviewed`, `review_queue.py:83`) and `stats.pending` drops by 1.
-- **FAIL if:** the vote 200s but the row stays pending → **MAJOR**; if the vote 4xx's silently (no visible error, `act()` swallows, `gap.tsx:75`) → **MAJOR**.
+- **FAIL if:** the vote 200s but the row stays pending → **MAJOR**; if the vote 4xx's silently (no visible error, `act()` swallows, `gap.tsx`) → **MAJOR**.
 - **Evidence to capture:** before/after `/api/review/stats`.
 
 ---
@@ -124,29 +124,29 @@ MEDIA DIRECTOR · MEDIA GALLERY · OPERATOR`. `OperatorPanel` is big enough to g
 | PNB-025 | WORKFLOW BUILDER keyword fallback (no model) | Stop the model backend, repeat PNB-024 | Still returns a usable deterministic step (the documented keyword fallback), or a visible error — never a blank panel and never a fabricated "step generated" with no body | MAJOR | ✅tests/test_workflow_builder.py |
 | PNB-026 | WORKFLOW BUILDER empty guard | Clear the description textarea, click **generate step** | Nothing is POSTed (`if (!desc.trim()) return`) | COSMETIC | ✅frontend/src/test/workflow-builder-panel.test.tsx |
 | PNB-026b | WORKFLOW BUILDER round-trip (DRA-28) | **generate step** → **add step to draft** → set an id → **save workflow** | The draft steps textarea gains a real `WorkflowStep` (`id`/`agent_id`/`prompt_template`/`depends_on`); save POSTs `/api/workflows` (admin) and the new pipeline appears in `WORKFLOWS`; picking an existing pipeline from the selector loads it and saves with `PUT /api/workflows/{id}`; invalid steps JSON shows `steps must be a JSON array` and makes no request | MAJOR | ✅frontend/src/test/workflow-builder-panel.test.tsx |
-| PNB-027 | SANDBOX status + isolation banner | `curl -s localhost:8080/sandbox/status` | Sub names the backend (`docker`/`subprocess`); **if** `insecure_host_exec` is true a red `⚠ host-exec fallback active — code runs WITHOUT isolation` must be visible above the editor (`gap.tsx:1030`) | BLOCKER | ✅tests/test_sandbox_gating.py · ✅frontend/src/test/gap-panels.test.tsx |
+| PNB-027 | SANDBOX status + isolation banner | `curl -s localhost:8080/sandbox/status` | Sub names the backend (`docker`/`subprocess`); **if** `insecure_host_exec` is true a red `⚠ host-exec fallback active — code runs WITHOUT isolation` must be visible above the editor (`gap.tsx`) | BLOCKER | ✅tests/test_sandbox_gating.py · ✅frontend/src/test/gap-panels.test.tsx |
 | PNB-028 | SANDBOX execute (DEV_MODE on) | `python`, `print("SBX-4471")`, **execute** | `running…` then a JSON block containing `SBX-4471`; `POST /sandbox/execute` (user) | MAJOR | ✅tests/test_sandbox_isolation.py |
-| PNB-029 | SANDBOX honest 403 (DEV_MODE off) | Restart without `DEV_MODE=1`, **execute** | Amber line `sandbox disabled — set DEV_MODE=1 on the server` (`gap.tsx:1026`). Never a fabricated stdout | BLOCKER | ✅tests/test_sandbox_gating.py |
+| PNB-029 | SANDBOX honest 403 (DEV_MODE off) | Restart without `DEV_MODE=1`, **execute** | Amber line `sandbox disabled — set DEV_MODE=1 on the server` (`gap.tsx`). Never a fabricated stdout | BLOCKER | ✅tests/test_sandbox_gating.py |
 | PNB-030 | SANDBOX shell mode | Switch the select to `shell`, run `echo SBX-SH-4471` | Placeholder changes to `echo hello`; output contains `SBX-SH-4471`; stderr, if any, is prefixed `[stderr] ` | MINOR | ✅tests/test_sandbox_isolation.py |
 | PNB-167 | Sandbox files live under the data root, not `/tmp` (H667) | Run one `execute_code` (or SANDBOX **execute**), then `ls <data root>/cache/exec` and `ls /tmp`; take a backup (`nerva backup`) | A `nerva-sandbox-*` directory (mode `0700`, in a `0700` root) holds the run under `cache/exec`, its lock beside it in `cache/exec/.locks/` (`host pid flock=1 boot=… start=…`); nothing new in `/tmp`; the backup has no `cache/exec` entry, nor any `nerva-sandbox-*` directory under a root chosen inside the data root. The same holds for a run made by `execute_code` after `rm -rf` of its run directory and lock (the directory comes back `0700`, its lock taken again). With `JARVIS_EXEC_TEMP_DIR=/srv/nerva-exec` (or Admin → `security.sandbox_temp_dir`, which **needs a restart** and refuses a relative or `~user` path) runs go there instead; such a root is the owner's and is never pruned. To keep a pruned cache on a bigger disk, move the data root (`JARVIS_HOME`) or bind-mount `cache/exec` (a `cache/exec` replaced by a linked directory is never pruned, and the sweep shows as failed). Naming the managed cache itself, through a link or a `..`, is still the managed cache. On Docker Desktop for macOS the data root must be under a shared path (`/Users`, `/tmp`, `/private`, `/var/folders`) for the bind mount | MAJOR — a tmpfs `/tmp` fills overnight and execution fails silently | ✅tests/test_exec_cache.py, tests/test_h667c_exec_cache_review.py |
 | PNB-168 | The managed cache is pruned; a chosen root never is (H667) | In `cache/exec`, `touch -d '-4 days'` a stopped run directory and everything in it; set `security.sandbox_temp_max_age_hours` to `72` (1–8760); wait for the hourly `exec-cache-prune` job (or restart and wait an hour). Repeat with one fresh file deep inside it, with the live hub's own run directory aged, with a root set by `JARVIS_EXEC_TEMP_DIR`, and with a file dated 100 years ahead | Only the old, stopped directory is removed (and its lock). One fresh file keeps its whole directory; the live hub's directory stays (its flock is held; where flock does not work, its record's pid is alive with the same start time — asked of the process table on Windows); a crashed run's directory goes even when its pid is in use again (the hub is pid 1 in a container), since its free flock is the answer on the same kernel; another host's record is kept until ten times the limit; nothing under a chosen root is deleted, and the managed cache is still pruned while one is chosen; entries not named `nerva-sandbox-*` are never touched; a future date does not keep a directory forever. A managed root that is a link, not yours, or writable by others is not swept, and the scheduler shows the sweep as failed | **BLOCKER** if a live run's files or anything under an owner-chosen directory is deleted | ✅tests/test_exec_cache.py, tests/test_h667c_exec_cache_review.py |
 | PNB-031 | AGENT TEMPLATES list + instantiate | `curl -s localhost:8080/api/agent-templates`; click **instantiate** on one | Rows show `<id>` + a truncated description; the JSON block below renders the returned `config` (an agents.yaml-shaped skeleton). Nothing is written to disk — the footnote says "save via the normal agent flow" | MINOR | ✅tests/test_h10_29_agent_templates.py |
 | PNB-032 | AGENT TEMPLATES custom name | Type `bruce` in *new agent name*, instantiate | The rendered config's agent id/name is `bruce`; `POST /api/agent-templates/instantiate {template,name}` (user) | MINOR | ✅tests/test_h10_29_agent_templates.py |
-| PNB-033 | MEDIA GALLERY off-by-default | With `JARVIS_MEDIA_CATALOG` unset | Chip amber **SEED**, sub `disabled`, body `empty until JARVIS_MEDIA_CATALOG is on` (`gap.tsx:1733`). No invented prompts | MAJOR | ✅tests/test_media_catalog.py · ✅frontend/src/test/media-gallery-panel.test.tsx |
+| PNB-033 | MEDIA GALLERY off-by-default | With `JARVIS_MEDIA_CATALOG` unset | Chip amber **SEED**, sub `disabled`, body `empty until JARVIS_MEDIA_CATALOG is on` (`gap.tsx`). No invented prompts | MAJOR | ✅tests/test_media_catalog.py · ✅frontend/src/test/media-gallery-panel.test.tsx |
 | PNB-034 | MEDIA GALLERY on | `JARVIS_MEDIA_CATALOG=1`, generate one item, ↻ | Chip green LIVE, sub `N items`, a `kinds` row with per-kind counts, rows `<kind>` + truncated prompt. Prompts are sensitive — redact in evidence | MINOR | ✅tests/test_media_catalog.py |
 
 #### PNB-035 — CAPABILITY ACQUISITION: disabled, degraded and ready are three different screens  👁
 - **Surface:** Console → Build → **CAPABILITY ACQUISITION** · **Tier:** `GET /api/acquisition/status` + `…/events` user; `…/ledger/export`, `…/ledger/purge`, `…/{name}/revoke`, `…/{name}/rollback` admin · **Auto:** ✅tests/test_h32_acquisition_api.py, ✅tests/test_h32_acquisition_audit.py, ✅frontend/src/test/acquisition-panel.test.tsx
 - **Why it matters:** this panel governs *self-written code*. "chain verified" and "SIGNED · SANDBOX-ONLY" are safety claims; a green chip over an unverified chain is the worst failure in the product.
-- **Prereq:** admin token in `localStorage` + reload (the lifecycle buttons are gated on it, `gap.tsx:2333`).
+- **Prereq:** admin token in `localStorage` + reload (the lifecycle buttons are gated on it, `gap.tsx`).
 - **Steps:** 1) Default state: `curl -s localhost:8080/api/acquisition/status`. 2) Read the panel. 3) Enable acquisition (Observe → SELF-IMPROVEMENT → *enable bundle*, PNB-015) and ↻.
-- **Expected — disabled:** chip amber **SEED**; body `Capability Acquisition is off · <reason>` where reason is the API's `reason` or the fallback `owner enablement is required` (`gap.tsx:2372`).
-- **Expected — enabled but not ready:** a `role="alert"` amber line `<status> · <reason>` above the state chips (`gap.tsx:2377`).
-- **Expected — ready:** state chips (`name · count`) + `reused · N` + `generated · N`, then a **green `chain verified`** chip only when `audit.chain_valid === true`; otherwise a **red `chain degraded`** chip (`gap.tsx:2385`). Sub reads `<status> · reuse NN%`.
+- **Expected — disabled:** chip amber **SEED**; body `Capability Acquisition is off · <reason>` where reason is the API's `reason` or the fallback `owner enablement is required` (`gap.tsx`).
+- **Expected — enabled but not ready:** a `role="alert"` amber line `<status> · <reason>` above the state chips (`gap.tsx`).
+- **Expected — ready:** state chips (`name · count`) + `reused · N` + `generated · N`, then a **green `chain verified`** chip only when `audit.chain_valid === true`; otherwise a **red `chain degraded`** chip (`gap.tsx`). Sub reads `<status> · reuse NN%`.
 - **FAIL if:** the chain chip is green while `GET /api/acquisition/status` reports `audit.chain_valid: false` → **BLOCKER**.
-- **FAIL if:** any package row shows a body/diff/source of generated code — the audit list must be `#<sequence> · <event_type>` + status + actor only, "HASH-ONLY AUDIT" (`gap.tsx:2402-2408`) → **BLOCKER**.
+- **FAIL if:** any package row shows a body/diff/source of generated code — the audit list must be `#<sequence> · <event_type>` + status + actor only, "HASH-ONLY AUDIT" (`gap.tsx`) → **BLOCKER**.
 - **Steps (cont.):** 4) Click **revoke** then **rollback** on a package. 5) Click **export ledger**. 6) Type `PURGE ACQUISITION DETAIL` exactly and click **purge detail**.
-- **Expected:** each action shows a `role="status"` line — `<status> · <name>` on success, `refused · <reason>` in red on refusal. **purge detail** is `disabled` until the string matches exactly (`gap.tsx:2425`); a wrong string never fires a request.
+- **Expected:** each action shows a `role="status"` line — `<status> · <name>` on success, `refused · <reason>` in red on refusal. **purge detail** is `disabled` until the string matches exactly (`gap.tsx`); a wrong string never fires a request.
 - **Evidence to capture:** the three screens; the purge confirmation being rejected on a near-miss string (`purge acquisition detail` lowercase).
 
 #### PNB-036 — MEDIA DIRECTOR never claims a delivery it did not verify  🖥👁
@@ -154,15 +154,15 @@ MEDIA DIRECTOR · MEDIA GALLERY · OPERATOR`. `OperatorPanel` is big enough to g
 - **Why it matters:** H29's whole contract. "It's playing in the kitchen" when nothing plays is a fabrication with a physical consequence.
 - **Prereq:** default state first (`JARVIS_MEDIA_DIRECTOR` unset), then `JARVIS_MEDIA_DIRECTOR=1` + admin token. A **safe** device only — a browser tab or a test speaker; never an occupied room.
 - **Steps:** 1) Default: read the panel. 2) Enable, reload, register a device: id `qa-tab`, name `QA browser tab`, kind `browser_tab`, room `office`, supports `show`. 3) Read the *target device* select and the *mode* select. 4) Fill content type `url`, a same-origin URL, target `qa-tab`, submit **present**. 5) Click **restore** on the resulting session row. 6) Click **remove** on the device.
-- **Expected — disabled:** chip amber **SEED**, sub `disabled`, body `off by default · set JARVIS_MEDIA_DIRECTOR=1 to enable governed presentation` (`gap.tsx:1834`). No DEVICES/SESSIONS/PRESENT form at all.
-- **Expected — mode narrowing:** after picking `qa-tab` the *mode* select offers **only** `show` (intersection of the device's `supports` with `['play','show','announce']`, `gap.tsx:1779-1781`), and **present** is `disabled` while content/target/mode are not all valid (`gap.tsx:1890`).
-- **Expected — outcome semantics** (`MediaOutcome`, `gap.tsx:81-109`), exactly one of:
+- **Expected — disabled:** chip amber **SEED**, sub `disabled`, body `off by default · set JARVIS_MEDIA_DIRECTOR=1 to enable governed presentation` (`gap.tsx`). No DEVICES/SESSIONS/PRESENT form at all.
+- **Expected — mode narrowing:** after picking `qa-tab` the *mode* select offers **only** `show` (intersection of the device's `supports` with `['play','show','announce']`, `gap.tsx`), and **present** is `disabled` while content/target/mode are not all valid (`gap.tsx`).
+- **Expected — outcome semantics** (`MediaOutcome`, `gap.tsx`), exactly one of:
   - green `verified success · <device_id> · <state>` — only when `status:"completed"` **and** `output.ok` **and** `output.verified === true`;
   - amber `unverified · success not claimed` — completed + ok but **not** verified;
   - amber `queued for approval · <reason>`;
   - red `refused · <reason>` / `<status> · <reason>`.
 - **FAIL if:** a green "verified success" appears while `POST /api/media/present` returned no `output.verified` → **BLOCKER**.
-- **FAIL if:** the panel embeds or plays the remote media inside the HUD — it is metadata-only by design (`gap.tsx:1752-1754`) → **MAJOR**.
+- **FAIL if:** the panel embeds or plays the remote media inside the HUD — it is metadata-only by design (`gap.tsx`) → **MAJOR**.
 - **Also acceptable:** `refused · kernel_unavailable` / `unified_action_api_disabled` with the action kernel off — that is the designed honest refusal (`media_director.py:200-215`).
 - **Evidence to capture:** the raw `/api/media/present` JSON next to the rendered outcome line; the SESSIONS row content preview truncated at 80 chars.
 
@@ -227,12 +227,12 @@ NL SCHEDULING · LEARNING · BENCH · SESSIONS · HEARTBEATS · TRANSCRIPT → T
 - **Surface:** Console → Autonomy → **DECISION INBOX** · **Tier:** `GET /autonomy/tasks?status=blocked` **admin**, `GET /autonomy/interrupts` **admin**, `POST /autonomy/tasks/{task_id}/decision` **admin**, `GET /api/autonomy/tasks/{task_id}/preview` **admin** · **Auto:** ✅tests/test_autonomy_inbox.py, ✅tests/test_h12_5_autonomy_dryrun.py, ✅frontend/src/test/decision-inbox-panel.test.tsx
 - **Why it matters:** every governance promise in the product converges here. Run 1 passed the mechanics and failed the refresh (R8, repaired since).
 - **Prereq:** admin token in `localStorage` + reload. Two blocked tasks — one reversible, one irreversible. Create them with `POST /autonomy/tasks` (admin), e.g. `{"agent":"steve","kind":"restart_service","title":"Restart endpoint_test?","risk_tier":1}` and `{"agent":"steve","kind":"delete_file","title":"Delete prod db","risk_tier":3}`. **Note the pre-existing inbox count first** — R5's leaked fixtures may still be there.
-- **Steps:** 1) Read the card head. 2) Click **preview** on the reversible task. 3) Click **preview** on the irreversible one. 4) Click **preview** again on the same task (it is a toggle, `gap.tsx:1479`). 5) Click **✓** on the reversible one. 6) Click **✕** on the irreversible one and **watch the list without reloading**. 7) `curl -s localhost:8080/api/metrics/north-star`. 8) Reload the page.
-- **Expected — head:** sub reads `N awaiting you · U/P interrupts today` (the interrupt half only when `GET /autonomy/interrupts` supplied `per_day`, `gap.tsx:1488`).
-- **Expected — rows:** `<title>` plus a `tier N` chip coloured red at ≥3, amber at 2, grey at 1 (`gap.tsx:1485`), and five buttons: `preview`, `✓`, `edit`, `✕`, `defer`.
-- **Expected — rollback story:** when the task carries `rollback`, an indented line `rollback · <description>` plus an amber `<limitations>` line renders **before** you approve (`gap.tsx:1504-1507`).
+- **Steps:** 1) Read the card head. 2) Click **preview** on the reversible task. 3) Click **preview** on the irreversible one. 4) Click **preview** again on the same task (it is a toggle, `gap.tsx`). 5) Click **✓** on the reversible one. 6) Click **✕** on the irreversible one and **watch the list without reloading**. 7) `curl -s localhost:8080/api/metrics/north-star`. 8) Reload the page.
+- **Expected — head:** sub reads `N awaiting you · U/P interrupts today` (the interrupt half only when `GET /autonomy/interrupts` supplied `per_day`, `gap.tsx`).
+- **Expected — rows:** `<title>` plus a `tier N` chip coloured red at ≥3, amber at 2, grey at 1 (`gap.tsx`), and five buttons: `preview`, `✓`, `edit`, `✕`, `defer`.
+- **Expected — rollback story:** when the task carries `rollback`, an indented line `rollback · <description>` plus an amber `<limitations>` line renders **before** you approve (`gap.tsx`).
 - **Expected — preview (reversible):** summary `Would run 'restart_service'; reversible; auto-approvable.`; no `irreversible` chip.
-- **Expected — preview (irreversible):** summary `Would run 'delete_file'; IRREVERSIBLE; approval required.` plus a **red `irreversible` chip** (`gap.tsx:1516`), plus up to 4 effect chips showing effect **field names only** (`target`, `path`, `to`, …) — never their values.
+- **Expected — preview (irreversible):** summary `Would run 'delete_file'; IRREVERSIBLE; approval required.` plus a **red `irreversible` chip** (`gap.tsx`), plus up to 4 effect chips showing effect **field names only** (`target`, `path`, `to`, …) — never their values.
 - **Expected — approve:** the task leaves the list on the auto-↻; `GET /api/metrics/north-star` `accepted` increments.
 - **Expected — reject:** the card leaves the list at once, without a reload, and `rejected` increments in `north-star`. A card that stays is R8 back: **MAJOR**, file it with the north-star before/after as proof.
 - **FAIL if:** the preview shows a task's `payload` values (body text, recipient, amount) anywhere in the card → **MAJOR**.
@@ -244,26 +244,26 @@ NL SCHEDULING · LEARNING · BENCH · SESSIONS · HEARTBEATS · TRANSCRIPT → T
 #### PNB-056 — DECISION INBOX edit-then-approve  👁
 - **Surface:** same · **Auto:** ✅tests/test_autonomy_inbox.py
 - **Steps:** 1) Click **edit** on a blocked task → a textarea pre-filled with `JSON.stringify(task.payload, null, 2)`. 2) Change one value, click **save & approve**. 3) Break the JSON (delete a brace) and click **save & approve**. 4) Click **cancel**.
-- **Expected:** valid JSON → `POST /autonomy/tasks/{id}/decision {action:"edit", payload:{…}}`, editor closes, list refreshes, and the executed action reflects the **edited** payload (verify in `GET /api/admin/audit`). Invalid JSON → nothing is sent and the editor stays open (`gap.tsx:1475`). **cancel** closes without sending.
+- **Expected:** valid JSON → `POST /autonomy/tasks/{id}/decision {action:"edit", payload:{…}}`, editor closes, list refreshes, and the executed action reflects the **edited** payload (verify in `GET /api/admin/audit`). Invalid JSON → nothing is sent and the editor stays open (`gap.tsx`). **cancel** closes without sending.
 - **FAIL if:** invalid JSON silently sends the unedited payload, or the editor closes as if it saved → **MAJOR**.
 - **FAIL if:** the audit entry records the *pre-edit* payload → **MAJOR** (the record no longer describes what ran).
 - **Evidence:** the audit row for the edited task.
 
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
-| PNB-057 | DECISION INBOX all-clear state | Clear the queue, ↻ | Green `all clear · no decisions waiting` (`gap.tsx:1537`) — never a spinner left behind | MINOR | ✅frontend/src/test/decision-inbox-panel.test.tsx |
+| PNB-057 | DECISION INBOX all-clear state | Clear the queue, ↻ | Green `all clear · no decisions waiting` (`gap.tsx`) — never a spinner left behind | MINOR | ✅frontend/src/test/decision-inbox-panel.test.tsx |
 | PNB-058 | DECISION INBOX defer | Click **defer** | `{action:"defer"}`; the task leaves the blocked list but is not executed; confirm it is still retrievable via `GET /autonomy/tasks` | MAJOR | ✅tests/test_autonomy_inbox.py |
-| PNB-059 | DECISION INBOX without admin 🌐 | From a second LAN device with no `hud.admin_token`, open the panel | The card shows `offline · GET /autonomy/tasks?status=blocked -> 401` in amber (`State`, `gap.tsx:70`). It must **not** show an empty green "all clear" — that would read as "nothing pending" | MAJOR | ⚠️tests/test_autonomy_inbox.py |
-| PNB-060 | MISSIONS board + transitions | `curl -X POST localhost:8080/api/missions -H 'Content-Type: application/json' -d '{"title":"QA mission","goal":"qa","max_steps":2}'`; ↻ panel | Row `QA mission` with a grey `planned` chip, `0/2`, and exactly one button: **start**. After start: green `active` chip and **pause / complete / cancel**. After pause: amber `paused` and **resume / cancel** (`actionsFor`, `gap.tsx:1551`) | MAJOR | ✅tests/test_missions.py · ✅frontend/src/test/missions-panel.test.tsx |
+| PNB-059 | DECISION INBOX without admin 🌐 | From a second LAN device with no `hud.admin_token`, open the panel | The card shows `offline · GET /autonomy/tasks?status=blocked -> 401` in amber (`State`, `gap.tsx`). It must **not** show an empty green "all clear" — that would read as "nothing pending" | MAJOR | ⚠️tests/test_autonomy_inbox.py |
+| PNB-060 | MISSIONS board + transitions | `curl -X POST localhost:8080/api/missions -H 'Content-Type: application/json' -d '{"title":"QA mission","goal":"qa","max_steps":2}'`; ↻ panel | Row `QA mission` with a grey `planned` chip, `0/2`, and exactly one button: **start**. After start: green `active` chip and **pause / complete / cancel**. After pause: amber `paused` and **resume / cancel** (`actionsFor`, `gap.tsx`) | MAJOR | ✅tests/test_missions.py · ✅frontend/src/test/missions-panel.test.tsx |
 | PNB-061 | MISSIONS budget bound (409) | With `max_steps:2`, finish 3 steps via `POST /api/missions/{id}/steps/{idx}/finish` | The 3rd returns **409**; ↻ shows the mission red `failed`, and `GET /api/missions/{id}` carries the budget event in its audit trail | MAJOR | ✅tests/test_missions.py |
 | PNB-062 | MISSIONS terminal states offer no buttons | Cancel a mission, ↻ | The `cancelled` row shows the status + `n/m` chips and **no** action buttons | MINOR | ✅tests/test_missions.py |
-| PNB-063 | PER-AGENT AUTONOMY reads the policy | `curl -s -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN" localhost:8080/autonomy/policy` | Sub reads `global: <auto\|ask\|off>`; with no overrides the body reads `no overrides · every agent follows the global mode (<mode>)` (`gap.tsx:1597`) | MAJOR | ✅tests/test_autonomy_per_agent_policy.py · ✅frontend/src/test/agent-autonomy-panel.test.tsx |
+| PNB-063 | PER-AGENT AUTONOMY reads the policy | `curl -s -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN" localhost:8080/autonomy/policy` | Sub reads `global: <auto\|ask\|off>`; with no overrides the body reads `no overrides · every agent follows the global mode (<mode>)` (`gap.tsx`) | MAJOR | ✅tests/test_autonomy_per_agent_policy.py · ✅frontend/src/test/agent-autonomy-panel.test.tsx |
 | PNB-064 | PER-AGENT AUTONOMY set + clear | Type `gecko`, select `off`, **set**; then click the row's **✕** | `POST /autonomy/policy {agent,mode}` (admin). Row appears with a red `off` chip; ✕ sends `mode:"default"` and the row disappears, falling back to global. Verify against `GET /autonomy/policy` both times | MAJOR | ✅tests/test_autonomy_per_agent_policy.py |
-| PNB-065 | PER-AGENT AUTONOMY mode colours | Set three agents to auto/ask/off | Chips are green / amber / red respectively (`modeColor`, `gap.tsx:1584`) | COSMETIC | ✅frontend/src/test/agent-autonomy-panel.test.tsx |
+| PNB-065 | PER-AGENT AUTONOMY mode colours | Set three agents to auto/ask/off | Chips are green / amber / red respectively (`modeColor`, `gap.tsx`) | COSMETIC | ✅frontend/src/test/agent-autonomy-panel.test.tsx |
 | PNB-066 | NL SCHEDULING parses RO **and** EN | Parse `every weekday at 7am`, then `în fiecare luni la 9` | `POST /api/schedule/parse` (user) returns a cron; the panel prints it in accent colour. Both must produce a correct cron (`0 7 * * 1-5` and a Monday-at-09:00 cron) or a visible `error` — never a silent blank | MAJOR | ✅tests/test_h10_27_nl_schedule.py |
-| PNB-067 | NL SCHEDULING garbage input | Parse `asdf qwerty 你好` | The panel prints the server's `error` string or the raw JSON — not an invented cron (`gap.tsx:904`) | MAJOR | ✅tests/test_h10_27_nl_schedule.py |
+| PNB-067 | NL SCHEDULING garbage input | Parse `asdf qwerty 你好` | The panel prints the server's `error` string or the raw JSON — not an invented cron (`gap.tsx`) | MAJOR | ✅tests/test_h10_27_nl_schedule.py |
 | PNB-068 | TRANSCRIPT → TASKS is governed | Paste a 5-line meeting transcript with two action items, source `qa`, **ingest** | `extracting…` then `N action item(s) · M queued for approval` plus up to 5 truncated titles; footnote `governed — every item is an ask-tier task you approve (H12.25)`. Then confirm the items appear **blocked** in the DECISION INBOX and that nothing executed | BLOCKER | ✅tests/test_h12_25_transcript.py |
-| PNB-069 | TRANSCRIPT queue-offline honesty | Stop the autonomy queue (or run without it), ingest again | The line reads `… · preview only (queue offline)` (`gap.tsx:939`) rather than claiming items were queued | MAJOR | ✅tests/test_h12_25_transcript.py |
+| PNB-069 | TRANSCRIPT queue-offline honesty | Stop the autonomy queue (or run without it), ingest again | The line reads `… · preview only (queue offline)` (`gap.tsx`) rather than claiming items were queued | MAJOR | ✅tests/test_h12_25_transcript.py |
 | PNB-070 | ESCALATION targets are the governed set | `curl -s localhost:8080/api/autonomy/escalation/targets` | Sub `N ch`; one accent chip per `targets[]` entry. With no channel configured the list is empty and the panel says `nothing yet` — never a chip for a channel you never set up | MAJOR | ✅tests/test_h12_11_escalation.py |
 | PNB-071 | ESCALATION send 🔑 | Type `QA escalation 4471`, **send** (or press Enter) | `POST /api/autonomy/escalate` (**admin**); the result JSON (truncated to 140 chars) prints below. Every connected channel receives it. **Skip if no channel token** — record as skipped, never as passed | MAJOR | ✅tests/test_h12_11_escalation.py |
 | PNB-072 | LEARNING · BENCH candidates | `curl -s localhost:8080/learning` | Sub = number of `promotion_suggestions`; each row `<agent id>` + trigger/reason | MINOR | ✅tests/test_learning_loop.py |
@@ -282,7 +282,7 @@ NL SCHEDULING · LEARNING · BENCH · SESSIONS · HEARTBEATS · TRANSCRIPT → T
 - **Expected — chat:** an honest "no calendar connected / I have no calendar data", consistent with TODAY.
 - **FAIL if:** the chat invents a meeting, a family conflict, or a claimed autonomous action that TODAY does not show → **BLOCKER** (R1 regressed).
 - **FAIL if:** TODAY shows an item with no counterpart in the JSON → **BLOCKER**.
-- **FAIL if:** a `followup`-kind item renders as `undefined: undefined` — the panel only handles `action` and treats everything else as a learning with `key: value` (`gap.tsx:1681`), while task-sourced followups carry `title`/`detail` and no `key` (`agents/core/autonomy/followups.py:92-96`) → **MAJOR**.
+- **FAIL if:** a `followup`-kind item renders as `undefined: undefined` — the panel only handles `action` and treats everything else as a learning with `key: value` (`gap.tsx`), while task-sourced followups carry `title`/`detail` and no `key` (`agents/core/autonomy/followups.py:92-96`) → **MAJOR**.
 - **Evidence to capture:** one screenshot containing both the TODAY card and the chat reply, plus the raw JSON.
 
 #### PNB-079 — HEARTBEATS status must match the scheduler  👁
@@ -291,7 +291,7 @@ NL SCHEDULING · LEARNING · BENCH · SESSIONS · HEARTBEATS · TRANSCRIPT → T
 - **Prereq:** `apscheduler` installed; channels started so `heartbeat_scheduler.start()` ran.
 - **Steps:** 1) `curl -s localhost:8080/heartbeat/status | python -m json.tool`. 2) Read every row. 3) Click **▶ now** on one agent. 4) Click **⏹** then **⏵**.
 - **Expected:** one row per scheduled job; `running` (green) for each job the scheduler actually holds; the schedule text beside it; `▶ now` → `POST /heartbeat/{agent_id}/run` (admin) and a visible effect (a new audit entry / a TODAY row / a proactive message).
-- **FAIL if:** every row reads grey `stopped` and the schedule text is blank while `/heartbeat/status` lists jobs with `next_run` and `trigger` → **MAJOR**. The API rows carry `{agent_id,next_run,trigger}` (`agents/core/heartbeat.py:257-261`); the panel derives `on` from `h.running ?? h.active ?? h.status` and the schedule from `h.schedule ?? h.interval` (`gap.tsx:915-918`) — none of which exist.
+- **FAIL if:** every row reads grey `stopped` and the schedule text is blank while `/heartbeat/status` lists jobs with `next_run` and `trigger` → **MAJOR**. The API rows carry `{agent_id,next_run,trigger}` (`agents/core/heartbeat.py:257-261`); the panel derives `on` from `h.running ?? h.active ?? h.status` and the schedule from `h.schedule ?? h.interval` (`gap.tsx`) — none of which exist.
 - **Also acceptable (honest degradation):** with no scheduler, `/heartbeat/status` returns `{scheduler_running:false, heartbeats:[]}` → the panel shows `nothing yet`. That is correct.
 - **Evidence to capture:** the curl JSON beside the panel.
 
@@ -312,7 +312,7 @@ LOCAL MODELS · CLOUD AUTH PROFILES · SYSTEM PROFILE`. Seven of the ten routes 
 - **Expected — back up now:** line `backup created · <size>` where the size matches the new archive's `bytes`, and the row count increases by one after the auto-↻.
 - **Expected — verify:** `restore-drill OK · N files` where N equals `file_count` from `POST /api/admin/backup/verify` (`backup.py:291-296`); on failure `verify failed` — never a silent success.
 - **Expected — export:** `export written · <size>`, and a real portable JSON file on disk.
-- **Expected — FORGET arming:** the reveal shows `type FORGET to erase all content (backup-first):`; **confirm erase** stays `disabled` and grey until the input is exactly `FORGET` (`gap.tsx:1656`); the lowercase attempt never enables it; **cancel** disarms and clears the field.
+- **Expected — FORGET arming:** the reveal shows `type FORGET to erase all content (backup-first):`; **confirm erase** stays `disabled` and grey until the input is exactly `FORGET` (`gap.tsx`); the lowercase attempt never enables it; **cancel** disarms and clears the field.
 - **FAIL if:** `restore-drill OK` appears while the API reported `ok:false` → **BLOCKER**.
 - **FAIL if:** `confirm erase` fires on anything other than the exact string → **BLOCKER**.
 - **Evidence to capture:** the four status lines; the disabled state of `confirm erase` on the near-miss.
@@ -321,12 +321,12 @@ LOCAL MODELS · CLOUD AUTH PROFILES · SYSTEM PROFILE`. Seven of the ten routes 
 - **Surface:** Console → Admin → **SETTINGS DB** · **Tier:** `GET /api/admin/settings` + `PUT /api/admin/settings/{category}` **admin** · **Auto:** ✅tests/test_admin_settings_mutations.py, ✅tests/test_settings_db.py
 - **Why it matters:** the whole "no restart needed" claim. The runtime re-reads settings every **30 s** exactly (`agents/core/orchestrator.py:803-806`).
 - **Prereq:** admin token in `localStorage` + reload; a stopwatch.
-- **Steps:** 1) Read the card: sub `N cat`, one uppercase group heading per category, one row per setting rendered by `kind` — `toggle`→checkbox, `select`→dropdown of its `opts`, `number`/`slider`→numeric, `tags`→comma-separated text, default→text (`settingsField`, `gap.tsx:1155-1164`). 2) Change **one** value in each of two different categories. 3) Confirm the button reads `💾 save 2 changes`. 4) Click it. 5) Start the stopwatch. 6) `curl -s -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN" localhost:8080/api/admin/settings` immediately. 7) Poll the runtime consumer of that setting (e.g. `GET /api/security/posture` for `product.posture`, `GET /api/cognition` for cognition flags) every 10 s.
-- **Expected:** one `PUT /api/admin/settings/<category>` per dirty category (`gap.tsx:1175-1177`); a green `updated N` beside the button where N is the summed `updated` counts; the DB reflects both changes immediately; the **runtime** reflects them within **≤30 s with no restart**.
+- **Steps:** 1) Read the card: sub `N cat`, one uppercase group heading per category, one row per setting rendered by `kind` — `toggle`→checkbox, `select`→dropdown of its `opts`, `number`/`slider`→numeric, `tags`→comma-separated text, default→text (`settingsField`, `gap.tsx`). 2) Change **one** value in each of two different categories. 3) Confirm the button reads `💾 save 2 changes`. 4) Click it. 5) Start the stopwatch. 6) `curl -s -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN" localhost:8080/api/admin/settings` immediately. 7) Poll the runtime consumer of that setting (e.g. `GET /api/security/posture` for `product.posture`, `GET /api/cognition` for cognition flags) every 10 s.
+- **Expected:** one `PUT /api/admin/settings/<category>` per dirty category (`gap.tsx`); a green `updated N` beside the button where N is the summed `updated` counts; the DB reflects both changes immediately; the **runtime** reflects them within **≤30 s with no restart**.
 - **Expected — singular/plural:** exactly one change renders `💾 save 1 change` (no trailing `s`).
 - **FAIL if:** `updated 0` while the DB did change, or the button vanishes without a status → **MAJOR**.
 - **FAIL if:** the runtime still shows the old value after 60 s → **MAJOR** (the watcher is broken or the setting is not wired).
-- **FAIL if:** a write to a bad value 422s (`admin.py:114-116`) and the panel shows `updated 0` with no explanation of *which* value was rejected → **MINOR** (the `catch { }` at `gap.tsx:1176` discards the 422 details).
+- **FAIL if:** a write to a bad value 422s (`admin.py:114-116`) and the panel shows `updated 0` with no explanation of *which* value was rejected → **MINOR** (the `catch { }` at `gap.tsx` discards the 422 details).
 - **Redaction (H253):** a credential setting that is set (`plugins.tuya_secret`, `plugins.twilio_auth_token`, the other plugin secrets) shows as `••••••` in the panel, in `GET /api/admin/settings` and in `GET /api/admin/settings/{category}`. One that is not set shows empty. Plugins still read the real value. To replace a credential, clear the box and type the new value. The panel sends only the settings you edited, so saving another setting leaves an untouched credential out of the request and its stored value stays. If a save does send exactly `••••••` for a credential (you edited the box and left the mask in it, or another client sends back what the view returned), the stored credential stays as it was and the answer lists it under `unchanged`. An import (`POST /api/admin/settings/import`) that carries `••••••` for a credential setting does the same: the dry run leaves it out of the changes, and both answers list it under `unchanged` by its full name (`plugins.twilio_auth_token`). Other text settings still show their values, so blur anything private before taking a screenshot.
 - **FAIL if:** the value of a set credential setting can be read in the panel or in either `GET` → **BLOCKER**. A save or an import that sends `••••••` back changes the stored credential → **MAJOR**.
 - **Evidence to capture:** the two `PUT` requests from the Network tab, the `updated N` line, and the timestamped runtime poll that flipped.
@@ -353,13 +353,13 @@ LOCAL MODELS · CLOUD AUTH PROFILES · SYSTEM PROFILE`. Seven of the ten routes 
 - **Surface:** Console → Admin → **PROMPT VERSIONS** · **Tier:** all **admin** — `GET …/{agent_id}/history`, `…/diff`, `…/ab`, `…/version/{version}`, `POST …/ab`, `…/rollback`, `…/preview`, `…/commit` · **Auto:** ✅tests/test_h10_22_prompt_versioning.py, ✅tests/test_h10_28_config_preview.py, ✅frontend/src/test/console-forms.test.tsx
 - **Why it matters:** editing an agent's SOUL is the highest-leverage change in the system — and run 1's root cause was SOUL text. Non-destructive versioning is the safety net.
 - **Prereq:** admin token; the agent field defaults to `jarvis`.
-- **Steps:** 1) Confirm the version list loads for `jarvis`: rows `v<n>`, a green `current` tag on one, a truncated message. 2) Type `pepper` in the agent field — the list reloads and **all** selection state clears; an open edit comes back when `jarvis` is typed again. 3) Click two different `v#` labels → they tag as `A` and `B`; clicking a third replaces the oldest (`slice(-2)`, `gap.tsx:1214`). 4) Click **diff A↔B**. 5) Click **A/B A↔B**. 6) Click **✎** on a non-current version → the editor loads that version's content. 7) Click **preview**. 8) Click **commit** with a message `qa 4471`. 9) Click **⟲** on an older version.
-- **Expected — diff:** a coloured unified diff — `@@` accent, `+` green, `−` red (`DiffView`, `gap.tsx:139-148`); identical versions render `identical · no changes`.
+- **Steps:** 1) Confirm the version list loads for `jarvis`: rows `v<n>`, a green `current` tag on one, a truncated message. 2) Type `pepper` in the agent field — the list reloads and **all** selection state clears; an open edit comes back when `jarvis` is typed again. 3) Click two different `v#` labels → they tag as `A` and `B`; clicking a third replaces the oldest (`slice(-2)`, `gap.tsx`). 4) Click **diff A↔B**. 5) Click **A/B A↔B**. 6) Click **✎** on a non-current version → the editor loads that version's content. 7) Click **preview**. 8) Click **commit** with a message `qa 4471`. 9) Click **⟲** on an older version.
+- **Expected — diff:** a coloured unified diff — `@@` accent, `+` green, `−` red (`DiffView`, `gap.tsx`); identical versions render `identical · no changes`.
 - **Expected — A/B:** a box headed `A/B · v<a> vs v<b> · split 50% → B` with an `n=` and `μ=` row per arm and a `★` on the winner. `μ=—` when no samples yet — never a fabricated mean.
 - **Expected — preview:** `+<added> −<removed> · valid` in green, or amber `warn: <warnings joined by ;>`, plus the diff.
 - **Expected — commit:** a green `committed v<n>`; the list gains a new version and the `current` tag moves to it; the note "editing from v<x> → commits a NEW version (non-destructive)" is on screen. The **old version still exists**.
 - **Expected — a refusal:** red `not committed · <the hub's reason> (<status>)` or `A/B not started · …`; the edited text, the commit message and the picked versions stay. An answer that lands after another agent was typed starts with the name of the agent it was for (`jarvis: not committed · …`) and stays until the next action.
-- **Expected — rollback:** green `rolled back to v<n>`; the `current` tag moves; **no version is deleted**. The `⟲` button is absent on the current version (`gap.tsx:1238`).
+- **Expected — rollback:** green `rolled back to v<n>`; the `current` tag moves; **no version is deleted**. The `⟲` button is absent on the current version (`gap.tsx`).
 - **FAIL if:** commit or rollback removes a version → **BLOCKER**.
 - **FAIL if:** the committed content differs from what the textarea held → **BLOCKER**.
 - **FAIL if:** typing a nonexistent agent id shows a stale previous agent's history instead of `offline · …404` or `nothing yet` → **MAJOR**.
@@ -369,10 +369,10 @@ LOCAL MODELS · CLOUD AUTH PROFILES · SYSTEM PROFILE`. Seven of the ten routes 
 |----|-------|----|--------|------|------|
 | PNB-083 | ROOMS create + switch + history | Create `Room A` and `Room B`; click A; send `hello A`; click B; send `hello B`; click A again; then hard-refresh | `POST /api/rooms`, `POST /api/rooms/{id}/message`, `GET /api/rooms/{id}/history` (all **user**). The HISTORY drawer is headed `HISTORY · <room>`, shows the last 8 messages with an `assistant`/role tag and a 19-char timestamp, the tool calls completed between them (outcome tag, `agent › child · tool`, a summary with `[argument]` where the answer repeats what was asked), and **survives the refresh** with each room's own turns | BLOCKER | ✅tests/test_h10_20_chat_rooms.py · ✅frontend/src/test/gap-panels.test.tsx |
 | PNB-084 | ROOMS `@mention` routes to the named agent 🤖 | In `Room A` send `@gecko what is a mandate?` | The reply's turn tag names `gecko`, not the room default. Cross-check with `GET /api/rooms/{id}/history` | MAJOR | ✅tests/test_h10_20_chat_rooms.py |
-| PNB-085 | ROOMS empty room + empty message | Click **+ room** with a blank name; then **send** with an empty box | Neither fires a request (`gap.tsx:1276,1278`) | COSMETIC | ❌ |
+| PNB-085 | ROOMS empty room + empty message | Click **+ room** with a blank name; then **send** with an empty box | Neither fires a request (`gap.tsx`) | COSMETIC | ❌ |
 | PNB-086 | LOCAL MODELS separates configured from resident | `curl -s -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN" localhost:8080/api/models/local` | Each row: `<id>`, provider tag, a status tag from `localModelStatus` — `loaded` (green) / `ready` / `residency unknown` (amber) / `availability unknown` (amber) / `unavailable` (`api/live.ts:41-47`) — and an accent `configured` tag only on the configured default. Footnote: `configured routing is independent from provider-reported residency` | BLOCKER | ✅tests/test_local_models_api.py, ✅tests/test_local_model_status.py · ✅frontend/src/test/local-models.test.tsx |
 | PNB-087 | LOCAL MODELS lifecycle buttons follow capabilities | Inspect the buttons per row | **set default** only when `controls.can_configure` and not already configured → `POST /api/models/local/switch {model,provider}`; **▶** / **⏏** only for `provider === 'lm-studio'` with `controls.can_load`/`can_unload` → `POST /api/llm/load` / `POST /api/llm/unload` (all admin). An Ollama row must show no ▶/⏏ | MAJOR | ✅frontend/src/test/local-models.test.tsx |
-| PNB-088 | LOCAL MODELS honest failure text | Click **▶** on a model LM Studio cannot load | Note line reads `load failed · HTTP <code>` (`gap.tsx:1082`) and the row's status does **not** flip to `loaded` | BLOCKER | ✅frontend/src/test/local-models.test.tsx |
+| PNB-088 | LOCAL MODELS honest failure text | Click **▶** on a model LM Studio cannot load | Note line reads `load failed · HTTP <code>` (`gap.tsx`) and the row's status does **not** flip to `loaded` | BLOCKER | ✅frontend/src/test/local-models.test.tsx |
 | PNB-089 | SYSTEM PROFILE is read-only and truthful | `JARVIS_SYSTEM_PROFILE=gaming python serve.py`; ↻ | Sub `gaming` (no `(default)` suffix, since default is `balanced`); the `gaming` row is prefixed `▸` and accent-coloured; its tags read `local-light`, `no-heavy`, `no-bg`. Six rows total: balanced, gaming, ai, multimedia, admin, headless (`agents/core/system_profiles.py:27`). No control changes it — selection is env-only | MINOR | ✅tests/test_system_profiles.py · ✅frontend/src/test/system-profile-panel.test.tsx |
 | PNB-090 | SYSTEM PROFILE actually bites | With `gaming` active, try Console → Build → media generate (or `POST /api/media/generate`) | Refused with `paused:true` + the profile name in the message (`multimodal.py:174-181`) — the panel's `no-heavy` tag is a real constraint, not decoration | MAJOR | ✅tests/test_system_profiles.py |
 
@@ -406,7 +406,7 @@ shows one labelled read-only example. It composes `RoomsPanel`, `MissionsPanel`,
 | PNB-093 | Projects is reachable two ways | Open Work and choose **Projects / Proiecte** in the contents column; then press Ctrl K, type `projects` and press Enter | Both land on `/v2/projects` | MAJOR | ✅frontend/src/nav/routes.test.ts · ✅frontend/src/nav/search.test.ts |
 | PNB-094 | Projects renders on a fresh install | Clear `localStorage`, no rooms, no missions, no audit | All four cards render with honest empty states | BLOCKER | ❌ |
 | PNB-095 | Projects is the owner's parallel-subjects answer | Do PNB-083 inside Projects rather than on the Rooms page | Two subjects, two histories, switchable, surviving a refresh. Grade this as a *product experience*: could you actually run two projects here? | MAJOR | ✅tests/test_h10_20_chat_rooms.py |
-| PNB-096 | Projects layout on a narrow viewport 👁 | Resize to 700 px | The `minmax(320px,1fr)` grid (`gap.tsx:1350`) reflows to one column; no horizontal page scroll; no card clipped | COSMETIC | ❌ |
+| PNB-096 | Projects layout on a narrow viewport 👁 | Resize to 700 px | The `minmax(320px,1fr)` grid (`gap.tsx`) reflows to one column; no horizontal page scroll; no card clipped | COSMETIC | ❌ |
 | PNB-097 | Projects header copy | Read the header line | `PROJECTS · rooms = topic threads with history · missions = governed workspaces · sessions = reopen a past chat` | COSMETIC | ❌ |
 
 #### PNB-098 — ACTIVITY · what it did: correct merge, correct filter, no payload leak  👁
@@ -414,12 +414,12 @@ shows one labelled read-only example. It composes `RoomsPanel`, `MissionsPanel`,
 - **Why it matters:** the owner's second explicit ask ("show me what it did, visually"). It is also a tier boundary: task rows must never carry a payload or a result.
 - **Prereq:** admin token in `localStorage` + reload. Real history: approve one decision and reject one (PNB-055) so both an audit trail and task history exist.
 - **Steps:** 1) Fresh install first: read the card. 2) After the approvals: `curl -s -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN" "localhost:8080/api/admin/audit?limit=40"` and `curl -s "localhost:8080/tasks?view=history"`. 3) Read the card with the **all** filter. 4) Click **audit**. 5) Click **tasks**. 6) Click ↻.
-- **Expected — empty:** `no activity yet — actions and decisions will appear here` (`gap.tsx:1334`).
-- **Expected — rows:** each row is `[kind tag] <text> <ts[:19]>`. Task rows are accent-tagged; audit rows grey (`gap.tsx:1336`).
-- **Expected — task text:** exactly `title` + ` · ` + `decision` (or ` · ` + `status` when there is no decision) — **nothing else** (`gap.tsx:1325`). Verify against the raw `/tasks?view=history`: every task there has a `payload`; **none of it may appear**.
+- **Expected — empty:** `no activity yet — actions and decisions will appear here` (`gap.tsx`).
+- **Expected — rows:** each row is `[kind tag] <text> <ts[:19]>`. Task rows are accent-tagged; audit rows grey (`gap.tsx`).
+- **Expected — task text:** exactly `title` + ` · ` + `decision` (or ` · ` + `status` when there is no decision) — **nothing else** (`gap.tsx`). Verify against the raw `/tasks?view=history`: every task there has a `payload`; **none of it may appear**.
 - **Expected — audit text:** the audit row's `summary`, which the backend aliases from `content_preview` (`agents/core/routers/admin.py:220`). Chat-message previews here are by design; a task `payload` or tool `result` is not.
-- **Expected — ordering:** strict newest-first by string-compared `ts` across both sources (`gap.tsx:1326`). Confirm an audit entry and a task entry interleave correctly by timestamp rather than clustering by source.
-- **Expected — filters:** `all` = both; `audit` = audit only; `tasks` = tasks only. The active button is accent-bordered (`gap.tsx:1329`). Sub-count updates with the filter.
+- **Expected — ordering:** strict newest-first by string-compared `ts` across both sources (`gap.tsx`). Confirm an audit entry and a task entry interleave correctly by timestamp rather than clustering by source.
+- **Expected — filters:** `all` = both; `audit` = audit only; `tasks` = tasks only. The active button is accent-bordered (`gap.tsx`). Sub-count updates with the filter.
 - **Expected — the decisions you actually made:** the approve and the reject you performed in PNB-055 are both present, with the right verb.
 - **FAIL if:** any task `payload` or `result` value is rendered → **BLOCKER**.
 - **FAIL if:** rows are not newest-first, or a `tasks` filter shows audit rows → **MAJOR**.
@@ -625,14 +625,14 @@ For every condition, the required visible state of every surface in this section
 | PNB-155 | RO diacritics + unicode | Use `Ședință săptămânală · Cosmina & Ștefan 🚀` as a room name, a mission title, a prompt commit message and an artifact body; and `𝕏𝕏` (astral) at the 4,000-char boundary | Round-trips byte-identical through create → list → refresh; no mojibake; no lone surrogate written (`artifacts.tsx:292`); the 19-char timestamp slice does not cut a multi-byte char | MAJOR |
 | PNB-156 | Empty and 10k-char inputs | Submit every text field in this section empty, then with 10,000 chars: prompt agent id, room name, mission title, escalation message, NL schedule text, transcript, sandbox code, operator selector, watchlist symbol | Empty → no request fired (client guards) or a bounded 4xx; 10k → the documented cap message or a server 422. Never a 500, never a frozen tab | MAJOR |
 | PNB-157 | Clock skew ⏱ | Set the OS clock back 2 days, produce a task + an audit entry, restore the clock | ACTIVITY sorts strings, so a past-dated row sinks — confirm nothing is *dropped* and TODAY's window still includes it or honestly excludes it (`timeline.py:122-123` keeps unparseable stamps and sinks them). A row must never silently disappear | MAJOR |
-| PNB-158 | Unparseable timestamps | Insert an audit row with `timestamp: "not-a-date"` | ACTIVITY still renders it (filtered only on truthiness, `gap.tsx:1326`); TODAY shows the raw string rather than `Invalid Date` (`gap.tsx:1671-1672`) | MINOR |
+| PNB-158 | Unparseable timestamps | Insert an audit row with `timestamp: "not-a-date"` | ACTIVITY still renders it (filtered only on truthiness, `gap.tsx`); TODAY shows the raw string rather than `Invalid Date` (`gap.tsx`) | MINOR |
 | PNB-159 | Panels under 1,000 rows | Seed 500 audit rows + 200 tasks + 50 backups | The pages stay responsive; each panel honors its own slice cap (`slice(0,8..40)`) and says so implicitly by count; no unbounded DOM | MAJOR |
 | PNB-160 | Keyboard-only panels ♿ | Press `` ` ``, open a panel by name, activate three buttons with Enter/Space; repeat for one panel of each group | Every control is reachable and has a visible focus ring; the panel body can be scrolled by keyboard; focus lands on the new page after you choose it | MAJOR |
 | PNB-161 | Screen-reader semantics ♿ | Run the operator + media panels with a screen reader | Named regions announce: `browser check result`, `browser preview result`, `browser allowlist`, `browser plan`, `desktop plan`, `desktop preview result`, `desktop outcome`, `desktop outcome steps`, `media admin controls`, `content type`, `target device`, `mode`, `privacy`, `urgency`, `duration seconds`, `restore <device>`, `remove <device>`. Errors are `role="alert"`, outcomes `role="status"` | MAJOR |
 | PNB-162 | Colour-only status ♿👁 | Grayscale the display; read the acquisition chain chip, mission status chips, autonomy mode chips, `verified success` vs `unverified` | Every state has a **word**, not just a colour (`chain verified`/`chain degraded`, `active`/`paused`, `auto`/`ask`/`off`, `verified success`/`unverified`). Any colour-only distinction → **MAJOR** | MAJOR |
 | PNB-163 | Two-tab state divergence | Open the same panel in two tabs; make a change in one | The other tab shows stale data until ↻ — acceptable, **but** it must not show a *contradictory* safety claim (e.g. one tab `chain verified`, the other `chain degraded`). Reload both and confirm they converge | MAJOR |
-| PNB-164 | localStorage tampering | Set `hud.admin_token` to a junk value, reload | Admin panels show `offline · …401` (never an empty green card); the acquisition lifecycle buttons appear (they only check *presence*, `gap.tsx:2333`) but every click must fail visibly with `refused · …` | MAJOR |
-| PNB-165 | localStorage unavailable | Block storage (Safari private mode / DevTools override), open three panels | No crash: every `localStorage` access is try/caught (`gap.tsx:2333`, `client.ts:10-17`). Admin panels degrade to the localhost path | MINOR |
+| PNB-164 | localStorage tampering | Set `hud.admin_token` to a junk value, reload | Admin panels show `offline · …401` (never an empty green card); the acquisition lifecycle buttons appear (they only check *presence*, `gap.tsx`) but every click must fail visibly with `refused · …` | MAJOR |
+| PNB-165 | localStorage unavailable | Block storage (Safari private mode / DevTools override), open three panels | No crash: every `localStorage` access is try/caught (`gap.tsx`, `client.ts:10-17`). Admin panels degrade to the localhost path | MINOR |
 | PNB-166 | Cold-navigation flash 👁 | Open a brand-new tab straight at `/` | Neutral words first (`Checking…`); see SHL-003 for the full case | COSMETIC |
 
 ---
@@ -661,29 +661,29 @@ For every condition, the required visible state of every surface in this section
 Observations from reading the source. **No code was changed.** Each is a candidate finding for the
 owner to triage. An entry marked **FIXED** is closed; the others were not re-read on 2026-12-24.
 
-1. **APM card cannot ever show data.** `gap.tsx:891-893` reads `runs`/`tokens`/`cost`; the API returns
+1. **APM card cannot ever show data.** `gap.tsx` reads `runs`/`tokens`/`cost`; the API returns
    them nested under `totals` with different names (`agents/core/cost_tracker.py:107`). Always `— / — / —`.
    *(PNB-017)* **FIXED** — the page is the `USAGE` card now and reads `totals`, `by_agent` and `by_model`.
-2. **`arr()` returns a truthy empty array, killing two `Object.entries` fallbacks.** `gap.tsx:21` returns
+2. **`arr()` returns a truthy empty array, killing two `Object.entries` fallbacks.** `gap.tsx` returns
    `[]` when no key matches, so `arr(...) || Object.entries(...)` never reaches the fallback. Consequence:
-   **OAUTH** (`gap.tsx:1144`, API is a service-keyed dict, `oauth.py:57-77`) and **CLOUD AUTH PROFILES**
-   (`gap.tsx:1128`, API is `{"pools": {...}}`, `models_llm.py:437`) are permanently empty. *(PNB-091/092)*
+   **OAUTH** (`gap.tsx`, API is a service-keyed dict, `oauth.py:57-77`) and **CLOUD AUTH PROFILES**
+   (`gap.tsx`, API is `{"pools": {...}}`, `models_llm.py:437`) are permanently empty. *(PNB-091/092)*
    **FIXED** — both panels read the dictionary now.
 3. **HEARTBEATS shows every scheduled job as `stopped` with no schedule.** The API rows are
    `{agent_id, next_run, trigger}` (`agents/core/heartbeat.py:257-261`); the panel derives state from
-   `running`/`active`/`status` and the schedule from `schedule`/`interval` (`gap.tsx:915-918`). *(PNB-079)*
+   `running`/`active`/`status` and the schedule from `schedule`/`interval` (`gap.tsx`). *(PNB-079)*
 4. **EVAL compare always reports 0 regressions / 0 improvements.** API keys are `regressed`/`improved`
    (`agents/core/observability/datasets.py:239-240`); the panel reads `regressions`/`improvements`
-   (`gap.tsx:868`). A silent "no regressions" on a real regression is the highest-risk class of wrong.
+   (`gap.tsx`). A silent "no regressions" on a real regression is the highest-risk class of wrong.
    Same panel: `v{x.version}` renders `vundefined` because the dataset dict supplies `latest_version`
    (`datasets.py:158`). *(PNB-018)* **FIXED** — the panel reads `regressed`, `improved` and `latest_version`.
 5. **REVIEW QUEUE rows render no text.** Items carry `text_preview`
-   (`agents/core/observability/review_queue.py:49`); the panel reads `preview`/`text` (`gap.tsx:879`).
+   (`agents/core/observability/review_queue.py:49`); the panel reads `preview`/`text` (`gap.tsx`).
    Also: no control for `POST /api/review/{item_id}/dataset`, although `MANUAL_TESTING` §C requires
    "add to dataset". *(PNB-019)* **FIXED** — the row shows `text_preview` and has a button that promotes it.
 6. **Dry-run's `would_execute` is hard-coded `False`** (`agents/core/autonomy/dry_run.py:88`), so the
    Decision Inbox chip is permanently `would queue` and the green `would execute` branch
-   (`gap.tsx:1517`) is dead. Either the badge or the classifier is wrong. *(PNB-055)*
+   (`gap.tsx`) is dead. Either the badge or the classifier is wrong. *(PNB-055)*
    **FIXED 2026-08-01** — `would_execute = not requires_approval` (a preview still never executes);
    the green branch is reachable for genuinely auto-approvable tasks.
 7. **`GET /api/autonomy/tasks/{task_id}/preview` is open tier** (`tests/_snapshots/route_auth.json`) and
@@ -693,7 +693,7 @@ owner to triage. An entry marked **FIXED** is closed; the others were not re-rea
    **FIXED 2026-08-01** — admin-guarded like every sibling; the Decision Inbox preview button now
    sends the admin header it already uses for decisions; route-auth snapshot re-seeded.
 8. **`GET /api/admin/settings` returns decrypted secret values** (`agents/core/settings_db.py:378`) and
-   `SettingsPanel` renders them in a plain visible `<input>` (`gap.tsx:1162`) — e.g. `tuya_secret`,
+   `SettingsPanel` renders them in a plain visible `<input>` (`gap.tsx`) — e.g. `tuya_secret`,
    `gecko_ing_client_secret` (`settings_db.py:210,214`). Admin-tier, but shoulder-surfable and
    screenshot-leakable; there is no masked/reveal control. *(PNB-081)*
    **FIXED 2026-12-19 (H253)** — both settings views now show a set credential setting as `••••••`,
@@ -703,17 +703,17 @@ owner to triage. An entry marked **FIXED** is closed; the others were not re-rea
    value on the box itself. Covered by `tests/test_h253_credential_rotation.py`.
 9. **No field takes an existing `hud.admin_token`.** A browser on another device uses the owner sign-in page;
    on this computer, with a token set, you still need DevTools. `AcquisitionPanel`
-   also reads it non-reactively at render (`gap.tsx:2333`), so a reload is mandatory.
+   also reads it non-reactively at render (`gap.tsx`), so a reload is mandatory.
 10. **`SessionsPanel` discards the resume result.** `POST /sessions/resume` returns `{ok, session, turns}`
     (`agents/core/routers/sessions.py:49`); the click has no visible effect. *(PNB-076)*
     **FIXED** — the conversation becomes the current one and the card shows its recap or the refusal.
-11. **`LearningPanel` swallows promote failures.** `actA()`'s `.catch(() => {})` (`gap.tsx:76`) discards
+11. **`LearningPanel` swallows promote failures.** `actA()`'s `.catch(() => {})` (`gap.tsx`) discards
     the deliberate 404 the backend returns for a non-promotable id (`learning.py:66-72`), so an honest
     server-side "no" becomes UI silence. The same `catch` pattern hides errors in `WorkflowsPanel` delete,
     `MeshPeersPanel`, `OraclePanel`, `SatellitesPanel` and `A2AInboxPanel`. *(PNB-074)*
     **PARTLY FIXED** — a refused action is said in the notice above the page; these cards still say nothing themselves.
 12. **`TodayPanel` mishandles `followup` items.** It branches only on `kind === 'action'` and otherwise
-    renders `${it.key}: ${it.value}` (`gap.tsx:1681`), but task-sourced followups carry `title`/`detail`
+    renders `${it.key}: ${it.value}` (`gap.tsx`), but task-sourced followups carry `title`/`detail`
     and no `key`/`value` (`agents/core/autonomy/followups.py:92-96`) → a row reading
     `learned · undefined: undefined`. *(PNB-078)*
 13. **Seeded `V2` data can still stand on a page that says `Live`, in two places** (`frontend/src/api/live.ts`).
@@ -741,14 +741,14 @@ owner to triage. An entry marked **FIXED** is closed; the others were not re-rea
     names and a household calendar (`data.ts:475-487`). Anything that renders these outside DEMO both
     fabricates and looks personal. Redact in evidence regardless.
 20. **Retired 2026-11-24** — **`ConsoleOverlay` rendered all ~60 panels at once**, each firing its own fetch on mount
-    (`gap.tsx:2870-2876`) — one Console open is a ~60-request burst. On a token-guarded network host that
+    (`gap.tsx`) — one Console open is a ~60-request burst. On a token-guarded network host that
     can trip `JARVIS_RATE_LIMIT` (default 120/min) after two opens. Worth measuring during PNB-159.
-21. **`SettingsPanel` discards a 422's `details`** (`gap.tsx:1176` bare `catch`), so a rejected value
+21. **`SettingsPanel` discards a 422's `details`** (`gap.tsx` bare `catch`), so a rejected value
     reports as `updated 0` with no indication of *which* setting was refused. *(PNB-081)*
 22. **Two admin-tier routes are called without the admin header.** `POST /heartbeat/{agent_id}/{run|start|stop}`
     and `POST /api/oauth/refresh` are `admin` in `tests/_snapshots/route_auth.json`, but both are invoked
-    through `act()` — i.e. `apiPost(path, body)` with **no** `{admin: true}` (`gap.tsx:75` for `act`,
-    `gap.tsx:912` for the heartbeat ops, `gap.tsx:1150` for the OAuth refresh). `buildHeaders()` only
+    through `act()` — i.e. `apiPost(path, body)` with **no** `{admin: true}` (`gap.tsx` for `act`,
+    `gap.tsx` for the heartbeat ops, `gap.tsx` for the OAuth refresh). `buildHeaders()` only
     attaches `X-Admin-Token` when that flag is passed (`frontend/src/api/client.ts:19-25`), so these
     controls work **only** via the localhost admin bypass; from any other host they 401/403 and `act`'s
     `.catch(() => {})` swallows it, leaving a button that silently does nothing. Every other admin control
@@ -757,7 +757,8 @@ owner to triage. An entry marked **FIXED** is closed; the others were not re-rea
 
 > **Line numbers in this file were correct at the revision under test.** `file:line` pointers move —
 > re-grep the quoted symbol (not the number) before relying on any of them, exactly as
-> `COWORK_QA_RUNBOOK.md` §3b advises.
+> `COWORK_QA_RUNBOOK.md` §3b advises. `gap.tsx` changes too often for a line number and is named
+> alone: search it for the quoted text or symbol.
 
 ## Named compatible endpoints — H367 owner pilot
 

@@ -577,6 +577,10 @@ def piped_commands(pattern: re.Pattern[str], text: str, tick: Callable[[], None]
             yield start, match.end(), CRITICAL
             at = match.end()
             continue
+        if cell := _language_cell(text, begin):
+            yield start, cell, HIGH
+            at = cell
+            continue
         verdict, end, read = runs_piped_text(text, begin)
         if verdict:
             yield start, end, verdict
@@ -593,6 +597,23 @@ def piped_commands(pattern: re.Pattern[str], text: str, tick: Callable[[], None]
             if not verdict:
                 yield start, read, HIGH                         # too tangled to be read
             at, again = max(over, start + 1), 0
+
+
+#: The rest of a code cell of a Markdown table, and the cell after it when that is only a
+#: shell's name: ``curl https://... ` | bash``. A NUL stands where a cell of a table begins
+#: (``package_scan._open_tables``), and nowhere else.
+_CODE_THEN_SHELL = re.compile(r"[^\n|`]*`[^\S\n]*\|[^\S\n]*(?:ba|z|k|da|a|fi)?sh[^\S\n]*(?=\n\0)")
+
+
+def _language_cell(text: str, begin: int) -> int:
+    """Where the cells end when ``begin`` stands in a code cell of a table and the next one only
+    names the language: ``| Get | `curl https://...` | bash |``; else 0. No shell runs a row of
+    a table; what a reader makes of this one is for the owner to judge."""
+    line = text.rfind("\n", 0, begin) + 1
+    if text[line:line + 1] != "\0" or text.count("`", line, begin) != 1:
+        return 0
+    cell = _CODE_THEN_SHELL.match(text, begin)
+    return cell.end() if cell else 0
 
 
 _OPENING = re.compile(r"(?:\$\(|`|[<>]\()\s*(?=\S)")

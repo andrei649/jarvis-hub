@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 - The guides that testers and partners follow say what Nerva does today. To open Nerva on a phone, press **I have a guest token** on the sign-in screen; while a user token is set, this computer is asked for it too. The answers about an 8 GB graphics card say that nobody has measured one yet. The test lists no longer send you to look for faults that are repaired.
+- Reviews that a GitHub webhook starts leave one place free for a sub-agent of yours. Before, three pull requests opened at once kept every place until their reviews ended.
+- An MCP server that is set to start with Nerva also comes up when Nerva was started under the emergency stop: it is connected once you lift the stop. One that you disconnect while Nerva is still starting stays disconnected.
+- A skill with a table that shows a download command and names `bash` as its language in the next column is no longer refused outright. It waits for your approval, with the line shown.
+- Undoing a large pass of the skill curator takes about a third of the time it took.
 - When Nerva stops answering, more pages say so after 30 seconds and offer to ask again, where they went on loading before: every page of Nerva Workspace, the list of profiles, attachments, **Save to Obsidian**, the Workspace publications of a board, and the sign-in screen on another device. What you save or send is not cut off, and a large file may take its time while it arrives.
 - When the hub is out of reach while you answer a question or decide an approval in `nerva chat -i`, the chat says so, keeps it, and lets you try again. Before, it said that you had declined, or that the card stayed queued, without knowing. An approval that nobody decided is offered again when you open its conversation in a terminal.
 - A terminal command that runs out of time or is stopped ends with the programs it started. Before, they could go on.

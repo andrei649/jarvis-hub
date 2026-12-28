@@ -18,8 +18,8 @@ signed ``pull_request`` delivery for that repository starts one review:
    the owner's memory, notes, message archive, files, connected accounts or chats
    (``orchestrator._turn_is_guest``); what is left is the agent's own persona text, the
    names of its skills, and the hub's date and model. All reviews together may use half of
-   the sub-agents one hub start allows, so pushes to a public repository cannot spend the
-   owner's.
+   the sub-agents one hub start allows, and at one time all places but one, so pushes to a
+   public repository can neither spend the owner's nor keep every place taken.
 4. **The result is a draft.** The text becomes one ``writeback.github.review_pull`` card in
    the approval queue. Nothing is sent to GitHub until the owner approves that card, and what
    is sent is the card's text, as a comment-only review (it can neither approve the pull
@@ -325,6 +325,8 @@ class ReviewFailed(Exception):
 
 _WAIT = {
     "concurrency_cap": "too many sub-agents are running",
+    "outside_concurrency_cap": "other reviews are running, and one place is kept for your own sub-agents "
+                               "(autonomy.max_subagents)",
     "estop_engaged": "the emergency stop is engaged",
     "kill_switch_halted": "the kill switch is on",
     "spawn_paused": "starting sub-agents is paused",
