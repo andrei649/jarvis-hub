@@ -89,7 +89,11 @@ class EntityStore(JsonStore):
         return self._entities
 
     def _deserialize(self, raw) -> None:
-        self._entities = raw if isinstance(raw, dict) else {}
+        # Only whole records: one that lost its fields (an earlier start masked a record filed under
+        # "token" or "password" away) would stop every listing of the others.
+        self._entities = {
+            key: record for key, record in (raw.items() if isinstance(raw, dict) else ())
+            if isinstance(record, dict) and {"name", "type", "mentions", "last_seen"} <= record.keys()}
 
 
     # ── write ──────────────────────────────────────────────────────────────

@@ -34,6 +34,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+from .log_redaction import scrub_record
 from .store_scrub import scrub_stored_text
 from .store_seal import SealedConnection, SealUnavailable, change_earlier, earlier_left, seal_text
 
@@ -66,6 +67,8 @@ MASKED: tuple[str, ...] = (
     "reports/**/*.json", "reports/**/*.md", "run_history.json", "sessions/plan_mode.json", "subagents/*.jsonl",
     "subagents/transcripts/*.jsonl", "workspace/tool_results/**/*",
 )
+#: Those of :data:`MASKED` whose top-level names are those of things, not of fields.
+BY_RECORD: tuple[str, ...] = ("entities.json",)
 #: ``{name: whether its store opens what is encrypted}``.
 DATABASES: dict[str, bool] = {
     "autonomy.db": True, "autonomy/jobs.db": True, "business/workspace.db": True, "checkpoints/checkpoints.db": True, "feedback.db": True,
@@ -143,6 +146,20 @@ def _clean(path: Path, change: Callable[[str], str]) -> bool:
     return True
 
 
+def _by_record(text: str) -> str:
+    """A file of records that are filed under names (``entities.json``). A thing that is called "Token" or
+    "Password" is no field that holds one: as one JSON text, its whole record would be masked away. So each
+    name and each record is masked on its own."""
+    try:
+        held = json.loads(text)
+    except ValueError:
+        held = None
+    if not isinstance(held, dict):
+        return scrub_stored_text(text)
+    masked = {scrub_record(name): scrub_record(record) for name, record in held.items()}
+    return text if masked == held else json.dumps(masked, ensure_ascii=False, indent=2)
+
+
 def before_stores(root: Path, *, seconds: float = START_SECONDS) -> bool:
     """The files of the stores, before one of them is read; whether that is done. Small ones first; what is not
     reached in *seconds* is done at the next start."""
@@ -151,7 +168,9 @@ def before_stores(root: Path, *, seconds: float = START_SECONDS) -> bool:
         return True
     until, found, failed = time.monotonic() + seconds, 0, False
     try:
-        work = [(path.stat().st_size, str(path), path, change) for patterns, change in ((SEALED, seal_text), (MASKED, scrub_stored_text))
+        work = [(path.stat().st_size, str(path), path, change) for patterns, change in (
+                    (SEALED, seal_text), (tuple(name for name in MASKED if name not in BY_RECORD), scrub_stored_text),
+                    (BY_RECORD, _by_record))
                 for path in _files(root, patterns)]
         passed = set(_done(root).get("passed") or [])
         for _size, name, path, change in sorted(work, key=lambda one: one[:2]):

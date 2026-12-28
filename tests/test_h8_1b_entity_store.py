@@ -1,13 +1,16 @@
 """Tests for H8.1b — Entity Memory Store."""
+import json
 import sys
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
 
 from agents.core.memory.entity import EntityStore, extract_entities
+from agents.core.security import earlier_text
 
 
 # ── heuristic extraction ────────────────────────────────────────────────────
@@ -81,6 +84,31 @@ def test_persistence_and_delete(tmp_path):
     assert EntityStore(path=p).get("Pepper") is not None
     assert store.delete("Pepper") is True
     assert EntityStore(path=p).get("Pepper") is None
+
+
+@pytest.mark.parametrize("name", ["Token", "Password", "Secret", "API_KEY", "Cookie"])
+def test_an_entity_called_like_a_credential_field_outlives_the_cleaning_of_old_files(tmp_path, name):
+    """H495's cleaning at start reads the file as JSON; the names it files records under are no field names."""
+    p = tmp_path / "entities.json"
+    secret = "sk-ant-api03-" + "A" * 40
+    store = EntityStore(path=p)
+    store.record(name, "concept", context=f"my key is {secret}")
+    store.record("Pepper", "person")
+    earlier_text.before_stores(tmp_path)
+    again = EntityStore(path=p)
+    assert {row["name"] for row in again.search()} == {name, "Pepper"}
+    assert again.get(name)["mentions"] == 1
+    assert secret not in p.read_text(encoding="utf-8")
+
+
+def test_a_record_that_lost_its_fields_does_not_stop_the_listing(tmp_path):
+    p = tmp_path / "entities.json"
+    store = EntityStore(path=p)
+    store.record("Pepper", "person")
+    held = json.loads(p.read_text(encoding="utf-8"))
+    p.write_text(json.dumps({**held, "token": "[REDACTED:secret_field]", "half": {"name": "Half"}}), encoding="utf-8")
+    again = EntityStore(path=p)
+    assert [row["name"] for row in again.search()] == ["Pepper"] and again.stats()["entities"] == 1
 
 
 # ── endpoint ────────────────────────────────────────────────────────────────
