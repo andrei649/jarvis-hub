@@ -1,10 +1,10 @@
 ---
 summary: Give a question a web page to read, let the model search and read by itself, watch a page for changes, and name the websites that Nerva may not open.
-pages: /v2/chat, /v2/jobs, /v2/console/settings, /v2/console/network-monitor
+pages: /v2/chat, /v2/console/integrations, /v2/jobs, /v2/console/settings, /v2/console/network-monitor
 commands: nerva config set, nerva jobs create, nerva jobs list
 settings: llm.tool_loop_enabled, llm.tool_loop_web_search_cap, security.website_blocklist
 variables: NERVA_WEB_BACKEND, NERVA_WEB_PROVIDER_TIER, SEARXNG_URL, NERVA_TASK_MEDIATION, NERVA_ACTION_KERNEL
-tests: tests/test_h412_page_refs.py, tests/test_web_tools.py, tests/test_h310_web_parity.py, tests/test_job_url_monitor.py, tests/test_h492_website_policy.py, tests/test_h492_entrypoints.py, tests/test_h607_web_source_comparison.py
+tests: tests/test_h412_page_refs.py, tests/test_web_tools.py, tests/test_h310_web_parity.py, tests/test_job_url_monitor.py, tests/test_h492_website_policy.py, tests/test_h492_entrypoints.py, tests/test_h607_web_source_comparison.py, tests/test_h517_third_party_backends.py
 ---
 # The web
 
@@ -15,6 +15,7 @@ Nerva can search the web and read pages, so that an answer rests on what is writ
 - **Reads the page you name.** Put `@url:` and an address into a message. Nerva reads the page once and adds its text to that message only. Web pages, plain text and PDF work.
 - **Searches and reads by itself**, when you switch on `llm.tool_loop_enabled`. The model looks for pages, opens up to five at once, and gets their text and addresses. As shipped, DuckDuckGo answers the search, without a key.
 - **Uses the search service you choose**: your own SearXNG, or Tavily, Exa, Brave or Parallel with a key of yours. Exa, Brave and Parallel are asked only when you name them in `NERVA_WEB_BACKEND`.
+- **Uses a search program that somebody else wrote.** Give its address under **Connect → Integrations → Your own media backends**, then press **use for searches**. You read first what it will receive.
 - **Watches a page or a feed**, with a switch and your yes for each look (see Limits). A job fetches an address on a schedule and asks the model only when something changed. For a feed, the model gets only the entries that are new.
 - **Treats a page as something to read, never as an order.** After Nerva has read one, an action that the model proposes waits for your yes.
 - **Knows how old a page is, when the page says so.** The model gets the date that a page, its server or the search service states, and when Nerva read it. Ask "how old is that page?". Without such a date it is told that none is known.
@@ -64,6 +65,7 @@ At 7, a card asks whether Nerva may fetch the page. The first run remembers the 
 ## More
 
 - [Search the web](../WEB_SEARCH.md): the services, their keys, what each refusal means
+- [Your own media backends](../MEDIA_BACKENDS.md): what a search program has to answer
 - [@file, @diff and @url](../SESSION_COMMANDS.md#file-diff-and-url--put-something-into-your-message)
 - [Ready-made automations](../automation-blueprints.md#price-watch)
 - [What leaves this computer](local-and-cloud.md)

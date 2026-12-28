@@ -60,6 +60,22 @@ def _object(raw):
     return value
 
 
+def _own_rows(env):
+    """The backends the owner registered in Settings (H517); only the hub's own environment has them."""
+    if env is not os.environ:
+        return ()
+    from ..media_backend_catalog import registry
+
+    return registry().list('image')
+
+
+def _default_name(env):
+    name = env.get('JARVIS_LOCAL_IMAGE_DEFAULT_BACKEND')
+    if name is None and not env.get('JARVIS_COMFYUI_CHECKPOINT') and (own := _own_rows(env)):
+        return own[0].name
+    return 'comfyui' if name is None else name
+
+
 def _catalog(env):
     records = {}
     if env.get('JARVIS_COMFYUI_CHECKPOINT'):
@@ -94,6 +110,9 @@ def _catalog(env):
             records[name] = {**row, 'url': local_endpoint(row['url'])}
     except (ValueError, TypeError, UnicodeError, RecursionError):
         raise ImageGenerationError('invalid_backend_catalog') from None
+    for row in _own_rows(env):
+        # A name that the environment also gives keeps the environment's meaning.
+        records.setdefault(row.name, {'protocol': row.protocol, 'url': row.url, 'models': list(row.models)})
     return records
 
 
@@ -167,7 +186,7 @@ def resolve_provider(options=None, env=None):
     if not isinstance(options, dict):
         raise ImageGenerationError('invalid_options')
     registry = configured_provider_registry(env)
-    name = options.get('backend', env.get('JARVIS_LOCAL_IMAGE_DEFAULT_BACKEND', 'comfyui'))
+    name = options.get('backend', _default_name(env))
     provider = registry.get('image', name)
     if provider is None:
         if name == 'comfyui' and not env.get('JARVIS_COMFYUI_CHECKPOINT'):
@@ -212,7 +231,7 @@ def _capabilities(protocol):
 
 def configuration_status(env=None):
     env = os.environ if env is None else env
-    name = env.get('JARVIS_LOCAL_IMAGE_DEFAULT_BACKEND', 'comfyui')
+    name = _default_name(env)
     try:
         config = resolve_config(env=env)
         providers = configured_provider_registry(env)

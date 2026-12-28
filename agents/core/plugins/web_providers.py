@@ -51,6 +51,7 @@ key.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import importlib.util
 import ipaddress
 import json
@@ -190,6 +191,9 @@ class SearchProvider(ABC):
     #: key alone never sends a query there; the HUD's Integrations panel names one only
     #: after an audited consent, and a ``.env`` naming is the owner's own explicit choice.
     explicit_only: bool = False
+    #: What makes an answer of this backend another one (its address, for one of the owner's
+    #: own): part of the cache key.
+    version: str = ""
 
     def missing(self) -> str:
         """The package to install when the provider's optional import is absent."""
@@ -292,6 +296,58 @@ class DuckDuckGoProvider(SearchProvider):
         return rows
 
 
+#: The most an own backend's answer may hold, and how long it may take in all.
+OWN_ANSWER_BYTES = 1024 * 1024
+OWN_ANSWER_SECONDS = 30.0
+
+
+class OwnSearchProvider(SearchProvider):
+    """A search backend the owner registered as data (H517): ``GET {url}?q=...&count=...`` answered
+    with ``{"results": [{"title", "url", "snippet", "published"?}]}``. It answers only while the
+    owner has it chosen by name. It dials its own address and follows no redirect."""
+
+    tier = TIER_FREE
+    explicit_only = True
+
+    def __init__(self, row: Any) -> None:
+        from ..media_backend_catalog import PLUGIN
+
+        self.name, self.url, self.plugin_id, self.version = row.name, row.url, PLUGIN, row.url
+
+    def configured(self, plugin: Any) -> bool:
+        return True
+
+    async def search(self, client, plugin, query, max_results):
+        async def ask():
+            async with asyncio.timeout(OWN_ANSWER_SECONDS):
+                async with client.stream(
+                        "GET", self.url, params={"q": query, "count": max_results},
+                        headers={"Accept": "application/json", "Accept-Encoding": "identity"}) as resp:
+                    if resp.status_code != 200:
+                        raise ProviderFailure(f"http_{resp.status_code}")
+                    body = bytearray()
+                    async for chunk in resp.aiter_bytes():
+                        body.extend(chunk)
+                        if len(body) > OWN_ANSWER_BYTES:
+                            raise ProviderFailure("answer_too_large")
+                    return SimpleNamespace(status_code=200, json=lambda: json.loads(body))
+
+        rows = _json_body(await classified(ask())).get("results")
+        if not isinstance(rows, list):
+            raise ProviderFailure("bad_body")
+        return [row for row in map(self._row, rows) if row is not None][:max_results]
+
+    @staticmethod
+    def _row(raw: Any) -> dict | None:
+        """A result with the three texts and a web address, or None: the backend is not Nerva's."""
+        if not isinstance(raw, dict) or not isinstance(raw.get("url"), str):
+            return None
+        if not raw["url"].lower().startswith(("http://", "https://")):
+            return None
+        title, snippet = (raw.get(key) if isinstance(raw.get(key), str) else "" for key in ("title", "snippet"))
+        return {"title": title, "url": raw["url"], "snippet": snippet, "published": raw.get("published")}
+
+
 # ── the registry ─────────────────────────────────────────────────────────────
 
 _REGISTRY: dict[str, SearchProvider] = {}
@@ -344,8 +400,19 @@ def search_providers() -> tuple[str, ...]:
     return tuple(_REGISTRY)
 
 
+def own_search_providers() -> dict[str, SearchProvider]:
+    """The backends the owner registered as data, read now, with exactly their hosts reachable."""
+    from ..media_backend_catalog import PLUGIN, registry
+    from ..plugin_gate import set_dynamic_domains
+
+    own = {row.name: OwnSearchProvider(row) for row in registry().list("web") if row.name not in _REGISTRY}
+    set_dynamic_domains(PLUGIN, [provider.url for provider in own.values()])
+    return own
+
+
 def get_search_provider(name: str) -> SearchProvider | None:
-    return _REGISTRY.get(str(name or ""))
+    key = str(name or "")
+    return _REGISTRY.get(key) or (own_search_providers().get(key) if key else None)
 
 
 _BUILTINS_LOCKED = False
@@ -545,7 +612,9 @@ class Selection:
     @property
     def key(self) -> str:
         """The cache-key part that changes when the answering backend changes."""
-        return f"{self.backend}|{self.tier}|{self.primary.name if self.primary else ''}"
+        version = getattr(self.primary, "version", "")
+        return (f"{self.backend}|{self.tier}|{self.primary.name if self.primary else ''}"
+                + (f"|{version}" if version else ""))
 
 
 def _configured(provider: SearchProvider, plugin: Any) -> bool:
@@ -604,7 +673,7 @@ def resolve(plugin: Any, *, backend: str | None = None, tier: str | None = None,
         rescuers = (_rescuers(candidates, primary, rescue_on=rescue_on,
                               allow_keyless=allow_keyless_rescue) if allow else ())
         return Selection(backend, tier, primary, rescuers)
-    provider = _REGISTRY.get(backend)
+    provider = get_search_provider(backend)
     if provider is None:
         return Selection(backend, tier, None, reason=REASON_UNKNOWN)
     if not _tier_ok(provider, tier):
@@ -642,7 +711,7 @@ def describe(plugin: Any = None) -> dict:
     interactive = resolve(plugin, allow_keyless_rescue=True, **args)
     rescue = rescue_setting(getattr(plugin, "rescue", None))
     providers = []
-    for p in auto_order():
+    for p in [*auto_order(), *own_search_providers().values()]:
         providers.append({
             "name": p.name, "plugin_id": p.plugin_id, "tier": p.tier, "keyless": p.keyless,
             "configured": _configured(p, plugin), "eligible": _tier_ok(p, selection.tier),
@@ -721,7 +790,7 @@ __all__ = [
     "AUTO", "BACKEND_ENV", "BLOCKED_DOMAINS_ENV", "DuckDuckGoProvider", "PolicyBlock",
     "ProviderFailure", "RESCUE_ENV", "SearchProvider", "SearxngProvider", "Selection",
     "TIER_ENV", "TavilyProvider", "auto_order", "blocked_host", "classified", "describe",
-    "get_search_provider", "main", "register_search_provider", "resolve",
+    "get_search_provider", "main", "own_search_providers", "register_search_provider", "resolve",
     "search_providers", "unregister_search_provider", "unusable_blocked_entries",
 ]
 

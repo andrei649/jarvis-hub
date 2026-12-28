@@ -3498,6 +3498,7 @@ from agents.core.routers.models_llm import router as _models_llm_router  # noqa:
 from agents.core.routers.provider_credentials import router as _provider_credentials_router  # noqa: E402
 from agents.core.routers.provider_selection import router as _provider_selection_router  # noqa: E402
 from agents.core.routers.integrations_setup import router as _integrations_setup_router  # noqa: E402
+from agents.core.routers.media_backends import router as _media_backends_router  # noqa: E402
 from agents.core.routers.secret_sources import router as _secret_sources_router  # noqa: E402
 from agents.core.routers.stored_secrets import router as _stored_secrets_router  # noqa: E402
 from agents.core.routers.owner_config import router as _owner_config_router  # noqa: E402
@@ -3614,6 +3615,7 @@ app.include_router(_models_llm_router)
 app.include_router(_provider_credentials_router)
 app.include_router(_provider_selection_router)
 app.include_router(_integrations_setup_router)   # HUD Integrations panel (keys, test, consented choice)
+app.include_router(_media_backends_router)   # H517: backends of the owner's own, one list for seven kinds
 app.include_router(_secret_sources_router)   # H494: where each key comes from, and what else holds it
 app.include_router(_stored_secrets_router)   # H187: where the key to the stored secrets is
 app.include_router(_owner_config_router)   # H268/H632: one edit path by name, the source map

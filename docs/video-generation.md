@@ -5,6 +5,9 @@ images (xAI), and edit or extend a video it made with xAI. The provider code is 
 Agent's own, adopted as it is (`docs/hermes/ADOPT_LANE.md`, "Video generation"); every
 request still goes through Nerva's approvals, egress rules and media store.
 
+A program on your own computer that speaks OpenAI's videos protocol works too, without a key or a
+price: see [your own media backends](MEDIA_BACKENDS.md).
+
 ## Turning it on
 
 Video generation is off until you do two things:
@@ -76,6 +79,7 @@ store and the media gallery (kind `video`); open it from the gallery or
 - `video_timeout` — the job did not finish in 15 minutes.
 - `unknown` — the request reached the provider and then something broke. Nerva never sends
   it again (it may have been billed); ask again for a new video.
+- `video_backend_unreachable` — your own backend does not answer. Start it and ask again.
 
 ## Limits
 

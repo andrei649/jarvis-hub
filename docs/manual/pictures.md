@@ -4,11 +4,11 @@ pages: /v2/chat, /v2/console/images, /v2/console/screen-reflex, /v2/console/medi
 commands: nerva config env-path
 settings: llm.tool_loop_enabled, llm.gpu_handoff
 variables: NERVA_VLM_BACKEND, NERVA_VLM_MODEL, NERVA_LOCAL_IMAGE_GENERATION, NERVA_COMFYUI_CHECKPOINT, NERVA_MEDIA_CATALOG, NERVA_VIDEO_PROVIDER
-tests: frontend/src/test/composer-images.test.tsx, frontend/src/test/screen-reflex-panel.test.tsx, frontend/src/test/images-panel.test.tsx, tests/test_h520_image_ingest.py, tests/test_image_generation_api_flow.py, tests/test_image_edit.py, tests/test_h598_image_control.py, frontend/src/test/images-control.test.tsx, tests/test_h515_gpu_handoff.py, tests/test_h312_media_acceptance.py, tests/test_cloud_image.py, tests/test_hermes_video_generation.py
+tests: frontend/src/test/composer-images.test.tsx, frontend/src/test/screen-reflex-panel.test.tsx, frontend/src/test/images-panel.test.tsx, tests/test_h520_image_ingest.py, tests/test_image_generation_api_flow.py, tests/test_image_edit.py, tests/test_h598_image_control.py, frontend/src/test/images-control.test.tsx, tests/test_h515_gpu_handoff.py, tests/test_h312_media_acceptance.py, tests/test_cloud_image.py, tests/test_hermes_video_generation.py, tests/test_h517_third_party_backends.py
 ---
 # Pictures and videos
 
-Nerva can look at a picture or at your screen and answer questions about it, when you give it a model that can see. With a program on your computer, or with a service, it also makes pictures. Short videos need a service.
+Nerva can look at a picture or at your screen and answer questions about it, when you give it a model that can see. With a program on your computer, or with a service, it also makes pictures. Short videos need one of the two as well.
 
 ## What it does
 
@@ -22,6 +22,7 @@ Nerva can look at a picture or at your screen and answer questions about it, whe
 - **Says how a picture was made.** Under each one, **How this was made** shows your words, the service and model, the settings, the pictures it started from, and when you approved it.
 - **Lets you ask again.** When a picture did not come, one button makes the same request once more. It waits for your yes like the first.
 - **Orders a short video** from FAL, xAI or DeepInfra, when you ask for one in a chat. The card that waits for your yes names the seconds and the most it can cost.
+- **Works with a picture or video program that Nerva does not know.** Give its address and its models under **Connect → Integrations → Your own media backends**.
 - **Asks before each one.** You approve the exact text and size, and one yes makes one picture or video.
 
 ## Example
@@ -61,7 +62,7 @@ To check the whole way at once, run `python scripts/media_acceptance.py`. It ask
 - A cancelled picture stays cancelled: one that still comes from the service is not fetched. An older ComfyUI can only end the job that it runs at that moment.
 - For a picture from before this was kept, **How this was made** says what was not recorded.
 - A service needs a key, signed approvals (`NERVA_TASK_MEDIATION=enforce`) and usually money. It gets your text, and for a change also the picture. The making of pictures and videos with services was tested with stand-ins, never with a real account.
-- A video may have up to 16 MB. No video is made on this computer. You choose the service under **Connect → Integrations** with **use for videos**, and switch on `llm.tool_loop_enabled`: a video can be ordered only in a chat.
+- A video may have up to 16 MB. Nerva brings no program that makes videos: you choose a service under **Connect → Integrations** with **use for videos**, or register a program of your own there. Then switch on `llm.tool_loop_enabled`: a video can be ordered only in a chat.
 - The gallery lists new pictures only with `NERVA_MEDIA_CATALOG=1`. Without it, download each picture while the page shows it.
 - A model can misread a picture. Check numbers, names and small print yourself.
 
@@ -70,5 +71,6 @@ To check the whole way at once, run `python scripts/media_acceptance.py`. It ask
 - [Make pictures on this computer](../LOCAL_IMAGE_SETUP.md)
 - [Make pictures with a service](../cloud-image-generation.md)
 - [Settings for pictures](../IMAGE_CONTROLS.md): what each service and model takes
+- [Your own media backends](../MEDIA_BACKENDS.md): programs on this computer for pictures and videos
 - [Make a video](../video-generation.md): keys, prices, what can go wrong
 - [Pictures and files you send](../INBOUND_MEDIA.md): photos and videos from Telegram

@@ -78,6 +78,7 @@ backend you chose, and are not rescued by another one. Its results are cached fo
 | only when named | `exa` | paid | `EXA_API_KEY` | `websearch` (`api.exa.ai`) |
 | only when named | `brave-free` | paid (the key may be a paid-plan key) | `BRAVE_SEARCH_API_KEY` (Brave's free tier is 2k queries/month) | `websearch` (`api.search.brave.com`) |
 | only when named | `parallel` | paid | `PARALLEL_API_KEY` (optional `PARALLEL_SEARCH_MODE` = `agentic` · `fast` · `one-shot`) | `websearch` (`api.parallel.ai`) |
+| only when named | one you registered | free | its address, under Connect → Integrations ([your own backends](MEDIA_BACKENDS.md)) | `own-media-backend` (its host only) |
 | 3… | plugin-registered | its own | its own `configured()` | its own manifest (RESTRICTED or LAN only) |
 | last | `duckduckgo` | free | `beautifulsoup4` (keyless) | `websearch` (`html.duckduckgo.com`) |
 
@@ -107,6 +108,8 @@ report (`report`), and gets a stand-in and scores of its own; `tests/test_h607_w
 fails until it does. With no gap, nothing is added.
 
 ### Adding a provider (first-party plugins)
+
+A search service of your own needs no code here: [register its address](MEDIA_BACKENDS.md).
 
 Subclass `SearchProvider` and call `register_search_provider(...)`. Registration is refused for
 an egress identity with no `plugin_gate` manifest, for a FULL-network or no-network manifest, and

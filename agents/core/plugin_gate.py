@@ -151,6 +151,14 @@ BUILTIN_PLUGINS = {
         network_access=NetworkAccess.RESTRICTED, data_scope=DataScope.TRANSMITTED,
         allowed_domains=["api.deepinfra.com"], agents_served=["jarvis"], enabled=False,
     ),
+    # H517: the search and video programs the owner registered as data (media_backend_catalog). Its
+    # hosts are those of the registered searches; a video goes to one exact loopback address.
+    "own-media-backend": PluginManifest(
+        id="own-media-backend", name="Your own media backends", version="0.1.0",
+        description="Searches and videos asked of a backend the owner registered, at its own address only",
+        network_access=NetworkAccess.RESTRICTED, data_scope=DataScope.PROCESSED,
+        allowed_domains=[], agents_served=["all"],
+    ),
     # H008: the owner's own "do my keys work?" (llm/key_checks.py). A separate identity, so
     # that a key check never needs a generating plugin switched on, and its failures never
     # open the breaker of the search a turn depends on.

@@ -442,6 +442,11 @@ def _allowed_names() -> tuple[frozenset[str], dict[str, frozenset[str]]]:
         videos = frozenset(PROVIDERS)
     except Exception:  # noqa: BLE001 — no video choice is applied then
         videos = frozenset()
+    from agents.core.media_backend_catalog import registry  # H517: a backend of the owner's own
+
+    own = registry()
+    backends = backends | {row.name for row in own.list("web")}
+    videos = videos | {row.name for row in own.list("video")}
     return keys, {integrations_catalog.WEB_BACKEND: backends, integrations_catalog.VIDEO_CHOICE: videos}
 
 
@@ -461,6 +466,7 @@ def apply_stored() -> list[str]:
         return []
     keys, choices = _allowed_names()
     from agents.core.code_env import persistent_write_refusal  # H499: the shared denylist
+    from agents.core.media_backend_catalog import may_be_own
 
     try:            # G1 — a name the administrator pinned is never overwritten by a stored copy
         from agents.core.managed_scope import env_pins
@@ -497,7 +503,7 @@ def apply_stored() -> list[str]:
             except Exception:  # noqa: BLE001
                 logger.warning("integration value %s could not be read; skipped", name)
                 continue
-            if stored.startswith(CHOICE_PREFIX) and value not in choices[name]:
+            if stored.startswith(CHOICE_PREFIX) and value not in choices[name] and not may_be_own(value):
                 logger.warning("the stored choice for %s is not a known value; skipped", name)
                 continue
             if value:
