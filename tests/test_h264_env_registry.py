@@ -39,6 +39,14 @@ def test_the_committed_registry_is_what_the_generator_writes():
         "run python scripts/gen_env_registry.py"
 
 
+def test_the_example_file_sets_each_name_once():
+    """ADV-117: the last line of a name wins. The skill-signing switch stood there twice, so an owner
+    who turned the first one on was still running without it."""
+    text = (Path(__file__).resolve().parent.parent / ".env.example").read_text(encoding="utf-8")
+    names = re.findall(r"(?m)^([A-Z][A-Z0-9_]*)=", text)
+    assert sorted({name for name in names if names.count(name) > 1}) == []
+
+
 def test_every_hub_variable_is_declared_with_both_spellings_and_a_type():
     entries = env_registry.entries()
     for suffix in env_config.HUB_ENV_SUFFIXES:

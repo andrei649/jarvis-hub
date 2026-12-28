@@ -233,6 +233,8 @@ class Places(JsonStore):
     one that was off when they deleted something, is never forgotten about. One that was only configured
     and never answered is written down too, ``seen: false``: nobody knows whether it holds anything."""
 
+    emptied_by_forget = False       # ``after_forget``: a service that may still hold texts stays named
+
     def __init__(self, path: str | Path | None = None) -> None:
         super().__init__(data_path("cognition", "search_memory_places.json") if path is None else path)
 

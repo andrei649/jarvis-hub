@@ -424,6 +424,16 @@ def test_owner_rows_never_pass_without_ledger_tick(tmp_path):
     assert all(result["tier"] in ("owner", "market") for result in results)
 
 
+@pytest.mark.parametrize("status", ["🟡 run 2 is recorded, not ✅ before run 3", "⬜ the owner took the ✅ back"])
+def test_a_tick_inside_the_sentence_does_not_sign_a_row(tmp_path, status):
+    """ADV-158: a tick anywhere in the cell passed, also in a sentence that says it is not done."""
+    rows = gate.check_owner_and_market(
+        backlog_text=f"| A1 | ⭐B0 demo | {status} |\n| A7 | Recruit partners | **✅ done** |\n",
+        feedback_db=tmp_path / "absent.db", soak_reports=[])
+    by_name = {row["name"]: row["status"] for row in rows}
+    assert by_name["b0-manual-signoff"] == "FAIL" and by_name["design-partners"] == "PASS"
+
+
 def test_owner_rows_pass_only_from_ledger_and_soak_needs_evidence(tmp_path):
     results = gate.check_owner_and_market(
         backlog_text=BACKLOG_DONE, feedback_db=tmp_path / "absent.db", soak_reports=[]

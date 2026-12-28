@@ -54,6 +54,7 @@ from agents.core import profile_endpoint as _profile_endpoint
 from agents.core.automation_contracts import ContractTemplate, contract_denial, predicate
 from agents.core.ingestion.lifecycle import PRIVATE_INGESTION_ROOTS, legacy_import_status
 from agents.core.paths import LOCKS_DIR, data_root
+from agents.core.persistence.json_store import live_stores
 from agents.core.session_files import NON_SESSION_STEMS
 from agents.core.validation import is_valid_session_id
 
@@ -87,6 +88,8 @@ KEEP_FILES: frozenset[str] = frozenset({
     # H694: the kill switch every profile of the install obeys sits in the default root.
     # It is a safety control, not owner content: a forget must never resume the hubs.
     _estop.SENTINEL_NAME,
+    # The stop of this data root. Emptied with the rest, it was lifted at the next start.
+    "kill_switch.json",
     # H400: the owner's pause on new sub-agents (under ``subagents/``). A safety control
     # like the kill switch: a forget must never resume spawning. Its body is at most a
     # short reason the owner typed when pausing.
@@ -417,6 +420,26 @@ def _reset_json_preserving_shape(path: Path) -> str:
     empty = "[]" if head == "[" else "{}"
     path.write_text(empty, encoding="utf-8")
     return empty
+
+
+def _empty_live_stores(root: Path) -> tuple[int, list[str]]:
+    """Empty the JSON stores that this process holds, before their files go. Afterwards would
+    leave a moment in which a save writes the old text back. Returns how many, and what could
+    not be emptied."""
+    emptied, failed = 0, []
+    for store in live_stores(root):
+        rel = store.path.resolve().relative_to(root.resolve())
+        if not store.emptied_by_forget or _is_kept(rel):
+            continue
+        try:
+            if not store.empty_in_memory(STORE_LOCK_WAIT_S):
+                raise TimeoutError(f"it stayed busy for {STORE_LOCK_WAIT_S:g} s")
+            emptied += 1
+        except Exception as exc:
+            logger.warning("purge: %s could not be emptied in memory", rel.as_posix(), exc_info=True)
+            failed.append(f"{rel.as_posix()}, which the hub still holds ({type(exc).__name__}): "
+                          "restart the hub and run the forget again")
+    return emptied, failed
 
 
 def _purge_everything_but_keep(root: Path) -> dict:
@@ -1023,6 +1046,7 @@ def purge_data(source_root: Optional[str] = None, *, backup_first: bool = True,
         # including the CLI/direct-function path that has no live orchestrator.
         from agents.core.ingestion.pipeline import clear_live_ingestion
         report["purged"]["live_ingestion"] = clear_live_ingestion()
+        report["purged"]["live_stores"], still_held = _empty_live_stores(root)
 
         for name in PURGE_DBS:
             p = root / name
@@ -1059,7 +1083,7 @@ def purge_data(source_root: Optional[str] = None, *, backup_first: bool = True,
         if "skill_ledger/entries.jsonl" in sweep["jsonl"] and root.resolve() == data_root().resolve():
             from agents.core.skills.mutation_ledger import note_erased
             note_erased()       # the audit log stays, and must not report the erased lines as cut
-        not_erased = list(sweep.get("failed") or []) + copies_left
+        not_erased = list(sweep.get("failed") or []) + copies_left + still_held
         legacy_remaining = legacy_import_status()
         report["legacy_private_ingestion"] = legacy_remaining
         if legacy_remaining["detected"]:
@@ -1096,6 +1120,12 @@ def _main(argv=None) -> int:
     if not args.confirm:
         print("refusing to purge without --confirm (this irreversibly erases user content)")
         return 2
+    root = Path(args.source_root) if args.source_root else data_root()
+    if _install_identity.hub_lock_held_elsewhere(root):
+        print("Nerva is running on this folder. It holds in memory what this command erases from the disk, and "
+              "would write it back. Use \"forget me\" on its page Home, Command center, Maintenance, or stop Nerva "
+              "and run this again. Nothing was erased.")
+        return 1
     try:
         # memory on by default so an offline CLI forget is as complete as the endpoint's
         # (which also clears the *live* stores first — the CLI can only reach what's at rest).

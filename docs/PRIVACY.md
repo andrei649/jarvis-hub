@@ -186,8 +186,12 @@ hop. Local-first is enforced, not just promised.
   An unresolved pre-G35 repo-local import root does the same and is named in
   `legacy_private_ingestion`; its content is not silently copied across the authority boundary.
 - **Forget / delete** — `POST /api/admin/forget` erases everything under the data root except
-  your settings/credentials, the installed-skill catalogue and the append-only audit chain:
+  your settings/credentials, the installed-skill catalogue, a pressed emergency stop, the data of
+  Nerva Workspace and the append-only audit chain:
   memory, transcripts, notes, run history, channel threads, vectors and the knowledge graph.
+  A running hub also empties what it holds in memory, so nothing of it is written back.
+  The audit chain holds the first 100 characters of each reply, with keys and passwords masked;
+  they stay with it.
   It reports what it could **not** erase rather than claiming success over surviving data, and
   a store we don't reach (an unreachable Qdrant or Neo4j) is named in `not_erased`.
   A detected legacy Howard root is likewise named in `not_erased`, sets `ok: false`, and remains

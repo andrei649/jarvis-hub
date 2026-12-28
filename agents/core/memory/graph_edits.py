@@ -57,6 +57,8 @@ def _row(graph, name: str) -> dict | None:
 
 
 class GraphEdits(JsonStore):
+    emptied_by_forget = False       # ``clear_memory``, which keeps the Neo4j that may still hold the map
+
     def __init__(self, path: str | Path | None = None, *, mode: str = NATIVE) -> None:
         self.mode = mode
         self._at = ""                      # the Neo4j in use (``started``)

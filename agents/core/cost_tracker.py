@@ -116,8 +116,8 @@ MODEL_PRICES = {
 _ZERO_FAMILIES = frozenset({"local", "gemma", "qwen", "deepseek", "llama", "mistral", "phi"})
 _PAID_FAMILIES = tuple(k for k in MODEL_PRICES if k != "default" and k not in _ZERO_FAMILIES)
 
-# Route names that mean cloud, exactly as `RunHistory.locality` classifies them
-# (`run_history.py`): anything starting "cloud", plus the two legacy scalars. Everything
+# Route names that mean cloud, for the meter and for `RunHistory.locality`, which asks
+# `route_bills_nothing`: anything starting "cloud", plus the names below. Everything
 # else that is non-blank is a local route — `local`, `local-deep`, `local-fallback`,
 # `local-ollama`, `ollama-howard`. A BLANK route is "unknowable", never local; that is the same signal
 # `_route_for_agent` reports and the reason it must not price at zero.

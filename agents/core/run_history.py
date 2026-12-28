@@ -18,6 +18,7 @@ from typing import Optional
 from agents.core.paths import data_path
 
 from .config import RUN_HISTORY_MAX_PER_AGENT as MAX_PER_AGENT  # Q4: centralized limit
+from .cost_tracker import route_bills_nothing
 from .persistence import JsonStore
 
 DEFAULT_PATH = data_path("run_history.json")
@@ -118,9 +119,10 @@ class RunHistory(JsonStore):
         """% of recorded runs served on-device vs cloud, from the route field.
 
         The brand's north-star counter-metric (MOONSHOT §6: "% tasks served
-        locally vs cloud"). A route is local unless it starts with "cloud" or is
-        a known cloud route ("claude"); unrouted/empty rows are 'unknown' and
-        excluded from the percentage so the meter never fabricates a split.
+        locally vs cloud"). The meter's own rule says which routes are cloud
+        (``cost_tracker.route_bills_nothing``), so the two cannot differ: a committee
+        with a cloud member is cloud. Unrouted/empty rows are 'unknown' and excluded
+        from the percentage so the meter never fabricates a split.
 
         ``since`` (epoch seconds) restricts the split to runs recorded at/after
         that instant, so a windowed report (the north-star's trailing 7 days)
@@ -135,13 +137,13 @@ class RunHistory(JsonStore):
             ]
         local = cloud = unknown = 0
         for r in snapshot:
-            route = str(r.get("route", "")).lower()
+            route = str(r.get("route", "")).strip()
             if not route:
                 unknown += 1
-            elif route.startswith("cloud") or route in ("claude", "gemini"):
-                cloud += 1
-            else:  # local, local-deep, local-fallback, ollama-howard, …
+            elif route_bills_nothing(route):  # local, local-deep, local-fallback, ollama-howard, …
                 local += 1
+            else:
+                cloud += 1
         decided = local + cloud
         return {
             "local": local, "cloud": cloud, "unknown": unknown, "total": len(snapshot),

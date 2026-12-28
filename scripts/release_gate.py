@@ -293,7 +293,7 @@ def lane_a_status(backlog_text: str) -> dict[str, str]:
 def _owner_row(
     rows: dict[str, str], key: str, name: str, missing_detail: str, tier: str = "owner"
 ) -> dict:
-    if "✅" in rows.get(key, ""):
+    if rows.get(key, "").lstrip("* ").startswith("✅"):     # a tick inside the sentence signs nothing
         return _result(tier, name, PASS, f"recorded in BACKLOG Lane A {key} (owner-asserted)")
     return _result(tier, name, FAIL, missing_detail)
 

@@ -964,7 +964,7 @@ READS = {"get", "search", "search_by_sender", "search_by_text_subset", "get_all"
 AFTER_REVIEW = {"propose", "hold_if_retracted", "decide", "merge", "link", "unlink", "sync", "redraw",
                 "catch_up", "draw"}
 #: What a forget or a session delete calls.
-ERASES = {"clear", "clear_memory", "delete", "forget", "remove_where",
+ERASES = {"clear", "clear_memory", "delete", "empty_in_memory", "forget", "remove_where",
           "take_back"}                                                         # H600: what a failed move had sent
 #: Reads the ring's own file again; strength and tier of what is already there.
 UPKEEP = {"locked", "refresh_for_prompt", "reload", "sync_from_disk", "adopt_without_lock",

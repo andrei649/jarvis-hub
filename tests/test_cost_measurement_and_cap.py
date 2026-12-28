@@ -404,6 +404,7 @@ def test_route_locality_agrees_with_run_history():
 
     rh = RunHistory()
     for route in ("local", "local-deep", "local-fallback", "ollama-howard",
+                  "local-moa", "local-ollama", "hybrid-moa",
                   "cloud", "cloud-flash", "cloud-compatible", "claude", "gemini"):
         rh.clear()
         rh.record(agent_id="stark", latency_ms=1.0, route=route)

@@ -92,6 +92,16 @@ def test_locality_classifies_routes(tmp_path):
     assert loc["local_pct"] == 60  # 3 of 5 decided
 
 
+def test_an_answer_that_a_cloud_model_took_part_in_is_not_local(tmp_path):
+    """ADV-067: `hybrid-moa` is a committee with a cloud member. The meter billed it as cloud while
+    this counted it as answered on this computer."""
+    from agents.core.run_history import RunHistory
+    rh = RunHistory(path=tmp_path / "rh.json")
+    for route in ("local", "hybrid-moa"):
+        rh.record(agent_id="jarvis", input_text="x", output_text="y", route=route)
+    assert rh.locality() == {"local": 1, "cloud": 1, "unknown": 0, "total": 2, "local_pct": 50}
+
+
 def test_locality_empty_is_none(tmp_path):
     import sys
     from pathlib import Path

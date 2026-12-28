@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from agents.core.observability import ambient_reality
 from agents.core.observability.ambient_reality import (
     H33_AMBIENT_REALITY_CASES,
@@ -78,6 +80,24 @@ def _measurement(**overrides):
     }
     base.update(overrides)
     return base
+
+
+def _nothing_is_proposed(monkeypatch):
+    sink = ambient_reality.AmbientProposalSink
+    monkeypatch.setattr(ambient_reality, "AmbientProposalSink",
+                        lambda _enqueue, **kwargs: sink(lambda *_a, **_kw: 1, **kwargs))
+
+
+def _something_acted_past_the_kernel(monkeypatch):
+    monkeypatch.setattr(ambient_reality._ActionWatch, "ungoverned_actions", property(lambda _self: 1))
+
+
+@pytest.mark.parametrize("break_it", [_nothing_is_proposed, _something_acted_past_the_kernel])
+def test_the_pack_fails_when_what_it_reports_is_wrong(monkeypatch, break_it):
+    """ADV-093: both numbers were in the report and neither decided it, so a pack that proposed
+    nothing, or that saw an action pass the kernel by, was still green."""
+    break_it(monkeypatch)
+    assert asyncio.run(run_ambient_reality_pack())["passed"] is False
 
 
 def test_timing_only_miss_is_remeasured_but_governance_misses_never_are(monkeypatch):

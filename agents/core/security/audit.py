@@ -157,6 +157,8 @@ class AuditLogger:
         # and it is hashed below. Credentials only: its labels and ids stay as written.
         # A text the scrub could not check is stored as "[redaction-unavailable]".
         action_taken = scrub_stored_text(event.action_taken)
+        # The column is REAL: a whole number comes back as 5.0, and the row has to be hashed as it is read.
+        stamp = float(event.timestamp)
 
         algo = "hmac-sha256" if self._key else "sha256"
         with self._lock:
@@ -168,12 +170,12 @@ class AuditLogger:
                 if self._offline and self._needs_key_unlocked():
                     raise AuditKeyMissing
                 prev_hash = self._tail_hash_unlocked()
-                hash_input = f"{prev_hash}|{event.timestamp}|{event.event_type.value}|{findings_json}|{preview}|{action_taken}"
+                hash_input = f"{prev_hash}|{stamp}|{event.event_type.value}|{findings_json}|{preview}|{action_taken}"
                 row_hash = self._digest(algo, hash_input)
 
                 self._conn.execute(
                     "INSERT INTO security_events (timestamp, event_type, findings_json, content_preview, action_taken, row_hash, prev_hash, hash_algo) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (event.timestamp, event.event_type.value, findings_json, preview, action_taken, row_hash, prev_hash, algo),
+                    (stamp, event.event_type.value, findings_json, preview, action_taken, row_hash, prev_hash, algo),
                 )
                 self._conn.commit()
             except Exception:
@@ -250,12 +252,17 @@ class AuditLogger:
         return [row[0] for row in rows]
 
     _ROW = ("SELECT timestamp, event_type, findings_json, content_preview, action_taken, row_hash, prev_hash, "
-            "hash_algo FROM security_events ")
+            "hash_algo, id FROM security_events ")
 
     def _intact(self, row: tuple) -> bool:
         """Whether one row still has the hash that was computed when it was written. It says
-        nothing about the rows around it; that is :meth:`verify_chain`."""
-        ts, etype, findings, preview, action, stored, previous, algo = row
+        nothing about the rows around it; that is :meth:`verify_chain`. With a key, a plain row
+        counts only when it is older than every signed one: anybody can compute it. Caller must
+        hold self._lock."""
+        ts, etype, findings, preview, action, stored, previous, algo, rid = row
+        if self._key and algo != "hmac-sha256" and self._conn.execute(
+                "SELECT 1 FROM security_events WHERE hash_algo = 'hmac-sha256' AND id < ? LIMIT 1", (rid,)).fetchone():
+            return False
         return bool(stored) and self._digest(
             algo or "sha256", f"{previous}|{ts}|{etype}|{findings}|{preview}|{action}") == stored
 
@@ -265,7 +272,7 @@ class AuditLogger:
         with self._lock:
             row = self._conn.execute(self._ROW + "WHERE row_hash = ? ORDER BY id DESC LIMIT 1",
                                      (str(row_hash or ""),)).fetchone()
-        return row is not None and row[4] == action and self._intact(row)
+            return row is not None and row[4] == action and self._intact(row)
 
     def newest(self, prefix: str) -> tuple[float, str, bool] | None:
         """The newest audit-log event whose action starts with *prefix*: when it was written, the
@@ -274,7 +281,7 @@ class AuditLogger:
             row = self._conn.execute(
                 self._ROW + "WHERE event_type = ? AND substr(action_taken, 1, ?) = ? ORDER BY id DESC LIMIT 1",
                 (SecurityEventType.AUDIT_LOG.value, len(prefix), prefix)).fetchone()
-        return None if row is None else (float(row[0]), row[4], self._intact(row))
+            return None if row is None else (float(row[0]), row[4], self._intact(row))
 
     def _tail_hash_unlocked(self) -> str:
         """Return the latest row_hash; caller must hold self._lock."""
@@ -298,9 +305,16 @@ class AuditLogger:
 
     def verify_chain(self) -> tuple[bool, Optional[int]]:
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT id, timestamp, event_type, findings_json, content_preview, action_taken, row_hash, prev_hash, hash_algo FROM security_events ORDER BY id"
-            ).fetchall()
+            rows = self._rows_unlocked()
+        return self._verify_rows(rows)
+
+    def _rows_unlocked(self) -> list[tuple]:
+        """Every row in order; caller must hold self._lock."""
+        return self._conn.execute(
+            "SELECT id, timestamp, event_type, findings_json, content_preview, action_taken, row_hash, prev_hash, hash_algo FROM security_events ORDER BY id"
+        ).fetchall()
+
+    def _verify_rows(self, rows: list[tuple]) -> tuple[bool, Optional[int]]:
         expected_prev = ""
         seen_hashed = False
         seen_keyed = False
@@ -337,7 +351,8 @@ class AuditLogger:
                 # row from log() carries a computed hash — so fail closed rather
                 # than skip it (which previously let forged rows pass even in
                 # HMAC mode, since leaving the hash blank dodged the HMAC check).
-                if seen_hashed:
+                # A row that calls itself keyed is never legacy: log() always writes its hash.
+                if seen_hashed or algo == "hmac-sha256":
                     return False, rid
                 continue
             if stored_prev != expected_prev:
@@ -355,8 +370,9 @@ class AuditLogger:
         # carrying no keyed row at all means either every row was downgraded (the attack)
         # or the key was set on a legacy chain that has not logged since (a real state,
         # and one the owner must resolve deliberately rather than have verification
-        # silently vouch for). Fail closed, and name the first row so the caller can act.
-        if self._key and seen_hashed and not seen_keyed:
+        # silently vouch for). Rows without any hash count too: blanking the hash of every
+        # row is the same rewrite. Fail closed, and name the first row so the caller can act.
+        if self._key and rows and not seen_keyed:
             return False, rows[0][0]
         return True, None
 
@@ -432,7 +448,9 @@ class AuditLogger:
         and their hashes recomputed with each row's own algorithm. Tamper-evidence
         across the pruned boundary is intentionally given up — those rows are gone.
         If the surviving rows are HMAC-keyed but no key is available, the prune is
-        refused (it would leave an unverifiable chain). Returns rows deleted.
+        refused (it would leave an unverifiable chain). A chain that does not verify is
+        not pruned either: hashing its rows again would sign an edited row and hide the
+        edit. Returns rows deleted.
         """
         with self._lock:
             survivors_algos = self._conn.execute(
@@ -452,6 +470,15 @@ class AuditLogger:
                 logger.warning(
                     "retention: refusing to prune audit (a key is configured but no "
                     "surviving row is keyed — the result would not verify)")
+                return 0
+            if not self._conn.execute(
+                    "SELECT 1 FROM security_events WHERE timestamp < ? LIMIT 1", (cutoff_ts,)).fetchone():
+                return 0
+            valid, first_bad = self._verify_rows(self._rows_unlocked())
+            if not valid:
+                logger.warning(
+                    "retention: refusing to prune audit (the chain does not verify at entry %s; hashing "
+                    "the rows again would hide that. Keep a copy of the log and find out why first)", first_bad)
                 return 0
             deleted = self._conn.execute(
                 "DELETE FROM security_events WHERE timestamp < ?", (cutoff_ts,)
