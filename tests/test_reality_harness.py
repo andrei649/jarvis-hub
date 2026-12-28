@@ -61,11 +61,12 @@ async def test_boot_registry_reality_cases_hold_for_every_wired_capability(tmp_p
     # - camera-frigate, - signal-layer, and the nine messaging manifests (ntfy, whatsapp-bridge,
     # sms-alerts, channel_sms and the five webhook channels), all removed 2026-11-25.
     # + room-peers (H658), - osint_enrich (F25), + provider-key-check (H008), + e2e-sync (H345), + reply-pace (H414),
-    # + outbound-webhooks (H409), + own-media-backend (H517), + nous-gateway (H041)
-    assert sum(record.kind == "plugin" for record in records.values()) == 48
+    # + outbound-webhooks (H409), + own-media-backend (H517), + nous-gateway (H041),
+    # + packaged-channels (H091, off until the owner turns it on)
+    assert sum(record.kind == "plugin" for record in records.values()) == 49
     # H086 browser broker and H214/H238/H590 pets add construction-status probes.
     assert sum(record.kind == "component" for record in records.values()) == 26
-    assert len(cases) == len(records) == 86 - len(optional_sources) == 79
+    assert len(cases) == len(records) == 87 - len(optional_sources) == 80
     assert results["component:browser_broker"] is True
     assert results["component:pets"] is True
     assert results["plugin:a2a"] is True
