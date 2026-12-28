@@ -189,7 +189,8 @@ in one form: `2025-03-14`, or `2025-03-14T08:00:00Z` when the time and its zone 
 event, two dates that disagree, a date in the future and the 1 January 1970 of an unset clock all
 count as nothing stated. Every date is a claim of the page, the server or the service, and untrusted
 like the rest: a page can lie about its age. DuckDuckGo gives no dates. Tavily is asked for them with
-`include_published_date`, which its documentation calls beta.
+`include_published_date`, which its documentation calls beta: its date is Tavily's own estimate, and
+can be the day of the last change.
 
 Research with your own SearXNG keeps the date of the search with each source (`published`).
 
@@ -197,7 +198,7 @@ Research with your own SearXNG keeps the date of the search with each source (`p
 
 ```bash
 python -m agents.core.web_benchmark --fixture          # fixed pages, offline, no key needed
-python -m agents.core.web_benchmark --live             # says who would be asked what; sends nothing
+python -m agents.core.web_benchmark --live             # says who would be asked what; asks none of them
 python -m agents.core.web_benchmark --live --yes       # asks your own services
 ```
 
@@ -216,11 +217,12 @@ two rows is a difference in how Nerva handles them, and the numbers say nothing 
 service is. It must come out as recorded in `web_benchmark_sources/recorded.json`; the exit code is 1
 if it does not. It runs apart from your hub, with a data folder of its own and without your keys.
 
-**The live run** has nine questions about public pages. It uses your keys, your website rules and
-your tier pin, and names each service that it does not ask, with the reason. `--provider exa` (more
-than once if you like) asks only that one. The questions go to every service it names, also to
-DuckDuckGo, and with a paid key they cost what searches cost. Nothing is sent while the emergency
-stop is on. Exit code 0: nothing wrong and nothing left open. `--json` prints the whole report.
+**The live run** has nine questions about public pages. It uses your keys (from `.env`, Integrations,
+or a password manager or vault), your website rules and your tier pin, and names each service that it
+does not ask, with the reason. `--provider exa` (more than once if you like) asks only that one. The
+questions go to every service it names, also to DuckDuckGo, and with a paid key they cost what
+searches cost. Nothing is sent while the emergency stop is on; one put on during the run ends it
+without a report. Exit code 0: nothing wrong and nothing left open. `--json` prints the whole report.
 
 At the end stand the **coverage gaps**, the pages that are **undecided** because no service answered,
 and those that were found and could not be read.

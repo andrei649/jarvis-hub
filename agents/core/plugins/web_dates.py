@@ -62,9 +62,12 @@ def claimed_date(value: object) -> str | None:
 def _one(claims: Iterable[object]) -> tuple[bool, str | None]:
     """(whether anything was stated, the one date all of *claims* agree on)."""
     dates = {found for found in map(claimed_date, claims) if found}
-    if len({found[:10] for found in dates}) > 1:
-        return True, None
-    return bool(dates), max(dates, key=len, default=None)
+    days = {found[:10] for found in dates}
+    if len(days) != 1:
+        return bool(dates), None
+    moments = {found for found in dates if len(found) > 10}
+    # Two hours of one day: the day is what they agree on.
+    return True, moments.pop() if len(moments) == 1 else days.pop()
 
 
 def _first(levels: Iterable[Iterable[object]]) -> str | None:

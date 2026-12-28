@@ -58,7 +58,7 @@ At 7, a card asks whether Nerva may fetch the page. The first run remembers the 
 - Each look at a watched page, and each redirect, waits for your yes, so it does not run unattended. The page may have up to 256 KB, and the job needs a model that is set up. The ready-made price watch asks the model to search instead, and needs `llm.tool_loop_enabled`.
 - Nerva does not read the transcript of a YouTube video, and does not read posts on X. There is no connection for either.
 - With an owner token set, `@url:` works in `nerva chat` with that token, and in a browser where you signed in as the owner. The pages at `localhost` do not send the token, so there it is refused. It never works from Telegram or in a job.
-- The search services with a key were tested with stand-ins, not with real accounts. `python -m agents.core.web_benchmark --live` compares the ones you set up on the same public pages; it sends nothing until you add `--yes`.
+- The search services with a key were tested with stand-ins, not with real accounts. `python -m agents.core.web_benchmark --live` compares the ones you set up on the same public pages; it asks none of them until you add `--yes`.
 - A page can state a wrong date, and DuckDuckGo gives none with its results.
 
 ## More

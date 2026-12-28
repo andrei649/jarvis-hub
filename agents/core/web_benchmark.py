@@ -477,8 +477,17 @@ def _load_settings() -> None:
     load_hub_env()
 
 
+def _load_keys() -> None:
+    """The keys the owner keeps in Nerva or in a password manager or vault, as the hub takes them at its start."""
+    from agents.core.integration_keys import apply_stored
+    from agents.core.security.secret_sources import hub as secret_hub
+
+    apply_stored()
+    asyncio.run(secret_hub.open_leases())
+
+
 def _live(ns: argparse.Namespace) -> dict | int:
-    from agents.core import estop
+    from agents.core import estop, http_client
 
     _load_settings()
     unknown = sorted(set(ns.provider) - set(web_providers.search_providers()))
@@ -488,11 +497,21 @@ def _live(ns: argparse.Namespace) -> dict | int:
     if estop.is_engaged():
         print("the emergency stop is on: nothing is sent", file=sys.stderr)
         return 2
+    _load_keys()
     if ns.yes:
-        return asyncio.run(run_live(ns.provider))
+        # In the hub the Action Kernel refuses each request during a stop; this process has no kernel.
+        http_client.set_egress_kernel_hook(lambda *_request: "emergency stop" if estop.is_engaged() else None)
+        try:
+            report = asyncio.run(run_live(ns.provider))
+        finally:
+            http_client.set_egress_kernel_hook(None)
+        if estop.is_engaged():
+            print("the emergency stop was put on: the comparison ended without a result", file=sys.stderr)
+            return 2
+        return report
     ready, skipped = live_providers(ns.provider)
     questions = load("live")["questions"]
-    print("Nothing was sent. With --yes, each of these services gets the questions below: " + (", ".join(ready) or "none"))
+    print("No service was asked. With --yes, each of these services gets the questions below: " + (", ".join(ready) or "none"))
     print("\n".join(f"  {q['query']}" for q in questions if "query" in q))
     print("and this computer reads the pages found and: "
           + ", ".join(q["url"] for q in questions if "query" not in q))
