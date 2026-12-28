@@ -4,7 +4,7 @@ pages: /v2/chat, /v2/console/sessions, /v2/console/context-meter, /v2/console/tr
 commands: nerva chat, nerva sessions list, nerva sessions search, nerva sessions branch, nerva sessions move, nerva sessions transcript, nerva sessions restore, nerva sessions undelete
 settings: llm.project_dir, llm.kanban, channels.web_detached_seconds, channels.hold_after_stop, channels.keep_interrupted_replies, memory.context_window, memory.session_titles, memory.auto_archive_days, sessions.reset_mode, llm.operating_guidance, llm.tool_loop_enabled, channels.pending_inputs_enabled, agents.clarify_timeout_seconds
 variables: NERVA_FILE_ROOTS, NERVA_CHAT_HISTORY, NERVA_SESSION_BACKUP_KEEP
-tests: frontend/src/test/chat-history-search.test.tsx, frontend/src/test/chat-held-on-hub.test.tsx, frontend/src/test/composer-steer.test.tsx, frontend/src/test/sessions-transfer.test.tsx, tests/test_btw_command.py, tests/test_h316_questions_as_shipped.py, tests/test_session_branch.py, tests/test_chat_reconnect.py, tests/test_h441_resume_selectors.py, tests/test_h388_surface_contexts.py, tests/test_h196_repo_lanes.py, frontend/src/projects/project-lanes.test.tsx, tests/test_h223_crash_resume.py, tests/test_h243_command_completion.py, frontend/src/test/h232-keyboard-pickers.test.tsx
+tests: frontend/src/test/chat-history-search.test.tsx, frontend/src/test/chat-held-on-hub.test.tsx, frontend/src/test/composer-steer.test.tsx, frontend/src/test/sessions-transfer.test.tsx, tests/test_btw_command.py, tests/test_h316_questions_as_shipped.py, tests/test_session_branch.py, tests/test_chat_reconnect.py, tests/test_h441_resume_selectors.py, tests/test_h388_surface_contexts.py, tests/test_h196_repo_lanes.py, frontend/src/projects/project-lanes.test.tsx, tests/test_h223_crash_resume.py, tests/test_h654_terminal_session.py, tests/test_h243_command_completion.py, frontend/src/test/h232-keyboard-pickers.test.tsx
 ---
 # Chat
 
@@ -39,7 +39,7 @@ nerva chat "/branch A shorter note"
 nerva sessions search kettle
 ```
 
-`/branch` answers "Copied this conversation into a new one and switched to it. The original (…) is unchanged." `nerva sessions list` now shows both, **Kettle** and **A shorter note**. For a chat that stays open in the terminal, type `nerva chat -i`, and then `/help` for its commands. It names each tool while it runs, and Ctrl+C stops the answer without leaving the chat. If its window was closed or the program was killed, the next `nerva chat -i` names the conversation and says what to type to go on with it, also in an answer that is still being written. `nerva chat -i -r ID` opens it at once.
+`/branch` answers "Copied this conversation into a new one and switched to it. The original (…) is unchanged." `nerva sessions list` now shows both, **Kettle** and **A shorter note**. For a chat that stays open in the terminal, type `nerva chat -i`, and then `/help` for its commands. It names each tool while it runs, and Ctrl+C stops the answer without leaving the chat. If its window was closed or the program was killed, the next `nerva chat -i` names the conversation and says what to type to go on with it, also in an answer that is still being written. `nerva chat -i -r ID` opens it at once, and says there which approvals asked for in it still wait for you.
 
 To carry a conversation to another Nerva, write it to a file. `ID` is the first word of its line in `nerva sessions list`:
 

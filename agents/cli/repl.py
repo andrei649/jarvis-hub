@@ -1224,6 +1224,7 @@ class Repl:
         crashed = self._came_back(chosen)
         if self.running or not self.go_on_reading(wait=crashed):
             self.show_cut_off()
+            self.offer_approvals()
 
     # after a crash (H223) ----------------------------------------------------
     def _note_open(self) -> None:
@@ -1306,6 +1307,39 @@ class Repl:
                 "generation": str(generation)}))
             self._wake.notify_all()
         return True
+
+    def offer_approvals(self) -> None:
+        """H654 — what the conversation just opened asked for and nobody decided: the terminal that
+        was told may be gone. Asked beside the keyboard, like :meth:`show_cut_off`."""
+        with self._lock:
+            session, generation = self.session_id, self._generation
+        if session:
+            threading.Thread(target=self._offer_approvals, args=(session, generation), name="nerva-chat-approvals",
+                             daemon=True).start()
+
+    def _offer_approvals(self, session: str, generation: int) -> None:
+        from .client import HubError
+
+        client = self.ctx.client()
+        sent = getattr(client, "_headers", dict)()
+        if "x-user-token" in sent and "x-admin-token" not in sent:
+            return                       # not the owner's: the hub would only refuse, and note it as a wrong sign-in
+        try:
+            listing = client.get("/autonomy/approvals")
+        except HubError:                 # an older hub, or none: the cards stay where they are
+            return
+        rows = listing.get("pending") if isinstance(listing, dict) else None
+        ids = [row["id"] for row in rows if isinstance(row, dict) and type(row.get("id")) is int
+               and row.get("asked_in_chat") == session] if isinstance(rows, list) else []
+        with self._lock:
+            if generation != self._generation:
+                return
+            told = {task for kind, payload, _ in self.asks if kind == "approvals" for task in payload}
+            ids = [task for task in ids if task not in told]
+            if not ids:
+                return
+            self.asks.append(("approvals", ids, None))
+        self.say(f"! {len(ids)} approval(s) asked for in this conversation still wait: press Enter to decide them here")
 
     def show_cut_off(self) -> None:
         """H678 — whether the last message of the conversation just opened has a whole reply. One
@@ -1858,10 +1892,12 @@ class Repl:
         try:
             if self._stream_turn(client, body, kept["session"], generation, kept["turn_id"],
                                  path="/chat/stream/attach"):
+                self.offer_approvals()                 # those of earlier turns; its own came with its end
                 return
         except (HubError, _ChatGone):
             pass
         self.show_cut_off()                            # it ended, or went elsewhere, in this moment
+        self.offer_approvals()
 
     def _watch_questions(self, client: Any, asked_session: str | None, session: str | None,
                          done: threading.Event) -> None:
@@ -1870,12 +1906,19 @@ class Repl:
         from . import chat_prompts
 
         seen: set[str] = set()
-        while not done.wait(chat_prompts.POLL_SECONDS):
+        pause = chat_prompts.POLL_SECONDS
+        while not done.wait(pause):
+            pause = chat_prompts.POLL_SECONDS
             if (self.inflight or {}).get("stopped"):
                 continue
             try:
                 questions = chat_prompts._pending(client, asked_session)
-            except chat_prompts._PollRefused:
+            except chat_prompts._PollRefused as refused:
+                if refused.args[0] == 429:           # too often for now: a question still has to be seen
+                    pause = 10.0
+                    continue
+                self.say(f"this terminal cannot read the turn's questions (HTTP {refused.args[0]}); "
+                         "they wait until they are answered elsewhere or time out")
                 return
             if questions is None:
                 return
@@ -1903,24 +1946,50 @@ class Repl:
             self.say(f"the image turn failed: {_plain(exc, 200)}")
 
     def answer_asks(self) -> None:
-        from .chat_prompts import _answer_clarify, _answer_secret, decide_queued
+        from .chat_prompts import UNREACHED, _answer_clarify, _answer_secret, decide_queued
 
         while True:
             with self._lock:
                 if not self.asks:
                     return
                 kind, payload, session = self.asks.popleft()
+            again: Any = None                          # what the hub was out of reach for
             try:
                 if kind == "question":
+                    if payload.get("again") and not self._still_asked(payload, session):
+                        continue
                     if payload.get("kind") == "secret":
-                        _answer_secret(self.ctx, self.ctx.client(), payload,
-                                       self.ctx.secret_reader or _getpass(self.ctx), session)
+                        result = _answer_secret(self.ctx, self.ctx.client(), payload,
+                                                self.ctx.secret_reader or _getpass(self.ctx), session)
                     else:
-                        _answer_clarify(self.ctx, self.ctx.client(), payload, session)
+                        result = _answer_clarify(self.ctx, self.ctx.client(), payload, session)
+                    again = {**payload, "again": True} if result == UNREACHED else None
                 else:
-                    decide_queued(self.ctx, payload)
+                    unsettled: list[int] = []
+                    decide_queued(self.ctx, payload, unsettled=unsettled)
+                    again = unsettled or None
             except KeyboardInterrupt:
                 self.say("(skipped)")
+            if again is not None:
+                with self._lock:
+                    self.asks.appendleft((kind, again, session))
+                self.say("(press Enter to try again)")
+                return
+
+    def _still_asked(self, question: dict[str, Any], session: str | None) -> bool:
+        """Whether a question whose answer may have been lost still waits. An unreachable hub
+        does not say, and then it is asked again."""
+        from .chat_prompts import _pending, _PollRefused
+        from .client import HubError
+
+        try:
+            waiting = _pending(self.ctx.client(), session, strict=True)
+        except (HubError, _PollRefused):
+            return True
+        if waiting is None or any(row.get("id") == question.get("id") for row in waiting):
+            return True
+        self.say("the question is no longer waiting: it was answered, or its turn went on without it")
+        return False
 
     # main loop --------------------------------------------------------------
     def prompt(self) -> str:
@@ -2025,6 +2094,7 @@ class Repl:
             self._note_open()
             if not self.go_on_reading(wait=crashed):
                 self.show_cut_off()
+                self.offer_approvals()
             self.send_startup()
             while not self.stopped:
                 try:

@@ -987,7 +987,10 @@ async def autonomy_approvals(kind: Annotated[str | None, Query(max_length=100)] 
     pending = (orch.autonomy_queue.pending_decisions(kind=kind, postponed=postponed, limit=PENDING_MAX)
                if kind or postponed else orch.autonomy_queue.pending_decisions())
     # H484: every card says which mode applies to its agent right now (_mode_projection).
+    # H654: the conversation a card was asked in, so a chat that is opened again can offer it.
+    asked_in = getattr(orch.autonomy_queue, "asking_chat", None)
     annotated = [{**_approval_projection(t, _task_judge(orch)),
+                  **({"asked_in_chat": asked_in(t)} if callable(asked_in) else {}),
                   **_consent_projection(orch.autonomy_queue, t),
                   **_mode_projection(orch, t)} for t in pending]
     reversible = [t for t in annotated if t["reversible"]]

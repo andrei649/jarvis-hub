@@ -167,11 +167,22 @@ def _post(client, path: str, body: Any) -> tuple[int, Any]:
         return exc.status, exc.reason
 
 
+#: The hub, or the way to it, was away: nothing is known about what was sent (0: no answer at all).
+_AWAY = frozenset({0, 502, 503, 504})
+#: What :func:`_answer_clarify` and :func:`_answer_secret` answer then. The question may still wait.
+UNREACHED = "unreached"
+
+
 def _origin_line(question: dict, session_id: str | None) -> str:
     asked_in = card_safe(question.get("session_id", ""))[:128]
     if session_id is None and asked_in:
         return f"  (asked by the turn in conversation {asked_in})"
     return ""
+
+
+def _unreached(ctx, what: str) -> str:
+    _say(ctx, f"the hub cannot be reached; {what} may not have arrived")
+    return UNREACHED
 
 
 def _answer_clarify(ctx, client, question: dict, session_id: str | None = None) -> str:
@@ -199,6 +210,8 @@ def _answer_clarify(ctx, client, question: dict, session_id: str | None = None) 
         text = _readline(ctx, "answer> ")
         if text is None or text.strip().casefold() in _CANCEL:
             status, _ = _post(client, path, {"cancel": True})
+            if status in _AWAY:
+                return _unreached(ctx, "your answer")
             _say(ctx, "declined; the turn continues without an answer")
             return "cancelled" if status == 200 else "gone"
         text = text.strip()
@@ -222,6 +235,8 @@ def _answer_clarify(ctx, client, question: dict, session_id: str | None = None) 
         if status in (401, 403):
             _say(ctx, "this terminal's credential cannot answer this question")
             return "refused"
+        if status in _AWAY:
+            return _unreached(ctx, "your answer")
         _say(ctx, "not accepted; try again")
     _post(client, path, {"cancel": True})
     _say(ctx, "no usable answer; declined")
@@ -269,6 +284,8 @@ def _answer_secret(ctx, client, question: dict, read_secret: Callable[[str], str
         status, _ = _post(client, "/api/secrets/broker", {"name": name, "value": value})
     finally:
         value = ""  # noqa: F841 — drop the only local reference as soon as it is sent
+    if status in _AWAY:
+        return _unreached(ctx, f"the value of {name}")
     if status != 200:
         _post(client, path, {"cancel": True})
         if status in (401, 403):
@@ -283,6 +300,8 @@ def _answer_secret(ctx, client, question: dict, read_secret: Callable[[str], str
     if status == 200:
         _say(ctx, f"stored {name}; the turn continues")
         return "answered"
+    if status in _AWAY:
+        return _unreached(ctx, f"{name} is stored, but the word of it")
     _say(ctx, f"stored {name}, but the question was no longer waiting")
     return "gone"
 
@@ -291,9 +310,10 @@ class _PollRefused(Exception):
     pass
 
 
-def _pending(client, session_id: str | None) -> list[dict] | None:
+def _pending(client, session_id: str | None, *, strict: bool = False) -> list[dict] | None:
     """The live questions; None on an older hub without the routes. A refusal (401,
-    403, 429) is raised so the owner sees it instead of a silent wait."""
+    403, 429) is raised so the owner sees it instead of a silent wait. With *strict*, so is
+    a hub that is out of reach, which otherwise reads as no question."""
     path = "/chat/pending" + (f"?session_id={quote(session_id, safe='')}" if session_id else "")
     try:
         reply = client.get(path)
@@ -302,6 +322,8 @@ def _pending(client, session_id: str | None) -> list[dict] | None:
             return None
         if exc.status in (401, 403, 429):
             raise _PollRefused(exc.status) from None
+        if strict:
+            raise
         return []
     questions = reply.get("questions") if isinstance(reply, dict) else None
     return [q for q in questions if isinstance(q, dict)] if isinstance(questions, list) else []
@@ -368,9 +390,11 @@ def run_turn(ctx, body: dict, *, read_secret: Callable[[str], str] | None = None
                 continue
             seen.add(prompt_id)
             if question.get("kind") == "secret":
-                _answer_secret(ctx, client, question, reader, session_id)
+                result = _answer_secret(ctx, client, question, reader, session_id)
             else:
-                _answer_clarify(ctx, client, question, session_id)
+                result = _answer_clarify(ctx, client, question, session_id)
+            if result == UNREACHED:
+                seen.discard(prompt_id)      # asked again once the hub lists it again
     if "error" in box:
         raise box["error"]
     return box.get("reply")
@@ -539,9 +563,11 @@ def render_card(ctx, task: dict) -> None:
         _say(ctx, GUTTER + _bounded(card_safe(rollback.get("description")), 300))
 
 
-def decide_queued(ctx, pending_ids: list[Any], *, listed_at: str = "/autonomy/approvals") -> dict[int, str]:
+def decide_queued(ctx, pending_ids: list[Any], *, listed_at: str = "/autonomy/approvals",
+                  unsettled: list[int] | None = None) -> dict[int, str]:
     """Show each approval card this turn queued and decide it here, one at a time. *listed_at* is
-    where the hub lists the cards."""
+    where the hub lists the cards. *unsettled* receives those the hub was out of reach for: their
+    cards were not shown, or nothing says whether the decision arrived."""
     ids = [i for i in pending_ids if type(i) is int and i > 0]
     if not ids:
         return {}
@@ -552,14 +578,21 @@ def decide_queued(ctx, pending_ids: list[Any], *, listed_at: str = "/autonomy/ap
         if exc.status in (401, 403):
             _say(ctx, "approvals need the owner's admin credential; they stay queued — "
                       "the owner decides them with `nerva approvals` or the HUD")
+        elif exc.status in _AWAY:
+            _say(ctx, f"the hub cannot be reached to show {len(ids)} approval(s); "
+                      "`nerva approvals` lists what still waits")
+            if unsettled is not None:
+                unsettled.extend(ids)
         return {}
     cards = {t.get("id"): t for t in ((listing or {}).get("pending") or []) if isinstance(t, dict)}
     decided: dict[int, str] = {}
     actions = {"a": "accept", "accept": "accept", "r": "reject", "reject": "reject",
                "d": "defer", "defer": "defer"}
-    for task_id in ids:
+    for index, task_id in enumerate(ids):
         task = cards.get(task_id)
         if task is None:
+            if unsettled is not None:            # a chat that stays open names what became of it
+                _say(ctx, f"#{task_id} no longer waits for a decision: it was decided, or its time ran out")
             continue
         render_card(ctx, task)
         choice = None
@@ -581,6 +614,12 @@ def decide_queued(ctx, pending_ids: list[Any], *, listed_at: str = "/autonomy/ap
             decided[task_id] = choice
         elif status in (401, 403):
             _say(ctx, f"#{task_id} not decided: only the owner can; it stays queued")
+        elif status in _AWAY:
+            _say(ctx, f"#{task_id}: the hub cannot be reached; your decision may not have arrived. "
+                      "`nerva approvals` lists it while it still waits")
+            if unsettled is not None:
+                unsettled.extend(ids[index:])
+            break                                # nor would the next card get there
         else:
             _say(ctx, f"#{task_id} not decided (HTTP {status}); it stays queued")
     return decided

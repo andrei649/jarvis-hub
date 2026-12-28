@@ -302,6 +302,16 @@ never written. To keep no history: `--no-history` for one chat, or
 `NERVA_CHAT_HISTORY=off` (also `JARVIS_CHAT_HISTORY`) in your environment for every chat.
 
 Questions a turn asks while it runs, and the approval cards it queued, are shown when
-they arrive; press Enter to answer them (the same prompts as above). Not available:
+they arrive; press Enter to answer them (the same prompts as above). A card can be
+decided while the next reply is being written.
+
+- **The hub is out of reach when you answer.** The chat says that your answer or decision
+  may not have arrived, and keeps the question or the card. Press Enter to try again when
+  the hub is back. If it had arrived after all, you are not asked a second time.
+- **The chat was closed or killed before you decided.** Open the conversation again
+  (`nerva chat -i -r <id>` or `/switch`): the owner's terminal says how many approvals
+  asked for in it still wait, and Enter shows them. Nothing is approved by itself.
+
+Not available:
 Up/Down through a completion menu (readline has none), detecting an image pasted with
 Cmd/Ctrl+V, and the mouse.

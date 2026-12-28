@@ -9,6 +9,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
+      - "agents/cli/chat_prompts.py"
       - "agents/cli/client.py"
       - "agents/cli/open_chats.py"
       - "agents/cli/repl.py"
@@ -18,6 +19,7 @@ on:
       - "tests/terminal_chat_rig.py"
       - "tests/test_h003_live_tool_feed.py"
       - "tests/test_h223_crash_resume.py"
+      - "tests/test_h654_terminal_session.py"
       - ".github/workflows/h223-terminal-native.yml"
   workflow_dispatch:
 
@@ -51,7 +53,8 @@ jobs:
       - run: pip install --require-hashes -r requirements-dev.lock
       - name: The chat in this system's own terminal
         run: >-
-          python -m pytest tests/test_h003_live_tool_feed.py tests/test_h223_crash_resume.py -v --tb=short --timeout=180
+          python -m pytest tests/test_h003_live_tool_feed.py tests/test_h223_crash_resume.py
+          tests/test_h654_terminal_session.py -v --tb=short --timeout=180
           --junitxml=h223-native-junit.xml
         env:
           JARVIS_TESTING: "1"
@@ -65,5 +68,5 @@ jobs:
           counts = {key: int(suite.get(key, '-1')) for key in ('tests', 'failures', 'errors', 'skipped')}
           print('H223 native JUnit:', counts)
           signals = 4 if os.name == 'nt' else 0
-          assert counts['tests'] >= 25 and counts['skipped'] == signals and counts['failures'] == counts['errors'] == 0
+          assert counts['tests'] >= 34 and counts['skipped'] == signals and counts['failures'] == counts['errors'] == 0
           PY
