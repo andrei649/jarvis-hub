@@ -104,6 +104,7 @@ RESTART_SETTINGS = frozenset({
 #: the store itself, so a change made in the terminal counts as soon as one made in the HUD.
 TOOL_SETTINGS = frozenset({
     ("llm", "tool_loop_enabled"), ("llm", "guest_tools"), ("llm", "channel_tools"), ("llm", "custom_toolsets"),
+    ("llm", "editor_tools"),
     ("llm", "inbound_actuation"), ("llm", "internal_actuation"), ("llm", "kanban"),
     ("llm", "kanban_network_attachments"),
 })

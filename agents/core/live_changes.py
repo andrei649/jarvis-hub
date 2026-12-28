@@ -85,6 +85,8 @@ def authority_of(tool: str, agent: str, posture: Any, *, shared_session: bool, l
     out = {"tool": str(tool), "agent": str(agent), "surface": str(posture.surface),
            "principal": str(posture.principal), "channel": str(posture.channel),
            "shared_session": bool(shared_session), "loop": bool(loop)}
+    if posture.editor:                      # H542: the editor's conversation the call was made in
+        out["editor"] = str(posture.editor)
     under, job = _UNDER.get(), job_terms()
     return {**out, **({"under": under} if under is not None else {}), **({"job": job} if job is not None else {})}
 

@@ -81,6 +81,11 @@ after the rows above and never adds a tool. Switching a group off counts from th
 switching it on again waits for the owner's approval (``skills.switch_approval``). A list that
 cannot be read withholds every tool of every group.
 
+**An editor (H542).** A turn of a conversation that ``nerva acp`` opened (its id says so, wherever
+the turn was typed) is offered the coding tools ``llm.editor_tools`` names and, of the MCP servers,
+those the editor handed over for that conversation. It narrows the posture's offer like the lists
+above and never widens it; the card of a tool asked for there is judged by it again before it runs.
+
 **A room (H278).** The owner may speak in a group, and everyone there reads the answer
 (``agents.core.principal``: :attr:`ToolPosture.audience`). Such a turn keeps the row of its
 posture, less every tool that is not on :data:`ROOM_TOOLS` (none of those reads anything the
@@ -101,7 +106,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from agents.core.action_origin import (
@@ -174,6 +179,15 @@ CHANNEL_TOOLS_SETTING = "llm.channel_tools"
 TOOLSETS_OFF_SETTING = "skills.toolsets_disabled"
 #: An entry of a channel's or an agent's list that names a toolset rather than a tool.
 TOOLSET_REF = "@"
+#: H542 — what an editor's conversation is offered. The default is the hub's own coding groups
+#: (``skills.visibility.CODING_POSTURE_TOOLSETS``), a question with choices, which an editor can
+#: show, and looking at a picture of the project. No desktop, voice, messages, schedule, board,
+#: picture making or other machine.
+EDITOR_TOOLS_SETTING = "llm.editor_tools"
+DEFAULT_EDITOR_TOOLS: tuple[str, ...] = (
+    "@basic", "@files", "@terminal", "@code", "@web", "@recall", "@skills", "@notes", "@checklist",
+    "clarify", "vision_analyze",
+)
 MAX_TOOLSETS = 32
 MAX_CHANNELS = 32
 #: What one toolset, or one expanded list, may stand for: more is refused, never cut.
@@ -182,6 +196,8 @@ MAX_TOOLSET_DESCRIPTION_CHARS = 200
 _TOOLSET_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 #: A channel is named as ``skills.channel_disabled`` names one.
 _CHANNEL_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,31}")
+#: H542 — a tool name or a glob pattern of one.
+_TOOL_PATTERN = re.compile(r"[A-Za-z0-9_.*?\[\]!-]+")
 _TOOLSET_KEYS = frozenset({"tools", "includes", "description"})
 
 #: H295 — per-tool backend availability probe TTL and transient-failure grace window.
@@ -313,6 +329,9 @@ class ToolPosture:
     #: H278 — who reads the answer: the speaker alone (``private``) or a ``room``. Not part of
     #: :attr:`key`: the speaker's authority is the same in both.
     audience: str = PRIVATE
+    #: H542 — the editor's conversation the turn belongs to ("" for any other), which
+    #: ``llm.editor_tools`` narrows. Not part of :attr:`key` either.
+    editor: str = ""
 
     @property
     def key(self) -> str:
@@ -329,6 +348,15 @@ class ProfileDecision:
     withheld: tuple[str, ...]
     #: H030 — ``(name, code)`` for each withheld tool: the rule that kept it out.
     reasons: tuple[tuple[str, str], ...] = ()
+
+
+def _editor_conversation() -> str:
+    """The id of the conversation this turn runs in when an editor opened it, else ""."""
+    from .acp.sessions import is_editor_conversation
+    from .llm.request_context import current_session
+
+    session = current_session()
+    return str(session) if is_editor_conversation(session) else ""
 
 
 def classify_turn(principal: Any, origin: str | None = None) -> ToolPosture:
@@ -359,7 +387,7 @@ def classify_turn(principal: Any, origin: str | None = None) -> ToolPosture:
         kind = PRINCIPAL_OWNER
     else:
         kind = PRINCIPAL_GUEST
-    return ToolPosture(surface, kind, channel if bound else "", audience_of(principal))
+    return ToolPosture(surface, kind, channel if bound else "", audience_of(principal), _editor_conversation())
 
 
 def _flag(settings: Callable[[str, Any], Any], key: str) -> bool:
@@ -597,9 +625,23 @@ def validate_channel_tools(value: Any) -> dict[str, tuple[str, ...]]:
     return out
 
 
+def validate_editor_tools(value: Any) -> tuple[str, ...]:
+    """H542 — check an ``llm.editor_tools`` value, ``[tool names, glob patterns or @toolset]``."""
+    names = _names(value, "the list")
+    for item in names:
+        if item.startswith(TOOLSET_REF) and not _TOOLSET_NAME.fullmatch(item[len(TOOLSET_REF):]):
+            raise ToolsetError(f"{item!r} does not name a toolset")
+        if not item.startswith(TOOLSET_REF) and not _TOOL_PATTERN.fullmatch(item):
+            # A JSON list typed where names with commas are taken ends up here, as '["file_read"'.
+            raise ToolsetError(f"{item!r} is no tool name or pattern")
+    return names
+
+
 def settings_problem(key: str, value: Any) -> str | None:
-    """Why a write of ``llm.custom_toolsets`` or ``llm.channel_tools`` is refused, or None."""
-    check = validate_toolsets if key == "custom_toolsets" else validate_channel_tools
+    """Why a write of ``llm.custom_toolsets``, ``llm.channel_tools`` or ``llm.editor_tools`` is
+    refused, or None."""
+    check = {"custom_toolsets": validate_toolsets, "editor_tools": validate_editor_tools}.get(
+        key, validate_channel_tools)
     try:
         check(value)
     except ToolsetError as exc:
@@ -654,6 +696,25 @@ def channel_tool_patterns(
     return _expand(entries, custom_toolsets(settings))
 
 
+def editor_tool_patterns(
+    editor: str, settings: Callable[[str, Any], Any],
+) -> tuple[str, ...] | None:
+    """H542 — what a turn of the editor's conversation *editor* may be offered; None for any other
+    turn. The tools of the MCP servers the editor handed over for this very conversation belong to
+    it (the owner accepted each in the editor). A list that cannot be read offers nothing."""
+    if not editor:
+        return None
+    from .acp.sessions import server_name
+
+    try:
+        entries = validate_editor_tools(settings(EDITOR_TOOLS_SETTING, list(DEFAULT_EDITOR_TOOLS)))
+    except Exception:
+        return ()
+    if any(item.startswith(TOOLSET_REF) for item in entries):
+        entries = _expand(entries, custom_toolsets(settings))
+    return (*entries, f"{MCP_TOOL_PREFIX}{server_name(editor, '')}*")
+
+
 def agent_tool_patterns(
     patterns: Sequence[str] | None, settings: Callable[[str, Any], Any],
 ) -> tuple[str, ...] | None:
@@ -694,8 +755,8 @@ def resolve_tools(
 ) -> tuple[list[Mapping[str, Any]], list[str]]:
     """Split *tools* (ToolRPC metadata rows) into the ones this posture offers and the
     names it withholds. The agent's own patterns can only narrow the posture, and so can
-    the list ``llm.channel_tools`` names for the posture's channel (H301); both may name
-    ``@toolset`` references. ``shared_session`` says the turn runs on the shared default
+    the list ``llm.channel_tools`` names for the posture's channel (H301) and, in an editor's
+    conversation, ``llm.editor_tools`` (H542); each may name ``@toolset`` references. ``shared_session`` says the turn runs on the shared default
     session: there the session-scoped tools are the owner's, so a turn that is not the
     owner's is not offered them. ``check_fns`` (H295) probes per-tool backend availability
     with ~30 s TTL caching and a ~60 s last-known-good grace window. ``reasons`` (H030),
@@ -708,6 +769,7 @@ def resolve_tools(
     guest_names = guest_tool_names(settings)
     patterns = agent_tool_patterns(agent_patterns, settings)
     channel_patterns = channel_tool_patterns(posture.channel, settings)
+    editor_patterns = editor_tool_patterns(posture.editor, settings)
     off = switched_off_tools(settings, agent_id)
     grouped = frozenset(name for names in CATALOG.values() for name in names) if off is None else frozenset()
     owners_only = shared_session and posture.principal != PRINCIPAL_OWNER
@@ -743,6 +805,9 @@ def resolve_tools(
         if refusal is None and channel_patterns is not None and not any(
                 fnmatch.fnmatchcase(name, pattern) for pattern in channel_patterns):
             refusal = "channel_list"
+        if refusal is None and editor_patterns is not None and not any(
+                fnmatch.fnmatchcase(name, pattern) for pattern in editor_patterns):
+            refusal = "editor_list"
         if refusal is None and off is None and name in grouped:
             refusal = "toolsets_unreadable"
         if refusal is None and off and name in off:
@@ -784,6 +849,7 @@ WITHHELD_REASONS: dict[str, str] = {
     "owner_at_the_hud_only": "offered only to the owner at the HUD",
     "agent_list": "the agent's tools: list in agents.yaml leaves it out",
     "channel_list": "this channel's list in llm.channel_tools leaves it out",
+    "editor_list": "an editor's conversation is offered only what llm.editor_tools names",
     "toolset_off": "its tool group is switched off: switch it on again under Console → Skills → Tools",
     "toolsets_unreadable": "which tool groups are switched off could not be read, so none is offered",
     "backend_unavailable": ("its backend is not available on this hub right now "
@@ -810,7 +876,9 @@ class ToolProfileResolver:
     ``principal`` and ``origin`` are read per call so the posture is the *current* turn's;
     ``agent_patterns`` maps an agent id to its ``tools:`` list (``None`` = unrestricted);
     ``shared_session`` says whether the turn runs on the shared default session (read per
-    call; a getter that fails counts as yes, and so does a resolver built without one).
+    call; a getter that fails counts as yes, and so does a resolver built without one);
+    ``session`` names the turn's own session, also before its model is asked (H542): what the
+    prompt says about tools is then the offer the model gets.
     """
 
     def __init__(
@@ -821,6 +889,7 @@ class ToolProfileResolver:
         principal: Callable[[], Any] = lambda: None,
         origin: Callable[[], str] = current_action_origin,
         shared_session: Callable[[], bool] = lambda: True,
+        session: Callable[[], str | None] = lambda: None,
         check_fns: (Mapping[str, Callable[[], bool]]
                     | Callable[[], Mapping[str, Callable[[], bool]]] | None) = None,
         check_cache: CheckFnCache | None = None,
@@ -834,6 +903,7 @@ class ToolProfileResolver:
         self._principal = principal
         self._origin = origin
         self._shared_session = shared_session
+        self._session = session
         # A callable is read per offer: the checks the registered tools declare (H294).
         self._check_fns = check_fns if callable(check_fns) or check_fns is None else dict(check_fns)
         self._check_cache = check_cache if check_cache is not None else CheckFnCache()
@@ -852,7 +922,14 @@ class ToolProfileResolver:
             origin = self._origin()
         except Exception:
             origin = INBOUND_ACTION_ORIGIN
-        return classify_turn(principal, origin)
+        posture = classify_turn(principal, origin)
+        if not posture.editor:
+            from .acp.sessions import is_editor_conversation
+
+            session = self._session()
+            if is_editor_conversation(session):
+                posture = replace(posture, editor=str(session))
+        return posture
 
     def _freshen(self) -> None:
         if self._as_stored is not None:
@@ -896,7 +973,7 @@ class ToolProfileResolver:
         reasons: dict[str, str] = {}
         offered, _withheld = resolve_tools(
             [row], posture=ToolPosture(str(authority["surface"]), str(authority["principal"]),
-                                       str(authority["channel"])),
+                                       str(authority["channel"]), editor=str(authority.get("editor") or "")),
             agent_patterns=patterns, settings=self._settings,
             shared_session=authority["shared_session"] is not False, reasons=reasons, in_scope=False,
             agent_id=str(authority["agent"]))
@@ -941,15 +1018,15 @@ class ToolProfileResolver:
 __all__ = [
     "CHANNEL_TOOLS_SETTING", "CHECK_FN_TTL_SECONDS", "CUSTOM_TOOLSETS_SETTING", "CheckFnCache",
     "DEFAULT_CHECK_FN_CACHE",
-    "DEFAULT_GUEST_TOOLS", "GUEST_TOOLS_SETTING", "INBOUND_ACTUATION_SETTING",
+    "DEFAULT_EDITOR_TOOLS", "DEFAULT_GUEST_TOOLS", "EDITOR_TOOLS_SETTING", "GUEST_TOOLS_SETTING", "INBOUND_ACTUATION_SETTING",
     "INTERNAL_ACTUATION_SETTING", "LAST_KNOWN_GOOD_GRACE_SECONDS",
     "POSTURES", "PRINCIPAL_GUEST", "PRINCIPAL_OWNER",
     "OWNER_OPERATOR_TOOLS", "PRINCIPAL_SYSTEM", "ProfileDecision", "SESSION_SCOPED_TOOLS", "SURFACE_INBOUND",
     "SURFACE_INTERNAL", "SURFACE_OPERATOR", "TOOLSET_REF", "ToolPosture", "ToolProfileResolver",
     "ToolsetError", "WITHHELD_REASONS", "agent_tool_patterns", "channel_tool_patterns",
-    "classify_turn", "custom_toolsets",
+    "classify_turn", "custom_toolsets", "editor_tool_patterns",
     "guest_tool_names", "no_cache_check_fn", "resolve_tools", "resolve_toolset",
     "settings_problem", "switched_off_tools", "third_party_patterns", "valid_channel", "validate_channel_tools",
-    "validate_toolsets",
+    "validate_editor_tools", "validate_toolsets",
     "withheld_feedback",
 ]

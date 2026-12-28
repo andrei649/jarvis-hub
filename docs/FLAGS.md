@@ -3246,6 +3246,19 @@ turn's `tool_profile` event lists what was withheld.
 
 **Revert:** set both back to `{}`.
 
+### `llm.editor_tools`
+
+**Default: the coding tools** (`tool_profiles.DEFAULT_EDITOR_TOOLS`): `@basic`, `@files`, `@terminal`,
+`@code`, `@web`, `@recall`, `@skills`, `@notes`, `@checklist`, `clarify`, `vision_analyze`.
+
+What a conversation that a code editor opened with `nerva acp` is offered (H542). Entries are those of
+`llm.channel_tools`, and like it the list narrows the posture and never widens it; a turn in the
+editor is on the channel `web`, so a list for `web` narrows it too. The MCP servers the
+editor handed over for the conversation are always part of it; the ones you connected to Nerva
+are not until you name them (`mcp__github__*`). A malformed list is refused when you write it, and a stored one
+that cannot be read offers no tools. Withheld tools carry the reason `editor_list`. See
+[Nerva in your editor](ACP_EDITORS.md#what-a-chat-in-the-editor-can-use).
+
 ### H030 — see what a named channel is offered, and why
 
 `nerva inspect --as inbound-owner --channel whatsapp --section tools` shows what a turn from

@@ -2178,6 +2178,9 @@ class Orchestrator:
 
         sid = self._review_key(session_id if session_id is not None else self.session_id)
         try:
+            from dataclasses import replace
+
+            from .acp.sessions import is_editor_conversation
             from .action_origin import OPERATOR_TURN_CHANNELS
             from .autonomy import mode as approval_mode
             from .tool_profiles import PRINCIPAL_OWNER, PRINCIPAL_SYSTEM, classify_turn, resolve_tools
@@ -2185,6 +2188,8 @@ class Orchestrator:
             principal = bound_principal()
             origin = current_action_origin()
             posture = classify_turn(principal, origin)
+            if is_editor_conversation(sid):       # H542: read after the turn, outside its session scope
+                posture = replace(posture, editor=sid)
             granted, unusable = review_grant(self.get_setting)
             refused = dict.fromkeys(unusable, "the review has no use for it")
             refused.update({name: f"learning.review_tools does not name {name}"

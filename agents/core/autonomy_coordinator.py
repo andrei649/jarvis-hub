@@ -2264,6 +2264,7 @@ class AutonomyCoordinator:
             agent_patterns=_agent_tool_patterns,
             principal=_turn_principal,
             shared_session=_on_shared_session,
+            session=lambda: None if _on_shared_session() else getattr(self._orch, "session_id", None),
             as_stored=getattr(self._orch, "settings_as_stored", None),   # H672: another process's write counts
             check_fns=server.availability_checks,  # H294: what each registrar declared
             bypass_check_cache=_browser_session_bound,

@@ -7954,6 +7954,7 @@
 "tools found by the test": "unelte găsite de test",
 "Tools listed by {0}": "Unelte listate de {0}",
 "tools of {0}": "uneltele lui {0}",
+"Tools offered to a chat in your code editor: tool names, patterns or @toolset (narrows, never widens)": "Unelte oferite unei conversații din editorul tău de cod: nume de unelte, tipare sau @toolset (restrânge, nu lărgește)",
 "Tools offered to a guest on an inbound channel (never a gated one)": "Unelte oferite unui invitat pe un canal (niciodată una care cere aprobare)",
 "Tools proposed {0}, queued {1}; executed {2}, failed": "Unelte propuse {0}, la coadă {1}; executate {2}, eșuate",
 "tools read again · {0}": "uneltele au fost citite din nou · {0}",

@@ -1,9 +1,10 @@
 # Nerva in your editor (Agent Client Protocol)
 
 `nerva acp` makes Nerva the coding agent of an editor that speaks the
-[Agent Client Protocol](https://agentclientprotocol.com) (ACP): Zed, JetBrains IDEs, and
-any other ACP client. The editor launches the command and talks JSON-RPC to it over
-stdin/stdout. Rows: G11 / H542, H543, H544, H545, H056.
+[Agent Client Protocol](https://agentclientprotocol.com) (ACP): Neovim, Emacs, Zed, JetBrains
+IDEs, and any other ACP client. The editor launches the command and talks JSON-RPC to it over
+stdin/stdout. Neovim and Emacs have been [tried with the real programs](#what-was-tried).
+Rows: G11 / H542, H543, H544, H545, H056.
 
 ## What it is (and is not)
 
@@ -20,15 +21,21 @@ stdin/stdout. Rows: G11 / H542, H543, H544, H545, H056.
   stored with its **absolute** path and the folder it was made in, so the file written after
   you accept is exactly the one whose diff you saw, even though it runs later, outside the
   turn.
+- **Only the coding tools.** A chat in the editor is offered the tools of
+  [a list of its own](#what-a-chat-in-the-editor-can-use), not everything your desktop chat has.
 - **A lease, not a promise.** `nerva acp` renews each session's lease on the hub every minute.
-  When the process ends (or is killed), the lease runs out within five minutes and the hub
-  closes the session and its MCP servers. A conversation the hub no longer holds (expired, or
+  Closing a thread (`session/close`), closing the editor or ending the process with a signal
+  (SIGTERM, as Neovim and Emacs do) lets the conversation go at once: a running answer stops, a
+  question that waits for you is a no, and the thread can be opened again right away. A process
+  that is killed, or ended on Windows, cannot say so: its lease runs out within five minutes and
+  the hub then closes the session and its MCP servers. A conversation the hub no longer holds (expired, or
   forgotten by a hub restart) is refused, never run without its folder. `nerva acp` then opens
   a new conversation for the same folder and tells you; earlier messages and editor MCP
   servers do not carry over.
 - **Earlier threads come back.** The hub keeps an owner-only list of the conversations editors
   opened (`<memory dir>/acp/editor_sessions.json`: the id, its folder, when it was made, what it
-  was forked from). The editor can list them (`session/list`, 50 a page, newest first), open one
+  was forked from). The editor can list them (`session/list`, 50 a page, newest first, with the
+  name the conversation has in Nerva), open one
   again with its history shown (`session/load` replays the hub's **redacted** transcript, a reply that was cut off with a note that says so) or
   without it (`session/resume`), or continue one in a new conversation (`session/fork`, the
   hub's own continuation, so the copy keeps its source's lineage and standing). Each only for
@@ -60,8 +67,36 @@ stdin/stdout. Rows: G11 / H542, H543, H544, H545, H056.
   `/branch`, `/open` and `/topic` are not offered, because an editor holds a conversation by
   its id; start a new editor thread instead. `/compress --preview` works; `/compress` alone is
   refused for the same reason.
-- **Cancel** stops the turn: the stream is closed and the hub cancels a turn whose client
-  went away.
+- **Cancel** stops the turn on the hub, not only in the editor, and so does closing the chat or the
+  editor in the middle of an answer. What a tool already did stays done.
+
+## What a chat in the editor can use
+
+The setting `llm.editor_tools` names the tools (Admin → Settings → `llm`, or
+`nerva config set llm.editor_tools '@files,@terminal,…'`; `nerva config unset llm.editor_tools`
+brings the shipped list back). As shipped:
+
+| In the list | What it is |
+|---|---|
+| `@files`, `@terminal`, `@code` | read, search, change and delete files; commands; scripts in the sandbox |
+| `@web`, `@recall`, `@notes` | search and read the web; look up earlier conversations and memory; keep a fact |
+| `@skills`, `@checklist`, `@basic` | skills, the plan panel, the time |
+| `clarify`, `vision_analyze` | a question with choices; look at a picture |
+
+Not in it: the desktop, the browser, voice, messages, scheduled jobs, the board, making pictures and
+videos, sub-agents, other machines, and the MCP servers you connected to Nerva. The MCP servers
+the editor itself hands over for a conversation are offered to that conversation.
+
+- Entries are tool names, patterns (`mcp__github__*`) or `@` and a tool group, as in
+  [`llm.channel_tools`](FLAGS.md#llmchannel_tools--llmcustom_toolsets). To give the editor your GitHub
+  server, add `mcp__github__*` to the list. A change counts from the next message.
+- The list only takes away. A tool that needs your yes, is switched off or is not set up on this hub
+  stays so, whatever the list says.
+- It is checked when the tools are offered, again before each call, and once more when a request
+  you accepted runs. The model cannot reach a tool outside it by naming it.
+- It follows the conversation: opened again, forked, or read in the desktop app, an editor's
+  conversation has the editor's tools. What you type yourself as a slash command is yours and not on this list.
+- A list that cannot be read offers no tools.
 
 ## Permissions: the editor is one more approval surface
 
@@ -69,12 +104,18 @@ When a turn needs your decision (a file write, a command, anything the kernel qu
 does what it always does: it queues an **approval card** and the turn stops. For each card
 **this turn** queued, the editor shows a permission request:
 
-- a file write or delete is drawn as the **real diff**: the file **on disk**, which is what
+- a file write, edit or delete is drawn as the **real diff**: the file **on disk**, which is what
   the write replaces, against the exact bytes it would leave. If the editor has unsaved
   changes to that file, the card says so: they are not in the diff, and the write replaces
   the disk file;
-- a command shows the **exact command**; anything else shows its payload;
-- the card says its tier and whether it is **irreversible**.
+- a command shows the **exact command**; anything else shows its payload. The request's own line
+  says it as well (the command, the file or the arguments), because some editors show only that line
+  beside their Accept key; a line that was cut ends in `…`;
+- the card says its tier and whether it is **irreversible**. What you have to know before you answer
+  (it cannot be undone, a risk, unsaved changes) also stands in the chat above the request.
+
+An editor may answer requests for you when you tell it to, such as CodeCompanion's `auto` and `yolo` modes.
+Nerva then hears an accept like any other. Leave such a mode off to decide yourself.
 
 Your answer is posted to the same route the HUD's card and `nerva approvals` use
 (`POST /autonomy/tasks/{id}/decision`). It is one decision with two surfaces: a card already
@@ -139,6 +180,76 @@ each one as a **new MCP server**, which needs your consent:
 2. Configure the editor. Use the virtualenv's Python and the absolute path of your checkout.
    `NERVA_HUB_URL` is only needed when the hub is not on `http://127.0.0.1:8080`.
 
+**Neovim** 0.12 or newer with [CodeCompanion](https://github.com/olimorris/codecompanion.nvim) 20 and
+its dependency plenary.nvim:
+
+```lua
+require("codecompanion").setup({
+  adapters = {
+    acp = {
+      nerva = function()
+        return {
+          name = "nerva",
+          formatted_name = "Nerva",
+          type = "acp",
+          roles = { llm = "assistant", user = "user" },
+          commands = {
+            default = {
+              "/home/you/jarvis-hub/.venv/bin/python",
+              "/home/you/jarvis-hub/scripts/nerva.py",
+              "acp",
+              "--token-file",
+              "/home/you/.config/nerva/admin-token",
+            },
+          },
+          defaults = { mcpServers = {}, timeout = 20000 },
+          parameters = {
+            protocolVersion = 1,
+            clientCapabilities = { fs = { readTextFile = true, writeTextFile = true } },
+            clientInfo = { name = "CodeCompanion.nvim", version = "1.0.0" },
+          },
+          handlers = {
+            lifecycle = { setup = function() return true end },
+            request = { build_messages = require("codecompanion.adapters.acp.helpers").build_messages },
+          },
+        }
+      end,
+    },
+  },
+  interactions = { chat = { adapter = "nerva" } },
+})
+```
+
+`:CodeCompanionChat` opens a chat, `/resume` in a new one lists the earlier conversations of the folder,
+`q` stops an answer and Ctrl+C closes the chat.
+
+**Emacs** 29.1 or newer with [agent-shell](https://github.com/xenodium/agent-shell) 1.1:
+
+```elisp
+(require 'agent-shell)
+
+(defun nerva-agent ()
+  "Nerva as an agent of agent-shell."
+  (agent-shell-make-agent-config
+   :identifier 'nerva
+   :mode-line-name "Nerva"
+   :buffer-name "Nerva"
+   :shell-prompt "Nerva> "
+   :shell-prompt-regexp "Nerva> "
+   :client-maker (lambda (buffer)
+                   (acp-make-client :command "/home/you/jarvis-hub/.venv/bin/python"
+                                    :command-params '("/home/you/jarvis-hub/scripts/nerva.py" "acp"
+                                                      "--token-file" "/home/you/.config/nerva/admin-token")
+                                    :context-buffer buffer))))
+
+(setq agent-shell-agent-configs (list #'nerva-agent)
+      agent-shell-preferred-agent-config 'nerva)
+```
+
+`M-x agent-shell` opens a chat and offers the earlier conversations of the folder, `C-c C-c` stops an
+answer, and killing the buffer closes the chat. agent-shell keeps a copy of each chat in the folder
+`.agent-shell` of the project; add it to `.gitignore`.
+
 **Zed** (`~/.config/zed/settings.json`):
 
 ```json
@@ -191,7 +302,34 @@ environment. stdout carries only protocol messages; diagnostics go to stderr.
 - Tool-call cards carry the tool, its status and kind only; the HUD's tool trail has the same
   bound.
 
+## What was tried
+
+`python scripts/acp_editor_qualify.py` fetches the two editors by version and checksum into a folder
+outside the repository and drives the real programs, without a window, against a real hub with a
+scripted model: they type into the chat, press the keys of their own permission prompt, and the
+test reads their buffer. They load the settings printed above, with other paths.
+
+The last run, on 28 December 2026 on Linux:
+
+| Step | Neovim 0.12.7, CodeCompanion 20.7.0 | Emacs 29.3, agent-shell 1.1.8 |
+|---|---|---|
+| open a chat, ask, and get an answer that read a file of the project | passed | passed |
+| the model was offered the coding tools and no others | passed | passed |
+| close the chat, open it again and go on with its history | passed (`session/load`) | passed (`session/resume`) |
+| an edit is shown first, and written after **Accept** | passed, as a diff in the chat | passed |
+| a command is shown whole; **Reject** stops it | passed | passed |
+| stop an answer in the middle; the hub stops writing it and the chat goes on | passed | passed |
+| stop while an edit waits; nothing is written | passed | passed |
+
+The model's words were scripted, so the run says nothing about how well a model codes. In that hub an answer
+appeared in one piece, so words that arrive one by one in the editor are not part of the run.
+
+Zed and the JetBrains IDEs are set up here from their own documentation. Nobody has tried Nerva in them
+yet.
+
 Code: `agents/core/acp/` (protocol, rendering, path confinement, the agent),
 `agents/cli/acp_hub.py` (the hub backend and stdio), `agents/core/routers/acp.py` (session and
-MCP routes). Tests: `tests/test_g11_acp.py`, `tests/test_h542_acp_sessions.py`.
+MCP routes). Tests: `tests/test_g11_acp.py`, `tests/test_h542_acp_sessions.py`,
+`tests/test_h056_editor_lifecycle.py`, `tests/test_h542_editor_profile.py`, and with the editors
+`tests/test_h542_two_hosts.py`.
 `nerva acp --version` prints the agent's and the protocol's version.

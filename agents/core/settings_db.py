@@ -405,6 +405,8 @@ DEFAULTS: list[dict[str, Any]] = [
     # tools a turn on each channel may be offered: a channel's list narrows, never widens.
     dict(category="llm",     key="custom_toolsets", value={},                       label='Custom toolsets: JSON {"name": {"tools": [...], "includes": [...]}}', kind="json"),
     dict(category="llm",     key="channel_tools", value={},                         label='Tools each channel may be offered: JSON {"telegram": ["web_*", "@toolset"]} (narrows, never widens)', kind="json"),
+    # H542 — what a conversation an editor opened (nerva acp) may be offered: the coding tools.
+    dict(category="llm",     key="editor_tools", value=["@basic", "@files", "@terminal", "@code", "@web", "@recall", "@skills", "@notes", "@checklist", "clarify", "vision_analyze"], label="Tools offered to a chat in your code editor: tool names, patterns or @toolset (narrows, never widens)", kind="tags"),
     # H076 — the model, effort, personality, instructions and example messages of a channel or
     # one chat ("telegram:42"). A cloud model here needs llm.chat_cloud_models as well.
     dict(category="llm",     key="channel_overrides", value={},                     label='Model, reasoning, personality, skills, verbosity and instructions per channel: JSON {"telegram": {"provider": "ollama", "model": "...", "system_prompt": "..."}}', kind="json"),
@@ -2502,7 +2504,7 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
         if err is None and (cat, key) == ("llm", "auxiliary_fallbacks"):
             from .llm.fallback_settings import auxiliary_fallbacks_problem
             err = auxiliary_fallbacks_problem(value)
-        if err is None and (cat, key) in (("llm", "custom_toolsets"), ("llm", "channel_tools")):
+        if err is None and (cat, key) in (("llm", "custom_toolsets"), ("llm", "channel_tools"), ("llm", "editor_tools")):
             from .tool_profiles import settings_problem as _toolset_problem
             err = _toolset_problem(key, value)          # H301: shape, bounds, include cycles
         # A write alone: an old value must not stop an administrator's pin of another part of it.
