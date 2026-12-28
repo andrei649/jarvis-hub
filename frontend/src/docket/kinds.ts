@@ -85,6 +85,7 @@ const SENTENCES = {
   'files.delete': ['Deletes a file, a link or an empty folder.', 'Șterge un fișier, un link sau un dosar gol.'],
   'files.move': ['Moves a file or a folder to another folder. A file it replaces goes to the trash.', 'Mută un fișier sau un dosar în alt dosar. Fișierul pe care îl înlocuiește ajunge la coșul de gunoi.'],
   'files.rename': ['Renames a file or a folder.', 'Redenumește un fișier sau un dosar.'],
+  'files.trash': ['Moves a file or a folder to the trash of the computer Nerva runs on.', 'Mută un fișier sau un dosar la coșul de gunoi al calculatorului pe care rulează Nerva.'],
   'lsp.install': ['Installs a language server.', 'Instalează un server de limbaj.'],
   'extensions.install': ['Installs an extension.', 'Instalează o extensie.'],
   'skills.tap_add': ['Trusts a new source of skills.', 'Acordă încredere unei surse noi de abilități.'],

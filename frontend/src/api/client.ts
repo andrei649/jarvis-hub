@@ -441,6 +441,11 @@ export async function apiGet<T = unknown>(path: string, opts?: ReadOptions): Pro
 
 /** A file's bytes (G21 file browser download). Same credentials as apiGet, no prompt retry. */
 export async function apiGetBlob(path: string, opts?: { admin?: boolean }): Promise<Blob> {
+  return (await apiGetFile(path, opts)).blob();
+}
+
+/** The same answer unread, for a file that goes straight to disk (H184, native-files.ts). */
+export async function apiGetFile(path: string, opts?: { admin?: boolean }): Promise<Response> {
   const headers = buildHeaders(opts?.admin);
   headers.Accept = 'application/octet-stream';
   // A file may take long to arrive; that the hub starts to answer may not.
@@ -455,7 +460,7 @@ export async function apiGetBlob(path: string, opts?: { admin?: boolean }): Prom
     try { body = await res.json(); } catch { /* non-JSON */ }
     throw Object.assign(new Error(`GET ${path} -> ${res.status}`), { status: res.status, body });
   }
-  return res.blob();
+  return res;
 }
 
 /** Same guarded write path as apiPost, for the Canvas Office export's binary response. */

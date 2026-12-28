@@ -255,9 +255,12 @@ def _recycle(path: Path) -> Trashed:
 # ── macOS ──────────────────────────────────────────────────────────────────────
 
 def _finder(path: Path) -> Trashed:
+    from agents.core.os_reveal import desktop_env
+
     argv = ["/usr/bin/osascript", *(part for line in _FINDER for part in ("-e", line)), str(path)]
     try:
-        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)  # nosec B603
+        done = subprocess.run(argv, env=desktop_env(), stdin=subprocess.DEVNULL,  # nosec B603
+                              capture_output=True, timeout=30, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         raise TrashUnavailable("the Finder did not answer; it needs somebody signed in at this Mac") from exc
     if done.returncode != 0 or os.path.lexists(path):

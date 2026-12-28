@@ -57,6 +57,7 @@ BUILTIN_KINDS: dict[str, tuple[str, str]] = {
     "files.delete": ("agents.core.file_browser", "apply_approved"),
     "files.rename": ("agents.core.file_browser", "apply_approved"),
     "files.move": ("agents.core.file_browser", "apply_approved"),
+    "files.trash": ("agents.core.file_browser", "apply_approved"),   # H184: recoverable, still the owner's yes
     # H186: discarding changes, a commit, a push and a pull request, and taking one of them back.
     "git.action": ("agents.core.git_actions", "apply_approved"),
     # H055: a language server is third-party code; installing one is a pinned registry fetch.

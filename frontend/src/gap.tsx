@@ -151,6 +151,7 @@ import { isCatalogRefreshProposal, isCloudImageProposal, isImageProposal, isKrea
 import { DOCKET_FEED_PATH } from './docket/types';
 import { isSvg, rasterizeSvg } from './picture';
 import { canCaptureScreen, captureScreen, imageBase64, policyNotices, visionRefusal } from './screen-ask';
+import { readBase64 } from './native-files';
 import { chordOf, displayChord, loadOverrides } from './shortcuts';
 import { phraseFor } from './docket/phrases';
 import { isMoney } from './docket/kinds';
@@ -876,13 +877,8 @@ export function VaultPanel() {
   };
   const storeFile = () => {
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result || '');
-      putB64(result.slice(result.indexOf(',') + 1), file.name, 'file');
-      setFile(null);
-    };
-    reader.readAsDataURL(file);
+    readBase64(file).then((data) => { putB64(data, file.name, 'file'); setFile(null); },
+      (err) => setNote(`not stored · ${err.message}`));
   };
   const download = (id, itemName) => {
     apiGet('/api/vault/' + encodeURIComponent(id)).then((r: any) => {

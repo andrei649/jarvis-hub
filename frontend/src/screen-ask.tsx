@@ -11,6 +11,7 @@ import { flushSync } from 'react-dom';
 import { apiGet, apiPost } from './api/client';
 import { appUrl } from './base-path';
 import { defineStrings, pick, type Lang } from './frame/strings';
+import { readBase64 } from './native-files';
 import { note, notDone } from './panel-kit';
 import { isSvg, rasterizeSvg } from './picture';
 import { LABEL } from './theme/type';
@@ -63,12 +64,7 @@ export const policyNotices = (...answers: any[]): string[] => [...new Set(answer
 /** A picture's bytes as base64, without the data: prefix. */
 export function imageBase64(blob: Blob): Promise<string> {
   if (isSvg(blob)) return rasterizeSvg(blob).then((url) => url.slice(url.indexOf(',') + 1));
-  return new Promise((done, fail) => {
-    const reader = new FileReader();
-    reader.onload = () => { const url = String(reader.result || ''); done(url.slice(url.indexOf(',') + 1)); };
-    reader.onerror = () => fail(reader.error || new Error('unreadable picture'));
-    reader.readAsDataURL(blob);
-  });
+  return readBase64(blob);
 }
 
 /** One frame of what the person chooses in the browser's picker, as base64 PNG. Rejects when they

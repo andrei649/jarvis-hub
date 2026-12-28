@@ -2,9 +2,12 @@ import { appUrl } from '../base-path';
 import React, { useEffect, useRef, useState } from 'react';
 import { getToken, namedWrite } from '../api/client';
 import { pageOriginHeaders } from '../api/page-origin';
+import { saveAs } from '../native-files';
 
 type BinaryItem = { id: string; mime: string; size: number; agent: string; pinned: boolean; validation?: 'on_download'; filename?: string };
 const LIMIT = 16 * 1024 * 1024;
+const ENDING: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'application/pdf': 'pdf',
+  'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/ogg': 'ogg', 'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov' };
 async function request(path: string, init: RequestInit = {}) {
   const token = getToken();
   const sent = fetch(appUrl(path), { ...init, headers: token ? { 'X-User-Token': token } : pageOriginHeaders(),
@@ -46,6 +49,12 @@ export function BinaryCard({ item, refresh }: { item: BinaryItem; refresh: () =>
       if (current()) { previewRequest.current = null; setBusy(false); }
     }
   };
+  const save = async () => {
+    setError('');
+    try {
+      await saveAs(item.filename || `${item.id}.${ENDING[item.mime] || 'bin'}`, () => request(`/api/artifacts/${encodeURIComponent(item.id)}/blob`));
+    } catch (e) { setError(String(e)); }
+  };
   const mutate = async (pin: boolean) => {
     setBusy(true); setError('');
     try {
@@ -62,6 +71,7 @@ export function BinaryCard({ item, refresh }: { item: BinaryItem; refresh: () =>
     {url && item.mime.startsWith('video/') && <video controls src={url} />}
     <div className="art-actions" style={{ flexWrap: 'wrap' }}>
       {url ? <a className="tool-btn" href={url} download={item.filename || item.id}>Download attachment</a> : <button className="tool-btn" disabled={busy} onClick={load}>Load attachment</button>}
+      <button className="tool-btn" disabled={busy} onClick={() => { void save(); }}>Save attachment as…</button>
     {item.id.startsWith('ba-') && <button className="tool-btn" disabled={busy} onClick={() => mutate(true)}>{item.pinned ? 'Unpin attachment' : 'Pin attachment'}</button>}
     {item.id.startsWith('ba-') && <button className="tool-btn" disabled={busy} onClick={() => mutate(false)}>Delete attachment</button>}
     </div>

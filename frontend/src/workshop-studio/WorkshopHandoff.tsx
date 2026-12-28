@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { apiGetBlob, apiPost } from '../api/client';
+import { saveAs } from '../native-files';
 import { WorkshopPublicationOwner } from './WorkshopPublication';
 import './WorkshopHandoff.css';
 import { defineStrings } from '../frame/strings';
@@ -8,9 +9,6 @@ type Preview = { title: string; sha256: string; bytes: number; card_count: numbe
   source_manifest: { source_id: string; sha256: string }[]; source_labels: string[];
   cards: { title: string; kind: string; versions: number; latest_excerpt: string }[]; origin_verified: false };
 type ExportPreview = { snapshot_id: string; preview: Preview };
-type PickerWindow = Window & { showSaveFilePicker?: (options: { suggestedName: string;
-  types: { description: string; accept: Record<string, string[]> }[] }) => Promise<{
-    createWritable: () => Promise<{ write: (blob: Blob) => Promise<void>; close: () => Promise<void> }> }> };
 
 const copy = defineStrings({
   en: { title: 'Portable board copy', preview: 'Preview copy', save: 'Choose destination and save',
@@ -62,25 +60,11 @@ export function WorkshopHandoff({ boardId, lang, onImported }: {
     if (!exported || busy) return;
     setBusy(true); setError(''); setMessage('');
     try {
-      const blob = await apiGetBlob(`/api/workshop/handoff/download/${encodeURIComponent(exported.snapshot_id)}`, { admin: true });
-      const name = `workshop-${exported.preview.sha256.slice(0, 12)}.json`;
-      const picker = (window as PickerWindow).showSaveFilePicker;
-      if (picker) {
-        const handle = await picker({ suggestedName: name,
-          types: [{ description: 'Workshop JSON', accept: { 'application/json': ['.json'] } }] });
-        const writer = await handle.createWritable();
-        await writer.write(blob); await writer.close();
-        setMessage(s.saved);
-      } else {
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a'); link.href = url; link.download = name;
-        document.body.appendChild(link); link.click(); link.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-        setMessage(s.fallback);
-      }
-    } catch (reason) {
-      if ((reason as DOMException)?.name !== 'AbortError') setError(s.error);
-    } finally { setBusy(false); }
+      const done = await saveAs(`workshop-${exported.preview.sha256.slice(0, 12)}.json`,
+        () => apiGetBlob(`/api/workshop/handoff/download/${encodeURIComponent(exported.snapshot_id)}`, { admin: true }),
+        [{ description: 'Workshop JSON', accept: { 'application/json': ['.json'] } }]);
+      if (done !== 'cancelled') setMessage(done === 'saved' ? s.saved : s.fallback);
+    } catch { setError(s.error); } finally { setBusy(false); }
   };
 
   const choose = async (file?: File) => {

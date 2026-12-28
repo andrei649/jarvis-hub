@@ -8,13 +8,17 @@
    - Browse a folder, look at a text, a picture, a sound or a video, download a file.
    - Upload a new file or make a folder. A name that is taken is shown with the file that has it:
      the owner keeps both, or replaces exactly that file, which goes to the trash.
-   - Rename, move and delete are never done here. They become a card in the decision inbox, and
+   - Download asks where to save, in the system's own dialog where the browser has one. A picture or a
+     file from the clipboard can be pasted on the list.
+   - Show in folder is offered only in a browser on the computer Nerva runs on.
+   - Rename, move, trash and delete are never done here. They become a card in the decision inbox, and
      happen only when the owner accepts it there, after the hub checks that the file is
      still the one on the card. */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { apiGet, apiGetBlob, apiPost, apiPutBytes } from '../api/client';
+import { apiGet, apiGetFile, apiPost, apiPutBytes } from '../api/client';
 import { refreshDecisions } from '../api/decisions';
 import { navigatePage } from '../hud-routing';
+import { pastedFiles, saveAs } from '../native-files';
 import { Card, Tag, inpS, mono, refusalReason, useApi } from '../panel-kit';
 import { FilePreview, humanSize, type FileTarget } from '../preview/FilePreview';
 import { remember } from '../preview/remembered';
@@ -75,14 +79,8 @@ export function FilesPanel() {
       .then(() => setPreview(target)).catch((x: any) => setNote(`not shown · ${why(x)}`));
   };
   const download = (e: Entry) => {
-    apiGetBlob(`/api/files/download?${q({ root, path: join(e.name) })}`, { admin: true })
-      .then((blob) => {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url; a.download = e.name; a.rel = 'noopener';
-        document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-      })
+    saveAs(e.name, () => apiGetFile(`/api/files/download?${q({ root, path: join(e.name) })}`, { admin: true }))
+      .then((done) => { if (done === 'saved') setNote(`saved ${e.name}`); })
       .catch((x: any) => setNote(`not downloaded · ${why(x)}`));
   };
   // The owner answers in the page; the upload or the move waits for it.
@@ -129,6 +127,16 @@ export function FilesPanel() {
     setNote(`${what} waits for your decision · card #${r?.pending}${r?.existing ? ' (already waiting)' : ''} in the decision inbox`);
     void refreshDecisions(); // the docket shows the card now, not at its next poll
   };
+  const trash = (e: Entry) => {
+    apiPost('/api/files/trash', { root, path: join(e.name) }, { admin: true })
+      .then((r) => queued(r, `${e.name} to the trash`))
+      .catch((x: any) => setNote(`not asked · ${why(x)}`));
+  };
+  const reveal = (e: Entry) => {
+    apiPost('/api/files/reveal', { root, path: join(e.name) }, { admin: true })
+      .then(() => setNote(`${e.name} is shown in the file manager`))
+      .catch((x: any) => setNote(`not shown in its folder · ${why(x)}`));
+  };
   const remove = (e: Entry) => {
     apiPost('/api/files/delete', { root, path: join(e.name) }, { admin: true })
       .then((r) => queued(r, `delete ${e.name}`))
@@ -159,13 +167,14 @@ export function FilesPanel() {
     } catch (x: any) { setNote(`not asked · ${why(x)}`); }
   };
 
+  const canReveal = (roots.d as any)?.reveal === true;
   const maxBytes = (roots.d as any)?.max_bytes;
   return (
     <Card title="FILES" live={roots.d ? 'live' : undefined} onReload={() => { roots.reload(); load(); }}
       sub={current ? `${current.label} · ${listing ? listing.entries.length : 0} shown${listing?.hidden ? ` · ${listing.hidden} hidden` : ''}` : null}>
       {roots.e && <div role="status" style={{ color: 'var(--amber)', fontSize: 'var(--n-fs-meta)' }}>not loaded · {String(roots.e)}</div>}
       <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 6 }}>
-        Only approved folders (<span style={mono}>NERVA_FILE_BROWSER_DIRS</span>). Credentials, keys, databases and hidden files are never shown. Rename, move and delete become a card in the decision inbox.
+        Only approved folders (<span style={mono}>NERVA_FILE_BROWSER_DIRS</span>). Credentials, keys, databases and hidden files are never shown. Rename, move, trash and delete become a card in the decision inbox.
         {maxBytes ? ` Limit ${humanSize(maxBytes)} per file.` : null}
       </div>
       {roots.d && !list.length && ((roots.d as any).supported === false
@@ -201,14 +210,15 @@ export function FilesPanel() {
       {root && (
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginBottom: 6 }}>
           <label htmlFor="files-upload" style={{ fontSize: 'var(--n-fs-meta)' }}>Upload</label>
-          <input id="files-upload" type="file" ref={fileInput} onChange={(ev) => { void upload(ev.target.files); }} style={{ fontSize: 'var(--n-fs-meta)' }} />
+          <input id="files-upload" type="file" multiple ref={fileInput} onChange={(ev) => { void upload(ev.target.files); }} style={{ fontSize: 'var(--n-fs-meta)' }} />
           <label htmlFor="files-mkdir" style={{ fontSize: 'var(--n-fs-meta)' }}>New folder</label>
           <input id="files-mkdir" value={folder} onChange={(ev) => setFolder(ev.target.value)} style={{ ...inpS, width: 120 }} />
           <button className="tool-btn" onClick={mkdir} disabled={!folder.trim()}>make</button>
         </div>
       )}
       {listing && (
-        <div role="region" aria-label="drop files here to upload"
+        <div role="region" aria-label="drop files here to upload" tabIndex={0}
+          onPaste={(ev) => { const files = pastedFiles(ev.clipboardData); if (files.length) { ev.preventDefault(); void upload(files); } }}
           onDragOver={(ev) => { ev.preventDefault(); setDragging(true); }}
           onDragLeave={() => setDragging(false)}
           onDrop={(ev) => { ev.preventDefault(); setDragging(false); void upload(ev.dataTransfer?.files || null); }}
@@ -227,6 +237,8 @@ export function FilesPanel() {
               <span style={{ ...mono, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{humanSize(e.size)}</span>
               <span style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
                 {e.kind === 'file' && <button className="tool-btn" onClick={() => download(e)}>download</button>}
+                {canReveal && (e.kind === 'file' || e.kind === 'dir')
+                  && <button className="tool-btn" onClick={() => reveal(e)}>show in folder</button>}
                 {renaming === e.name ? (
                   <>
                     <label htmlFor={`rename-${e.name}`} style={{ fontSize: 'var(--n-fs-meta)' }}>to</label>
@@ -239,7 +251,8 @@ export function FilesPanel() {
                 )}
                 {(e.kind === 'file' || e.kind === 'dir') && !e.hard_link
                   && <button className="tool-btn" onClick={() => setMoving(e)}>move…</button>}
-                {e.kind !== 'other' && <button className="tool-btn" onClick={() => remove(e)}>delete…</button>}
+                {(e.kind === 'file' || e.kind === 'dir') && <button className="tool-btn" onClick={() => trash(e)}>to trash…</button>}
+                {e.kind !== 'other' && <button className="tool-btn" title="for good, not to the trash" onClick={() => remove(e)}>delete…</button>}
               </span>
             </li>
           ))}

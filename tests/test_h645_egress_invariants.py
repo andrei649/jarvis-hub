@@ -49,7 +49,7 @@ NOT_HELD = {
         security/secret_sources/command.py security/secret_sources/onepassword.py security/secret_sources/registry.py
         voice/local_providers.py""",
     "a fixed program of the desktop, given one checked path as an argument": """
-        os_trash.py""",
+        os_reveal.py os_trash.py""",
     "not a start: a text about one, a patch of one, or arguments for one": """
         code_guidance.py observability/media_reality.py observability/operator_reality.py skills/threat_rules.py""",
 }

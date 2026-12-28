@@ -104,6 +104,7 @@
 import React, { useRef, useState } from 'react';
 import { useApi, mono, note, asLive, Card, State, Row, Tag, Btn, actA, inpS, Json } from '../panel-kit';
 import { ConfirmAction, RISK_TIER } from '../confirm';
+import { readBase64 } from '../native-files';
 import { LABEL, IDENT } from '../theme/type';
 import { PackageScan, PackageScanHistory, scanBlocks } from './package-scan';
 import { SkillAsks } from './skill-asks';
@@ -187,21 +188,17 @@ export function MarketplaceAdminPanel() {
     const mine = ++chosen.current;
     setZip(null); setBefore(null); setLook(null);
     if (!f) { setB64(''); setFileName(''); setBytes(0); return; }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const res = String(reader.result || '');
-      /* Strip "data:application/zip;base64," — b64decode(validate=False) silently
-         discards the alphabet-foreign characters and then dies on the padding, so an
-         unstripped prefix reads as a 500, not as a clean rejection. */
-      const data = res.slice(res.indexOf(',') + 1);
+    /* Without "data:application/zip;base64," — b64decode(validate=False) silently
+       discards the alphabet-foreign characters and then dies on the padding, so an
+       unstripped prefix reads as a 500, not as a clean rejection. */
+    readBase64(f).then((data) => {
       setB64(data);
       setFileName(f.name || 'package.zip');
       setBytes(Number(f.size) || 0);
       actA(ZIP_PREVIEW_PATH, { zip_base64: data },
         (r) => { if (mine === chosen.current) setLook(r || { error: 'no answer' }); },
         (err) => { if (mine === chosen.current) setLook({ error: why(err) }); });
-    };
-    reader.readAsDataURL(f);
+    }, (err) => { if (mine === chosen.current) setLook({ error: err.message }); });
   };
   const install = () => {
     if (zipBusy || !b64) return;

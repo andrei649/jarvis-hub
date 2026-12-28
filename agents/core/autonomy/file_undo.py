@@ -39,6 +39,10 @@ def kept_copy(kind: Any, mode: str | None = None) -> dict | None:
             "Nothing is lost: it can be moved back, and a file that it replaces goes to the trash of the computer.",
             "Nu se pierde nimic: îl poți muta înapoi, iar fișierul pe care îl înlocuiește ajunge la coșul de gunoi "
             "al calculatorului.")}
+    if kind == "files.trash":
+        return {"restorable": True, "label": "restorable", "text": say(
+            "It goes to the trash of the computer, and can be put back from there until the trash is emptied.",
+            "Ajunge la coșul de gunoi al calculatorului, de unde îl poți pune înapoi până când coșul este golit.")}
     if str(kind or "") not in FILE_KINDS:
         return None
     missing = missing_switches(mode)

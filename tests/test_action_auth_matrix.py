@@ -1390,6 +1390,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         "files.delete",
         "files.move",
         "files.rename",
+        "files.trash",
         "hooks.define",
         "hub.update_channel",
         "hub.update_rollback",

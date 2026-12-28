@@ -18,8 +18,10 @@ lives in ``agents/core/file_browser.py``; a refusal is a bounded reason, never a
   there, a mark of it and a free name; sent again with ``replace=<mark>`` it takes the place of exactly that
   file, which goes to the trash, and with ``keep_both=true`` it takes a free name.
 * ``POST /api/files/mkdir`` — a new folder; never replaces one (409).
-* ``POST /api/files/rename`` / ``/move`` / ``/delete`` — **never applied here**: a
-  ``files.rename`` / ``files.move`` / ``files.delete`` card at the approval queue's irreversible tier,
+* ``POST /api/files/reveal`` — opens the folder of a file in the file manager of the hub's own computer;
+  only for a browser on that computer (``browser_session.on_this_machine``).
+* ``POST /api/files/rename`` / ``/move`` / ``/trash`` / ``/delete`` — **never applied here**: a
+  ``files.rename`` / ``.move`` / ``.trash`` / ``.delete`` card at the approval queue's irreversible tier,
   answered 202 ``{"pending": task id}`` (an identical card already waiting is answered
   instead); 503 when no approval queue can take it.
 """
@@ -37,6 +39,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
 from agents.core import file_browser as fb
+from agents.core import os_reveal
 from agents.core.app_state import get_orch
 from agents.core.routers._deps import admin_guard
 from agents.core.routers.integrations_setup import same_origin_write
@@ -74,16 +77,32 @@ class FilesMoveBody(FilesTargetBody):
     on_conflict: Literal["ask", "keep_both", "replace"] = "ask"
 
 
+class FilesRevealBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    root: StrictStr = Field(min_length=1, max_length=32)
+    path: StrictStr = Field("", max_length=fb.MAX_REL_CHARS)
+
+
+def _on_the_hubs_computer(request: Request) -> bool:
+    from agents.core.routers._deps import _web
+    from agents.core.security.browser_session import on_this_machine
+
+    web = _web()
+    return on_this_machine(request, loopback=web._real_client_host(request) in web._LOCALHOSTS)
+
+
 def _refusal(exc: fb.FileBrowserError):
     return nocache_json(exc.payload(), status_code=exc.status)
 
 
 @router.get("/api/files/roots", dependencies=[Depends(admin_guard)])
-async def files_roots():
-    """The approved folders the browser may show, and its limits."""
+async def files_roots(request: Request):
+    """The approved folders the browser may show, and its limits. ``reveal`` says whether this very
+    browser can open one of them in the file manager (it runs on the hub's own computer)."""
     found = await asyncio.to_thread(fb.roots)
+    reveal = _on_the_hubs_computer(request) and await asyncio.to_thread(os_reveal.missing) is None
     return nocache_json({"roots": [r.view() for r in found], **fb.standing(), "max_bytes": fb.max_bytes(),
-                         "preview_bytes": fb.PREVIEW_BYTES, "configured_by": fb.DIRS_ENV})
+                         "preview_bytes": fb.PREVIEW_BYTES, "configured_by": fb.DIRS_ENV, "reveal": reveal})
 
 
 @router.get("/api/files/list", dependencies=[Depends(admin_guard)])
@@ -236,6 +255,31 @@ async def files_delete(body: FilesTargetBody):
     except fb.FileBrowserError as exc:
         return _refusal(exc)
     return await _queue(fb.KIND_DELETE, request)
+
+
+@router.post("/api/files/trash", dependencies=WRITE_GUARDS)
+async def files_trash(body: FilesTargetBody):
+    """Queue a move to the trash of the hub's computer for the owner's decision."""
+    try:
+        request = await asyncio.to_thread(fb.trash_request, body.root, body.path)
+    except fb.FileBrowserError as exc:
+        return _refusal(exc)
+    return await _queue(fb.KIND_TRASH, request)
+
+
+@router.post("/api/files/reveal", dependencies=WRITE_GUARDS)
+async def files_reveal(body: FilesRevealBody, request: Request):
+    """Show the file in the file manager of the hub's own computer, to the person sitting at it."""
+    try:
+        if not _on_the_hubs_computer(request):
+            raise fb.FileBrowserError("not_this_computer")
+        path = await asyncio.to_thread(fb.shown_path, body.root, body.path)
+        await asyncio.to_thread(os_reveal.reveal, path)
+    except os_reveal.NoDesktop as exc:
+        return _refusal(fb.FileBrowserError("no_desktop", because=str(exc)))
+    except fb.FileBrowserError as exc:
+        return _refusal(exc)
+    return nocache_json({"ok": True})
 
 
 @router.post("/api/files/rename", dependencies=WRITE_GUARDS)

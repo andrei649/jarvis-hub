@@ -7,6 +7,7 @@ import React, { useRef, useState } from 'react';
 import { State, Tag, arr, inpS, mono, note as noteS, refusalReason, useApi } from '../panel-kit';
 import { apiGet, apiPost } from '../api/client';
 import { navigateHud } from '../hud-routing';
+import { readBase64 } from '../native-files';
 import { ReviewView, visible, type Review } from './skill-offers';
 
 export const DOCUMENTS_PATH = '/api/skill-documents';
@@ -15,14 +16,7 @@ const COLUMN: React.CSSProperties = { display: 'flex', flexDirection: 'column', 
 type Words = { title: string; description: string; steps: string };
 
 /** The bytes of a file as base64. */
-export function fileData(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).replace(/^[^,]*,/, ''));
-    reader.onerror = () => reject(new Error('the file could not be read'));
-    reader.readAsDataURL(file);
-  });
-}
+export const fileData = (file: File): Promise<string> => readBase64(file);
 
 export function DocumentSkills({ demo, onChanged }: { demo: boolean; onChanged: () => void }) {
   const { d, e, loading, reload } = useApi(DOCUMENTS_PATH, true, true);

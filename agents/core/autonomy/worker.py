@@ -505,6 +505,7 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "files.delete": (),
     "files.move": (),
     "files.rename": (),
+    "files.trash": (),
     "hooks.define": (),
     "hub.update_channel": (),
     "hub.update_rollback": (),

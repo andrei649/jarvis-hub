@@ -53,6 +53,9 @@ deleted. It is a door onto the owner's disk, so every rule refuses by default:
   folder is deleted only when it is empty. A move goes to another approved folder; what has
   the name there stays unless the card names it as the file to replace, and that one goes to
   the trash. To another disk a file is copied whole first and removed here last.
+* **To the trash** (H184): a ``files.trash`` card, pinned and applied like a delete, puts a file or a
+  whole folder in the trash of the computer; where there is none it is refused, never deleted instead.
+  **Show in folder** (:func:`shown_path`) only names the checked path for ``os_reveal``.
 
 Refusals are bounded reason codes (:data:`REASONS`), never an echo of the request.
 """
@@ -96,7 +99,8 @@ MAX_MOVE_BYTES = 1 << 62
 KIND_DELETE = "files.delete"
 KIND_RENAME = "files.rename"
 KIND_MOVE = "files.move"
-APPROVAL_KINDS = (KIND_DELETE, KIND_RENAME, KIND_MOVE)
+KIND_TRASH = "files.trash"
+APPROVAL_KINDS = (KIND_DELETE, KIND_RENAME, KIND_MOVE, KIND_TRASH)
 
 #: reason → (HTTP status, what the owner is told). The request is never echoed.
 REASONS: dict[str, tuple[int, str]] = {
@@ -118,7 +122,9 @@ REASONS: dict[str, tuple[int, str]] = {
     "unreadable": (500, "it could not be read"),
     "unwritable": (500, "it could not be written"),
     "changed_since_request": (409, "it changed since the request"),
-    "no_trash": (409, "the file that is there cannot be kept in a trash, so it is not replaced"),
+    "no_trash": (409, "it cannot be kept in the trash of the computer, so it stays as it is"),
+    "not_this_computer": (409, "only a browser on the computer Nerva runs on can open a folder there"),
+    "no_desktop": (409, "no folder can be opened on the computer Nerva runs on"),
     "stopped": (403, "the Action Kernel does not let Nerva change files now (is the emergency stop on?)"),
     "same_place": (409, "it is already in that folder"),
     "into_itself": (400, "a folder cannot be moved into itself"),
@@ -1231,6 +1237,71 @@ def _move_to_other_disk(root: Root, parts: tuple[str, ...], dest: Root, dest_par
     return {**done, **kept}
 
 
+def shown_path(root_id: object, rel: object) -> Path:
+    """The full path of a file or folder that the browser shows, walked and checked now; the approved
+    folder itself for ``""``. For the file manager of the hub's own computer."""
+    root, parts = root_for(root_id), split_path(rel)
+    if parts:
+        found = _found(root, parts)
+        if found is None:
+            raise FileBrowserError("not_found")
+        if found["kind"] not in {"file", "dir"}:
+            raise FileBrowserError("symlink" if found["kind"] == "link" else "not_a_file")
+    return root.path.joinpath(*parts)
+
+
+#: The size of a folder on a trash card is counted up to this many files.
+MAX_COUNTED = 20_000
+
+
+def _holds(folder: Path) -> str:
+    """How much a folder holds, for its card: names that the browser hides are counted and said."""
+    files = hidden = size = 0
+    for base, folders, names in os.walk(folder):
+        hidden += sum(denied_name(name) for name in (*folders, *names))
+        for name in names:
+            files += 1
+            with contextlib.suppress(OSError):
+                size += os.lstat(os.path.join(base, name)).st_size
+        if files > MAX_COUNTED:
+            return f"more than {MAX_COUNTED} files"
+    said = f"{files} file{'' if files == 1 else 's'}, {_human_size(size)}"
+    return f"{said}, {hidden} of the names in it hidden on the Files page" if hidden else said
+
+
+def trash_request(root_id: object, rel: object) -> dict:
+    """``{title, payload, preview}`` for a ``files.trash`` card (nothing moves yet)."""
+    root, parts = root_for(root_id), split_path(rel)
+    if not parts:
+        raise FileBrowserError("bad_path")
+    here, found = shown_path(root_id, rel), _found(root, parts)
+    if found is None:
+        raise FileBrowserError("not_found")
+    because = os_trash.refusal(here.parent, parts[-1])
+    if because:
+        raise FileBrowserError("no_trash", because=because)
+    path, folder = "/".join(parts), found["kind"] == "dir"
+    holds = _holds(here) if folder else _human_size(found["size"])
+    what = f"the folder {path} with everything in it ({holds})" if folder else path
+    preview = {"action": f"Move the {'folder and everything in it' if folder else 'file'} to the trash of the computer",
+               "folder": root.label, "folder_path": str(root.path), "path": path, "kind": found["kind"], "size": holds,
+               "undo": "It can be put back from the trash until the trash is emptied."}
+    payload = {"op": "trash", "root_id": root.id, "root_path": str(root.path), "path": path,
+               "target": "the trash of the computer", "source": _pinned(found)}
+    return {"title": f"Move {what} from {root.label} to the trash", "payload": payload, "preview": preview}
+
+
+def _apply_trash(payload: dict) -> dict:
+    root = root_for(payload.get("root_id"))
+    if str(root.path) != payload.get("root_path"):
+        return _refused("root_changed")
+    parts = split_path(payload.get("path"))
+    if not parts or payload["source"].get("kind") not in {"file", "dir"}:
+        return _refused("payload_invalid")
+    trashed = _to_trash(root, parts, payload["source"])
+    return {"status": "ok", "kind": KIND_TRASH, "trashed": "/".join(parts), "kept_in": trashed.where}
+
+
 def _refused(reason: str) -> dict:
     return {"status": "refused", "reason": reason}
 
@@ -1274,9 +1345,10 @@ def apply_payload(payload: object, *, kind: str) -> dict:
     if not isinstance(payload, dict):
         return _refused("payload_invalid")
     op = payload.get("op")
-    if (kind, op) == (KIND_MOVE, "move") and isinstance(payload.get("source"), dict):
+    apply = {(KIND_MOVE, "move"): _apply_move, (KIND_TRASH, "trash"): _apply_trash}.get((kind, str(op)))
+    if apply is not None and isinstance(payload.get("source"), dict):
         try:
-            return _apply_move(payload)
+            return apply(payload)
         except FileBrowserError as exc:
             reason = {"unknown_root": "root_changed", "not_found": "changed_since_request"}.get(exc.reason, exc.reason)
             return {**_refused(reason), **{k: v for k, v in exc.facts.items() if k == "replaced_kept_in"}}
@@ -1331,7 +1403,7 @@ def apply_payload(payload: object, *, kind: str) -> dict:
 
 
 async def apply_approved(task: Any, orch: Any) -> dict:
-    """Apply a ``files.delete`` / ``files.rename`` / ``files.move`` task a human accepted
+    """Apply a ``files.delete`` / ``rename`` / ``move`` / ``trash`` task a human accepted
     (``irreversible.execute`` checked who decided), then audit it."""
     kind = str(getattr(task, "kind", "") or "")
     result = await asyncio.to_thread(apply_payload, getattr(task, "payload", None), kind=kind)
@@ -1358,7 +1430,7 @@ async def audit(orch: Any, preview: str, action: str) -> None:
         logger.warning("a file browser audit row could not be written (%s)", action)
 
 
-__all__ = ["APPROVAL_KINDS", "DIRS_ENV", "Download", "FileBrowserError", "KIND_DELETE", "KIND_MOVE", "KIND_RENAME",
+__all__ = ["APPROVAL_KINDS", "DIRS_ENV", "Download", "FileBrowserError", "KIND_DELETE", "KIND_MOVE", "KIND_RENAME", "KIND_TRASH",
            "MAX_BYTES_ENV", "REASONS", "Root", "Upload", "apply_approved", "apply_payload", "audit",
            "delete_request", "denied_name", "free_name", "list_dir", "make_dir", "mark_of", "max_bytes", "move_request", "prepare_download",
-           "read_preview", "rename_request", "root_for", "roots", "split_path"]
+           "read_preview", "rename_request", "root_for", "roots", "shown_path", "split_path", "trash_request"]
