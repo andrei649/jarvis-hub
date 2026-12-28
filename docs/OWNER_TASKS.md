@@ -886,7 +886,7 @@ Why this is yours: only you can invite people, watch the first install and ask f
 
 1. Confirm the measure in one sentence. Proposed: "share of installs with a first action accepted by a person within 30 minutes of installation".
 2. Choose 3 to 5 people. The invitation and four screening questions are in [INVITE_MESSAGE.md](../marketing/alpha-testing/INVITE_MESSAGE.md).
-3. Ask each to install from [INSTALL.md](INSTALL.md) on their own computer. Watch without helping for 30 minutes and write down where they stop. The first-run window offers them one harmless action, the Morning brief, with **Yes, run it now** and **No, do not offer it again**. It works without a model or a key. Note whether they press yes, no or neither: a yes there is a first accepted action. In a version without those two buttons, a yes to a suggested job did not count. Your note is the main evidence. The file only supports it.
+3. Ask each to install with `./install.sh --partner` (Windows: `INSTALL.bat --partner`) on their own computer, as [INSTALL.md](INSTALL.md#for-a-design-partner---partner) says. It sets the stricter partner settings and asks one question: which agents may use the plugins that send something out. Enter alone means none. Ask them to save a copy of `NERVA_AUDIT_KEY` in their password manager. Watch without helping for 30 minutes and write down where they stop. The first-run window offers them one harmless action, the Morning brief, with **Yes, run it now** and **No, do not offer it again**. It works without a model or a key. Note whether they press yes, no or neither: a yes there is a first accepted action. In a version without those two buttons, a yes to a suggested job did not count. Your note is the main evidence. The file only supports it.
 4. After one week, with the hub running, ask them to run this in the Nerva folder:
    ```powershell
    .venv\Scripts\python.exe scripts\export_partner_feedback.py .\partner-packet
@@ -2426,7 +2426,8 @@ Unblocks: the public half of H575 and H653.
   2026-09-01 (owner): `JARVIS_HARDENED=1` + off-box `JARVIS_AUDIT_KEY` is **required on the public
   demo box and any hosted/multi-tenant box** (first: the digitaholic demo — public-demo call 2
   above, decided for that box), is the **default on design-partner boxes** via the
-  `design_partner` bootstrap (2026-07-07 sync decision 2), and stays **OFF on your personal
+  `design_partner` bootstrap (2026-07-07 sync decision 2; now `./install.sh --partner`, which makes the
+  key and asks for the grants), and stays **OFF on your personal
   install**. Reference: `JARVIS_HARDENED=1`
   is one switch that flips four toggles: guardrails→REDACT, **audit-HMAC required** (server won't start
   without `JARVIS_AUDIT_KEY`), strict egress forced (no `JARVIS_STRICT_EGRESS=0` downgrade), and mutating
@@ -2462,6 +2463,7 @@ Unblocks: the public half of H575 and H653.
   which agent may use it. Set `JARVIS_PLUGIN_GRANTS="social_x:veronica,writeback_github:stark,…"`
   (comma list of `plugin_id:agent_id`). This is the deliberate **policy** decision the code does
   *not* guess for you; pick grants that match how you actually want each write surface used.
+  `./install.sh --partner` asks for this list and writes it; on another box you write it yourself.
   Verify on `GET /plugins` (`least_privilege:true`, per-plugin `wildcard_restricted`/`grants`).
   *Public box: `JARVIS_PLUGIN_GRANTS` empty decided 2026-09-01 (public-demo call 2 above); the
   personal-install grant list stays OPEN until hardening there is decided.*

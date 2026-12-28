@@ -14,12 +14,15 @@
 #   --no-start    do not launch Nerva at the end (wrapper-only; also implied when
 #                 stdout is not a terminal, e.g. CI)
 #   --skip-smoke  venv + deps only            --unlocked  install from requirements-beta.txt
+#   --partner     also put the stricter settings of a design-partner install in place
+#                 (docs/INSTALL.md); it asks one question, or takes --grants LIST
 #
 # Everything that matters happens in scripts/bootstrap.py (stdlib-only, tested):
 # Python >= 3.12 floor with a named refusal, idempotent .venv, `pip --require-hashes`
 # from requirements-beta.lock, loopback-only runtime detection (Ollama/LM Studio),
 # the install smoke. This wrapper only finds an interpreter and the checkout.
 # It never writes a bind other than 127.0.0.1 and never asks for a cloud key.
+# With the hosted one-liner, options go after `bash -s --`.
 #
 set -euo pipefail
 

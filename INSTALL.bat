@@ -14,6 +14,9 @@ REM    4. START.bat (unless you answer N within 15s)
 REM
 REM  INSTALL.bat --no-start   install only: asks nothing, does not wait for a
 REM                           key, and ends with 0 only when it worked.
+REM  INSTALL.bat --partner    also put the stricter settings of a design-partner
+REM                           install in place (docs\INSTALL.md). It asks one
+REM                           question; --grants "none" answers it beforehand.
 REM  Run it again any time: it reuses .venv, and makes a new one when the
 REM  Python in it does not start any more.
 REM  NERVA_REPO_URL names another repository to fetch the code from.

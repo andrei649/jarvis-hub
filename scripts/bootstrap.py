@@ -20,6 +20,10 @@ can drive it with fakes — no network, no real subprocess beyond ``python -c``)
 4. ``start_clock``       — ``scripts/start_activation_clock.py`` inside the venv: the time
                             to the first accepted action counts from this installation.
                             Never resets a clock and never fails the install.
+   ``partner_settings``  — only with ``--partner``, between steps 4 and 5:
+                            ``scripts/partner_settings.py`` inside the venv asks which agents
+                            may use the plugins that send something out, writes the stricter
+                            settings of a design-partner install and checks them.
 5. ``detect_runtimes``   — loopback-only probes for Ollama (:11434) and LM Studio
                             (:1234); report only, nothing is started or installed.
 6. ``run_install_smoke`` — ``scripts/install_smoke.py --json`` inside the venv
@@ -28,10 +32,11 @@ can drive it with fakes — no network, no real subprocess beyond ``python -c``)
 
 Invariants (MOONSHOT §5, local-first by default):
 
-* the bootstrap never writes a bind other than ``127.0.0.1`` — it writes **no** config
-  at all, and the environment it hands to the smoke pins ``JARVIS_HOST`` to loopback
+* the bootstrap never writes a bind other than ``127.0.0.1`` — without ``--partner`` it
+  writes **no** config at all, and the environment it hands to the smoke pins ``JARVIS_HOST`` to loopback
   (``subprocess_env``);
-* it never writes, prompts for, or echoes a cloud API key;
+* it never writes, prompts for, or echoes a cloud API key; the audit key that ``--partner``
+  makes is made in the child, goes into the ``.env`` file and is never in its answer;
 * every failure is a named reason on stderr and a non-zero exit — no half-installed
   state is reported as success.
 """
@@ -60,6 +65,7 @@ LOOSE_REQUIREMENTS = "requirements-beta.txt"
 SMOKE_SCRIPT = os.path.join("scripts", "install_smoke.py")
 CLOCK_SCRIPT = os.path.join("scripts", "start_activation_clock.py")
 CLOCK_TIMEOUT = 120
+PARTNER_SCRIPT = os.path.join("scripts", "partner_settings.py")
 
 LOOPBACK_HOST = "127.0.0.1"
 NEXT_STEP_URL = "http://127.0.0.1:8080/v2"
@@ -268,6 +274,31 @@ def start_clock(venv_py: Path, root: Path, *, run=subprocess.run) -> str:
         return "not_started:" + type(exc).__name__
 
 
+# ── the partner settings (only with --partner) ─────────────────────
+def partner_settings(venv_py: Path, root: Path, *, grants=None, run=subprocess.run) -> dict:
+    """Put the stricter settings of a design-partner install in place; return what the step says.
+
+    It may ask a question, so it keeps this terminal (stdin and stderr) and has no time limit,
+    and it gets the operator's own environment, which decides where the hub's files are. Raises
+    :class:`BootstrapError` with the step's own reason: an install that was asked to be a
+    partner's and is not must not end as a success.
+    """
+    script = Path(root) / PARTNER_SCRIPT
+    if not script.is_file():
+        raise BootstrapError("partner_script_missing", str(script))
+    argv = [str(venv_py), str(script)] + ([] if grants is None else ["--grants=" + grants])
+    try:
+        proc = run(argv, check=False, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+                   errors="replace", cwd=str(root))
+        said = json.loads((proc.stdout or "").strip().splitlines()[-1])
+        ok = said["ok"] is True and proc.returncode == 0
+    except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError) as exc:
+        raise BootstrapError("partner_no_answer", type(exc).__name__) from exc
+    if not ok:
+        raise BootstrapError("partner_" + str(said.get("reason", "failed")), str(said.get("detail", "")))
+    return said
+
+
 # ── 5. runtimes / hardware (report only) ───────────────────────────
 def detect_runtimes(opener=urllib.request.urlopen, timeout: float = 1.5,
                     probes=RUNTIME_PROBES) -> list:
@@ -393,7 +424,7 @@ def print_next_step(url: str = NEXT_STEP_URL, root: Path = REPO_ROOT, out=None) 
 
 # ── orchestration ──────────────────────────────────────────────────
 def bootstrap(root: Path, *, python: str = sys.executable, unlocked: bool = False,
-              skip_smoke: bool = False, run=subprocess.run,
+              skip_smoke: bool = False, partner: bool = False, grants=None, run=subprocess.run,
               opener=urllib.request.urlopen, version_info=None) -> dict:
     """Run every step and return the report dict (``ok`` False on the first failure)."""
     root = Path(root)
@@ -428,6 +459,15 @@ def bootstrap(root: Path, *, python: str = sys.executable, unlocked: bool = Fals
 
     step("clock", True, start_clock(venv_py, root, run=run))
 
+    if partner:
+        try:
+            report["partner"] = partner_settings(venv_py, root, grants=grants, run=run)
+            step("partner", True, "set" if report["partner"].get("changed") else "kept")
+        except BootstrapError as exc:
+            step("partner", False, exc.reason)
+            report["reason"] = str(exc)
+            return report
+
     report["runtimes"] = detect_runtimes(opener=opener)
     report["gpu"] = detect_gpu()
     reachable = [r["name"] for r in report["runtimes"] if r["reachable"]]
@@ -448,11 +488,37 @@ def bootstrap(root: Path, *, python: str = sys.executable, unlocked: bool = Fals
     return report
 
 
+def _print_partner(partner: dict, out) -> None:
+    """What the partner step did, in the words of the person who has to keep the key."""
+    changed = partner.get("changed") or []
+    lines = ["changed: " + ", ".join(changed) if changed else "everything was in place, nothing was changed",
+             "settings file: " + str(partner.get("env_file"))]
+    if partner.get("key_from") == "environment":
+        lines.append("the audit key comes from the environment this ran in: whatever starts Nerva must have it too, "
+                     "or it does not start")
+    elif partner.get("key") != "kept":
+        lines.append(("a new audit key is" if partner.get("key") == "made" else
+                      "the key that signed your records so far is now the audit key,")
+                     + " in that file, as NERVA_AUDIT_KEY. Keep a copy away from this computer; it is not shown here")
+    grants = partner.get("grants") or []
+    lines.append("agents named for plugins that send something out: " + (", ".join(grants) if grants else "none"))
+    if not partner.get("asked"):
+        lines.append("nobody was there to ask: run this again in a terminal, or give --grants")
+    if partner.get("recorded") is False:
+        lines.append("[WARN] the change could not be written to the audit log")
+    if changed:
+        lines.append("if Nerva is running, restart it")
+    for line in lines:
+        print("       " + line, file=out)
+
+
 def _print_human(report: dict, out=None) -> None:
     out = out or sys.stdout
     for row in report["steps"]:
         mark = "ok  " if row["ok"] else "FAIL"
         print(f"[{mark}] {row['step']:<9} {row['reason']}", file=out)
+    if report.get("partner"):
+        _print_partner(report["partner"], out)
     for rt in report.get("runtimes", []):
         state = "reachable" if rt["reachable"] else rt["reason"]
         print(f"       runtime {rt['name']:<9} {state}", file=out)
@@ -472,10 +538,18 @@ def main(argv=None) -> int:
                         help="install from requirements-beta.txt instead of the hash lock")
     parser.add_argument("--skip-smoke", action="store_true",
                         help="skip the install smoke (venv + deps only)")
+    parser.add_argument("--partner", action="store_true",
+                        help="also put the stricter settings of a design-partner install in place")
+    parser.add_argument("--grants", metavar="PLUGIN:AGENT,...",
+                        help="with --partner: which agent may use which plugin that sends something out, "
+                             "such as social_x:veronica, or none (default: ask)")
     parser.add_argument("--json", action="store_true", help="machine-readable report")
     args = parser.parse_args(argv)
+    if args.grants is not None and not args.partner:
+        parser.error("--grants needs --partner")
 
-    report = bootstrap(Path(args.root), unlocked=args.unlocked, skip_smoke=args.skip_smoke)
+    extra = {"partner": True, "grants": args.grants} if args.partner else {}
+    report = bootstrap(Path(args.root), unlocked=args.unlocked, skip_smoke=args.skip_smoke, **extra)
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:

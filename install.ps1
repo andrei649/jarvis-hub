@@ -17,11 +17,13 @@
     -NoStart     install only (also when nobody is at the keyboard)
     -SkipSmoke   environment and packages only
     -Unlocked    install from requirements-beta.txt instead of the hash-pinned lock
+    -Partner     also put the stricter settings of a design-partner install in place (docs\INSTALL.md);
+                 it asks one question, or takes -Grants "none" or -Grants "social_x:veronica"
     -Dev         also run the full offline test suite afterwards
 
     Plain ASCII on purpose: Windows PowerShell 5.1 reads a file without a mark in the old code page.
 #>
-param([switch]$NoStart, [switch]$SkipSmoke, [switch]$Unlocked, [switch]$Dev)
+param([switch]$NoStart, [switch]$SkipSmoke, [switch]$Unlocked, [switch]$Dev, [switch]$Partner, [string]$Grants)
 
 $ErrorActionPreference = "Stop"
 $RepoUrl = if ($env:NERVA_REPO_URL) { $env:NERVA_REPO_URL } else { "https://github.com/andrei649/jarvis-hub.git" }
@@ -81,6 +83,8 @@ Write-Host "[3/3] Bootstrapping (.venv, hash-pinned packages, install smoke)..."
 $arguments = @($Before) + @("scripts\bootstrap.py")
 if ($SkipSmoke) { $arguments += "--skip-smoke" }
 if ($Unlocked) { $arguments += "--unlocked" }
+if ($Partner) { $arguments += "--partner" }
+if ($Grants) { $arguments += "--grants=$Grants" }
 $code = Invoke-Program $Python $arguments
 if ($code -ne 0) { throw "The install stopped (exit $code): the bootstrap named the reason above. Fix it and run this again." }
 

@@ -74,13 +74,14 @@ Double-click **`INSTALL.bat`** (inside the checkout, or anywhere — it clones f
 when `git` is present). It checks for Python 3.12 (offers `winget` when missing),
 runs `scripts\bootstrap.py`, and after **[DONE]** asks *Start Nerva now?* — the
 default after 15 s is yes, and `START.bat` opens `http://127.0.0.1:8080/v2` once the
-server is ready. `INSTALL.bat --no-start` installs only, asks nothing, and ends with 0 when it worked.
+server is ready. `INSTALL.bat --no-start` installs only, asks nothing (with `--partner`, add `--grants`), and
+ends with 0 when it worked.
 
 In PowerShell, from a checkout or without one (it then fetches the code into `nerva` in your home
 folder, or `$env:NERVA_DIR`):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File install.ps1        # -NoStart, -SkipSmoke, -Unlocked, -Dev
+powershell -ExecutionPolicy Bypass -File install.ps1        # -NoStart, -SkipSmoke, -Unlocked, -Partner, -Dev
 irm https://raw.githubusercontent.com/andrei649/jarvis-hub/main/install.ps1 | iex
 ```
 
@@ -133,6 +134,38 @@ there (with plain `docker run`, `-e JARVIS_PORT=9000` does override the image's 
 `NERVA_PORT` beside the pin is one variable set twice, and the hub refuses to start and
 names it rather than pick a port the container does not publish. See [`FLAGS.md`](FLAGS.md#variable-names--nerva_x-and-jarvis_x-are-one-variable-rb-2).
 
+## For a design partner: `--partner`
+
+One step installs Nerva with the stricter settings that people who try it for us start with
+([`DESIGN_PARTNER_PROGRAM.md`](DESIGN_PARTNER_PROGRAM.md)):
+
+```bash
+./install.sh --partner                       # Windows: INSTALL.bat --partner, or install.ps1 -Partner
+curl -fsSL https://raw.githubusercontent.com/andrei649/jarvis-hub/main/install.sh | bash -s -- --partner
+```
+
+It does what the installer always does, then:
+
+- asks which agents the plugin gate lets in to the plugins that send something out of this computer; it
+  lets in no other (`GET /plugins` lists them). Give an agent, then its plugins by number or name; Enter alone means none. `--grants "social_x:veronica"`
+  or `--grants none` answers beforehand. With nobody at a terminal to ask, no agent is named, and the
+  next run in a terminal asks;
+- writes `NERVA_HARDENED=1`, a new `NERVA_AUDIT_KEY` and `NERVA_PLUGIN_GRANTS` to the `.env` file this
+  Nerva reads, and lets only your account read that file;
+- sets `product.posture` to `design_partner` (memory, recall and learning on) and
+  `security.guardrails_mode` to `REDACT`, unless it is `BLOCK` already;
+- checks the result, and stops with the reason when something does not hold or Nerva would not start.
+
+**Keep a copy of the audit key away from this computer**, for example in a password manager. The
+installer does not show it: open the `.env` file it names and copy the `NERVA_AUDIT_KEY` line. Nerva
+does not start in this mode without it, and without it nobody can check that the audit log was not changed.
+
+You can run it again, also over a Nerva you already use. What is in place stays, a key you set yourself
+is kept, and a second run changes nothing. If this data folder has signed records, the key that signed
+them becomes the audit key, so they still verify. Restart Nerva if it was running. To go back, set
+`NERVA_HARDENED=0` in that `.env` file, run `nerva config set product.posture off` and
+`nerva config set security.guardrails_mode WARN`, and restart; leave the key where it is.
+
 ## What `scripts/bootstrap.py` does
 
 Stdlib-only, so it runs before any dependency exists, and tested with fakes
@@ -144,11 +177,13 @@ Stdlib-only, so it runs before any dependency exists, and tested with fakes
 | `venv` | `python -m venv .venv` once; re-runs reuse it. One whose Python does not start any more (the system's Python was upgraded or removed) is kept as `.venv.damaged-<time>` and made again; an uninstall removes the kept one, and you may delete it sooner | `venv_create_failed`, `venv_in_use`, `venv_ownership_refused` |
 | `deps` | `pip install --require-hashes -r requirements-beta.lock` (`--unlocked` → `requirements-beta.txt`) | `pip_install_failed`, `requirements_missing`, `requirements_lock_unreadable` |
 | `clock` | starts the activation clock in the data folder the hub will use: the time to your first accepted action counts from here. Stays on this computer; a re-run or an update never resets it | never fails the install: `not_started:<why>` is a note, and the hub's first start makes a clock marked as inferred |
+| `partner` | only with `--partner`: the settings above | `partner_process_env` (a value in your shell would win), `partner_env_file` (the `.env` file is a link, or cannot be written), `partner_unknown_plugin`, `partner_unknown_agent`, `partner_local_agent`, `partner_two_signing_keys`, `partner_managed` (your administrator pinned it), `partner_cancelled`, `partner_check_failed`; the last line of the output says what to do |
 | `runtimes` | loopback probes for Ollama / LM Studio + an accelerator hint; report only | never fails (`no_local_runtime` is a note) |
 | `smoke` | `scripts/install_smoke.py --json` in the venv, on a temporary data folder, with `JARVIS_HOST=127.0.0.1` pinned and cloud keys scrubbed from the child environment | `smoke_failed`, `smoke_output_unparseable` |
 
 `python scripts/bootstrap.py --json` prints the whole report; exit status is 1 on the
-first failed step. Flags: `--skip-smoke`, `--unlocked`, `--root <checkout>`.
+first failed step. Flags: `--skip-smoke`, `--unlocked`, `--partner`, `--grants <list>`, `--root <checkout>`. Without `--partner` the
+installer writes no setting: only `.venv` and the clock.
 
 Default bootstrap dependency installation stops if the lockfile is missing, is not
 a regular file, or its metadata check fails. It does not automatically select the

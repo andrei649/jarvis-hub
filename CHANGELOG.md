@@ -18,6 +18,7 @@
 - The page of an agent shows what your hub says: its model, channel, heartbeat, model policy and plugins. Before, a live hub's page mixed in the sample model, a made-up number of memory facts and, when the persona could not be read, a sample persona. The samples are shown in Demo only.
 - The page of an agent says that its recent runs, or its persona, could not be read and why, and "No runs yet." when there are none.
 - The **Voice** button says before you press it that speech recognition is not ready on this computer.
+- **Install Nerva with the partner settings in one step (GAP-0).** `./install.sh --partner` (Windows: `INSTALL.bat --partner`) installs as before, then turns on the `design_partner` posture and the hardened mode, makes the key of the audit log without showing it, asks which agents may use the plugins that send something out, and checks the result. A second run changes nothing. Without the option the installer writes no setting.
 - A command written under a photo, a video or a voice note on Telegram, such as `/status`, runs at once. Before, the file was downloaded and described first, and the description went into the command.
 - When a file named in a reply is not sent on Telegram, the thread on the Comms page says why, as the chat does. Before, it named every file as one to attach, sent or not.
 - You can delete a room, or the copy this hub keeps of another hub's room, on the Rooms page and with `nerva rooms delete`. A copy that no longer matches its room has the button beside it.
