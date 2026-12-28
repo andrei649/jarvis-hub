@@ -533,17 +533,27 @@ class ComfyUIBackend:
     def address(self):
         return self.config.base_url
 
-    def _client(self):
+    def _dial_comfyui(self):
         return httpx.AsyncClient(
             trust_env=False, follow_redirects=False, transport=self._transport,
             headers={"Accept-Encoding": "identity"},
             timeout=httpx.Timeout(10.0, connect=3.0),
         )
 
+    def _url(self, path):
+        """Where every request of this backend goes. The config is a plain dataclass: from_env
+        admits only literal loopback, but a directly built one is not checked, so it is checked
+        here before any send (H381) — nothing of a picture may leave the machine."""
+        from .registry import local_endpoint
+        base = local_endpoint(self.config.base_url)
+        if base != self.config.base_url:
+            raise ImageGenerationError("invalid_endpoint")
+        return base + path
+
     async def answers(self):
         """Refuse when the image program does not answer. Nothing is sent to it but a question."""
         try:
-            async with self._client() as client:
+            async with self._dial_comfyui() as client:
                 await self._request(client, "GET", "/queue")
         except (httpx.HTTPError, ImageGenerationError):
             raise ImageGenerationError("image_program_unavailable") from None
@@ -554,7 +564,7 @@ class ComfyUIBackend:
         if self._job in ("", "over"):
             return
         with contextlib.suppress(TimeoutError, httpx.HTTPError, ImageGenerationError):
-            async with asyncio.timeout(seconds), self._client() as client:
+            async with asyncio.timeout(seconds), self._dial_comfyui() as client:
                 while True:
                     queue = await self._request(client, "GET", "/queue")
                     rows = [*(queue.get("queue_running") or ()), *(queue.get("queue_pending") or ())]
@@ -566,13 +576,13 @@ class ComfyUIBackend:
     async def release(self):
         """Have ComfyUI unload its models and free their memory, once the job at hand is over.
         It answers with nothing, and before the memory is free."""
-        with contextlib.suppress(httpx.HTTPError):
-            async with self._client() as client:
-                await client.post(self.config.base_url + "/free", json={"unload_models": True, "free_memory": True})
+        with contextlib.suppress(httpx.HTTPError, ImageGenerationError):
+            async with self._dial_comfyui() as client:
+                await client.post(self._url("/free"), json={"unload_models": True, "free_memory": True})
 
     async def _request(self, client, method, path, *, binary=False, **kwargs):
         limit = self.config.max_image_bytes if binary else self.config.max_json_bytes
-        async with client.stream(method, self.config.base_url + path, **kwargs) as response:
+        async with client.stream(method, self._url(path), **kwargs) as response:
             if response.headers.get("content-encoding", "identity").strip().lower() not in {"", "identity"}:
                 raise ImageGenerationError("content_encoding_refused")
             if 300 <= response.status_code < 400:
@@ -642,12 +652,7 @@ class ComfyUIBackend:
 
     async def generate(self, prompt, options, *, guard=None):
         self.config.fingerprint()
-        # The config is a plain dataclass: from_env admits only literal loopback, but a
-        # directly built one is not checked, so the backend checks it before any send
-        # (H381) — the image prompt must not leave the machine.
-        from .registry import local_endpoint
-        if local_endpoint(self.config.base_url) != self.config.base_url:
-            raise ImageGenerationError("invalid_endpoint")
+        self._url("")               # refused before a reference is read or anything is dialled
         opts = validate_options(prompt, options)
         # Resolved before a socket is opened. An unusable reference must not cost a
         # submission whose outcome we would then be unable to observe.
@@ -659,7 +664,7 @@ class ComfyUIBackend:
         box = checked_region_box(references[0], opts["region"], reference_size) if "region" in opts else None
         try:
             async with asyncio.timeout(self.config.timeout):
-                async with self._client() as client:
+                async with self._dial_comfyui() as client:
                     reference_name = [await self._upload(client, data) for data in references] or None
                     self._job = "sent"
                     try:

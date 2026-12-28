@@ -26119,6 +26119,8 @@ export interface components {
              * @default false
              */
             enhance_available: boolean;
+            /** Note */
+            note?: string | null;
         };
         /** ImportBoardBody */
         ImportBoardBody: {
@@ -26789,6 +26791,8 @@ export interface components {
             backend?: string | null;
             /** Model */
             model?: string | null;
+            /** Duration */
+            duration?: number | null;
         };
         /** MediationCounts */
         MediationCounts: {

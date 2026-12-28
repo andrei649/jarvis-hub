@@ -249,6 +249,18 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
         "image prompt to a literal-loopback ComfyUI server (ComfyUIConfig admits only a "
         "loopback URL, trust_env=False, no redirects): it cannot leave the machine; not a "
         "ledger row (local image generation is outside the model-egress ledger)",
+    ("agents/core/media_backends/comfyui.py", "ComfyUIBackend._dial_comfyui"):
+        "builds the client of the ComfyUI backend (trust_env=False, no redirects); every "
+        "request on it takes its address from ComfyUIBackend._url, literal loopback only",
+    ("agents/core/media_backends/comfyui.py", "ComfyUIBackend.answers"):
+        "H515: GET /queue of the same loopback ComfyUI server (ComfyUIBackend._url), to see "
+        "that it runs before a chat model is unloaded; no prompt",
+    ("agents/core/media_backends/comfyui.py", "ComfyUIBackend.settled"):
+        "H515: GET /queue of the same loopback ComfyUI server (ComfyUIBackend._url), until the "
+        "picture's job is over; no prompt",
+    ("agents/core/media_backends/comfyui.py", "ComfyUIBackend.release"):
+        "H515: POST /free to the same loopback ComfyUI server (ComfyUIBackend._url), so that it "
+        "gives its memory back; two fixed switches, no prompt",
     ("agents/core/media_backends/local_openai_image.py", "LocalOpenAIImageBackend.generate"):
         "image prompt to a literal-loopback OpenAI-images server (registry.local_endpoint, "
         "require_direct_async_transport on every send, trust_env=False): it cannot leave "
@@ -395,6 +407,10 @@ _PINNED_DESTINATIONS: dict[tuple[str, str], str] = {
     ("agents/core/http_client.py", "PluginHTTPClient.stream"):
         "the streaming twin of _request_pinned: the same _guard policy check and plugin ledger "
         "row before the pinned send (tests/test_plugin_egress.py)",
+    ("agents/core/media_backends/comfyui.py", "ComfyUIBackend._url"):
+        "every request of the ComfyUI backend takes its address from here, and it raises "
+        "invalid_endpoint for anything but literal loopback "
+        "(test_the_comfyui_backend_refuses_a_non_loopback_config)",
 }
 
 
@@ -4029,6 +4045,13 @@ def test_the_comfyui_backend_refuses_a_non_loopback_config(tmp_path):
         with pytest.raises(ImageGenerationError) as refused:
             asyncio.run(backend.generate("a secret image prompt", {}))
         assert refused.value.reason == "invalid_endpoint"
+        # H515: nor do the questions around a picture go there.
+        backend = ComfyUIBackend(ComfyUIConfig(url, "a.safetensors", tmp_path), transport=transport,
+                                 unfinished=True)
+        with pytest.raises(ImageGenerationError):
+            asyncio.run(backend.answers())
+        asyncio.run(backend.settled(1))
+        asyncio.run(backend.release())
     assert sent == []
 
 
