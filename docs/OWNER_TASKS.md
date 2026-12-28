@@ -1156,11 +1156,12 @@ Unblocks: A6, H23.22, T-0.52 and T-0.59.
 <a id="step-mac"></a>
 ### A Mac with an M-series chip - Nerva starts and answers there
 
-30 minutes on your Mac or a tester's. Why this is yours: GitHub's Macs run a few of Nerva's tests when their files change, but none of them runs `install.sh` or loads a model. That needs a Mac that somebody uses.
+30 minutes on your Mac or a tester's. The job `macos-install-native.yml` does the same three steps on GitHub's Apple machine, with a very small model. Why this is still yours: that machine is a virtual one with 7 GB of memory and nobody opens the page there. How it is on a Mac that somebody uses, only that Mac can say.
 
 1. In Terminal, in a checkout of the repository, run `./install.sh --no-start`. It ends with a check that uses a pretend model.
 2. Run `.venv/bin/python -c "from agents.core import hardware; print(hardware.detect_gpu(force=True))"`.
 3. Start Ollama or LM Studio with a small model, then `./start.sh`. Send one message in the page that opens.
+   If no answer comes and you use Ollama, run `.venv/bin/python scripts/install_smoke.py --answer-with qwen2.5:0.5b` with a model that `ollama list` shows. It asks without the page and says what the hub said.
 
 It worked if the check of step 1 passes, step 2 prints `'kind': 'apple'` with a memory figure and step 3 answers from the local model.
 

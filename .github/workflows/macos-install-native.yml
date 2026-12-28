@@ -1,0 +1,113 @@
+name: Install, chip and one local answer (macOS native)
+
+# What a person with a new Mac does first, on GitHub's Apple machine: ./install.sh --no-start, the question which
+# graphics chip this is, then one chat message that a small Ollama model answers. tests/test_macos_install_native.py
+# asks all three and fails on each. GitHub's machine is a virtual one with 7 GB: it says that this works, not how fast,
+# and nothing about a person's own Mac.
+# A skipped case is not a pass, so this job fails on any.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "install.sh"
+      - "start.sh"
+      - "serve.py"
+      - "requirements-beta.lock"
+      - "scripts/bootstrap.py"
+      - "scripts/install_smoke.py"
+      - "scripts/install_acceptance.py"
+      - "agents/core/hardware.py"
+      - "agents/core/turn_usage.py"
+      - "agents/core/llm/base.py"
+      - "agents/core/llm/router.py"
+      - "agents/core/llm/hybrid_router.py"
+      - "tests/test_macos_install_native.py"
+      - ".github/workflows/macos-install-native.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-install-native-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  install-probe-answer:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-beta.lock
+      # For the tests only: install.sh makes an environment of its own, and Nerva runs from that one.
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install --require-hashes -r requirements-beta.lock
+      - run: pip install --require-hashes -r requirements-dev.lock
+      - name: Which Mac this is
+        run: |
+          { sw_vers; uname -m; sysctl -n machdep.cpu.brand_string hw.memsize; } 2>&1 | tee macos-install.txt
+      - name: Ollama and a small model, for this job only
+        env:
+          OLLAMA_VERSION: "0.40.26"
+          OLLAMA_SHA256: 9398294c675959cbe0e01aa87682dc01efd36a38d307eaa7ce1ba4bae040ab3c
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ollama.tgz" \
+            "https://github.com/ollama/ollama/releases/download/v$OLLAMA_VERSION/ollama-darwin.tgz"
+          echo "$OLLAMA_SHA256  $RUNNER_TEMP/ollama.tgz" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/ollama"
+          tar -xzf "$RUNNER_TEMP/ollama.tgz" -C "$RUNNER_TEMP/ollama"
+          nohup "$RUNNER_TEMP/ollama/ollama" serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
+          for _ in $(seq 60); do
+            curl -fs http://127.0.0.1:11434/api/version && break
+            sleep 1
+          done
+          "$RUNNER_TEMP/ollama/ollama" pull qwen2.5:0.5b
+      - name: Ollama answers without Nerva
+        # Tells a fault of Ollama on this machine from one of Nerva. The graphics chip of a virtual Mac is not a whole
+        # one, so when the model does not run on it, the same model is set to the processor and the log says so.
+        run: |
+          answers() {
+            curl -fsS --max-time 300 http://127.0.0.1:11434/api/generate \
+              -d '{"model": "qwen2.5:0.5b", "prompt": "Say hello.", "stream": false}' | grep '"done":true'
+          }
+          if ! answers; then
+            echo "::warning::The model did not run on this machine's graphics chip. It answers on the processor below."
+            printf 'FROM qwen2.5:0.5b\nPARAMETER num_gpu 0\n' > "$RUNNER_TEMP/Modelfile"
+            "$RUNNER_TEMP/ollama/ollama" create qwen2.5:0.5b -f "$RUNNER_TEMP/Modelfile"
+            answers
+          fi
+          "$RUNNER_TEMP/ollama/ollama" ps | tee -a macos-install.txt
+      - name: The installer's own check, the chip, and one answer
+        run: >-
+          python -m pytest tests/test_macos_install_native.py -v --tb=short --timeout=1500 -s
+          --junitxml=macos-install-junit.xml 2>&1 | tee -a macos-install.txt
+        env:
+          JARVIS_TESTING: "1"
+          NERVA_MACOS_NATIVE: "1"
+      - name: Require that every case ran here
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('macos-install-junit.xml').getroot()
+          suite = root if root.tag == 'testsuite' else root.find('testsuite')
+          counts = {key: int(suite.get(key, '-1')) for key in ('tests', 'failures', 'errors', 'skipped')}
+          print('macOS install JUnit:', counts)
+          assert all(counts[key] == 0 for key in ('failures', 'errors', 'skipped')), 'a case failed or was skipped'
+          ran = {case.get('name') for case in suite.iter('testcase')}
+          assert {'test_install_sh_passes_its_own_check_on_this_mac',
+                  'test_the_installed_copy_finds_the_apple_chip_and_its_memory',
+                  'test_the_installed_copy_answers_one_message_with_the_ollama_model'} <= ran, ran
+          PY
+      - name: Keep what was printed
+        if: always()
+        run: |
+          { echo '```'; tail -c 60000 macos-install.txt || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          tail -n 60 "$RUNNER_TEMP/ollama.log" || true

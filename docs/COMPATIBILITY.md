@@ -101,7 +101,7 @@ it is in Tier 1 or Tier 2.
 | Tier | Systems | What it means | What checks it |
 |------|---------|---------------|----------------|
 | **Tier 1** | Ubuntu (current LTS, x86-64) · Windows 11 (x86-64) | A fault in the install, the start or an upgrade is a release fault: it is fixed before the next release. | The test suite on every pull request (`ci.yml`), a real start on Windows on every merge (`smoke.yml`), and the install run below. |
-| **Tier 2** | macOS (Apple Silicon; Intel by reports only) · other Linux distributions with glibc and Python 3.12+ · WSL2 · the container image (Linux host) | Expected to work, and repaired when it does not. A release does not wait for it. | Apple Silicon: the install run below and the other jobs named `native`. WSL 2: the job behind [WINDOWS.md](WINDOWS.md#how-this-page-is-kept-true). The rest: reports. |
+| **Tier 2** | macOS (Apple Silicon; Intel by reports only) · other Linux distributions with glibc and Python 3.12+ · WSL2 · the container image (Linux host) | Expected to work, and repaired when it does not. A release does not wait for it. | Apple Silicon: the install run and the Apple run below, and the other jobs named `native`. WSL 2: the job behind [WINDOWS.md](WINDOWS.md#how-this-page-is-kept-true). The rest: reports. |
 | **Unsupported** | Windows 10 and older · Alpine and other musl systems · 32-bit systems · Python 3.11 and older · Android and Termux as a hub | May work; nothing checks it and a fault there is not a release fault. The installer refuses an old Python by name (`python_too_old`). | Nothing. |
 
 **The install run** (`.github/workflows/h623-install-native.yml`, `scripts/install_acceptance.py`) uses
@@ -110,6 +110,14 @@ install, start, change a setting, upgrade from the last release and to the next 
 and the Python of the environment away, repair with the commands the doctor prints, uninstall, and
 check after each step that the data is there. It runs when an installer changes, on Mondays, and on
 request. GitHub's Windows machine is Windows Server, which shares its system with Windows 11.
+
+**The Apple run** (`.github/workflows/macos-install-native.yml`, `tests/test_macos_install_native.py`) is on
+GitHub's Apple machine. `./install.sh --no-start` has to pass its own check, the installed copy has to name the
+graphics chip `apple` with a memory figure, and the hub it starts has to answer one chat message with
+`qwen2.5:0.5b` on Ollama. It runs when one of the files it uses changes, and on request; a skipped part fails it.
+That machine is a virtual one with 7 GB of memory, and when the model does not run on its graphics chip, the run
+uses the processor and says so. It shows that these three work, not how fast, and it does not replace a person's
+own Mac.
 
 ## Where Nerva is installed
 

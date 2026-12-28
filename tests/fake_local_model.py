@@ -11,10 +11,10 @@ from types import SimpleNamespace
 
 @contextlib.contextmanager
 def fake_local_model(*, model: str = "synthetic-model", reply: str = "ready", status: int = 200,
-                     ollama: bool = False):
+                     ollama: bool = False, others: tuple[str, ...] = ()):
     """Yield ``url`` and the ``requests`` the server saw, as ``(path, body)`` pairs. *reply* may be
     a function of the request's body. In LM Studio's dialect it may also be a whole choice (a dict)
-    or an HTTP status (an int)."""
+    or an HTTP status (an int). *others* are models that Ollama lists before *model*."""
     seen: list[tuple[str, dict]] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -31,7 +31,7 @@ def fake_local_model(*, model: str = "synthetic-model", reply: str = "ready", st
         def do_GET(self):
             seen.append((self.path, {}))
             if ollama and self.path == "/api/tags":
-                return self._answer(200, json.dumps({"models": [{"name": model}]}).encode())
+                return self._answer(200, json.dumps({"models": [{"name": name} for name in (*others, model)]}).encode())
             if ollama or self.path != "/v1/models":
                 return self._answer(404, b"{}")
             return self._answer(200, json.dumps({"data": [{"id": model}] if model else []}).encode())

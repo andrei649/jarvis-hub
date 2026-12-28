@@ -196,6 +196,18 @@ installs from the same lock, through `scripts/update_repair.py`, and never from 
 The smoke child must exit successfully and report JSON `"ok": true`. Truthy
 strings, numbers, and objects do not count as a successful smoke result.
 
+That check uses a pretend model. To see whether a model of yours answers, with Ollama running (macOS and Linux):
+
+```bash
+ollama pull qwen2.5:0.5b
+.venv/bin/python scripts/install_smoke.py --answer-with qwen2.5:0.5b
+```
+
+It starts this copy of Nerva beside the one you use, on a free port and with an empty data folder that is deleted
+at the end, sends one message, and passes only when that model alone wrote the answer. It does not read your
+`.env`. The model runs with a context of 16,384 tokens, the least that Nerva accepts for a model you choose. On a
+slow computer it can take minutes.
+
 ## Check-up: `doctor`
 
 ```bash
