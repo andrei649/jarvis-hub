@@ -96,6 +96,7 @@ import { AllPages } from './nav/AllPages';
 import { CommandSheet } from './nav/CommandSheet';
 import type { EntityTarget } from './nav/entities';
 import type { SheetActions } from './nav/commands';
+import type { SheetFilter } from './nav/pickers';
 import { pageForRoute, type RoutePage } from './nav/routes';
 import { refreshPolled } from './signals/poll';
 import type { HubSnapshot, TabTurn } from './signals/types';
@@ -322,13 +323,32 @@ function App({ floating = false }: {
   });
   // A command chosen in the quickbar becomes the draft. It has to start the message, so a box that
   // already holds something keeps it, and the quickbar says so.
-  useEffect(() => onComposerLine(line => {
-    if (composerDraft.current ? !composerDraft.current.idle() : waitingDraft.current) return false;
-    addDraft(line);
+  const toComposer = useCallback((put: () => boolean) => {
+    if (!put()) return false;
     if (!document.querySelector('[data-composer]')) navigateHud(HOME_PATH);
     window.setTimeout(() => { (document.querySelector('[data-composer]') as HTMLElement | null)?.focus(); }, 0);
     return true;
-  }), [addDraft]);
+  }, []);
+  const takeLine = useCallback((line: string) => toComposer(() => {
+    if (composerDraft.current ? !composerDraft.current.idle() : waitingDraft.current) return false;
+    addDraft(line);
+    return true;
+  }), [addDraft, toComposer]);
+  useEffect(() => onComposerLine(takeLine), [takeLine]);
+  // H232: a model or a skill chosen with the keyboard begins the message; the owner sends it.
+  const [pickNote, setPickNote] = useState<string | null>(null);
+  useEffect(() => {
+    if (!pickNote) return undefined;
+    const timer = window.setTimeout(() => setPickNote(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [pickNote]);
+  const notPlaced = () => setPickNote(langOf(lang) === 'ro' ? 'Câmpul de mesaj are deja o ciornă. Trimite-o sau șterge-o, apoi alege din nou.'
+    : 'The message box already holds a draft. Send or clear it, then choose again.');
+  const pickModel = (model: { provider: string; model: string }) => { if (!takeLine(`/model ${model.provider}:${model.model}`)) notPlaced(); };
+  const pickSkill = (command: string) => {
+    const box = composerDraft.current;
+    if (!(box ? toComposer(() => box.skill(command)) : takeLine(`${command} `))) notPlaced();
+  };
   const [poppedOut, setPoppedOut] = useState(false);
   const [elsewhere, setElsewhere] = useState(false);
   const liveAttempt = useRef(0);
@@ -635,7 +655,7 @@ function App({ floating = false }: {
   // `palette` opens the search and command sheet (nav/CommandSheet), which can open filtered to
   // panels (the backtick, the contents column's "Find a panel…").
   const [palette, setPalette] = useState(false);
-  const [sheetFilter, setSheetFilter] = useState<'panels' | null>(null);
+  const [sheetFilter, setSheetFilter] = useState<SheetFilter | null>(null);
   const [cinema, setCinema] = useCinemaAddress(floating);
   const [provModal, setProvModal] = useState(null);
   const [dossier, setDossier] = useState(null);
@@ -2022,7 +2042,7 @@ function App({ floating = false }: {
     target.kind === 'session' ? chatHref({ session: target.id, instance: target.instance }, window.location.origin + pageHref('/v2/chat'))
       : target.kind === 'project' ? `${pageHref('/v2/workshop')}#workshop-board=${encodeURIComponent(target.id)}`
         : `${pageHref('/v2/console/skills')}#skill=${encodeURIComponent(target.name)}`), []);
-  const openFind = useCallback((filter?: 'panels') => { setSheetFilter(filter ?? null); setPalette(true); }, []);
+  const openFind = useCallback((filter?: SheetFilter) => { setSheetFilter(filter ?? null); setPalette(true); }, []);
   const openGlance = useCallback(() => navigateHud('/v2/glance'), []);
   const frameLang: Lang = langOf(lang);
 
@@ -2364,6 +2384,7 @@ function App({ floating = false }: {
   // What the sheet may do beyond navigating: open a surface, re-read, or toggle the demo
   // sample. Nothing here decides, signs, stops or changes a mode (nav/commands.ts).
   const sheetActions: SheetActions = {
+    onPick: openFind,
     onGlance: openGlance,
     onCinema: () => setCinema(true),
     onShortcuts: () => setShortcutsOpen(true),
@@ -2413,10 +2434,10 @@ function App({ floating = false }: {
         agents={agents} onOpenAgent={(id) => setDossier(id)} onWriteTo={writeTo} actions={sheetActions}
         ui={{ font: appearance.preferences.font, setFont, look, setLook, scheme: schemePreference, setScheme, density, setDensity, layout, setLayout, themes: appearance.themes.map((one) => ({ id: one.id, name: one.name || 'Your theme', on: one.id === own?.id })), showTheme: showKept, motion: appearance.preferences.motion, setMotion, scanline, setScanline, dotgrid, setDotgrid }}
         accent={accent} setAccent={setAccent} setLang={setLang} shortcutOverrides={shortcutOverrides}
-        entities={{ open: openFound, demo }} />
+        entities={{ open: openFound, demo }} pick={{ agent: activeId || 'jarvis', onModel: pickModel, onSkill: pickSkill }} />
       {shortcutsOpen && <ShortcutsPanel overrides={shortcutOverrides} onChange={changeShortcuts} onClose={() => setShortcutsOpen(false)} />}
       {cinema && <CinemaWithClock agents={agents} tasks={tasks} llm={llm} trust={trust} sources={sources} demo={demo} localPct={localPct} voice={voice} decisions={decisions} calendar={calendar} heartbeat={heartbeat} serverUp={serverUp} motion={motion} localPctSource={localPctSource} shortcutOverrides={shortcutOverrides} onExit={() => setCinema(false)} t={t} />}
-      <TalkNote text={talkNote} />
+      <TalkNote text={talkNote ?? pickNote} />
       <ScreenAskBox screen={screenAsk} lang={frameLang} onPanel={(path) => { setCinema(false); navigatePage(path); }} />
     </div>
     </AppearanceProvider>

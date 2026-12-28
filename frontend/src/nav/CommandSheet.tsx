@@ -5,6 +5,8 @@
    With the "Panels:" filter on (the backtick key, or the contents column's "Find a panel") only
    Console panels are listed; Backspace on an empty field, or its close control, lifts the filter.
    With nothing typed it lists the five most recent items, the nine areas and the actions.
+   With "Conversations:", "Models:" or "Skills:" on it is a picker (pickers.ts): one list, and Enter
+   chooses from it for the conversation being written.
 
    It finds navigation, the owner's sessions, projects and skills (entities.ts), agents and read-only
    actions, all in one ranked list. It can never sign, approve, reject, defer,
@@ -19,6 +21,7 @@ import {
   COMMAND_STRINGS, type Command, type CommandGroup, type PaletteUi, type SheetActions,
 } from './commands';
 import { isEntity, useEntitySearch, type EntityContext } from './entities';
+import { PICKER_STRINGS, isPicker, usePicker, type PickContext, type SheetFilter } from './pickers';
 import { fold, rankBy } from './search';
 import './sheet.css';
 
@@ -35,6 +38,7 @@ export const SHEET_STRINGS = defineStrings({
     nonePanels: 'No panel matches “{query}”.',
     scope: 'Panels:',
     scopeOff: 'Remove the Panels filter',
+    pickOff: 'Search everything instead',
     keyMove: 'move',
     keyRun: 'run',
     keyClose: 'close',
@@ -52,6 +56,7 @@ export const SHEET_STRINGS = defineStrings({
     nonePanels: 'Niciun panou nu se potrivește cu „{query}”.',
     scope: 'Panouri:',
     scopeOff: 'Scoate filtrul Panouri',
+    pickOff: 'Caută în tot',
     keyMove: 'mută',
     keyRun: 'rulează',
     keyClose: 'închide',
@@ -61,8 +66,8 @@ export const SHEET_STRINGS = defineStrings({
 
 export interface CommandSheetProps {
   open: boolean;
-  /** 'panels' opens it with the Panels filter on (the backtick key). */
-  filter: 'panels' | null;
+  /** 'panels' opens it with the Panels filter on (the backtick key), a picker with that list. */
+  filter: SheetFilter | null;
   /** Esc, a click on the scrim and the close control call it; focus returns to the opener. */
   onClose: () => void;
   lang: Lang;
@@ -81,6 +86,8 @@ export interface CommandSheetProps {
   shortcutOverrides: Overrides;
   /** Lets it find the owner's sessions, projects and skills. */
   entities?: EntityContext;
+  /** What choosing a model or a skill does. */
+  pick?: PickContext;
 }
 
 interface Section { readonly key: string; readonly heading: string | null; readonly items: readonly Command[] }
@@ -88,11 +95,11 @@ interface Section { readonly key: string; readonly heading: string | null; reado
 const LIMIT = 200;
 
 /** What the sheet lists: sections of commands, in the order the keyboard walks them. */
-export function sheetSections(commands: readonly Command[], query: string, scope: 'panels' | null, recent: readonly string[], lang: Lang): Section[] {
+export function sheetSections(commands: readonly Command[], query: string, scope: SheetFilter | null, recent: readonly string[], lang: Lang): Section[] {
   const pool = scope === 'panels' ? commands.filter((c) => c.group === 'panels') : commands;
   if (query.trim()) {
     const rank = new Map(recent.map((id, i) => [id, RECENT_MAX - i]));
-    const found = rankBy(pool, query, (c) => searchableOf(c, lang), { recency: (c) => rank.get(c.id) ?? 0, limit: scope === 'panels' ? undefined : LIMIT });
+    const found = rankBy(pool, query, (c) => searchableOf(c, lang), { recency: (c) => rank.get(c.id) ?? 0, limit: scope ? undefined : LIMIT });
     // Two entries with one label (Glance the page and Glance the action; a duplicated panel) read
     // as a duplicate: keep the better-ranked one. Two sessions with one title are two sessions.
     const labels = new Set<string>();
@@ -102,6 +109,7 @@ export function sheetSections(commands: readonly Command[], query: string, scope
     const items = [...once.filter(named), ...once.filter((c) => !named(c))];
     return items.length ? [{ key: 'found', heading: null, items }] : [];
   }
+  if (isPicker(scope)) return pool.length ? [{ key: scope, heading: groupWord(scope, lang), items: pool }] : [];
   if (scope === 'panels') return [{ key: 'panels', heading: groupWord('panels', lang), items: pool }];
   const byId = new Map(commands.map((c) => [c.id, c]));
   const recents = recent.map((id) => byId.get(id)).filter((c): c is Command => !!c);
@@ -118,13 +126,15 @@ export function sheetSections(commands: readonly Command[], query: string, scope
 function Sheet(props: CommandSheetProps & {
   pendingRestore: React.RefObject<ReturnType<typeof setTimeout> | null>;
   ownerMounted: React.RefObject<boolean>;
+  /** What had the focus when the sheet opened, also through a change of filter. */
+  opener: React.RefObject<HTMLElement | null>;
 }) {
-  const { lang, onClose, shortcutOverrides, pendingRestore, ownerMounted } = props;
+  const { lang, onClose, shortcutOverrides, pendingRestore, ownerMounted, opener } = props;
   const s = pick(SHEET_STRINGS, lang);
   const uid = useId();
   const listId = `${uid}-list`;
   const [query, setQuery] = useState('');
-  const [scope, setScope] = useState<'panels' | null>(props.filter);
+  const [scope, setScope] = useState<SheetFilter | null>(props.filter);
   // By row, not by place: rows that arrive later must not move a choice the owner made to another one.
   // null: none made yet, so the best match so far is the one that Enter runs.
   const [active, setActive] = useState<string | null>(null);
@@ -134,9 +144,7 @@ function Sheet(props: CommandSheetProps & {
   const closeRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
-  const opener = useRef<HTMLElement | null>(null);
   const ran = useRef(false);
-  if (opener.current === null && typeof document !== 'undefined') opener.current = document.activeElement as HTMLElement | null;
 
   // Give the focus back to what opened the sheet. After Esc or the scrim, at once; after a command,
   // only if the command did not place the focus itself (Write to does: it focuses the composer;
@@ -167,8 +175,10 @@ function Sheet(props: CommandSheetProps & {
     actions: props.actions, ui: props.ui, accent: props.accent, setAccent: props.setAccent, setLang: props.setLang,
     shortcutOverrides,
   });
-  const entities = useEntitySearch(props.entities, query, lang);
-  const sections = sheetSections([...commands, ...entities.commands], query, scope, recent, lang);
+  const found = useEntitySearch(isPicker(scope) ? undefined : props.entities, query, lang);
+  const picker = usePicker(scope, props.pick, props.entities, query, lang);
+  const entities = picker ?? found;
+  const sections = sheetSections(picker ? picker.commands : [...commands, ...found.commands], query, scope, recent, lang);
   const flat = sections.flatMap((sec) => sec.items);
   const rowKeys = sections.flatMap((sec) => sec.items.map((c) => `${sec.key} ${c.id}`));
   const current = flat.length ? Math.max(0, active === null ? 0 : rowKeys.indexOf(active)) : -1;
@@ -184,7 +194,7 @@ function Sheet(props: CommandSheetProps & {
 
   const dismiss = () => onClose();
   const run = (command: Command) => {
-    pushRecent(command.id);
+    if (!picker) pushRecent(command.id);      // a choice is not a place to go back to
     ran.current = true;
     onClose();
     command.run();
@@ -225,10 +235,10 @@ function Sheet(props: CommandSheetProps & {
         }}
       >
         <div className="n-cmd-bar">
-          {scope === 'panels' && (
-            <button ref={scopeRef} type="button" className="n-tag n-cmd-scope" data-cmd="scope" aria-label={s.scopeOff} title={s.scopeOff}
+          {scope && (
+            <button ref={scopeRef} type="button" className="n-tag n-cmd-scope" data-cmd="scope" aria-label={picker ? s.pickOff : s.scopeOff} title={picker ? s.pickOff : s.scopeOff}
               onClick={() => { setScope(null); inputRef.current?.focus(); }}>
-              {s.scope}<span aria-hidden="true"> ✕</span>
+              {isPicker(scope) ? pick(PICKER_STRINGS, lang)[scope] : s.scope}<span aria-hidden="true"> ✕</span>
             </button>
           )}
           <input
@@ -275,10 +285,10 @@ function Sheet(props: CommandSheetProps & {
         </div>
         {flat.length === 0 && (
           <p className="n-cmd-none" data-cmd="none">
-            {fmt(scope === 'panels' ? s.nonePanels : entities.looking ? s.noneYet : entities.partial ? s.noneHere : s.none, { query: query.trim() })}
+            {picker ? picker.none : fmt(scope === 'panels' ? s.nonePanels : entities.looking ? s.noneYet : entities.partial ? s.noneHere : s.none, { query: query.trim() })}
           </p>
         )}
-        {!scope && !!query.trim() && entities.notes.length > 0 && (
+        {(picker || (!scope && !!query.trim())) && entities.notes.length > 0 && (
           <p className="n-cmd-note" data-cmd="notes" aria-live="polite">{entities.notes.join(' ')}</p>
         )}
         <div className="n-cmd-foot">
@@ -306,6 +316,10 @@ export function CommandSheet(props: CommandSheetProps): React.JSX.Element | null
       if (pendingRestore.current !== null) clearTimeout(pendingRestore.current);
     };
   }, []);
+  const opener = useRef<HTMLElement | null>(null);
+  const wasOpen = useRef(false);
+  if (props.open && !wasOpen.current && typeof document !== 'undefined') opener.current = document.activeElement as HTMLElement | null;
+  wasOpen.current = props.open;
   if (!props.open) return null;
-  return <Sheet {...props} pendingRestore={pendingRestore} ownerMounted={ownerMounted} key={props.filter ?? 'all'} />;
+  return <Sheet {...props} opener={opener} pendingRestore={pendingRestore} ownerMounted={ownerMounted} key={props.filter ?? 'all'} />;
 }

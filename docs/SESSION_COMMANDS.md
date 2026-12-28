@@ -24,6 +24,21 @@ they do, and the Quickbar shows the same ones as buttons; one of those only goes
 Where a name is a command and a page (`/memory`), the Quickbar asks which one you mean; `/memory pending`
 is the command, and `open memory` is the page.
 
+## Choose from a list with the keyboard
+
+In the app, Ctrl+K and **Choose a conversation…**, **Choose a model…** or **Choose a skill…** list one kind
+of thing. Letters narrow the list, the arrow keys, Page Up and Page Down move, Enter chooses, Esc closes
+it and gives the focus back, and Backspace in the empty field searches everything again. A conversation
+opens in this window, unless the window holds unsent text. A model writes `/model PROVIDER:MODEL` into the
+empty message box, for this conversation once you send it; over a draft it is refused and says so. A
+skill is put in front of what you have typed. A provider that cannot answer now is named under the list
+with the reason.
+
+In `nerva chat -i`, `/switch`, `/model` and `/skills` without words open the same lists under the prompt
+(`/model` sends its command at once). A reply that is being written goes on, and its lines appear when
+the list closes. Where the terminal cannot draw a list (`TERM=dumb`), they print one: `/switch 2` and
+`/model 2` choose from it.
+
 ## Manage the conversation from chat
 
 Each of these acts on the conversation you type it in. For the owner, the answer ends with

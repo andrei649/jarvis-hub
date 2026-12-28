@@ -120,6 +120,8 @@ export interface ComposerDraft {
   /** Takes a text out again: the whole of it, or the part `add` put below. Edited text stays. */
   clear(text: string): void;
   add(text: string): void;
+  /** Puts a skill in front of what is typed, as Options → Skills does; false when it cannot go there now. */
+  skill(command: string): boolean;
 }
 
 /** Today's InputBar props (cockpit.tsx), unchanged. */

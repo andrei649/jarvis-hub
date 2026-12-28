@@ -28,7 +28,9 @@ paste                  bracketed paste: a multi-line paste is one draft, not N t
 
 Client commands (never sent to the hub): ``/edit``, ``/image PATH``, ``/paste-image``,
 ``/switch [N|id|new]`` (your sessions, ``GET /sessions``), ``/model [N|id]`` (the hub's
-local models; switching is the owner's admin route and is refused otherwise),
+local models; switching is the owner's admin route and is refused otherwise), ``/skills``
+(each of the three without words opens a list to choose from with the keyboard, H232:
+``agents/cli/picker.py``; where the terminal cannot draw one, a numbered list is printed),
 ``/queue [clear|drop N|edit N|send N|hold TEXT|resume]``, ``/copy`` (the last answer, OSC 52), ``/where`` (directory, git
 branch, battery), ``/keys``, ``/exit``. Everything else — ``/help``, ``/recap``,
 any hub command — goes to the hub as a message, where the command plane judges it.
@@ -81,9 +83,11 @@ LOCAL_COMMANDS: dict[str, str] = {
     "/edit": "compose the message in $VISUAL/$EDITOR (also Ctrl+X Ctrl+E)",
     "/image": "attach an image file to the next message (it goes to the vision model)",
     "/paste-image": "attach the clipboard's image to the next message",
-    "/switch": "list your sessions; /switch N, /switch <id> or /switch new",
+    "/switch": "choose one of your sessions with the arrow keys; /switch N, /switch <id> or /switch new",
     "/preload": "show selected preload skills; /preload clear removes them",
-    "/model": "list the hub's local models; /model N or /model <id> switches the hub (owner only); "
+    "/skills": "choose a skill with the arrow keys; it begins your next message",
+    "/model": "choose this conversation's model with the arrow keys; /model N or /model <id> switches the hub "
+              "to one of its local models (owner only); "
               "/model status, default, --once or <provider>:<model> are this conversation's",
     "/queue": "messages waiting here for the running turn (/queue clear, drop N, edit N) and unsent on the hub "
               "(/queue send N, edit #N <new words>, drop #N, hold <message>, resume)",
@@ -533,10 +537,15 @@ class Repl:
         self.files: list[dict[str, Any]] = []      # H580: what the replies here handed over, in order
         self._battery_checked = 0.0
         self._battery_warned: int | None = None
+        #: H232: what the turn wants to print while a list is open, drawn when it closes.
+        self._waiting_output: list[Callable[[], None]] | None = None
 
     # output -----------------------------------------------------------------
     def say(self, text: str = "") -> None:
         with self._lock:
+            if self._waiting_output is not None:
+                self._waiting_output.append(lambda: self.say(text))
+                return
             stream = self.ctx.err
             try:
                 if self._reading:
@@ -551,6 +560,9 @@ class Repl:
         from .nerva import _answer_text
 
         with self._lock:
+            if self._waiting_output is not None:
+                self._waiting_output.append(lambda: self.answer(text))
+                return
             if self._reading:
                 with contextlib.suppress(OSError, ValueError):
                     self.ctx.err.write("\r\x1b[K")
@@ -590,6 +602,30 @@ class Repl:
         with contextlib.suppress(OSError, ValueError, AttributeError):
             self.ctx.err.write(self._prompt + _answer_text(self.draft()))
             self.ctx.err.flush()
+
+    def _can_choose(self) -> bool:
+        from .picker import usable
+
+        return usable(self.ctx.inp, self.ctx.err, self.ctx.environ)
+
+    def choose(self, title: str, rows: Iterable[tuple[str, str, str, bool]]) -> tuple[bool, str | None]:
+        """H232: ``(asked, value)`` — a list of ``(value, label, about, current)`` rows to choose from
+        with the keyboard. ``(False, None)`` where this terminal cannot draw one, or there is
+        nothing in it. A reply that is being written goes on; its lines wait for the list to close."""
+        from . import picker
+
+        listed = [picker.Row(*row) for row in rows]
+        if not listed or not self._can_choose():
+            return False, None
+        with self._lock:
+            self._waiting_output = []
+        try:
+            return True, picker.choose(listed, title, inp=self.ctx.inp, out=self.ctx.err)
+        finally:
+            with self._lock:
+                waiting, self._waiting_output = self._waiting_output, None
+                for draw in waiting:
+                    draw()
 
     # setup ------------------------------------------------------------------
     def load_catalog(self) -> None:
@@ -904,6 +940,8 @@ class Repl:
                 self.say("usage: /preload [clear]")
         elif head == "/model":
             self.model(rest)
+        elif head == "/skills":
+            self.pick_skill()
         elif head == "/copy":
             self.copy_answer()
         elif head == "/attached":
@@ -1154,6 +1192,12 @@ class Repl:
             if isinstance(sid, str) and _SESSION_ID.match(sid):
                 ids.append((sid, card_safe(row.get("title") or "")[:60]))
         if not rest:
+            asked, picked = self.choose("Go on in", [(sid, title or "Untitled", sid, sid == self.session_id)
+                                                     for sid, title in ids])
+            if asked and picked in (None, self.session_id):
+                return
+            rest = picked or ""
+        if not rest:
             if not ids:
                 self.say("no sessions")
             for index, (sid, title) in enumerate(ids, 1):
@@ -1320,6 +1364,13 @@ class Repl:
         from .client import HubError
 
         client = self.ctx.client()
+        if not rest and self._can_choose() and (rows := self._models_here()):
+            asked, picked = self.choose("Model for this conversation", rows)
+            if asked:
+                if picked:
+                    self._model_flag_ends()
+                    self.submit(f"/model {picked}")      # the hub's own command, as if it were typed
+                return
         try:
             listing = client.get("/api/models/local")
         except HubError as exc:
@@ -1358,6 +1409,60 @@ class Repl:
             return
         self._model_flag_ends()
         self.say(f"model: {card_safe((reply or {}).get('active') or chosen[0])[:120]}")
+
+    def _models_here(self) -> list[tuple[str, str, str, bool]]:
+        """The models the hub offers for a conversation, as rows; none where it does not say
+        (an older hub, a guest), and then the hub's local models are listed instead."""
+        from .chat_prompts import card_safe
+        from .client import HubError
+
+        try:
+            offered = self.ctx.client().get("/api/chat/models")
+        except HubError:
+            return []
+        rows: list[tuple[str, str, str, bool]] = []
+
+        def add(items: Any, provider: Any, about: str) -> None:
+            for item in items if isinstance(items, list) else []:
+                model = item.get("model") if isinstance(item, dict) else None
+                named = provider or (item.get("provider") if isinstance(item, dict) else None)
+                if (isinstance(model, str) and isinstance(named, str) and not item.get("problem")
+                        and re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}:[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,255}",
+                                         f"{named}:{model}")):
+                    rows.append((f"{named}:{model}", model, about or named, False))
+
+        offered = offered if isinstance(offered, dict) else {}
+        add(offered.get("local"), None, "")
+        for cloud in offered.get("cloud") if isinstance(offered.get("cloud"), list) else []:
+            if isinstance(cloud, dict) and not cloud.get("problem"):
+                add(cloud.get("models"), cloud.get("provider"),
+                    f"{card_safe(cloud.get('name'))[:40]}, the message leaves this machine")
+        add(offered.get("committees"), None, "several models together")
+        return rows
+
+    def pick_skill(self) -> None:
+        """H232 ``/skills``: the skill chosen begins the next message, which is still to be written."""
+        from .client import HubError
+
+        try:
+            reply = self.ctx.client().get(f"/api/commands?agent={quote(self.agent or 'jarvis', safe='')}")
+        except HubError as exc:
+            self.say(f"cannot list the skills (HTTP {exc.status})")
+            return
+        rows = reply.get("shortcuts") if isinstance(reply, dict) else None
+        names = [row["command"] for row in rows if isinstance(row, dict) and row.get("kind") == "skill"
+                 and isinstance(row.get("command"), str) and re.fullmatch(r"/[a-z][a-z0-9_-]{0,63}", row["command"])] \
+            if isinstance(rows, list) else []
+        if not names:
+            self.say("no skill to choose here (only the owner is shown them)")
+            return
+        asked, picked = self.choose("Skill", [(name, name[1:], "", False) for name in names])
+        if not asked:
+            for name in names:
+                self.say(f"  {name}")
+            self.say("/<skill> and what you want begins a message with that skill")
+        elif picked:
+            self._prefill = f"{picked} "
 
     def _model_flag_ends(self) -> None:
         """A model chosen in the chat is the newer word, so ``--model`` no longer covers it."""

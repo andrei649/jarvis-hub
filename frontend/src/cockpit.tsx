@@ -620,6 +620,16 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
     };
     return () => { inspectBlend.current = null; };
   }, [inspectBlend, canStartAttachment, boardInUse, office.choose]);
+  const canUseSkill = selectedTurn && !draft.enabled && !boardInUse;
+  const putSkill = (command: string, isSkill: boolean): boolean => {
+    const instruction = selectedSkills.length ? skillArgs : val;
+    if (instruction === null) return false;
+    const commands = [...selectedSkills, command];
+    draftEdit.current++;
+    setPickedSkill(isSkill ? { commands, agent, sessionId, owner: skillOwner } : null);
+    setVal(isSkill ? commands.join(' ') + ' ' + instruction : command + ' ' + val);
+    return true;
+  };
   const nothingStaged = useRef(true);
   const [heldEdit, setHeldEdit] = useState<HeldDraft | null>(null);   // H193: one message that waits, being edited
   useLayoutEffect(() => {
@@ -629,9 +639,14 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
       idle: () => nothingStaged.current && !val.trim() && !heldEdit,
       clear: text => setVal(current => current === text ? '' : current.endsWith(`\n${text}`) ? current.slice(0, -text.length - 1) : current),
       add: text => setVal(current => current.trim() ? `${current}\n${text}` : text),
+      skill: command => {
+        if (!canUseSkill || (!selectedSkills.length && val.trimStart().startsWith('/'))) return false;
+        if (!selectedSkills.includes(command)) putSkill(command, true);
+        return true;
+      },
     };
     return () => { composerDraft.current = null; };
-  }, [composerDraft, val, heldEdit]);
+  }, [composerDraft, val, heldEdit, canUseSkill, pickedSkill, agent, sessionId, skillOwner]);
   const directReply = selectedTurn && !draft.enabled && !val.trim().startsWith('/') && directReplyScope === `${agent}\u0000${sessionId}`;
   // H364: a model for the next message only. It belongs to one recipient, chat and owner.
   const [pickedModel, setPickedModel] = useState<{ model: TurnModel; scope: string } | null>(null);
@@ -1434,14 +1449,10 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
                 onClick={() => onHoldFollowupsChange(!holdFollowups)}>{s.holdLabel}</button>
               <span className="n-tmenu__help" id={holdHelpId}>{s.holdHelp}</span>
             </div>}
-            {selectedTurn && !draft.enabled && !boardInUse && <div className="n-tmenu__item n-tmenu__item--embed" data-embed="skills">
+            {canUseSkill && <div className="n-tmenu__item n-tmenu__item--embed" data-embed="skills">
               <ComposerSkills key={`${agent}:${sessionId}:${skillOwner}:${sentCount}`} agent={agent} draft={val} selected={selectedSkills} lang={lang}
                 onInsert={(command, isSkill) => {
-                  const instruction = selectedSkills.length ? skillArgs : val;
-                  if (instruction === null) return;
-                  const commands = [...selectedSkills, command];
-                  setPickedSkill(isSkill ? { commands, agent, sessionId, owner: skillOwner } : null);
-                  setVal(isSkill ? commands.join(' ') + ' ' + instruction : command + ' ' + val);
+                  if (!putSkill(command, isSkill)) return;
                   setOptionsOpen(false); composerInput.current?.focus();
                 }}/>
             </div>}

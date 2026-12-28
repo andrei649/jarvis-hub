@@ -19,6 +19,7 @@ import { defineStrings, fmt, pick, type Lang } from '../frame/strings';
 import { selectableChatAgents, type ChatAgent } from '../chat-routing-policy';
 import { talkStrings } from '../home/talk/strings';
 import type { AttentionKey } from '../signals/types';
+import type { Picker } from './pickers';
 import {
   ALL_PAGES, AREAS, PAGES, textOf, type PageEntry, type Text,
 } from './areas';
@@ -32,8 +33,10 @@ export const COMMAND_STRINGS = defineStrings({
     groupRecent: 'Recent', groupAreas: 'Areas', groupPages: 'Pages', groupPanels: 'Panels',
     groupAgents: 'Agents', groupActions: 'Actions', groupAppearance: 'Display',
     kindArea: 'Area', kindPage: 'Page', kindPanel: 'Panel', kindAgent: 'Agent', kindAction: 'Action',
-    groupSessions: 'Sessions', groupProjects: 'Projects', groupSkills: 'Skills',
-    kindSession: 'Session', kindProject: 'Project', kindSkill: 'Skill',
+    groupSessions: 'Sessions', groupProjects: 'Projects', groupSkills: 'Skills', groupModels: 'Models',
+    kindSession: 'Session', kindProject: 'Project', kindSkill: 'Skill', kindModel: 'Model',
+    pickSessions: 'Choose a conversation…', pickModels: 'Choose a model…', pickSkills: 'Choose a skill…',
+    pickHint: 'For what you write next',
     openAgent: 'Open {name}', agentOpenHint: 'Opens the dossier, not the conversation',
     agentWriteHint: 'Changes who you write to',
     glance: 'Glance', cinema: 'Cinema', galaxy: 'Open Nerva Galaxy', shortcuts: 'Keyboard shortcuts', verifyRecord: 'Verify the record again',
@@ -45,8 +48,10 @@ export const COMMAND_STRINGS = defineStrings({
     groupRecent: 'Recente', groupAreas: 'Zone', groupPages: 'Pagini', groupPanels: 'Panouri',
     groupAgents: 'Agenți', groupActions: 'Acțiuni', groupAppearance: 'Afișare',
     kindArea: 'Zonă', kindPage: 'Pagină', kindPanel: 'Panou', kindAgent: 'Agent', kindAction: 'Acțiune',
-    groupSessions: 'Sesiuni', groupProjects: 'Proiecte', groupSkills: 'Abilități',
-    kindSession: 'Sesiune', kindProject: 'Proiect', kindSkill: 'Abilitate',
+    groupSessions: 'Sesiuni', groupProjects: 'Proiecte', groupSkills: 'Abilități', groupModels: 'Modele',
+    kindSession: 'Sesiune', kindProject: 'Proiect', kindSkill: 'Abilitate', kindModel: 'Model',
+    pickSessions: 'Alege o conversație…', pickModels: 'Alege un model…', pickSkills: 'Alege o abilitate…',
+    pickHint: 'Pentru ce scrii în continuare',
     openAgent: 'Deschide {name}', agentOpenHint: 'Deschide dosarul, nu conversația',
     agentWriteHint: 'Schimbă destinatarul mesajelor tale',
     glance: 'Dintr-o privire', cinema: 'Cinema', galaxy: 'Deschide Nerva Galaxy', shortcuts: 'Scurtături de tastatură', verifyRecord: 'Verifică din nou registrul',
@@ -58,9 +63,9 @@ export const COMMAND_STRINGS = defineStrings({
 
 // ---- types --------------------------------------------------------------------------------------
 
-export type CommandKind = 'area' | 'page' | 'agent' | 'action' | 'session' | 'project' | 'skill';
+export type CommandKind = 'area' | 'page' | 'agent' | 'action' | 'session' | 'project' | 'skill' | 'model';
 /** The section a command is listed under when the query is empty. */
-export type CommandGroup = 'areas' | 'pages' | 'panels' | 'agents' | 'actions' | 'appearance' | 'sessions' | 'projects' | 'skills';
+export type CommandGroup = 'areas' | 'pages' | 'panels' | 'agents' | 'actions' | 'appearance' | 'sessions' | 'projects' | 'skills' | 'models';
 
 export interface Command {
   /** Unique and stable: 'area:work', 'page:panel:logs', 'agent:open:frigga', 'action:glance',
@@ -97,6 +102,8 @@ export interface SheetActions {
   onPersonalisation(): void;
   /** The same page, at the part where a theme is installed (H212). */
   onInstallTheme?(): void;
+  /** The sheet again, listing one kind of thing to choose for the conversation (H232). */
+  onPick?(what: Picker): void;
 }
 
 /** The appearance object App hands the sheet as `ui` (the shape the HUD v2 palette took). */
@@ -325,6 +332,14 @@ export function buildCommands(ctx: CommandContext): Command[] {
     action('personalisation', both(en.personalisation, ro.personalisation), a.onPersonalisation, { aliases: ['Personalisation', 'Personalizare', 'Appearance', 'Theme'] }),
     action('install-theme', both(en.installTheme, ro.installTheme), a.onInstallTheme ?? a.onPersonalisation, { aliases: ['VS Code Marketplace', 'Import a theme', 'Importă o temă'] }),
   );
+  if (a.onPick) {
+    const onPick = a.onPick.bind(a), picks = both(en.pickHint, ro.pickHint);
+    list.push(
+      action('choose-sessions', both(en.pickSessions, ro.pickSessions), () => onPick('sessions'), { hint: picks, aliases: ['Switch chat', 'Open a chat', 'Schimbă conversația'] }),
+      action('choose-models', both(en.pickModels, ro.pickModels), () => onPick('models'), { hint: picks, aliases: ['Switch model', 'Model picker', 'Schimbă modelul'] }),
+      action('choose-skills', both(en.pickSkills, ro.pickSkills), () => onPick('skills'), { hint: picks, aliases: ['Use a skill', 'Folosește o abilitate'] }),
+    );
+  }
   list.push(...appearanceCommands(ctx));
   return defineCommands(list);
 }
@@ -352,6 +367,7 @@ export function kindWord(command: Command, lang: Lang): string {
   if (command.kind === 'session') return s.kindSession;
   if (command.kind === 'project') return s.kindProject;
   if (command.kind === 'skill') return s.kindSkill;
+  if (command.kind === 'model') return s.kindModel;
   return command.group === 'panels' ? s.kindPanel : s.kindPage;
 }
 
@@ -369,6 +385,7 @@ export function groupWord(group: CommandGroup, lang: Lang): string {
     case 'sessions': return s.groupSessions;
     case 'projects': return s.groupProjects;
     case 'skills': return s.groupSkills;
+    case 'models': return s.groupModels;
     default: return s.groupAppearance;
   }
 }

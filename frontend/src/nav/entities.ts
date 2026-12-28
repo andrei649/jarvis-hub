@@ -56,9 +56,9 @@ export interface EntityContext {
   demo: boolean;
 }
 
-export const isEntity = (c: Command): boolean => c.kind === 'session' || c.kind === 'project' || c.kind === 'skill';
+export const isEntity = (c: Command): boolean => c.kind === 'session' || c.kind === 'project' || c.kind === 'skill' || c.kind === 'model';
 
-type Source = 'sessions' | 'projects' | 'skills';
+export type Source = 'sessions' | 'projects' | 'skills';
 const SOURCES: readonly Source[] = ['sessions', 'projects', 'skills'];
 /** `latest`: this sign-in may read the short list of newest sessions, not the whole history. */
 type State = 'loading' | 'ready' | 'latest' | 'signin' | 'failed';
@@ -106,7 +106,7 @@ function skillRows(body: unknown): SkillRow[] | null {
 
 class Refused extends Error { constructor(readonly status: number) { super(`refused ${status}`); } }
 
-async function read<T>(path: string, parse: (body: unknown) => T | null, signal: AbortSignal,
+export async function read<T>(path: string, parse: (body: unknown) => T | null, signal: AbortSignal,
   more: { admin?: boolean; body?: unknown } = {}): Promise<T> {
   if (more.body !== undefined && isNetworkedOrigin() && !ownerSession()) await loadOwnerSession();   // a POST needs its CSRF token
   const res = await apiFetchOnce(path, { signal: AbortSignal.any([signal, AbortSignal.timeout(READ_LIMIT_MS)]), admin: more.admin, ...(more.body !== undefined && { method: 'POST' as const, body: more.body }) });
@@ -115,7 +115,7 @@ async function read<T>(path: string, parse: (body: unknown) => T | null, signal:
   if (rows === null) throw new Refused(0);
   return rows;
 }
-const refusal = (e: unknown): 'signin' | 'failed' => (e instanceof Refused && (e.status === 401 || e.status === 403) ? 'signin' : 'failed');
+export const refusal = (e: unknown): 'signin' | 'failed' => (e instanceof Refused && (e.status === 401 || e.status === 403) ? 'signin' : 'failed');
 
 function sessionCommand(row: SessionRow, projects: ReadonlyMap<string, string>, open: EntityContext['open']): Command {
   const hint = (lang: Lang) => {
@@ -157,8 +157,9 @@ export interface EntitySearch {
 
 const NOTHING: EntitySearch = { commands: [], looking: false, partial: false, notes: [] };
 
-/** The owner's sessions, projects and skills for the open sheet. `context` absent: none are searched. */
-export function useEntitySearch(context: EntityContext | undefined, query: string, lang: Lang): EntitySearch {
+/** The owner's sessions, projects and skills for the open sheet, or `only` one of them. `context`
+ *  absent: none are searched. */
+export function useEntitySearch(context: EntityContext | undefined, query: string, lang: Lang, only?: Source): EntitySearch {
   const on = !!context && !context.demo;
   const open = context?.open;
   // Another sign-in may read other things. One that is settled while the sheet is open starts the reads again.
@@ -177,7 +178,7 @@ export function useEntitySearch(context: EntityContext | undefined, query: strin
     const told = (source: Source, state: State) => { if (live()) setStates((was) => ({ ...was, [source]: state })); };
     setStates({ sessions: 'loading', projects: 'loading', skills: 'loading' });
     setSessions([]); setProjects([]); setSkills([]); setAsked(null);
-    void (async () => {
+    if (!only || only === 'sessions') void (async () => {
       try {
         const rows = await read('/sessions/page?limit=100', sessionRows, stop.signal, { admin: true });
         if (live()) setSessions(rows);
@@ -192,17 +193,17 @@ export function useEntitySearch(context: EntityContext | undefined, query: strin
         } catch (again) { told('sessions', refusal(again)); }
       }
     })();
-    read('/api/workshop/boards', projectRows, stop.signal)
+    if (!only || only === 'projects') read('/api/workshop/boards', projectRows, stop.signal)
       .then((rows) => { if (live()) setProjects(rows); told('projects', 'ready'); }, (e) => told('projects', refusal(e)));
-    read('/skills', skillRows, stop.signal)
+    if (!only || only === 'skills') read('/skills', skillRows, stop.signal)
       .then((rows) => { if (live()) setSkills(rows); told('skills', 'ready'); }, (e) => told('skills', refusal(e)));
     return () => stop.abort();
-  }, [on, owner]);
+  }, [on, owner, only]);
 
   // Every saved session, asked of the hub once the typing pauses. A guest's list is all there is for them.
   const typed = query.trim();
   const guest = states.sessions === 'latest' || states.sessions === 'signin';
-  const wanted = on && !guest && typed.length <= ASK_MAX ? typed : '';
+  const wanted = on && !guest && (!only || only === 'sessions') && typed.length <= ASK_MAX ? typed : '';
   useEffect(() => {
     if (!wanted) return;
     const stop = new AbortController();
@@ -237,7 +238,7 @@ export function useEntitySearch(context: EntityContext | undefined, query: strin
   const answer = wanted && asked?.text === wanted ? asked : null;
   const waiting = (source: Source) => states[source] === 'loading' || (source === 'sessions' && !!wanted && !answer);
   const named = (test: (source: Source) => boolean) => {
-    const names = SOURCES.filter(test).map((source) => s[source]);
+    const names = SOURCES.filter((source) => (!only || only === source) && test(source)).map((source) => s[source]);
     return names.length > 1 ? names.slice(0, -1).join(', ') + s.and + names[names.length - 1] : names[0] ?? '';
   };
   const looking = named(waiting), signin = named((x) => states[x] === 'signin'), failed = named((x) => states[x] === 'failed' && !(x === 'sessions' && answer?.state === 'ready'));

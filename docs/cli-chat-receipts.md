@@ -220,9 +220,10 @@ A turn has no such lines while agents may not use tools (`llm.tool_loop_enabled`
 
 Client commands, never sent to the hub: `/edit`, `/image PATH` and `/paste-image` (the
 next message goes to the vision model with the image, as `--image` does), `/switch`
-(list your sessions, then `/switch N`, `/switch <id>` or `/switch new`), `/model` (the
-hub's local models; switching uses the owner's admin route, so a user token is told
-no), `/queue` (messages typed while a turn runs wait here: `/queue drop N`,
+(choose one of your sessions; `/switch N`, `/switch <id>` or `/switch new`), `/model` (choose the
+model of this conversation, from `GET /api/chat/models`, and send that as the hub's `/model`
+command; `/model N` switches the hub to one of its local models, which uses the owner's admin route,
+so a user token is told no), `/skills` (choose a skill; it begins your next message), `/queue` (messages typed while a turn runs wait here: `/queue drop N`,
 `/queue clear`, `/queue edit N` to take one back into the draft), `/attached` (the files the
 replies here handed over; `/attached N [PATH]` saves one), `/copy` (the last
 answer to the clipboard through the terminal, OSC 52: base64, so the answer cannot carry

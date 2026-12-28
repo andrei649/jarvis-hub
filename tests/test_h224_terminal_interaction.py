@@ -353,7 +353,7 @@ def test_client_commands_act_on_a_continued_draft_instead_of_sending_it(tmp_path
 
 def test_slash_completion_merges_the_hubs_catalog_and_local_commands():
     got = R.completions("/s", line="/s", begin=0, commands=["/status", "/sessions", "/help"])
-    assert got == ["/sessions", "/status", "/switch"]
+    assert got == ["/sessions", "/skills", "/status", "/switch"]
     assert "/edit" in R.completions("/", line="/", begin=0, commands=[])
     # not at the start of the line: a slash is just text
     assert R.completions("/s", line="see /s", begin=4, commands=["/status"]) == []
