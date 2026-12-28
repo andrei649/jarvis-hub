@@ -110,6 +110,9 @@ async def clear_memory(req: Request):
                 session_access.record(orch.checkpoints, fresh, "web", messages=0,
                                       speaker=session_access.HOUSE_GUEST)
             orch.session_id = fresh
+            from agents.core.extensions.events import tell_session_moved
+
+            tell_session_moved(session_id, fresh)       # H567
             return nocache_json({"ok": True, "new_session": fresh})
     return nocache_json({"ok": True, "new_session": None, "selection_changed": True})
 

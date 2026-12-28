@@ -16,7 +16,7 @@ from agents.core.autonomy.approval_judge import ApprovalJudge
 from agents.core.autonomy.mediation import DetachedHMACSigner
 from agents.core.autonomy.queue import TaskQueue, TaskStatus
 from agents.core.autonomy.task_approval_judge import TaskApprovalJudge
-from agents.core.extensions.events import EXTENSION_EVENTS, ExtensionEventBus
+from agents.core.extensions.events import EXTENSION_EVENTS, SMART_EVENTS, ExtensionEventBus
 from agents.core.llm.base import LMStudioBackend
 from agents.core.llm.egress import llm_async_client
 
@@ -85,10 +85,18 @@ async def _drain(adapter):
         await asyncio.sleep(0)
 
 
+def _of_the_guardian(name: str) -> bool:
+    """Whether the event is one of the pair that these tests follow. The request that the guardian
+    sends to its model is told as well, as ``model.*`` (tests/test_h567_lifecycle_events.py)."""
+    return name in SMART_EVENTS
+
+
 def _events(monkeypatch, on_emit=None):
     seen = []
 
     def emit(name, **fields):
+        if not _of_the_guardian(name):
+            return None
         seen.append((name, dict(fields)))
         if on_emit is not None:
             on_emit(name, fields)
@@ -194,7 +202,8 @@ async def test_observation_failure_never_changes_guardian_result(queue, monkeypa
     events = []
 
     def emit(name, **fields):
-        events.append(name)
+        if _of_the_guardian(name):
+            events.append(name)
         if failure == "raise":
             raise RuntimeError("secret scanner or observer failed: private data")
         return None
@@ -251,6 +260,8 @@ async def test_delivery_hang_is_async_and_does_not_delay_decision(queue, monkeyp
     deliveries = []
 
     def emit(name, **fields):
+        if not _of_the_guardian(name):
+            return None
         deliveries.append(asyncio.create_task(delivery.wait()))
         return {"event": name, "delivered": ["fixture"], "dropped": 0}
 
@@ -469,8 +480,8 @@ async def test_real_bound_bus_delivers_scanned_pair_without_grant_authority(queu
         def __init__(self):
             self.events = []
 
-        def observers(self, _event):
-            return ("observer",)
+        def observers(self, event):
+            return ("observer",) if _of_the_guardian(event) else ()
 
         async def observe(self, _extension_id, event, payload):
             self.events.append((event, payload))

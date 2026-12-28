@@ -84,9 +84,10 @@ async def test_concurrent_thread_emitters_observe_one_shared_capacity():
     assert sum(len(report["delivered"]) for report in reports) == 2
     assert sum(report["dropped"] for report in reports) == 98
     await asyncio.wait_for(runtime.started.wait(), 1)
-    assert len(runtime.seen) == 2
+    assert len(runtime.seen) == 1               # H567: one at a time, so the other place waits
     runtime.release.set()
     await bus.drain(timeout=1)
+    assert len(runtime.seen) == 2
 
 
 @pytest.mark.asyncio
@@ -124,7 +125,8 @@ async def test_cancelled_delivery_releases_capacity_for_next_event():
     assert _emit(bus)["delivered"] == ["observer"]
     await asyncio.wait_for(runtime.started.wait(), 1)
     assert _emit(bus)["dropped"] == 1
-    task = next(iter(bus._pending))  # cancel the materialized delivery; no counter internals inspected
+    (lane,) = bus._lanes._lanes.values()
+    task = lane.task  # cancel the materialized delivery; no counter internals inspected
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
     await asyncio.sleep(0)

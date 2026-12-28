@@ -600,12 +600,11 @@ event below is only **watched**.
 |---|---|---|
 | `command.started` | `command` | immediately before an admitted registered handler; canonical name only, never arguments, sender or reply; unknown, refused and quick-exec commands do not emit |
 | `command.completed` | `command`, `status` | `CommandRegistry.dispatch` — the **reply never goes**, and an *unknown* command is not observed at all, because its "name" is whatever the sender typed |
-| `session.started` | `session_id` | when a conversation begins: `/new` and every change that opens a new one, the first message of a messenger chat, a guest's, an editor's or a caller's own conversation. Those the hub opens for itself (as it starts, for a job's run, for a worktree) are not told |
+| `session.started` | `session_id` | when a conversation begins: `/new` and every change that opens a new one, a conversation that is cleared, the first message of a messenger chat, a guest's, an editor's or a caller's own conversation. Those the hub opens for itself (as it starts, for a job's run, for a worktree) are not told |
 | `session.ended` | `session_id` | the same boundary, emitted before `session.started` |
 | `tool.completed` | `tool`, `status` | the tool-event store, on `tool_result`/`tool_failed` only — arguments and results are not omitted there, they never reach it |
 | `approval.smart.requested` | `request_id`, `surface=smart`, `command`, `description` | one validated native guardian send attempt; does not prove remote receipt; static DENYs and advisory scoring do not emit it; for a file edit `command` is the tool and the path, never the content |
 | `approval.smart.decided` | same fields plus `choice=smart_approve|smart_deny`, `decided_by=aux_llm` | after the corresponding exact task verdict is committed; stale, duplicate, ESCALATE and abandoned results emit no response |
-
 | `message.received` | `channel`, `session_id`, `turn_id`, `chars` | the start of a turn, from the web, the terminal or a messenger; the length, never the text |
 | `turn.completed` | `channel`, `session_id`, `turn_id`, `status`, `duration_ms` | its end: `ok`, `refused` or `error` |
 | `session.reset` | `session_id`, `previous_session_id` | after `session.started`, when a chat moved from one conversation to another |

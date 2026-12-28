@@ -231,6 +231,17 @@ def test_the_first_word_of_a_chat_ends_no_conversation_and_the_web_tells_the_sam
     assert len(started.told()) == len(ended.told())
 
 
+def test_a_conversation_cleared_on_the_web_ends_and_the_empty_one_begins(hub):
+    hook = next(iter(hub.watch_all(ORDER, program=lambda _event: "cleared").values()))
+    hub.say("hello there")
+    answer = hub.client.post("/memory/clear", headers={"X-Confirm": "true"}).json()
+    hub.settle()
+    told = [line["stdin"] for line in hook.told() if line["at"] == "end"]
+    assert [body["event"] for body in told] == ORDER
+    assert told[1]["session_id"] == told[2]["session_id"] == answer["new_session"]
+    assert told[0]["session_id"] == told[2]["extra"]["previous_session_id"] != answer["new_session"]
+
+
 # ── ordering ─────────────────────────────────────────────────────────────────
 
 ORDER = ["session.ended", "session.started", "session.reset"]

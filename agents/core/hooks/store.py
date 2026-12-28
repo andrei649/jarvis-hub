@@ -134,7 +134,7 @@ EVENTS: dict[str, dict[str, Any]] = {
     "session.reset": {
         "effect": OBSERVE, "hermes": "on_session_reset", "matcher": False,
         "fields": ("session_id", "previous_session_id"),
-        "doc": "A chat moved on to a new conversation (/new, a reset by time, /undo, /branch): both ids.",
+        "doc": "A chat moved on to a new conversation (/new, a reset by time, /undo, /branch, a cleared conversation): both ids.",
     },
     "model.requested": {
         "effect": OBSERVE, "hermes": "pre_api_request", "matcher": False,
