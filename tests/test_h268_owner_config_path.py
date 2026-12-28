@@ -373,11 +373,11 @@ def test_a_linked_or_piped_env_file_is_not_rewritten(box):
 
 def test_a_setting_that_only_a_start_reads_says_so(box):
     for name, value in (("plugins.weather", "on"), ("system.log_to_file", "on"), ("security.sandbox_memory", "300"),
-                        ("general.wake_words", "nerva"), ("plugins.notion_database_id", "abc"),
-                        ("memory.max_turns", "50")):
+                        ("plugins.notion_database_id", "abc"), ("memory.max_turns", "50")):
         code, out, err = run(box, "set", name, value)
         assert code == EXIT_OK and "restart the hub" in out, (name, out, err)
     for name, value in (("llm.tool_loop_max_iterations", "9"), ("autonomy.interrupt_budget", "3"),
+                        ("general.wake_words", "nerva"),          # H602
                         ("plugins.weather", "off")):          # H672: off does not wait for the restart
         code, out, _ = run(box, "set", name, value)
         assert code == EXIT_OK and "within 30 s" in out, (name, out)
