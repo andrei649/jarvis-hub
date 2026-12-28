@@ -268,7 +268,9 @@ def test_rotating_the_owner_token_leaves_these_sessions_and_signing_out_everywhe
     {"extra": {"aud": "another-client"}}, {"extra": {"aud": [CLIENT, "another-client"]}}, {"extra": {"azp": "x"}},
     {"extra": {"exp": int(time.time()) - 3600}}, {"extra": {"exp": float("nan")}}, {"extra": {"iat": 9e12}},
     {"extra": {"nonce": "another"}}, {"extra": {"nonce": None}}, {"extra": {"sub": ""}}, {"extra": {"sub": 7}}],
-    ids=lambda change: json.dumps(change, default=lambda _key: "another key", skipkeys=True)[:60])
+    # The names are collected by each test worker on its own, so none may hold the time it was collected at.
+    ids=lambda change: "an expired token" if type(change.get("extra", {}).get("exp")) is int
+    else json.dumps(change, default=lambda _key: "another key", skipkeys=True)[:60])
 def test_an_id_token_that_is_not_the_providers_word_for_this_sign_in_opens_nothing(idp, change):
     vars(idp).update(change)
     c = _browser()
