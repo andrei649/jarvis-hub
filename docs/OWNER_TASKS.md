@@ -942,7 +942,13 @@ Why this is yours: [your September 1 decision](decisions/2026-09-01-action-kerne
 
 While the switches are on, an action that the policy allows runs at once instead of waiting for you. Irreversible actions, money above your limits, content from an untrusted source and the emergency stop still stop for you.
 
-Three things that work without the switches stop or wait while they are on. That is how they are built: they are not denials and do not start the four weeks again. An answer cannot hand work to sub-agents: the kernel wants a yes for that, and there is no card for it. A file that an answer in Telegram brings along waits for your yes. `/save` asks before it writes the file.
+Some things that work without the switches stop or wait while they are on. That is how they are built: they are not denials and do not start the four weeks again.
+
+- An answer cannot hand work to sub-agents: the kernel wants a yes for that, and there is no card for it.
+- **export json** and **export card** under **TODAY & RECEIPTS** are refused with `approval_required`, and there is no card for that either.
+- If you turned on `autonomy.worktree_auto_reclaim`, old worktrees are not cleaned up by themselves. `/worktree prune --apply` still does it.
+- A file that an answer in Telegram brings along waits for your yes.
+- `/save` asks before it writes the file.
 
 Two denials are normal, and you can mark them as expected. While the emergency stop is on, every new request is refused, also the hub's own alerts, and those do not come later. An edit of a waiting card is refused then too, and the card stays as it was. More than ten requests of one kind in a minute, for example eleven file deletes, open the loop breaker: from then on every new request is refused, and so is an edit or a yes to a card older than a day, until you open **Trust**, **Loop Breaker** and press **reset**.
 

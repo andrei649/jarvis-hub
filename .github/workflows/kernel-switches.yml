@@ -37,10 +37,12 @@ jobs:
       - run: pip install --require-hashes -r requirements-beta.lock
       - run: pip install --require-hashes -r requirements-dev.lock
       - name: Let this runner shut a program in
-        # As in ci.yml: without it the tests of a confined program are skipped.
+        # As in ci.yml: without it the tests of a confined program are skipped, so this fails here if it cannot.
+        # ffmpeg is for the tests that render a real video.
         run: |
-          sudo apt-get install -y --no-install-recommends bubblewrap || { sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap; }
+          sudo apt-get install -y --no-install-recommends bubblewrap ffmpeg || { sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap ffmpeg; }
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          python -c "from agents.core.security import child_network; from agents.core.codeintel.lsp import confine; raise SystemExit(0 if child_network.can_hold() and confine.isolation() == 'bwrap' else 'this runner cannot shut a program in')"
       - name: Test
         # To see whether a red test needs the switches, run its file with and without them:
         # JARVIS_ACTION_KERNEL=1 JARVIS_UNIFIED_ACTION_API=1 python scripts/test_shard.py run --file <file>
