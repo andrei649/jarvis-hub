@@ -269,9 +269,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     with tempfile.TemporaryDirectory(prefix="nerva-desktop-") as name:
         # Its own data folder and its own switches: a hub on this computer is neither read nor changed.
-        for switch in SWITCHES:
-            os.environ[f"JARVIS_{switch}"] = os.environ[f"NERVA_{switch}"] = "1"
-        os.environ["JARVIS_HOME"] = os.environ["NERVA_HOME"] = name
+        # Each is one variable with two spellings, so both spellings get the same value.
+        for suffix, value in {**dict.fromkeys(SWITCHES, "1"), "HOME": name}.items():
+            os.environ[f"JARVIS_{suffix}"] = os.environ[f"NERVA_{suffix}"] = value
         from agents.core.desktop_drivers import driver_for_host
 
         choice = driver_for_host()
