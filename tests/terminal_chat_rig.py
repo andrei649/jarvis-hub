@@ -186,7 +186,7 @@ class Chat:
                 if not name.upper().startswith(("JARVIS_", "NERVA_"))}
         self._env = {**kept, "XDG_CONFIG_HOME": str(config), "NERVA_HUB_URL": hub.url, "NERVA_ADMIN_TOKEN": TOKEN,
                      "JARVIS_HOME": str(config / "home"), "PYTHONUTF8": "1", "INPUTRC": os.devnull, **env}
-        self._argv = [self.python, "-m", "agents.cli", "chat", "-i", *args]
+        self._argv = [self.python, "-X", "faulthandler", "-m", "agents.cli", "chat", "-i", *args]
         self._shell = from_a_shell                    # POSIX: the terminal stays when the program ends
         if from_a_shell:
             self._argv = ["/bin/sh", "-c", 'echo READY; read _; "$@"; echo "ENDED $?"; read _', "sh", *self._argv]

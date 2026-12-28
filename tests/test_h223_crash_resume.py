@@ -172,9 +172,16 @@ def test_a_program_told_to_end_leaves_the_terminal_as_it_found_it(hub, tmp_path,
         chat.shows("done")
         assert termios.tcgetattr(chat.terminal._master)[3] != before[3]   # the editor reads key by key
         until(lambda: files(tmp_path))
-        os.kill(json.loads(files(tmp_path)[0].read_text())["pid"], number)
+        pid = json.loads(files(tmp_path)[0].read_text())["pid"]
+        os.kill(pid, number)
         chat.shows("resume this conversation: nerva chat -i -r")
-        chat.shows("ENDED")
+        try:
+            chat.shows("ENDED")
+        except AssertionError:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGABRT)                              # faulthandler writes where each thread is
+            time.sleep(2)
+            raise AssertionError(f"the program did not end:\n{chat.screen}") from None
         assert termios.tcgetattr(chat.terminal._master) == before
         assert "Traceback" not in chat.screen
         assert chat.text.rfind("\x1b[?2004l") >= chat.text.rfind("\x1b[?2004h")
