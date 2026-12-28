@@ -1,5 +1,6 @@
 {
   "WS /api/hermes/ws": "open",
   "WS /api/kanban/events": "open",
+  "WS /api/terminal/sessions/{session_id}/ws": "open",
   "WS /chat/wire": "open"
 }
