@@ -1,0 +1,2 @@
+@import url("http://127.0.0.1:@HUB@/api/ui-plugins?by=import");
+body { background: url("/api/ui-plugins?by=css"); }

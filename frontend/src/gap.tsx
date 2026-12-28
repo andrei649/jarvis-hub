@@ -107,6 +107,7 @@ import { JobsPanel } from './panels/jobs';
 import { ModelSetupPanel } from './panels/model-setup';
 import { HostReadinessPanel } from './panels/host-readiness';
 import { ExtensionInspectionPanel } from './panels/extension-inspection';
+import { UiPluginsPanel } from './panels/ui-plugins';
 import { BrowserBrokerPanel } from './panels/browser-broker';
 import { CodeReviewPanel } from './panels/code-review';
 import { DeviceSyncPanel } from './panels/device-sync';
@@ -5189,7 +5190,7 @@ export function DecisionInboxPanel() {
                         ? <Tag>{preview.data.kept_copy.restorable ? say('restorable', 'se poate reface') : say('copy kept', 'copie păstrată')}</Tag>
                         : preview.data.irreversible && <Tag c="var(--red)">{say('irreversible', 'nu se poate anula')}</Tag>}
                       <Tag c={preview.data.would_execute ? 'var(--green)' : 'var(--ink-2)'}>{preview.data.would_execute ? say('would execute', 'ar rula') : say('would queue', 'ar intra în coadă')}</Tag>
-                      {['toolrpc.terminal_run', 'toolrpc.file_patch', 'toolrpc.file_write', 'toolrpc.file_delete', 'toolrpc.channel_send', 'toolrpc.text_to_speech', 'toolrpc.skill_run', 'toolrpc.outside_agent', 'toolrpc.vision_analyze_cloud', 'toolrpc.browser_run', 'channel.reply', 'writeback.github.review_pull', 'media.present', 'media.restore', 'skills.publish', 'skills.publish_target'].includes(t.kind)
+                      {['toolrpc.terminal_run', 'toolrpc.file_patch', 'toolrpc.file_write', 'toolrpc.file_delete', 'toolrpc.channel_send', 'toolrpc.text_to_speech', 'toolrpc.skill_run', 'toolrpc.outside_agent', 'toolrpc.vision_analyze_cloud', 'toolrpc.browser_run', 'channel.reply', 'writeback.github.review_pull', 'media.present', 'media.restore', 'skills.publish', 'skills.publish_target', 'ui_plugins.install'].includes(t.kind)
                         ? (preview.data.effects || []).map((ef, k) => (
                           <div key={k} style={{ width: '100%', overflowWrap: 'anywhere' }}>
                             {ef.field} <code style={{ whiteSpace: 'pre-wrap' }}>{String(ef.value)}</code>
@@ -6925,6 +6926,7 @@ const PANEL_COMPONENTS = {
   TemplatesPanel,
   AcquisitionPanel,
   ExtensionInspectionPanel,
+  UiPluginsPanel,
   MediaDirectorPanel,
   MediaGalleryPanel,
   PublishReadinessPanel,

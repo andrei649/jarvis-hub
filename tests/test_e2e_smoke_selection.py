@@ -118,7 +118,8 @@ def test_every_other_run_keeps_the_full_suite(event, inputs):
                                                       "playwright.sw03.config.ts",
                                                       "playwright.private-vault.config.ts",
                                                       "playwright.composer-live.config.ts",
-                                                      "playwright.preview.config.ts"]
+                                                      "playwright.preview.config.ts",
+                                                      "playwright.ui-plugins.config.ts"]
     assert len(projects(event, inputs)) == (4 if event == "schedule" else 1)
 
 

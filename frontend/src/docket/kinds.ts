@@ -89,6 +89,7 @@ const SENTENCES = {
   'skills.tap_add': ['Trusts a new source of skills.', 'Acordă încredere unei surse noi de abilități.'],
   'skills.publish_target': ['Allows skills to be published to a GitHub repository.', 'Permite publicarea abilităților într-un depozit GitHub.'],
   'skills.publish': ['Opens or closes a pull request with a skill on GitHub.', 'Deschide sau închide un pull request cu o abilitate pe GitHub.'],
+  'ui_plugins.install': ['Installs a page made by somebody else, shown in a sealed frame.', 'Instalează o pagină făcută de altcineva, arătată într-un cadru izolat.'],
   'hooks.define': ['Activates a hook program.', 'Activează un program de tip hook.'],
   'note.write': ['Writes a note.', 'Scrie o notă.'],
   'comms.send': ['Sends a message.', 'Trimite un mesaj.'],

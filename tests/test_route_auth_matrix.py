@@ -224,6 +224,8 @@ IN_HANDLER_GUARDED = {
     "POST /api/backup/download": "one-use download ticket issued to the owner, in the form body",
     "GET /api/widget/{token}": "widget capability token in the path",
     "GET /api/widget/{token}/config": "widget capability token in the path",
+    # H211: a frame of nobody's origin sends no sign-in; the owner's opening gave it this ticket.
+    "GET /ui-plugins/frame/{ticket}/{what:path}": "a ticket of minutes for the reviewed files of one UI plugin, in the path",
     # G12: an OpenAI-compatible API key (Authorization: Bearer), never the hub tokens.
     "POST /v1/chat/completions": "OpenAI-compatible API key (bearer), API switched on",
     "POST /v1/responses": "OpenAI-compatible API key (bearer), API switched on",

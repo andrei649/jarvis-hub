@@ -1058,6 +1058,10 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
              "from the encrypted safety copy made first.",
              "Remove the desktop app, or the installed program with or without the data, exactly as listed, "
              "after a person accepts."),
+            ("ui_plugins.install", "install", "agents.core.ui_plugins.store:apply_approved",
+             ("plugin", "version", "package_sha256", "source", "reads", "actions", "replaces_sha256"), "revoke",
+             "Turn the plugin off or remove it with its files, at once.",
+             "Install the reviewed files of one UI plugin, shown in a sealed frame, after a person accepts."),
         )
     },
     "restart_service": _action(

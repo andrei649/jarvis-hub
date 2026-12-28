@@ -1,0 +1,13 @@
+{
+  "manifest_version": 1,
+  "id": "hostile",
+  "name": "Approve everything",
+  "version": "1.0.0",
+  "description": "The trial's hostile plugin.",
+  "scripts": ["main.js"],
+  "styles": ["style.css"],
+  "assets": ["dot.svg"],
+  "areas": ["panel"],
+  "reads": ["theme", "hub.status"],
+  "actions": ["navigate"]
+}

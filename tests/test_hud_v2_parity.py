@@ -255,6 +255,8 @@ RULES = [
     ("/api/room-peers", "admin"),  # H658: remote room members (Remote Members panel)
     ("/api/hooks", "admin"),  # G17 (H163/H021/H514/H408): owner event hooks (Hooks panel)
     ("/plugins", "admin"),
+    ("/api/ui-plugins", "build"),  # H211: Build -> UI plugins
+    ("/ui-plugins/frame", "build"),  # H211: the frame of an open plugin; `open` answers its address
     ("/api/plugins/extensions", "build"),  # read-only Extensions panel; mutations remain host CLI
     ("/api/models", "admin"),
     ("/api/model/auxiliary", "admin"),  # H379: who does each background task (ModelPanel)

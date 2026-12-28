@@ -232,6 +232,8 @@
     "/v2/console/acquisition/",
     "/v2/console/extensions",
     "/v2/console/extensions/",
+    "/v2/console/ui-plugins",
+    "/v2/console/ui-plugins/",
     "/v2/console/media-director",
     "/v2/console/media-director/",
     "/v2/console/media-gallery",

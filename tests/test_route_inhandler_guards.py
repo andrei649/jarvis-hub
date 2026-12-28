@@ -352,6 +352,26 @@ def _probe_widget_config(client, monkeypatch, tmp_path):
     return client.get("/api/widget/guess/config"), client.get(f"/api/widget/{token}/config")
 
 
+def _probe_ui_plugin_frame(client, monkeypatch, tmp_path):
+    """A plugin installed on disk, opened by the owner; the frame's file with and without the ticket."""
+    from agents.core.ui_plugins import frame, package, store
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setattr(frame, "_TICKETS", {})
+    manifest = (b'{"manifest_version": 1, "id": "probe", "name": "Probe", "version": "1.0.0", "scripts": ["main.js"], '
+                b'"areas": ["panel"]}')
+    held = package.build(manifest, {"main.js": b"1;"})
+    source = {"kind": "folder", "folder": "probe"}
+    store.stage(held, source)
+    with store._locked():
+        state = store._read()
+        state["installed"]["probe"] = {"digest": held.digest, "enabled": True, "off": [], "asks": [], "source": source}
+        store._write(state)
+    opened = client.post("/api/ui-plugins/probe/open", json={"base": "http://testserver"}, headers={"X-Admin-Token": ADMIN})
+    path = opened.json()["path"].replace("/shell", "/files/main.js")
+    return client.get(f"{frame.PREFIX}/{'A' * 43}/files/main.js"), client.get(path)
+
+
 class _ApiOrch:
     """A stand-in hub for the OpenAI-compatible API probes: one agent, a fixed answer."""
 
@@ -467,6 +487,7 @@ HTTP_PROBES = {
     "POST /api/backup/download": (_probe_backup_ticket, {404}),
     "GET /api/widget/{token}": (_probe_widget_snippet, {404}),
     "GET /api/widget/{token}/config": (_probe_widget_config, {404}),
+    "GET /ui-plugins/frame/{ticket}/{what:path}": (_probe_ui_plugin_frame, {404}),
     "POST /v1/chat/completions": (_api_probe("post", "/v1/chat/completions", _CHAT), {401}),
     "POST /v1/responses": (_api_probe("post", "/v1/responses", {"model": "nerva", "input": "h511"}), {401}),
     "GET /v1/responses/{response_id}": (_api_probe("get", "/v1/responses/resp_probe"), {401}),

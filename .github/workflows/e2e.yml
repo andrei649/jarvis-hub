@@ -266,6 +266,16 @@ jobs:
         env:
           E2E_PYTHON: python
 
+      # A UI plugin by somebody else (H211): reviewed, signed for, opened, and a hostile one that tries every
+      # way out of its frame while the hub's requests and two sockets outside it are recorded
+      # (playwright.ui-plugins.config.ts). Chromium only, once per run; about two and a half minutes.
+      - name: A UI plugin is installed and gets nowhere from its frame (real hub, stand-in GitHub)
+        if: ${{ !cancelled() && matrix.project == 'chromium' }}
+        run: npx playwright test -c playwright.ui-plugins.config.ts
+        working-directory: frontend
+        env:
+          E2E_PYTHON: python
+
       - name: Upload workspace screenshots
         if: ${{ failure() && matrix.project == 'chromium' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

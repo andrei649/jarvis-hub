@@ -3528,6 +3528,7 @@ from agents.core.routers.skill_curator import router as _skill_curator_router  #
 from agents.core.routers.skill_setup import router as _skill_setup_router  # noqa: E402  (G20, H342)
 from agents.core.routers.skill_taps import router as _skill_taps_router  # noqa: E402  (G20, H025)
 from agents.core.routers.skill_publish import router as _skill_publish_router  # noqa: E402  (H352)
+from agents.core.routers.ui_plugins import router as _ui_plugins_router  # noqa: E402  (H211)
 from agents.core.routers.skill_projects import router as _skill_projects_router  # noqa: E402  (H343)
 from agents.core.routers.skill_documents import router as _skill_documents_router  # noqa: E402  (H619)
 from agents.core.routers.status import router as _status_router  # noqa: E402
@@ -3578,6 +3579,7 @@ app.include_router(_skill_curator_router)
 app.include_router(_skill_setup_router)   # G20: a skill's declared variables (H342)
 app.include_router(_skill_taps_router)   # G20: skill taps, the trusted sources (H025)
 app.include_router(_skill_publish_router)   # H352: publishing a skill to a GitHub repository
+app.include_router(_ui_plugins_router)   # H211: UI plugins by other people, in a sealed frame
 app.include_router(_skill_projects_router)   # H343: the skills of a trusted project
 app.include_router(_skill_documents_router)   # H619: a skill made from a document
 app.include_router(_status_router)

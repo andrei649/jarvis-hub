@@ -668,6 +668,9 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/agent.py",
         # H592: no /personality overlay enters a turn, and the command refuses to change one.
         "agents/core/cognition/personality_presets.py",
+        # H211: no UI plugin is opened, served or given a fact in safe mode, and the page says so.
+        "agents/core/ui_plugins/frame.py",
+        "agents/core/routers/ui_plugins.py",
         # H343: a project's own skills are not read, trusted or not.
         "agents/core/skills/project_skills.py",
         # H642: nothing is imported or undone in safe mode, and the MCP routes' own refusal is asked.
