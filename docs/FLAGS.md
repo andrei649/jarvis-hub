@@ -525,11 +525,14 @@ stops its commands with `limit_unsupported`. What is not set is as before.
 | `storage_mb` | what the command writes to the disk (Linux) or its folder grows by; the kernel stops one file at once | with a session: the size of its folder | no |
 | `lifetime_minutes` | a program in the background | with a session: the container | no |
 
-A command that asks for more time gets the limit, and its request shows that. On this computer a command that passes a
-limit is ended with all it started (`memory_limit`, `processes_limit`, `storage_limit`, `timeout`), and what a command of a
-limited target leaves running ends with it. These limits stop a program that runs away; one that works around them,
-for example by binding itself to other processors, is stopped only in a container. On Windows this computer takes the
-two times alone, on macOS the rest only where `psutil` is installed.
+A command that asks for more time gets the limit, and its request shows that. One that names no time keeps the usual one
+on this computer and over SSH, at most the limit; in a container the limit takes its place. On this computer a command
+that passes a limit is ended with all it started (`memory_limit`, `processes_limit`, `storage_limit`, `timeout`), and
+what a command of a limited target leaves running ends with it. A command that is over before it is looked at is told by
+its folder alone: when that grew past `storage_mb`, the answer says `storage_limit`, and the files are still there.
+These limits stop a program that runs away; one that works around them, for example by binding itself to other
+processors, is stopped only in a container. On Windows this computer takes the two times alone, on macOS the rest only
+where `psutil` is installed.
 
 **A container that stays (`session`).** Without it each command for a container gets one that ends with it and keeps no
 files. With it the commands go into one container, one after the other, whose `/workspace` is a folder below

@@ -71,8 +71,10 @@ async def test_a_killed_session_goes_on_and_is_held_to_its_limits(tmp_path):
         assert first["ok"] is True and first["stdout"] == "kept\n", first
         assert _docker("inspect", "-f", "{{.HostConfig.Memory}} {{.HostConfig.PidsLimit}} {{.HostConfig.NetworkMode}} "
                        "{{.HostConfig.ReadonlyRootfs}}", box.container) == f"{48 * 1024 * 1024} 16 none true"
+        sleepers = "cat /proc/[0-9]*/cmdline | tr '\\0' ' ' | grep -c 'sleep 30[0]'"       # the image has no ps
+        assert (await box(sleepers))["stdout"] == "1\n"
         _docker("kill", box.container)
-        after = await box("cat note; ps | grep -c '[s]leep 300'; id -u")
+        after = await box(f"cat note; {sleepers}; id -u")
         assert after["session"]["recovered"] is True and after["session"]["container"] == 2, after
         assert after["stdout"].split() == ["kept", "0", str(os.getuid())]
 

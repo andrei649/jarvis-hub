@@ -45,6 +45,8 @@ SAID = {
     "memory_limit": "It used more memory than the {memory_mb} MB of its target, so it was ended with all it started.",
     "processes_limit": "It had more than the {processes} processes of its target, so it was ended with all it started.",
     "storage_limit": "It wrote more than the {storage_mb} MB of its target, so it was ended with all it started.",
+    "storage_late": "It wrote more than the {storage_mb} MB of its target. It was over before that was seen, so the files are "
+                    "still there.",
     "storage_unmeasured": "The folder of this command cannot be measured, so it cannot be held to the {storage_mb} MB of its "
                           "target. Nothing ran.",
     "limit_unwatched": "What it used could not be measured any more, so it was ended with all it started.",
@@ -80,7 +82,8 @@ class TargetLimits:
             self.timeout_s, self.cpus, self.memory_mb, self.processes, self.storage_mb))
 
     def seconds(self, asked: int | None) -> int | None:
-        """The time of a command that asks for *asked*: at most the limit, and the limit when it asks for none."""
+        """The time of a command that asks for *asked*: at most the limit, and the limit when it asks for none. A
+        transport that has a time of its own puts that in place of None first."""
         if self.timeout_s is None or asked is not None and type(asked) is not int:
             return asked
         return self.timeout_s if asked is None else min(asked, self.timeout_s)
@@ -232,6 +235,7 @@ class Watch:
         self._size = folder_size(folder) if limits.storage_mb is not None else None
         self._grown, self._measure_at = 0, 0.0
         self._known: dict[int, str] = {}
+        self._others: dict[int, tuple[str, int]] = {}      # those that are not its own: start, how often asked
         self._leader, self._mark = 0, ""
 
     @property
@@ -261,6 +265,19 @@ class Watch:
         mine = {pid for pid, (_, session, start) in table.items() if session == self._leader or self._known.get(pid) == start}
         while more := {pid for pid, (parent, _, _) in table.items() if parent in mine and pid not in mine}:
             mine |= more
+        # One that left the session and whose parent ended between two looks is known by its mark alone. Asked
+        # twice: a program that is just being started has no environment to read yet.
+        from .processes import _has_mark
+
+        others: dict[int, tuple[str, int]] = {}
+        for pid in table.keys() - mine:
+            start, asked = table[pid][2], self._others.get(pid, ("", 0))
+            times = asked[1] if asked[0] == start else 0
+            if times < 2 and _has_mark(pid, self._mark):
+                mine.add(pid)
+            else:
+                others[pid] = start, min(times + 1, 2)
+        self._others = others
         self._known = {pid: table[pid][2] for pid in mine}
         return mine
 
@@ -286,6 +303,13 @@ class Watch:
             if max(_written(mine), self._grown) > limits.storage_mb * MB:
                 return "storage_limit"
         return ""
+
+    def overgrown(self) -> bool:
+        """Whether its folder grew past the storage, asked once more when it is over: it may have been quicker
+        than a look."""
+        if not self._size or (size := folder_size(self._folder)) is None:
+            return False
+        return size[0] - self._size[0] > self.limits.storage_mb * MB
 
     def end(self) -> None:
         """Kill all of it, and what went on without it (its mark in the environment tells that)."""

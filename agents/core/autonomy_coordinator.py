@@ -2581,7 +2581,7 @@ class AutonomyCoordinator:
             bound = target_config.UNCHOSEN if board else self._background_target() if worktrees.bound_child_tree() else ""
             target = named or bound or target_config.chosen_target()
             refused = target_config.refusal(target, current_tool_actor(), sandbox=getattr(self._orch, "sandbox", None),
-                                            chosen=not named)
+                                            chosen=not named or named == target_config.chosen_target())
             args = target_config.within_limits(target, args)
         except Exception as exc:
             logger.warning("the saved execution targets cannot be used", exc_info=True)

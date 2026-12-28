@@ -16,7 +16,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agents.core import checkpoint, estop, settings_db
-from agents.core.environments import docker_session, target_config, target_limits
+from agents.core.environments import (
+    docker_session,
+    local_transport,
+    processes,
+    target_config,
+    target_limits,
+)
 from agents.core.memory import session_index
 from tests.fake_docker import FakeDocker, words_after
 from tests.platform_marks import fake_docker_posix
@@ -168,6 +174,39 @@ def test_one_file_cannot_grow_past_the_storage_between_two_looks(hub):
     result = hub.command("dd if=/dev/zero of=piece-new bs=1M count=200")
     assert result["reason"] == "storage_limit" and (hub.root / "piece-new").stat().st_size <= 13 * 1024 * 1024 + 8_000_000
     assert hub.command("dd if=/dev/zero of=piece-old bs=1k count=10 conv=notrunc oflag=append")["ok"] is True
+
+
+@pytest.mark.parametrize("more", [{}, {"background_minutes": 5}])
+def test_a_command_that_is_over_before_it_is_looked_at_still_says_that_it_wrote_too_much(hub, monkeypatch, more):
+    monkeypatch.setattr(local_transport, "LOOK_SECONDS", 30)
+    monkeypatch.setattr(processes, "LOOK_SECONDS", 30)
+    hub.limit(HERE, storage_mb=5)
+    (hub.root / "burst.py").write_text("for n in range(8):\n    open(f'piece{n}', 'wb').write(b'x' * 4_000_000)\n", encoding="utf-8")
+    result = hub.command(f"{sys.executable} burst.py", **more)
+    if more:
+        ended = until(lambda: (now := hub.orch.processes.get(result["process_id"]))["status"] != "running" and now)
+        assert ended["why"] == "storage_limit"
+    else:
+        assert (result["ok"], result["reason"], result["exit_code"]) == (False, "storage_limit", 0)
+        assert "more than the 5 MB" in result["detail"] and "still there" in result["detail"]
+
+
+def test_a_program_that_left_its_parent_and_its_session_is_measured_too(hub):
+    hub.limit(HERE, memory_mb=80, timeout_s=20)
+    hog = "import os, time; open('pids', 'a').write(f'{os.getpid()}\\n'); held = []\nwhile True: held.append(b'x' * 4_000_000); time.sleep(0.02)"
+    (hub.root / "daemon.py").write_text(
+        "import subprocess, sys, time\nstart = 'import subprocess, sys; subprocess.Popen([sys.executable, \"-c\", sys.argv[1]], start_new_session=True)'\n"
+        f"subprocess.run([sys.executable, '-c', start, {hog!r}])\ntime.sleep(15)\n", encoding="utf-8")
+    (hub.root / "pids").unlink(missing_ok=True)
+    assert hub.command(f"{sys.executable} daemon.py")["reason"] == "memory_limit"
+    assert hub.started() and not [pid for pid in hub.started() if alive(pid)]
+
+
+def test_a_longest_time_gives_no_command_more_time_than_it_had(hub, monkeypatch):
+    monkeypatch.setenv("JARVIS_TERMINAL_TIMEOUT_S", "1")
+    hub.limit(HERE, timeout_s=300)
+    result = hub.program("sleep")
+    assert (result["reason"], result["timeout"]) == ("timeout", 1)
 
 
 def test_a_command_within_its_limits_ends_as_before_and_leaves_nothing_running(hub):
@@ -360,6 +399,15 @@ def test_files_past_the_storage_end_the_container_and_can_be_removed_afterwards(
     assert hub.command("(sleep 0.3; for n in 1 2 3 4 5 6 7 8; do head -c 1000000 /dev/zero > part$n; done; sleep 20) "
                        ">/dev/null 2>&1 &")["ok"] is True
     until(lambda: hub.docker.containers() == [])
+
+
+def test_files_that_cannot_be_measured_end_the_container_and_say_so(session, monkeypatch):
+    hub = session
+    with monkeypatch.context() as closed:
+        closed.setattr(docker_session, "folder_size", lambda _folder: None)        # as with a folder of mode 000
+        result = hub.command("echo kept > note")
+        assert result["reason"] == "storage_unmeasured" and "cannot be measured" in result["detail"] and hub.docker.containers() == []
+    assert hub.command("cat note")["stdout"] == "kept\n"
 
 
 @pytest.mark.parametrize("how", ["emergency stop", "switched off", "no session any more"])

@@ -598,9 +598,10 @@ class GovernedTargetRunner:
                 return {"ok": False, "reason": reason, **base}
 
         limits = self._target.limits
-        bounded = transport.bound_timeout(limits.seconds(timeout))
+        bounded = transport.bound_timeout(timeout)
         if bounded is None:
             return {"ok": False, "reason": "invalid_timeout", **base}
+        bounded = limits.seconds(bounded)
         background_minutes = limits.minutes(background_minutes)
         workdir = transport.resolve_cwd(cwd)
         if workdir is None:
@@ -871,9 +872,10 @@ class GovernedTargetRunner:
         if host is None:
             return {"ok": False, "reason": "ssh_target_not_declared", **base}
         limits = self._target.limits
-        bounded = transport.bound_timeout(limits.seconds(timeout))
+        bounded = transport.bound_timeout(timeout)
         if bounded is None:
             return {"ok": False, "reason": "invalid_timeout", **base}
+        bounded = limits.seconds(bounded)
         workdir = transport.resolve_cwd(host.target, cwd)
         if workdir is None:
             return {"ok": False, "reason": "cwd_outside_roots", **base}

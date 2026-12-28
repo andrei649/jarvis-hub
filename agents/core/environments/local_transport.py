@@ -574,17 +574,21 @@ class LocalHostTransport:
             raise
         finally:
             looking.cancel()
+        late = False
         if watch is not None:
             await asyncio.to_thread(watch.end)
+            late = not passed and await asyncio.to_thread(watch.overgrown)
         terminal_checkpoint = await finalize(reaped=True)
         stdout = render_capped(out_head, out_tail, out_total, max_content_bytes=cap, label="STDOUT")
         stderr = render_capped(err_head, err_tail, err_total, max_content_bytes=cap, label="STDERR")
         exit_code = proc.returncode if isinstance(proc.returncode, int) else -1
         if limits is not None and limits.storage_mb is not None and exit_code == -signal.SIGXFSZ:
-            passed = passed or ["storage_limit"]
+            passed, late = passed or ["storage_limit"], False
+        elif late:
+            passed = ["storage_limit"]
         return {
             "ok": exit_code == 0 and not passed,
-            **({"reason": passed[0], "detail": watch.said(passed[0])} if passed else {}),
+            **({"reason": passed[0], "detail": watch.said("storage_late" if late else passed[0])} if passed else {}),
             "exit_code": exit_code,
             "stdout": stdout.text,
             "stdout_capture": capture.seal(cap, successful=exit_code == 0),

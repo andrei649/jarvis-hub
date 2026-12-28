@@ -59,6 +59,8 @@ SAID = {
     "estop": "The emergency stop ended the container.",
     "storage_limit": "The files in /workspace take more than the {storage_mb} MB of the target, so the container was ended. They are "
                      "still there: a command that removes some of them can run.",
+    "storage_unmeasured": "The files in /workspace cannot be measured, because a folder there cannot be read or there are too many "
+                          "files, so the container was ended. They are still there: a command that puts it right can run.",
     "memory_limit": "It was killed, because the container used all of its {memory_mb} MB of memory.",
     "session_unavailable": "The container of this session could not be started: {why}. Nothing ran.",
 }
@@ -217,12 +219,15 @@ class DockerSessions:
         except Exception:
             return True                                # a stop switch that cannot be read is on
 
-    async def _full(self, target: str, limits: TargetLimits, before: int) -> bool:
-        """Whether its files take more than the limit, and more than *before*: what is too much already may shrink."""
+    async def _full(self, target: str, limits: TargetLimits, before: int) -> str:
+        """Why its files have to end it (a key of :data:`SAID`), or "": they take more than the limit, and more than
+        *before*, for what is too much already may shrink, or nobody can tell what they take."""
         if limits.storage_mb is None:
-            return False
+            return ""
         size = await asyncio.to_thread(folder_size, self.files(target))
-        return size is None or size[0] > max(limits.storage_mb * MB, before)
+        if size is None:
+            return "storage_unmeasured"
+        return "storage_limit" if size[0] > max(limits.storage_mb * MB, before) else ""
 
     def _guarded(self, target: str, limits: TargetLimits) -> None:
         known = self._known[target]
@@ -296,7 +301,7 @@ class DockerSessions:
                 if reading.done():
                     break
                 reason = "timeout" if time.monotonic() >= until else "estop" if self._stopped() else (
-                    "storage_limit" if await self._full(target, limits, before) else "")
+                    await self._full(target, limits, before))
                 if reason:
                     await self._end_container(target)         # the client alone would leave the command running inside
                     with contextlib.suppress(TimeoutError):
@@ -322,8 +327,7 @@ class DockerSessions:
                 reason, code = "lifetime_limit" if self._clock() >= row["ends_at"] - 1 else "session_terminated", -1
             elif memory and code == 137:
                 reason = "memory_limit"
-        elif not reason and await self._full(target, limits, before):
-            reason = "storage_limit"
+        elif not reason and (reason := await self._full(target, limits, before)):
             await self._end_container(target)
         shown = {**limits.shown(), "memory_mb": limits.memory_mb or sandbox.max_memory_mb}
         detail = SAID[reason].format(**{"seconds": seconds, **shown}) if reason else ""

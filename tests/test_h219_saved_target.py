@@ -213,6 +213,7 @@ def test_a_container_is_never_replaced_by_this_computer(hub, monkeypatch):
     assert "Docker does not answer" in hub.row(SANDBOX)["why"]["said"]
     assert hub.ask("h219", ("terminal_run", {"command": "hostname"})) == []
     assert hub.told()["reason"] == "docker_backend_unavailable"
+    assert hub.say("/where") == [] and "Docker does not answer" in hub.reply
 
 
 def test_a_saved_choice_that_is_not_valid_leaves_no_target(hub):

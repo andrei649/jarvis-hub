@@ -530,6 +530,8 @@ class Processes:
             await _end_group(proc, 0)                # what it started and left
             if live.watch is not None:
                 await asyncio.to_thread(live.watch.end)
+                if not live.asked and await asyncio.to_thread(live.watch.overgrown):
+                    live.asked = "storage_limit"
             done, _ = await asyncio.wait({pump}, timeout=_DRAIN_SECONDS)
             if done and pump.exception() is not None:
                 logger.warning("the output of a background program was lost in part", exc_info=pump.exception())
