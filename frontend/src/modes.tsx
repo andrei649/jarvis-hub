@@ -109,6 +109,7 @@ function heartbeatOf(a): string | undefined {
   const file = a.heartbeat_file;
   if (typeof file !== 'string' || !file) return a.heartbeat;
   if (file === 'refused') return 'not scheduled: its HEARTBEAT file was refused';
+  if (file === 'unusable') return 'not scheduled: its HEARTBEAT file names no time that can run';
   const [, kind, when] = /^(cron|interval):(.*)$/.exec(file) || [];
   const seconds = kind === 'interval' ? Number(when) : NaN;
   const said = kind === 'cron' ? `cron ${when}` : !(seconds > 0) ? file

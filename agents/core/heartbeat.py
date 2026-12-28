@@ -433,14 +433,18 @@ class HeartbeatScheduler:
 
     def file_schedule(self, agent_id: str) -> Optional[str]:
         """What the agent's HEARTBEAT file says, which the scheduler follows over the registry's
-        interval: its cadence, ``off``, or ``refused`` by the injection scan. None without a file."""
+        interval: its cadence, ``off``, ``refused`` by the injection scan, or ``unusable`` where
+        :meth:`start` can schedule nothing from it. None without a file."""
         if agent_id in self._blocked:
             return "refused"
         if agent_id in self._disabled:
             return "off"
-        if agent_id in self._from_registry:
+        config = self._heartbeat_configs.get(agent_id)
+        if config is None or agent_id in self._from_registry:
             return None
-        return str((self._heartbeat_configs.get(agent_id) or {}).get("cadence") or "") or None
+        cadence = str(config.get("cadence") or "")
+        runs = re.match(r"interval:\s*\d+", cadence) or (cadence.startswith("cron:") and len(cadence[5:].split()) == 5)
+        return cadence if runs else "unusable"
 
     def _parse_interval(self, interval_str: str) -> int:
         """Convert a human-readable interval string to seconds."""

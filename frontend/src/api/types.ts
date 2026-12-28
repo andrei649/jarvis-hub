@@ -68,7 +68,7 @@ export interface AgentResp {
   /** What the registry says of it (agents/core/agent_card.py); null where the hub does not know. */
   channel?: string | null;
   heartbeat?: string | null;
-  /** Its HEARTBEAT file, which runs in place of that interval: "cron:…", "interval:…", "off" or "refused". */
+  /** Its HEARTBEAT file, which runs in place of that interval: "cron:…", "interval:…", "off", "refused" or "unusable". */
   heartbeat_file?: string | null;
   policy?: string | null;
   plugins?: string[] | null;

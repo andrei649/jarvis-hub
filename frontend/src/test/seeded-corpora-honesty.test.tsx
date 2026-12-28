@@ -296,6 +296,7 @@ describe("an agent's page shows the roster row of a live hub, and its samples in
     ['cron:0 6 * * 1-5', 'cron 0 6 * * 1-5 (its HEARTBEAT file)'], ['interval:7200', 'every 2 h (its HEARTBEAT file)'],
     ['interval:5400', 'every 90 min (its HEARTBEAT file)'], ['off', 'off (its HEARTBEAT file)'],
     ['refused', 'not scheduled: its HEARTBEAT file was refused'],
+    ['unusable', 'not scheduled: its HEARTBEAT file names no time that can run'],
   ])('says the heartbeat that runs when the file of the agent says %s', async (heartbeat_file, said) => {
     await open({ ...ROW, heartbeat_file });
     expect(runtime().Heartbeat).toBe(said);
