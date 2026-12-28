@@ -19,7 +19,9 @@ The rules every driver inherits, none of them platform-specific:
   them by forgetting to check.
 * **`requires_kernel = True`, always.** A real driver may only be reached through
   ``DesktopActionExecutor`` and the Action Kernel. The attribute is set on the
-  base class rather than per driver, so a new driver cannot omit it.
+  base class rather than per driver, so a new driver cannot omit it. One caller asks a
+  driver directly: ``desktop_access.check_here``, the owner's own check at a terminal with
+  no hub, and all it can ask for is one look and one picture.
 * **A missing dependency is a refusal, not a crash.** Adapters raise
   :class:`DriverUnavailable` with a reason from the host-probe vocabulary; the
   base turns that into a bounded ``{"ok": False, "reason": …}``.

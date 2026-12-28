@@ -117,7 +117,7 @@ REFUSAL_HINTS: Mapping[str, str] = {
     "wayland_capture_unavailable": "Wayland capture needs the ScreenCast portal or the grim tool; X11-only grabbers (mss, ImageGrab) do not work here.",
     "atspi_unavailable": "The accessibility-first route needs PyGObject with the AT-SPI typelib (gi.repository.Atspi).",
     "target_elevated": "The target window runs at a higher integrity level than Nerva; UIPI blocks it and Nerva refuses rather than escalate.",
-    "desktop_dependency_unavailable": "An optional desktop library is not installed in the Nerva environment (pywinauto on Windows, pyobjc on macOS, PyGObject with AT-SPI on Linux).",
+    "desktop_dependency_unavailable": "An optional desktop library is not installed in the Nerva environment (pywinauto on Windows, pyobjc and mss on macOS, PyGObject with AT-SPI on Linux).",
     "desktop_host_disabled": "The desktop operator is switched off; it needs both JARVIS_DESKTOP_HOST=1 and JARVIS_DESKTOP_ISOLATED=1, then a restart of the hub.",
     "desktop_driver_failed": "The desktop driver for this platform failed to start. This is a fault in the driver, not a missing library; the hub log names the kind of error.",
     "local_vlm_not_proven_local": "A vision model is configured but does not resolve to a loopback base; screen bytes never leave the host, so the visual route stays off.",
@@ -472,6 +472,7 @@ def probe_host(
             refuse("desktop_dependency_unavailable")
         permissions["accessibility_trusted"] = _tri(_safe_call(ops, "ax_is_process_trusted"))
         permissions["screen_capture"] = _tri(_safe_call(ops, "cg_preflight_screen_capture"))
+        permissions["process_elevated"] = _tri(_safe_call(ops, "process_elevated"))
         if permissions["accessibility_trusted"] is False:
             refuse("accessibility_permission_missing")
         if permissions["screen_capture"] is False:

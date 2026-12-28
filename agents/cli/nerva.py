@@ -34,6 +34,7 @@ from agents.core.owner_config import RESTART_SETTINGS as _RESTART_SETTINGS  # no
 from agents.core.owner_config import typed as _coerce
 
 from . import (
+    desktop_guide,
     desktop_launch,
     owner_time,
     service_install,
@@ -1622,6 +1623,7 @@ def build_parser() -> argparse.ArgumentParser:
     desktop_grant = desktop_verbs.add_parser(
         "grant", help="open the OS pane where you award a permission (owner; grants nothing itself)")
     desktop_grant.add_argument("step", help="the step key from `nerva desktop status`")
+    desktop_guide.register(desktop_verbs)
 
     # H089 — the hub as a per-user service (systemd user unit / launchd agent).
     service_install.register(verbs)
@@ -1731,6 +1733,8 @@ def cmd_desktop(ns: argparse.Namespace, ctx: Context) -> int:
     settings pane and still grants nothing."""
     if ns.sub is None:
         return desktop_launch.run(ns, ctx)
+    if ns.sub in ("setup", "verify"):
+        return getattr(desktop_guide, ns.sub)(ns, ctx)
     from agents.core.desktop_setup import open_settings, render
 
     try:
@@ -1766,7 +1770,7 @@ def cmd_desktop(ns: argparse.Namespace, ctx: Context) -> int:
         return EXIT_FAILED
     ctx.out.write(
         f"opened {result['opened']}\n"
-        "Grant it there, then run `nerva desktop status` again — the re-probe is the proof.\n"
+        "Grant it there, then run `nerva desktop verify`: it looks at the screen once and says whether that works.\n"
     )
     return EXIT_OK
 

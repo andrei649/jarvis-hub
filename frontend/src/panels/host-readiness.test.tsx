@@ -251,4 +251,47 @@ describe('HostReadinessPanel — observe-only host truth, rendered without guess
     expect(screen.getByText(/no facts were collected at all/)).toBeTruthy();
     expect(screen.queryByText('nothing blocking')).toBeNull();
   });
+
+  const SETUP = {
+    platform: 'macos', ready: false, blocking: 'screen_recording',
+    steps: [
+      { key: 'dependencies', title: 'The driver libraries', state: 'blocked', detail: 'missing: mss', hint: '', opener: '',
+        commands: ['.venv/bin/python -m pip install mss==10.2.0'] },
+      { key: 'screen_recording', title: 'Screen Recording permission', state: 'blocked', detail: 'not granted to this process',
+        hint: 'Grant it.', opener: 'System Settings → Privacy & Security → Screen Recording', commands: [] },
+    ],
+  };
+
+  it('shows the setup path and calls nothing working before the hub has tried it', async () => {
+    const fn = mockFetch({
+      '/api/host/probe': ok({ ...PROBE, setup: SETUP }),
+      '/api/host/desktop-access': ok({ effective: false, platform: 'macos', checks: [
+        { key: 'observe', title: 'Reading the controls in sight', state: 'effective', reason: '', detail: '3 in sight', hint: '' },
+        { key: 'screenshot', title: 'A picture of the screen', state: 'refused', reason: 'blank_picture', detail: '', hint: 'One colour.' },
+      ] }),
+    });
+    render(<HostReadinessPanel />);
+    await waitFor(() => expect(screen.getByText('Screen Recording permission')).toBeTruthy());
+    expect(screen.getByText('.venv/bin/python -m pip install mss==10.2.0')).toBeTruthy();
+    expect(screen.getByText(/On the hub's computer: System Settings/)).toBeTruthy();
+    expect(screen.queryByText('works')).toBeNull();
+    expect(fn.mock.calls.some((c) => String(c[0]).includes('desktop-access'))).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Look at the screen once' }));
+    await waitFor(() => expect(screen.getByText('does not work')).toBeTruthy());
+    expect(screen.getByText('works')).toBeTruthy();
+    expect(screen.getByText('blank_picture')).toBeTruthy();
+    const call = fn.mock.calls.find((c) => String(c[0]).includes('desktop-access'));
+    expect(call[1].method).toBe('POST');
+  });
+
+  it('says why when the check did not run', async () => {
+    mockFetch({
+      '/api/host/probe': ok({ ...PROBE, setup: SETUP }),
+      '/api/host/desktop-access': ok({ effective: false, reason: 'probe_failed', checks: [] }),
+    });
+    render(<HostReadinessPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Look at the screen once' }));
+    expect(await screen.findByText(/The check did not run: probe_failed/)).toBeTruthy();
+  });
 });

@@ -437,7 +437,7 @@ def test_wayland_refuses_x11_grabbers_outright():
     """Under Xwayland they return a black frame instead of an error — an image
     the caller believes."""
     assert backend_for("linux-wayland").__name__ == "_grim_capture"
-    assert backend_for("linux-x11").__name__ == "_mss_capture"
+    assert backend_for("linux-x11").__name__ == "_x11_capture"
     assert "mss" in available_backends("linux-wayland")["x11_only_backends_refused_on_wayland"]
 
 

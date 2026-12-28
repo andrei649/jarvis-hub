@@ -14,6 +14,8 @@ module with its own rules, rather than a helper inside each adapter:
   Nerva never asks the OS for a permission on the owner's behalf.
 * **Bytes are capped before they are returned**, not after they are encoded: a
   4K multi-monitor PNG can be tens of megabytes, and base64 grows it by a third.
+* **X11 needs no extra library.** Without mss, Pillow (part of every installation) takes the
+  picture from the X server itself, as the host probe has always said it would.
 * **A missing library is a refusal, not a crash**, using the host-probe vocabulary
   so the HUD renders the same sentence the probe would.
 
@@ -49,6 +51,29 @@ def _mss_capture() -> bytes:
     with mss.mss() as sct:
         frame = sct.grab(sct.monitors[0])
         return mss.tools.to_png(frame.rgb, frame.size)
+
+
+def _x11_capture() -> bytes:
+    """X11: mss where it is installed, else Pillow's own X11 grabber."""
+    try:
+        return _mss_capture()
+    except DriverUnavailable:
+        pass
+    try:
+        from PIL import ImageGrab
+    except ImportError as exc:
+        raise DriverUnavailable("desktop_dependency_unavailable") from exc
+    import io
+
+    try:
+        # An empty name is the session's own display. Without one Pillow may fall back to a
+        # screenshot program, which would leave the screen in a file.
+        picture = ImageGrab.grab(xdisplay="")
+    except OSError as exc:
+        raise DriverError("screenshot_failed") from exc
+    buffer = io.BytesIO()
+    picture.save(buffer, format="PNG")
+    return buffer.getvalue()
 
 
 def _grim_capture() -> bytes:
@@ -89,7 +114,9 @@ def backend_for(platform: str) -> Callable[[], bytes]:
     """
     if platform == "linux-wayland":
         return _grim_capture
-    if platform in {"linux-x11", "windows"}:
+    if platform == "linux-x11":
+        return _x11_capture
+    if platform == "windows":
         return _mss_capture
     if platform == "macos":
         return _macos_capture
@@ -131,6 +158,7 @@ def available_backends(platform: str) -> dict[str, Any]:
         "selected": (
             "grim" if platform == "linux-wayland" and shutil.which("grim")
             else "mss" if platform in {"linux-x11", "windows", "macos"} and have_mss
+            else "PIL.ImageGrab" if platform == "linux-x11"
             else ""
         ),
         "x11_only_backends_refused_on_wayland": list(X11_ONLY_BACKENDS),

@@ -32,16 +32,24 @@
    the one line the model is told, verbatim (or that it is told nothing). An identity
    that could not be detected renders its reason, never as a bare host.
 
+   SETUP PATH (H044) is the same probe's `setup`: the steps from installation to a working
+   operator, in the backend's order and words. "Look at the screen once" asks the hub to try
+   it (one look, one picture, nothing kept) and shows the answer per check; "effective" is
+   never inferred from the steps. The settings page of the system is only named: a page in a
+   browser does not open windows on the hub's computer.
+
    NOTE: never spell a route path in this comment unless the panel calls it —
    tests/test_hud_v2_parity.py:_has_caller matches comment text as a caller. */
 import React, { useState } from 'react';
-import { apiGet } from '../api/client';
+import { apiGet, apiPost } from '../api/client';
 import { useApi, mono, asLive, Card, State, Row, Tag } from '../panel-kit';
 import { LABEL } from '../theme/type';
 
 const PROBE_PATH = '/api/host/probe';
 const BENCH_PATH = '/api/operator/benchmark';
 const BENCH_PACK_PATH = '/api/operator/benchmark/pack';
+
+const ACCESS_PATH = '/api/host/desktop-access';
 
 const EM = '—';
 
@@ -157,6 +165,74 @@ function HostIdentity({ ident }: { ident: any }) {
   );
 }
 
+const STEP_TAG: Record<string, [string, string]> = {
+  ready: ['ready', 'var(--green)'],
+  blocked: ['missing', 'var(--red)'],
+  unknown: ['unknown', 'var(--ink-2)'],
+  not_applicable: ['not needed', 'var(--ink-2)'],
+};
+const ACCESS_TAG: Record<string, [string, string]> = {
+  effective: ['works', 'var(--green)'],
+  refused: ['does not work', 'var(--red)'],
+  unknown: ['unknown', 'var(--ink-2)'],
+};
+
+function Outcome({ title, tag, detail, hint, children }: { title: any; tag?: [string, string]; detail?: any; hint?: any; children?: any }) {
+  const [word, colour] = tag || ['unknown', 'var(--ink-2)'];
+  return (
+    <div style={{ padding: '3px 0 5px' }}>
+      <Row>
+        <span style={{ fontSize: 'var(--n-fs-meta)' }}>{title}</span>
+        <span style={{ marginLeft: 'auto' }}><Tag c={colour}>{word}</Tag></span>
+      </Row>
+      {detail ? <Note>{String(detail)}</Note> : null}
+      {hint ? <Note>{String(hint)}</Note> : null}
+      {children}
+    </div>
+  );
+}
+
+/* The path to a working operator, and the proof that it works (H044). */
+function DesktopSetup({ setup }: { setup: any }) {
+  const [access, setAccess] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  if (!setup || !Array.isArray(setup.steps)) return null;
+  const look = () => {
+    setBusy(true);
+    setAccess(null);
+    apiPost(ACCESS_PATH, {})
+      .then((answer: any) => setAccess(answer || { reason: 'no_answer' }))
+      .catch((e: any) => setAccess({ reason: String((e && e.message) || e) }))
+      .finally(() => setBusy(false));
+  };
+  const checks = access && Array.isArray(access.checks) ? access.checks : [];
+  return (
+    <>
+      <Head k="SETUP PATH" />
+      {setup.steps.map((s: any) => (
+        <Outcome key={s.key} title={s.title} tag={STEP_TAG[s.state]} detail={s.detail} hint={s.hint}>
+          {s.opener && s.state !== 'ready' ? <Note>On the hub's computer: {String(s.opener)}</Note> : null}
+          {(s.commands || []).map((c: string) => (
+            <div key={c} style={{ ...mono, fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere' }}>{c}</div>
+          ))}
+        </Outcome>
+      ))}
+      <Row>
+        <button className="tool-btn" disabled={busy} onClick={look}>
+          {busy ? 'looking…' : 'Look at the screen once'}
+        </button>
+      </Row>
+      <Note>Reads the names of the controls in sight and takes one picture, to see that it works. Nothing of it is kept or sent.</Note>
+      <div role="status">
+        {checks.map((c: any) => (
+          <Outcome key={c.key} title={c.title} tag={ACCESS_TAG[c.state]} detail={c.detail || c.reason} hint={c.hint} />
+        ))}
+        {access && !checks.length ? <Note>The check did not run: {String(access.reason || 'no answer')}</Note> : null}
+      </div>
+    </>
+  );
+}
+
 export function HostReadinessPanel() {
   const { d, e, loading, reload } = useApi(PROBE_PATH);
   const bench = useApi(BENCH_PATH);
@@ -230,6 +306,8 @@ export function HostReadinessPanel() {
               {hints[r] && <Note c="var(--ink-2)">{hints[r]}</Note>}
             </div>
           ))}
+
+          <DesktopSetup setup={raw.setup} />
 
           {warnings.length > 0 && <Head k="WARNINGS" />}
           {warnings.map((w, i) => (

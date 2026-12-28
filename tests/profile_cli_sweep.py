@@ -305,7 +305,10 @@ h channels trial telegram --steps media
 h channels trial telegram --all --topic-chat -1001234567890 --topic-id 7 --out trial.json
 h send hi --channel telegram --subject s --key k --quiet
 h send --file x --to t
+- desktop --source --app x --no-wait --timeout 1 --json  # starts the desktop app: tests/test_h043_desktop_launch.py
 - desktop status  # looks at this computer
+- desktop setup --yes --wait 1 --here  # asks this computer in a process of its own, and opens its settings
+- desktop verify --here  # looks at this computer's screen; it writes nothing
 - desktop grant display  # opens a settings window of this computer
 - service install --dry-run --force --now --name nerva  # --name is for the default profile
 r service install --dry-run --port 9

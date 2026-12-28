@@ -48,7 +48,7 @@ MAC_READY = {"accessibility_trusted": True, "screen_capture": True, "process_ele
 
 
 def test_the_steps_come_in_the_order_the_owner_can_act_on_them():
-    report = plan(probe("macos", deps=("pyobjc",), permissions=MAC_READY))
+    report = plan(probe("macos", deps=("pyobjc", "mss"), permissions=MAC_READY))
     assert [s.key for s in report.steps] == [
         "display", "dependencies", "accessibility", "screen_recording", "elevation",
     ]
@@ -73,7 +73,7 @@ def test_an_unknown_platform_is_refused_rather_than_guessed():
 
 
 def test_a_permission_the_probe_could_not_establish_reads_unknown_not_granted():
-    report = plan(probe("macos", deps=("pyobjc",), permissions={
+    report = plan(probe("macos", deps=("pyobjc", "mss"), permissions={
         "accessibility_trusted": True, "screen_capture": None, "process_elevated": False,
     }))
     screen = report.step("screen_recording")
@@ -84,14 +84,14 @@ def test_a_permission_the_probe_could_not_establish_reads_unknown_not_granted():
 
 
 def test_every_permission_granted_and_unelevated_is_the_only_ready_macos():
-    report = plan(probe("macos", deps=("pyobjc",), permissions=MAC_READY))
+    report = plan(probe("macos", deps=("pyobjc", "mss"), permissions=MAC_READY))
     assert report.ready is True
     assert report.blocking is None
     assert report.unresolved == ()
 
 
 def test_a_denied_permission_is_blocked_and_carries_its_hint_and_pane():
-    report = plan(probe("macos", deps=("pyobjc",), permissions={
+    report = plan(probe("macos", deps=("pyobjc", "mss"), permissions={
         "accessibility_trusted": False, "screen_capture": True, "process_elevated": False,
     }))
     step = report.step("accessibility")
@@ -101,16 +101,16 @@ def test_a_denied_permission_is_blocked_and_carries_its_hint_and_pane():
 
 
 def test_elevation_is_tri_state_too():
-    unelevated = plan(probe("macos", deps=("pyobjc",), permissions=MAC_READY))
+    unelevated = plan(probe("macos", deps=("pyobjc", "mss"), permissions=MAC_READY))
     assert unelevated.step("elevation").state == READY
 
-    elevated = plan(probe("macos", deps=("pyobjc",), permissions={
+    elevated = plan(probe("macos", deps=("pyobjc", "mss"), permissions={
         **MAC_READY, "process_elevated": True,
     }))
     assert elevated.step("elevation").state == BLOCKED
     assert elevated.ready is False
 
-    unknown = plan(probe("macos", deps=("pyobjc",), permissions={
+    unknown = plan(probe("macos", deps=("pyobjc", "mss"), permissions={
         "accessibility_trusted": True, "screen_capture": True,
     }))
     assert unknown.step("elevation").state == UNKNOWN
@@ -187,7 +187,7 @@ class _Spawn:
 
 
 def _mac_plan():
-    return plan(probe("macos", deps=("pyobjc",), permissions={
+    return plan(probe("macos", deps=("pyobjc", "mss"), permissions={
         "accessibility_trusted": False, "screen_capture": False, "process_elevated": False,
     }))
 
@@ -258,13 +258,13 @@ def test_the_render_leads_with_the_one_thing_to_do_next():
 
 
 def test_a_ready_host_has_no_next_step_to_show():
-    text = render(plan(probe("macos", deps=("pyobjc",), permissions=MAC_READY)))
+    text = render(plan(probe("macos", deps=("pyobjc", "mss"), permissions=MAC_READY)))
     assert "ready" in text
     assert "next:" not in text
 
 
 def test_the_plan_serializes_without_leaking_argv():
-    payload = plan(probe("macos", deps=("pyobjc",), permissions=MAC_READY)).to_dict()
+    payload = plan(probe("macos", deps=("pyobjc", "mss"), permissions=MAC_READY)).to_dict()
     assert payload["ready"] is True
     assert payload["platform"] == "macos"
     # The pane is named for a human; the argv stays inside the module.

@@ -1,0 +1,132 @@
+name: Desktop app and screen access (native)
+
+# `nerva desktop` promises that the installed app came up with a hub that is ready (H043), and
+# `nerva desktop verify` that Nerva really sees this screen (H044). Both are about what a system does with a
+# package, a window and a permission, so they are tried on one: the app is built, installed the way an owner
+# installs it, and started. The package is unsigned and is not kept.
+#
+# On a pull request only Linux runs. macOS and Windows are started by hand (workflow_dispatch): their steps
+# were written without such a machine at hand, so read a first failure there as a question about the steps too.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "desktop/**"
+      - "agents/cli/desktop_*.py"
+      - "agents/core/desktop_access.py"
+      - "agents/core/desktop_setup.py"
+      - "agents/core/desktop_drivers/**"
+      - "tests/test_h043_h044_desktop_native.py"
+      - ".github/workflows/desktop-native.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-native-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TAURI_CLI: "@tauri-apps/cli@2.13.1"
+  NERVA_DESKTOP_NATIVE: "1"
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "22"
+      - name: What Tauri needs to build, and a screen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev \
+            libayatana-appindicator3-dev gir1.2-gtk-3.0 xvfb dbus python3-venv
+      - name: Nerva itself, with the system's own Python
+        # The app refuses a Python that anybody else on the computer can change; the runner's tool cache is one.
+        run: |
+          /usr/bin/python3 scripts/bootstrap.py --skip-smoke
+          .venv/bin/python -m pip install --require-hashes -r requirements-dev.lock
+      - name: The lines that `nerva desktop setup` tells an owner to type
+        run: |
+          .venv/bin/python - <<'PY'
+          import shlex, subprocess
+          from agents.core.desktop_setup import INSTALL
+          for line in INSTALL[("linux-x11", "gi_atspi")]:
+              subprocess.run(shlex.split(line.replace("apt install", "apt-get install -y")), check=True)
+          PY
+      - name: Build the package
+        working-directory: desktop/src-tauri
+        run: npx --yes "$TAURI_CLI" build --bundles deb --ci
+      - name: Install it
+        run: sudo apt-get install -y ./desktop/src-tauri/target/release/bundle/deb/*.deb
+      - name: Start it, and look at a real screen
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session --
+          .venv/bin/python -m pytest tests/test_h043_h044_desktop_native.py -v -s --tb=short --timeout=600
+          --junitxml=desktop-native-junit.xml
+      - name: Require that both cases of this system ran
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          suite = ET.parse('desktop-native-junit.xml').getroot().find('testsuite')
+          counts = {key: int(suite.get(key, '-1')) for key in ('tests', 'failures', 'errors', 'skipped')}
+          print(counts)
+          assert counts == {'tests': 4, 'failures': 0, 'errors': 0, 'skipped': 2}
+          PY
+
+  by-hand:
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-latest, bundle: app}
+          - {os: windows-latest, bundle: nsis}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: A managed Python on macOS, which the installer copies into Nerva's folder
+        if: runner.os == 'macOS'
+        run: |
+          cat > "$RUNNER_TEMP/uv.txt" <<'TXT'
+          uv==0.13.14 --hash=sha256:a1d70549ff14511278c6617326c3e19e4e27c4715c0573bdcb2e672f119cbda0 --hash=sha256:4e5768e68ca3eabea1be2b44d19e0c0d5cf8336b27399da18f787dcc7ecd8563
+          TXT
+          pip install --require-hashes -r "$RUNNER_TEMP/uv.txt"
+          uv python install 3.12.11
+          python="$(uv python find --managed-python 3.12.11)"
+          echo "NERVA_TCC_OLD_PYTHON=$python" >> "$GITHUB_ENV"
+          echo "NERVA_TCC_NATIVE=1" >> "$GITHUB_ENV"
+          "$python" scripts/bootstrap.py --skip-smoke
+          .venv/bin/python -m pip install --require-hashes -r requirements-dev.lock
+      - name: Nerva itself on Windows, with the line the setup shows for its library
+        if: runner.os == 'Windows'
+        run: |
+          python scripts/bootstrap.py --skip-smoke
+          .venv/Scripts/python.exe -m pip install --require-hashes -r requirements-dev.lock
+          .venv/Scripts/python.exe -m pip install pywinauto==0.6.9
+      - name: Build the package
+        working-directory: desktop/src-tauri
+        run: npx --yes "$TAURI_CLI" build --bundles ${{ matrix.bundle }} --ci
+      - name: Install it
+        run: |
+          cd desktop/src-tauri/target/release/bundle
+          if [ "$RUNNER_OS" = macOS ]; then cp -R macos/Nerva.app /Applications/; else ./nsis/*-setup.exe //S; fi
+      - name: Start it, and look at a real screen
+        run: |
+          python="$(ls .venv/bin/python .venv/Scripts/python.exe 2>/dev/null | head -1)"
+          "$python" -m pytest tests/test_h043_h044_desktop_native.py -v -s --tb=short --timeout=900

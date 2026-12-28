@@ -667,6 +667,15 @@ About 30 minutes. The two fixes this step waited for are in, since 2026-12-24: t
 
 Why this is yours: a real pointer and real keys have to work on a real machine.
 
+**First, may Nerva see the screen?** Ten minutes on each system you use: a Mac, Windows, Linux with Wayland. X11 was tried on a real, if virtual, screen. No Mac and no Windows was at hand, so nobody has seen a real permission change there.
+
+1. Put `NERVA_DESKTOP_HOST=1`, `NERVA_DESKTOP_ISOLATED=1`, `NERVA_UNIFIED_ACTION_API=1` and `NERVA_ACTION_KERNEL=1` in `.env` and start the hub.
+2. Open a window with a few buttons and run `python scripts/nerva.py desktop setup` (on Windows `.\.venv\Scripts\python.exe scripts\nerva.py desktop setup`). Type the lines it shows for a missing library, switch on what it opens on a Mac, and restart the hub if it says so. It worked when the last line is `Nerva can see this screen now.`
+3. On a Mac, switch **Screen Recording** off again for the same program, restart the hub and run `python scripts/nerva.py desktop verify`. It must not say that Nerva can see the screen.
+4. Record the output of `python scripts/nerva.py desktop verify --json`. It holds no text and no picture of your screen.
+
+If you have no Mac, an agent can start the macOS and Windows jobs of `desktop-native.yml` once that file is on `main`: `gh workflow run desktop-native.yml`. They also build, install and start the desktop app there.
+
 **Desktop.** Follow part 1 of [packet P9](#p9-operator-keyboard) in a separate or disposable desktop session, never one with open work. Part 2, the keyboard, still waits for the fix that lets a person submit `key`, `scroll` and `focus` steps.
 
 **Media.** Optional. Since `731e2821` a media request waits as one card in **Decisions**, runs once when you accept it and never when you reject it. The only driver is a test driver without sound. A driver for a real device, for example a Spotify speaker, needs your yes first: no item of [the finish-line decision](decisions/2026-11-25-nerva-finish-line.md) is media playback, and its first working rule says "No item, no work". If you want one, write the device and the date in that file. To see a card yourself, rehearse once in a disposable profile. Run these lines in the window that starts the hub. Do not put them in `.env`:

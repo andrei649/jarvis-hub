@@ -51,12 +51,25 @@ STATES = frozenset({READY, BLOCKED, UNKNOWN, NOT_APPLICABLE})
 # absent here has no dependency step rather than a vacuously satisfied one.
 PLATFORM_DEPS: Mapping[str, tuple[str, ...]] = {
     "windows": ("pywinauto",),
-    "macos": ("pyobjc",),
+    "macos": ("pyobjc", "mss"),
     "linux-x11": ("gi_atspi",),
     "linux-wayland": ("gi_atspi", "libei"),
 }
 
 DRIVER_PLATFORMS = frozenset(PLATFORM_DEPS)
+
+# What a person types, in Nerva's folder, to get a library of PLATFORM_DEPS. They are optional and
+# not part of any lock file, so Nerva shows these lines and never runs them. ``libei`` has none: its
+# Python module comes with some systems and from no package index.
+INSTALL: Mapping[tuple[str, str], tuple[str, ...]] = {
+    ("windows", "pywinauto"): (r".venv\Scripts\python.exe -m pip install pywinauto==0.6.9",),
+    ("macos", "pyobjc"): (".venv/bin/python -m pip install pyobjc-framework-ApplicationServices==13.1",),
+    ("macos", "mss"): (".venv/bin/python -m pip install mss==10.2.0",),
+    **{(system, "gi_atspi"): (
+        "sudo apt install libgirepository1.0-dev libcairo2-dev python3-dev gcc pkg-config gir1.2-atspi-2.0 at-spi2-core",
+        ".venv/bin/python -m pip install PyGObject==3.50.2",
+    ) for system in ("linux-x11", "linux-wayland")},
+}
 
 
 @dataclass(frozen=True)
@@ -97,6 +110,7 @@ class Step:
     detail: str
     hint: str = ""
     opener: Opener | None = None
+    commands: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.key or not self.title:
@@ -116,6 +130,7 @@ class Step:
             "detail": self.detail,
             "hint": self.hint,
             "opener": self.opener.label if self.opener is not None else "",
+            "commands": list(self.commands),
         }
 
 
@@ -215,6 +230,8 @@ def plan(probe: HostProbe) -> SetupPlan:
         ("installed: " + ", ".join(present)) if satisfied
         else "missing: " + ", ".join(n for n in required if not deps.get(n)),
         hint="" if satisfied else REFUSAL_HINTS["desktop_dependency_unavailable"],
+        commands=tuple(line for name in required if not deps.get(name)
+                       for line in INSTALL.get((platform, name), ())),
     ))
 
     # 3–4. The OS grants. Only macOS has a permission a human must award; the
@@ -275,7 +292,7 @@ def plan(probe: HostProbe) -> SetupPlan:
         steps.append(Step(
             "elevation", "No elevation mismatch", BLOCKED,
             "running elevated; Nerva refuses rather than escalate around UIPI",
-            hint=REFUSAL_HINTS["target_elevated"],
+            hint="Nerva itself runs as administrator or root. Start it as your ordinary user.",
         ))
     elif elevated is False:
         steps.append(Step("elevation", "No elevation mismatch", READY, "running unelevated"))
@@ -315,6 +332,13 @@ def open_settings(step: Step, *, spawn) -> dict[str, Any]:
             "note": "re-run the probe; the new facts are the proof, not this call"}
 
 
+def shown_commands(commands: Sequence[str]) -> list[str]:
+    if not commands:
+        return []
+    named = "; the package names are those of Debian and Ubuntu" if any(c.startswith("sudo apt") for c in commands) else ""
+    return [f"  in Nerva's folder{named}:", *(f"    {line}" for line in commands)]
+
+
 def render(report: SetupPlan) -> str:
     """One screen a person can act on: the state, then the first thing to do."""
     if not isinstance(report, SetupPlan):
@@ -332,9 +356,13 @@ def render(report: SetupPlan) -> str:
         lines.append(f"next: {blocking.title}")
         if blocking.hint:
             lines.append(f"  {blocking.hint}")
+        lines += shown_commands(blocking.commands)
         if blocking.opener is not None:
             lines.append(f"  open it with: nerva desktop grant {blocking.key}")
             lines.append(f"  or by hand:   {blocking.opener.label}")
+        lines.append("  or go through all of it: nerva desktop setup")
+    else:
+        lines += ["", "whether it works: nerva desktop verify"]
     return "\n".join(lines) + "\n"
 
 
@@ -348,6 +376,7 @@ def openers_for(keys: Sequence[str] = ()) -> dict[str, Opener]:
 __all__ = [
     "BLOCKED",
     "DRIVER_PLATFORMS",
+    "INSTALL",
     "NOT_APPLICABLE",
     "Opener",
     "PLATFORM_DEPS",
@@ -360,4 +389,5 @@ __all__ = [
     "openers_for",
     "plan",
     "render",
+    "shown_commands",
 ]
