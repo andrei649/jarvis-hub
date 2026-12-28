@@ -370,7 +370,8 @@ def test_a_number_the_choices_speak_of_is_no_place_in_the_list(words, choices, s
 @pytest.mark.parametrize("choices, words, told", [
     (["Cluj", "Iasi"], "Cancel.", '"reason": "clarify_cancelled_or_timed_out"'),
     (["Keep the booking", "Cancel"], "Cancel.", '"user_response": "Cancel"'),
-    (["Keep the booking", "Cancel"], "the second one", '"user_response": "Cancel"')])
+    (["Keep the booking", "Cancel"], "the second one", '"user_response": "Cancel"'),
+    (["Keep the server", "Stop"], "Stop.", '"user_response": "Stop"')])
 def test_cancel_ends_the_question_unless_it_is_one_of_its_choices(hub, room, choices, words, told):
     hub.asks({"question": "Which?", "choices": choices})
     room.words.append(words)

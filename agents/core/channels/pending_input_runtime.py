@@ -27,6 +27,7 @@ from itertools import chain
 from ..capability_manifests import RollbackContract
 from ..native_human_wait import native_human_wait_window
 from ..turn_runtime import note_turn_progress
+from ..voice.client_config import is_stop_phrase
 from .clarify_protocol import _normalize_questions
 from .ephemeral import EphemeralReply
 from .outbound_safety import sanitize_outbound
@@ -60,7 +61,8 @@ class _Binding:
 
 _CURRENT = contextvars.ContextVar("channel_pending_input", default=None)
 #: H316: what a turn spoken at the hub is asked through: ``ask(text)`` says it and answers the
-#: next words (None when it could not be said, "" when nobody spoke), ``live()`` while it may.
+#: next words (None when it could not be said, "" when nobody spoke), ``live()`` while it may, and
+#: ``end_conversation()`` ends the turn because the answer was a stop phrase (H532).
 _MICROPHONE = contextvars.ContextVar("channel_pending_microphone", default=None)
 #: How long a poll turn waits for its client to read a question. One that polls does it within
 #: seconds; one that never does must not hold the conversation for the whole answer time.
@@ -654,8 +656,12 @@ class ChannelPendingRuntime:
                     await asyncio.wait({waiter, asking}, timeout=0.5, return_when=asyncio.FIRST_COMPLETED)
             if asking.done() and (asking.exception() is not None or asking.result() is None):
                 return {"ok": False, "reason": "prompt_delivery_failed"}
-            answer = spoken_answer(asking.result() if asking.done() else "", prompt.choices, prompt.multi_select)
+            words = asking.result() if asking.done() else ""
+            answer = spoken_answer(words, prompt.choices, prompt.multi_select)
             offered = [_without_recommendation(choice) for choice in prompt.choices or ()]
+            if isinstance(answer, str) and answer not in offered and is_stop_phrase(words):
+                await binding.microphone.end_conversation()
+                return {"ok": False, "reason": "clarify_cancelled_or_timed_out"}
             if not answer or waiter.done() or (isinstance(answer, str) and answer not in offered
                                                and answer.casefold() in _SPOKEN_CANCEL):
                 return {"ok": False, "reason": "clarify_cancelled_or_timed_out"}

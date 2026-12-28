@@ -17089,9 +17089,31 @@ export interface paths {
          *
          *     Raw body (not multipart) keeps this dependency-free — no python-multipart needed.
          *     Language falls back to the /admin `voice.stt_language` setting when the caller
-         *     doesn't pass ?lang=.
+         *     doesn't pass ?lang=. ``"stop": true`` says that a stop phrase was all that was said (H532): the
+         *     client ends the conversation and sends no message.
          */
         post: operations["stt_endpoint_api_voice_stt_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/voice/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Voice Client Config
+         * @description H532 — how a voice client behaves: the phrases that end a conversation, whether tones are played, the
+         *     talk key and the thresholds, from the owner's ``voice`` settings, checked and in one spelling.
+         */
+        get: operations["voice_client_config_api_voice_config_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -58435,6 +58457,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    voice_client_config_api_voice_config_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

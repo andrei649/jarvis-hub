@@ -79,7 +79,8 @@ cases, `frontend/src/test/voice-control-cases.json`.
 - **A stop phrase only ends things.** `POST /api/voice/stt` adds `"stop": true` to such a transcript and the client sends
   no message, so it is no second way to start a turn. Said over an answer it also ends the turn that is still being
   written, with `talkOver: "quiet"` too. The hub's microphone does the same, also when the answer is not heard yet
-  ("Jarvis", then "stop"). A Wyoming satellite's stop phrase is answered with silence.
+  ("Jarvis", then "stop"). Said to a question that Nerva asks aloud (H316) it ends the turn too, unless it is one of
+  the choices. Between such a question and its answer no tone sounds. A Wyoming satellite's stop phrase is answered with silence.
 - **Tones:** `start` (speak now), `stop` (heard), `thinking` (after 1.5 s, then every 2.5 s, until the answer is heard) and
   `end`. `start` comes only when nobody has spoken for 0.3 s (0.4 s at the hub), and the recorder is paused for it, so it
   is not in what is transcribed. A silent round of hands-free listening repeats no tone. A browser that may not play sound yet

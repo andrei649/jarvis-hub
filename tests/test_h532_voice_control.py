@@ -16,7 +16,17 @@ import numpy as np
 import pytest
 
 from tests.support.host_sound import RATE, speech
-from tests.test_h527_host_voice import app, ask, host, talk_over, until, wait  # noqa: F401 — the hub in a room
+from tests.test_h527_host_voice import (  # noqa: F401 — the hub in a room
+    QUESTION,
+    app,
+    ask,
+    asking,
+    host,
+    question_is_heard,
+    talk_over,
+    until,
+    wait,
+)
 
 CASES = json.loads((Path(__file__).parents[1] / "frontend/src/test/voice-control-cases.json").read_text(encoding="utf-8"))
 
@@ -178,6 +188,31 @@ def test_what_a_stopped_turn_left_running_can_still_speak_when_it_is_done(host, 
     assert host.call(finish).status == "sent" and host.spoken[-1] == "Your export is ready."
 
 
+def test_a_stop_phrase_said_to_a_question_ends_the_turn_that_asked(asking):  # noqa: F811
+    asking.asked.append("Stop.")
+    ask(asking)
+    question_is_heard(asking)
+    until(lambda: not asking.room.busy())
+    wait(asking, 1.0)
+    asking.room.talk(speech(1.0, pitch=210, loudness=0.4, seed=63))
+    until(lambda: asking.model.ended)
+    until(lambda: not asking.channel.pipeline._exchanges)
+    assert asking.model.ended == ["stopped"] and len(asking.model.calls) == 1
+    assert asking.spoken == ["I look it up.", "One question:", QUESTION]
+    until(lambda: cues(asking)[-1:] == ["end"])
+
+
+def test_a_stop_phrase_over_the_words_before_a_question_ends_the_turn_while_it_is_asked(asking, voice_settings):  # noqa: F811
+    voice_settings(talk_over="quiet")
+    asking.asked.append("Stop.")
+    ask(asking)
+    talk_over(asking)
+    until(lambda: asking.model.ended)
+    until(lambda: not asking.channel.pipeline._exchanges)
+    assert asking.model.ended == ["stopped"] and asking.told == [] and len(asking.model.calls) == 1
+    assert len(asking.recordings) == 2 and asking.channel.pipeline._interruption is None
+
+
 async def test_a_satellite_that_heard_a_stop_phrase_gets_no_turn(app):  # noqa: F811
     from agents.core.voice.wyoming import WyomingEvent, WyomingServer
 
@@ -272,6 +307,26 @@ def test_a_long_wait_for_the_answer_is_heard_and_ends_with_its_first_word(host, 
     host.model.go_on.set()
     until(lambda: not host.channel.pipeline._exchanges)
     assert len(host.room.tones) == so_far
+
+
+def test_no_tone_sounds_between_a_question_and_its_answer_and_the_answer_is_said_to_be_heard(  # noqa: F811
+        asking, monkeypatch):  # noqa: F811
+    from agents.core.voice import pipeline
+
+    monkeypatch.setattr(pipeline, "THINK_AFTER_S", 0.02)
+    monkeypatch.setattr(pipeline, "THINK_EVERY_S", 0.02)
+    asking.asked.append("the second one")
+    ask(asking)
+    question_is_heard(asking)
+    so_far = len(asking.room.tones)
+    until(lambda: not asking.room.busy())
+    wait(asking, 4.0)                                      # a person who thinks before the answer
+    assert len(asking.room.tones) == so_far
+    asking.room.talk(speech(1.0, pitch=210, loudness=0.4, seed=63))
+    until(lambda: asking.told)
+    assert asking.told[0]["user_response"] == "The new one"
+    until(lambda: len(asking.room.tones) > so_far)
+    assert cues(asking)[so_far] == "stop"
 
 
 def test_switched_off_no_tone_is_played(host, voice_settings):  # noqa: F811

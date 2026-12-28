@@ -406,11 +406,12 @@ def test_a_short_answer_at_once_after_the_question_is_heard(asking, monkeypatch,
 
 def test_what_was_said_over_the_words_before_a_question_is_no_answer_to_it_and_comes_next(asking, monkeypatch):
     set_talk_over(monkeypatch, "quiet")
-    asking.asked += ["the second one", "and what about the crane"]
+    asking.asked += ["and what about the crane", "the second one"]
     ask(asking)
     talk_over(asking)                                       # over "I look it up."
     until(lambda: QUESTION in asking.spoken and asking.room.busy())
-    assert asking.told == [] and len(asking.recordings) == 1
+    until(lambda: len(asking.recordings) == 2)              # it is understood at once: it could be a stop phrase (H532)
+    assert asking.told == [] and asking.room.busy() and len(asking.model.calls) == 1
     until(lambda: not asking.room.busy())
     wait(asking, 1.0)
     asking.room.talk(speech(1.0, pitch=210, loudness=0.4, seed=66))

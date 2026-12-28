@@ -100,6 +100,7 @@ class VoicePipeline:
     on_stop: Callable[[], None] | None = None
     _recording: Utterance | None = None      # what somebody says right now
     _interruption: Utterance | None = None   # ... when it began over Nerva's voice; the next thing to answer
+    _waiting: Utterance | None = None        # ... while a question is asked: it is no answer to it
     _understood: str | None = None           # the words of _interruption, when they were understood beside the answer
     _speaking = 0
     _exchanges = 0
@@ -112,6 +113,7 @@ class VoicePipeline:
     _said: tuple[tuple[str, float], ...] = ()    # what Nerva said last, and until when
     _heard_from = float("inf")
     _tone: asyncio.Task | None = None
+    _ending: asyncio.Task | None = None
     _playing: tuple[list[float] | None, Callable[[], float]] | None = None
 
     def __init__(self, on_transcription: Callable = None):
@@ -210,12 +212,20 @@ class VoicePipeline:
         logger.info(f"STT: {text}")
         if not client_config.is_stop_phrase(text):
             return text
-        if self._interruption is not None and self._interruption.began <= self._heard_from:
-            self._interruption = self._understood = None     # a question from before the stop is not asked either
+        await self.end_conversation()
+        return ""
+
+    async def end_conversation(self) -> None:
+        """What a stop phrase does: whatever is being answered or waits to be asked ends, and the last tone says so."""
+        for name in ("_interruption", "_waiting"):           # a question from before the stop is not asked either
+            said = getattr(self, name)
+            if said is not None and said.began <= self._heard_from:
+                setattr(self, name, None)
+                self._understood = None
         if self.on_stop is not None:
             self.on_stop()
-        await self._cue("end")
-        return ""
+        self._ending = asyncio.create_task(self._cue("end"), name="voice-end-tone")
+        await asyncio.shield(self._ending)       # the turn that ends may be the one that called this
 
     async def _ask(self, text: str) -> Optional[str]:
         """Hand on a question and wait for its answer. An answer that is written to its end although somebody
@@ -224,23 +234,27 @@ class VoicePipeline:
         try:
             return await self.on_transcription(text)
         finally:
-            said = self._interruption
+            said = self._interruption            # what waited for the end of a question is back in its place
             if said is None or self._talk_over != "quiet" or said.beside not in (None, beside):
                 beside.cancel()
             else:
                 await beside
 
     async def _understand_beside(self) -> None:
-        while (said := self._interruption) is None or said.beside is not None or self._talk_over != "quiet":
+        while (self._asking or (said := self._interruption) is None or said.beside is not None
+               or self._talk_over != "quiet"):               # what is said over a question answers it
             await asyncio.sleep(LOOK_S)
         said.beside = asyncio.current_task()     # once: a second exchange waits for its own
         recording = await self._recorded(said)
-        self._cue_beside("stop")
+        if not self._asking:                     # a tone would sound like somebody who answers
+            self._cue_beside("stop")
         words = await self._understand(recording) if recording else ""
-        if self._interruption is not said:       # a stop phrase came after it
+        if said is not self._interruption and said is not self._waiting:       # a stop phrase came after it
             return
         if words:
             self._understood = words
+        elif said is self._waiting:
+            self._waiting = None
         else:
             self._interruption = None
 
@@ -278,11 +292,11 @@ class VoicePipeline:
 
     @contextlib.asynccontextmanager
     async def _heard_to_work(self):
-        """A soft tone now and then until Nerva speaks, or the block ends."""
+        """A soft tone now and then until Nerva speaks, or the block ends. None sounds into a question or its answer."""
         async def tick() -> None:
             await asyncio.sleep(THINK_AFTER_S)
-            while not self._speaking:
-                if self._recording is None:
+            while self._asking or not self._speaking:
+                if self._recording is None and not self._asking:
                     await self._cue("thinking")
                 await asyncio.sleep(THINK_EVERY_S)
 
@@ -410,7 +424,7 @@ class VoicePipeline:
         async with self._voice:                   # nothing else is said into the question or its answer
             if self._recording is not None:
                 await self._until_over(self._recording)
-            waiting, self._interruption = self._interruption, None    # said over the answer before: still the next turn
+            self._waiting, self._interruption = self._interruption, None    # said over the answer before: still the next turn
             self._asking = True
             try:
                 for _ in range(tries):
@@ -427,7 +441,7 @@ class VoicePipeline:
                 return ""
             finally:
                 self._asking = self._perhaps = False
-                self._interruption = waiting
+                self._interruption, self._waiting = self._waiting, None
                 if self._running:
                     listening.set_state(listening.HUB, "thinking")
 
@@ -458,6 +472,7 @@ class VoicePipeline:
             raise
         if not clip:
             return ""
+        self._cue_beside("stop")
         listening.set_state(listening.HUB, "thinking")
         try:
             words = (await self.stt.transcribe_async(clip) or "").strip()
